@@ -2653,7 +2653,7 @@ over this seam — the copies that earned `watchJob` its place were four.
 
 Every other tool spec fakes `client.api`. A spec over `ops` has two seams to
 choose between, and `src/testing/ops-systems.ts` takes the lower one: it
-constructs the real `TrueNasApiClientV2510`/`V26`/`V27`, replaces `api` with
+constructs the real `TrueNasApiClientV2510`/`V27`/`V28`, replaces `api` with
 spies, and lets the client's own mapping run. **Faking `client.ops` instead
 would assert the tool against this repository's belief about what each version
 emits**, and three of those beliefs are not obvious — v26+ `containerStart`
