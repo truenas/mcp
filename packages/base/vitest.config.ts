@@ -36,7 +36,7 @@ export default defineConfig({
       ],
       // Floors, not targets: set at the measured level so a decrease fails CI.
       // Raised by hand in the same PR that raises the coverage — never lowered,
-      // never auto-updated. See docs/testing-plan.md in truenas-mcp-server.
+      // never auto-updated. See packages/server/docs/testing-plan.md.
       // Branch is the primary gate; the statements floor exists because v8
       // reports a file that no test touches as 100% branch (no branches
       // recorded), so a branch-only floor cannot see a file losing all its
