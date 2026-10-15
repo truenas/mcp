@@ -1,0 +1,45 @@
+name: Release
+
+# Publishes every package whose version in main is not on npm yet, then pushes
+# its git tags. Versions are bumped beforehand, in a reviewed PR made with
+# `yarn version-packages` (see RELEASING.md), so a push to main that bumped
+# nothing publishes nothing.
+#
+# Authentication is npm trusted publishing: Yarn exchanges this job's GitHub
+# OIDC token for a short-lived publish token, so there is no npm token secret.
+# Each package must name this repository and this workflow file as its trusted
+# publisher on npmjs.com, which needs a first publish by hand.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    name: publish to npm
+    runs-on: ubuntu-latest
+    permissions:
+      # Push the release tags.
+      contents: write
+      # Trusted publishing and provenance.
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - run: corepack enable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: yarn
+      - run: yarn install --immutable
+      - run: yarn release
+        env:
+          YARN_NPM_CONFIG_PROVENANCE: 'true'
+      - run: git push origin --tags

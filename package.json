@@ -12,10 +12,16 @@
     "test": "yarn workspaces foreach -At run test",
     "test:coverage": "yarn workspaces foreach -At run test:coverage",
     "test:dist": "yarn workspace @truenas/mcp run test:dist",
-    "verify": "yarn build && yarn typecheck && yarn lint && yarn test:coverage && yarn test:dist"
+    "verify": "yarn build && yarn typecheck && yarn lint && yarn test:coverage && yarn test:dist",
+    "changeset": "changeset",
+    "version-packages": "changeset version && yarn install --mode=update-lockfile",
+    "release": "yarn build && changeset publish"
   },
   "engines": {
     "node": ">=22"
   },
-  "packageManager": "yarn@4.10.3"
+  "packageManager": "yarn@4.10.3",
+  "devDependencies": {
+    "@changesets/cli": "^3.0.3"
+  }
 }
