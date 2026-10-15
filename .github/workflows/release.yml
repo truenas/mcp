@@ -3,7 +3,8 @@ name: Release
 # Publishes every package whose version in main is not on npm yet, then pushes
 # its git tags. Versions are bumped beforehand, in a reviewed PR made with
 # `yarn version-packages` (see RELEASING.md), so a push to main that bumped
-# nothing publishes nothing.
+# nothing publishes nothing, and a push with changesets still pending is
+# skipped outright.
 #
 # Authentication is the NPM_TOKEN secret, as in the other @truenas packages:
 # an npm token with publish rights on the @truenas scope, issued and rotated
@@ -38,9 +39,23 @@ jobs:
         with:
           node-version: 24
           cache: yarn
-      - run: yarn install --immutable
-      - run: yarn release
+      # A changeset still in .changeset/ has not been versioned yet, so the
+      # versions in main are not the ones it describes: publishing now would
+      # publish the old number under the new code. Release only once
+      # `yarn version-packages` has consumed every one of them.
+      - id: pending
+        run: |
+          count=$(find .changeset -maxdepth 1 -name '*.md' ! -name 'README.md' | wc -l)
+          echo "count=${count}" >> "$GITHUB_OUTPUT"
+          if [ "$count" -gt 0 ]; then
+            echo "::notice::${count} changeset(s) not versioned yet; nothing is published until a release PR runs yarn version-packages."
+          fi
+      - if: steps.pending.outputs.count == '0'
+        run: yarn install --immutable
+      - if: steps.pending.outputs.count == '0'
+        run: yarn release
         env:
           YARN_NPM_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           YARN_NPM_CONFIG_PROVENANCE: 'true'
-      - run: git push origin --tags
+      - if: steps.pending.outputs.count == '0'
+        run: git push origin --tags

@@ -27,7 +27,8 @@ docs needs none.
    package whose version is not on npm yet, with provenance, and pushes its
    git tags.
 
-A push to `main` that bumped nothing publishes nothing.
+A push to `main` that bumped nothing publishes nothing, and while any changeset
+is still pending in `.changeset/` the release job publishes nothing at all.
 
 ## Credentials
 
