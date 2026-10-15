@@ -2,6 +2,7 @@
   "name": "@truenas/mcp-base",
   "version": "0.0.0",
   "description": "Shared core library for TrueNAS MCP: tool catalog, system registry, safety model, multi-system fan-out",
+  "license": "AGPL-3.0-only",
   "type": "module",
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",

@@ -29,3 +29,8 @@ example `yarn workspace @truenas/mcp run inspect`.
 
 Both packages are released together at one version. See
 [RELEASING.md](RELEASING.md).
+
+## License
+
+Both packages are licensed under the GNU Affero General Public License,
+version 3 only (`AGPL-3.0-only`). See [LICENSE](LICENSE).

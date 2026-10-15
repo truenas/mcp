@@ -2,6 +2,7 @@
   "name": "truenas-mcp",
   "private": true,
   "description": "TrueNAS MCP: the shared core (@truenas/mcp-base) and the standalone server (@truenas/mcp)",
+  "license": "AGPL-3.0-only",
   "workspaces": [
     "packages/*"
   ],
