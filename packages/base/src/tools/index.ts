@@ -1,0 +1,223 @@
+import { ToolCatalog } from '@/catalog/catalog';
+import { directoryServicesStatus, privilegesList, usersList } from '@/tools/accounts';
+import { alertsDismiss, alertSettings, alertsList, alertsRestore } from '@/tools/alerts';
+import { appEngineStatus, appsList, appsUpdateSummary } from '@/tools/apps';
+import { fcList, iscsiList, nvmeofList } from '@/tools/block';
+import { bootPoolStatus } from '@/tools/boot';
+import { certificatesList } from '@/tools/certificates';
+import {
+  containerList,
+  containerRestart,
+  containerStart,
+  containerStop,
+} from '@/tools/containers';
+import { cloudCredentialsList } from '@/tools/credentials';
+import { disksList, disksTemperature } from '@/tools/disks';
+import { fleetComplianceReport, fleetHealthRollup, haStatus } from '@/tools/fleet';
+import { networkConfig, networkInterfaces } from '@/tools/network';
+import { nfsClients } from '@/tools/nfs';
+import { poolResilverConfig, poolTopology, scrubHistory } from '@/tools/pools';
+import { replicationStatus, replicationTopology } from '@/tools/replication';
+import {
+  reportingAppVmUsage,
+  reportingDiskIo,
+  reportingSpaceTrends,
+  reportingUtilisation,
+  systemHealthReport,
+} from '@/tools/reporting';
+import { securityConfig } from '@/tools/security';
+import { serviceControl, servicesStatus } from '@/tools/services';
+import { shareAccess, sharesList } from '@/tools/shares';
+import {
+  createSnapshot,
+  snapshotClone,
+  snapshotSetHold,
+  snapshotsList,
+} from '@/tools/snapshots';
+import {
+  datasetPermissions,
+  listDatasets,
+  poolStatus,
+  quotaReport,
+  systemDatasetConfig,
+} from '@/tools/storage';
+import {
+  auditConfig,
+  auditLogQuery,
+  rebootInfo,
+  systemGeneralConfig,
+  systemInfo,
+  systemNtpStatus,
+  updateStatus,
+  upsConfig,
+} from '@/tools/system';
+import {
+  automatedTaskSetEnabled,
+  automatedTasksList,
+  cloudsyncRun,
+  cloudsyncTasksList,
+  scheduledTaskSetEnabled,
+  snapshotTaskRun,
+  snapshotTasksList,
+  tasksRecentRuns,
+} from '@/tools/tasks';
+import { vmClone, vmDevices, vmLogs, vmRestart, vmsList, vmStart, vmStop } from '@/tools/vms';
+
+/** The sketch's catalog: fifty-eight read-only tools plus seventeen mutating tools. */
+export function createDefaultCatalog(): ToolCatalog {
+  const catalog = new ToolCatalog();
+  catalog.register(systemInfo);
+  catalog.register(updateStatus);
+  catalog.register(rebootInfo);
+  catalog.register(auditLogQuery);
+  catalog.register(auditConfig);
+  catalog.register(securityConfig);
+  catalog.register(systemGeneralConfig);
+  catalog.register(systemNtpStatus);
+  catalog.register(upsConfig);
+  catalog.register(poolStatus);
+  catalog.register(poolTopology);
+  catalog.register(scrubHistory);
+  catalog.register(poolResilverConfig);
+  catalog.register(bootPoolStatus);
+  catalog.register(listDatasets);
+  catalog.register(quotaReport);
+  catalog.register(datasetPermissions);
+  catalog.register(systemDatasetConfig);
+  catalog.register(disksList);
+  catalog.register(disksTemperature);
+  catalog.register(appsList);
+  catalog.register(appEngineStatus);
+  catalog.register(appsUpdateSummary);
+  catalog.register(vmsList);
+  catalog.register(vmLogs);
+  catalog.register(vmDevices);
+  catalog.register(containerList);
+  catalog.register(alertsList);
+  catalog.register(snapshotsList);
+  catalog.register(replicationStatus);
+  catalog.register(replicationTopology);
+  catalog.register(snapshotTasksList);
+  catalog.register(cloudsyncTasksList);
+  catalog.register(automatedTasksList);
+  catalog.register(tasksRecentRuns);
+  catalog.register(sharesList);
+  catalog.register(shareAccess);
+  catalog.register(nfsClients);
+  catalog.register(iscsiList);
+  catalog.register(nvmeofList);
+  catalog.register(fcList);
+  catalog.register(usersList);
+  catalog.register(directoryServicesStatus);
+  catalog.register(privilegesList);
+  catalog.register(networkInterfaces);
+  catalog.register(networkConfig);
+  catalog.register(certificatesList);
+  catalog.register(cloudCredentialsList);
+  catalog.register(alertSettings);
+  catalog.register(reportingUtilisation);
+  catalog.register(reportingDiskIo);
+  catalog.register(reportingSpaceTrends);
+  catalog.register(reportingAppVmUsage);
+  catalog.register(servicesStatus);
+  catalog.register(haStatus);
+  catalog.register(systemHealthReport);
+  catalog.register(fleetComplianceReport);
+  catalog.register(fleetHealthRollup);
+  catalog.register(createSnapshot);
+  catalog.register(alertsDismiss);
+  catalog.register(alertsRestore);
+  catalog.register(scheduledTaskSetEnabled);
+  catalog.register(cloudsyncRun);
+  catalog.register(automatedTaskSetEnabled);
+  catalog.register(snapshotClone);
+  catalog.register(snapshotTaskRun);
+  catalog.register(snapshotSetHold);
+  catalog.register(vmStart);
+  catalog.register(vmStop);
+  catalog.register(vmRestart);
+  catalog.register(vmClone);
+  catalog.register(serviceControl);
+  catalog.register(containerStart);
+  catalog.register(containerStop);
+  catalog.register(containerRestart);
+  return catalog;
+}
+
+export {
+  alertsDismiss,
+  alertSettings,
+  alertsList,
+  alertsRestore,
+  appEngineStatus,
+  appsList,
+  appsUpdateSummary,
+  auditConfig,
+  auditLogQuery,
+  automatedTaskSetEnabled,
+  automatedTasksList,
+  bootPoolStatus,
+  certificatesList,
+  cloudCredentialsList,
+  cloudsyncRun,
+  cloudsyncTasksList,
+  containerList,
+  containerRestart,
+  containerStart,
+  containerStop,
+  createSnapshot,
+  datasetPermissions,
+  directoryServicesStatus,
+  disksList,
+  disksTemperature,
+  fcList,
+  fleetComplianceReport,
+  fleetHealthRollup,
+  haStatus,
+  iscsiList,
+  listDatasets,
+  networkConfig,
+  networkInterfaces,
+  nfsClients,
+  nvmeofList,
+  poolResilverConfig,
+  poolStatus,
+  poolTopology,
+  privilegesList,
+  quotaReport,
+  rebootInfo,
+  replicationStatus,
+  replicationTopology,
+  reportingAppVmUsage,
+  reportingDiskIo,
+  reportingSpaceTrends,
+  reportingUtilisation,
+  scheduledTaskSetEnabled,
+  scrubHistory,
+  securityConfig,
+  serviceControl,
+  servicesStatus,
+  shareAccess,
+  sharesList,
+  snapshotClone,
+  snapshotSetHold,
+  snapshotsList,
+  snapshotTaskRun,
+  snapshotTasksList,
+  systemDatasetConfig,
+  systemGeneralConfig,
+  systemHealthReport,
+  systemInfo,
+  systemNtpStatus,
+  tasksRecentRuns,
+  updateStatus,
+  upsConfig,
+  usersList,
+  vmClone,
+  vmDevices,
+  vmLogs,
+  vmRestart,
+  vmsList,
+  vmStart,
+  vmStop,
+};
