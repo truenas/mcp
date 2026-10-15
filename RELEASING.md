@@ -29,26 +29,18 @@ docs needs none.
 
 A push to `main` that bumped nothing publishes nothing.
 
+## Credentials
+
+The release workflow publishes with the `NPM_TOKEN` repository secret, the
+same way the other `@truenas` packages do. The `@truenas` npm scope is managed
+by IT, who issue the token and rotate it. It needs publish rights on the scope
+itself, not on named packages, since neither package existed before the first
+release. If the secret is missing or expired, the release job fails at the
+publish step and nothing is tagged.
+
 ## First publish
 
-npm trusted publishing is configured per package, and a package has to exist
-before it can be configured, so the first version of each is published by hand
-by someone with publish rights on the `@truenas` scope:
-
-```bash
-npm login
-yarn install --immutable
-yarn version-packages      # consumes .changeset/first-release.md: both go to 0.1.0
-yarn build
-yarn workspace @truenas/mcp-base npm publish --access public
-yarn workspace @truenas/mcp npm publish --access public
-```
-
-The base goes first, since the server's published manifest depends on it. Commit
-the version bump and changelogs, tag `@truenas/mcp-base@0.1.0` and
-`@truenas/mcp@0.1.0`, and merge to `main` as for any release; the release
-workflow then finds both versions already published and does nothing.
-
-Then, for each package, on npmjs.com under Settings, Trusted Publisher, add a
-GitHub Actions publisher: organization `truenas-connect`, repository
-`truenas-mcp`, workflow `release.yml`. Later releases need no npm token.
+There is nothing special about it. With the secret in place, follow
+[Cutting a release](#cutting-a-release): `yarn version-packages` consumes
+`.changeset/first-release.md` and takes both packages to 0.1.0, and the merge
+publishes them.

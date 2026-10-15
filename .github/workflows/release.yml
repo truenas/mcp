@@ -5,10 +5,10 @@ name: Release
 # `yarn version-packages` (see RELEASING.md), so a push to main that bumped
 # nothing publishes nothing.
 #
-# Authentication is npm trusted publishing: Yarn exchanges this job's GitHub
-# OIDC token for a short-lived publish token, so there is no npm token secret.
-# Each package must name this repository and this workflow file as its trusted
-# publisher on npmjs.com, which needs a first publish by hand.
+# Authentication is the NPM_TOKEN secret, as in the other @truenas packages:
+# an npm token with publish rights on the @truenas scope, issued and rotated
+# by IT. Yarn reads it as YARN_NPM_AUTH_TOKEN and prefers it to any other
+# credential, so the job's OIDC token is used only to sign provenance.
 
 on:
   push:
@@ -29,7 +29,7 @@ jobs:
     permissions:
       # Push the release tags.
       contents: write
-      # Trusted publishing and provenance.
+      # Provenance.
       id-token: write
     steps:
       - uses: actions/checkout@v4
@@ -41,5 +41,6 @@ jobs:
       - run: yarn install --immutable
       - run: yarn release
         env:
+          YARN_NPM_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           YARN_NPM_CONFIG_PROVENANCE: 'true'
       - run: git push origin --tags
