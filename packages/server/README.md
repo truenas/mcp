@@ -1,4 +1,4 @@
-# @truenas/mcp-server
+# @truenas/mcp
 
 Standalone (community) TrueNAS MCP server: a self-hosted [Model Context
 Protocol](https://modelcontextprotocol.io) server you run locally with any MCP
@@ -6,10 +6,9 @@ host (Claude Desktop, MCP Inspector, ...), configured with your own TrueNAS
 host(s) and API key(s). Fully functional air-gapped — no cloud account.
 
 > **Status:** prototype. This is the stdio adapter over
-> [`@truenas/mcp-base`](https://github.com/truenas-connect/truenas-mcp-base)
-> (consumed straight from its `main` branch as a git dependency), which
+> [`@truenas/mcp-base`](../base), the workspace package beside it, which
 > holds the tool catalog, system registry, multi-system fan-out, and the
-> plan/confirm safety model. See that repo's README for the overall design.
+> plan/confirm safety model. See its README for the overall design.
 
 ## What works
 
@@ -33,10 +32,13 @@ prompts for each system (the API key input is masked), writes the file with
 `chmod 600`, and offers to verify connectivity right away:
 
 ```bash
-npx -y github:truenas-connect/truenas-mcp-server#main init
-# or from a checkout (runs from source, no build needed):
-yarn run init
+npx -y @truenas/mcp init
+# or from a checkout (runs from source; build the base first with `yarn build`
+# at the repository root):
+yarn workspace @truenas/mcp run init
 ```
+
+Until the first release is on npm, use the checkout.
 
 Or write `~/.config/truenas-mcp/config.json` by hand (point at another path
 with `--config` / `TRUENAS_MCP_CONFIG`):
@@ -85,20 +87,20 @@ with `--config` / `TRUENAS_MCP_CONFIG`):
   "mcpServers": {
     "truenas": {
       "command": "npx",
-      "args": ["-y", "github:truenas-connect/truenas-mcp-server#main"]
+      "args": ["-y", "@truenas/mcp"]
     }
   }
 }
 ```
 
-Or, from a local checkout: `"command": "node"`, `"args":
-["/path/to/truenas-mcp-server/dist/cli.js"]`.
+Or, from a local checkout after `yarn build` at its root: `"command": "node"`,
+`"args": ["/path/to/truenas-mcp/packages/server/dist/cli.js"]`.
 
 ### MCP Inspector (quick test)
 
 ```bash
-yarn build
-yarn inspect            # opens the Inspector UI against node dist/cli.js
+yarn build                                  # at the repository root
+yarn workspace @truenas/mcp run inspect     # the Inspector UI against tsx src/cli.ts
 ```
 
 List the tools, call `system_info`, then try `snapshots_create` to see the
@@ -156,21 +158,21 @@ full stack traces.
 
 ## Development
 
+From the repository root:
+
 ```bash
 corepack enable          # once, to enable Yarn 4
-yarn install             # also builds the @truenas/mcp-base git dependency
-yarn build               # bundle to dist/ via tsup
-yarn typecheck           # tsc --noEmit
-yarn test                # vitest
-yarn lint                # eslint
+yarn install
+yarn build               # the base first, then this package, to dist/ via tsup
+yarn typecheck           # tsc --noEmit, both packages
+yarn test                # vitest, both packages
+yarn lint                # eslint, both packages
+yarn test:dist           # this package's tier 2, against dist/
 ```
 
-To develop against a local `truenas-mcp-base` checkout instead of the git
-ref, add a resolution — do not commit it:
-
-```json
-{ "resolutions": { "@truenas/mcp-base": "portal:../truenas-mcp-base" } }
-```
+This package depends on `@truenas/mcp-base` through `workspace:*`, so it always
+builds against the base beside it. Rebuild the base after changing it; this
+package reads its `dist/`.
 
 ## Known limitations (prototype)
 

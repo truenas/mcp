@@ -264,4 +264,4 @@ jobs:
           # claude-code stayed dark across every green run before this.
           echo "goose: enabled ($TNMCP_GOOSE_MODEL)"
           echo "claude-code: ${HAS_CLAUDE_AUTH}"
-          yarn workspace @truenas/mcp-server run test:hosts
+          yarn workspace @truenas/mcp run test:hosts

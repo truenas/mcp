@@ -94,7 +94,7 @@ describe('dist/cli.js', () => {
     const { code, stdout } = await cli(['--help']);
     expect(code).toBe(0);
     expect(stdout).toContain('Usage:');
-    expect(stdout).toContain('truenas-mcp-server init');
+    expect(stdout).toContain('truenas-mcp init');
   }, 30_000);
 
   it('serve fails cleanly when the config file is missing', async () => {
@@ -137,7 +137,7 @@ describe('packaged artifact shape', () => {
   });
 
   it('maps the bin name to a file that exists inside the shipped "files"', () => {
-    const binPath = pkg.bin['truenas-mcp-server'];
+    const binPath = pkg.bin['truenas-mcp'];
     expect(binPath).toBe('./dist/cli.js');
     expect(pkg.files).toContain('dist');
     expect(existsSync(join(root, binPath))).toBe(true);

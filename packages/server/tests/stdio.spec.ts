@@ -159,7 +159,7 @@ describe('stdio session (SDK-driven)', () => {
     try {
       // Initialize handshake — connect() resolves only after it completes.
       await client.connect(transport);
-      expect(client.getServerVersion()?.name).toBe('truenas-mcp-server');
+      expect(client.getServerVersion()?.name).toBe('truenas-mcp');
 
       // tools/list advertises the real default catalog.
       const { tools } = await client.listTools();
@@ -206,7 +206,7 @@ describe('stdio session (SDK-driven)', () => {
 
       // The startup banner went to stderr, never stdout.
       await until(() => stderr.text().includes('serving nas-a'));
-      expect(stderr.text()).toMatch(/truenas-mcp-server \d+\.\d+\.\d+: serving nas-a/);
+      expect(stderr.text()).toMatch(/truenas-mcp \d+\.\d+\.\d+: serving nas-a/);
       expect(stderr.text()).toContain(`Tracing MCP frames to ${tracePath}`);
 
       // --trace captured both directions, including the initialize handshake

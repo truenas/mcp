@@ -875,9 +875,9 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@truenas/mcp-server@workspace:packages/server":
+"@truenas/mcp@workspace:packages/server":
   version: 0.0.0-use.local
-  resolution: "@truenas/mcp-server@workspace:packages/server"
+  resolution: "@truenas/mcp@workspace:packages/server"
   dependencies:
     "@eslint/js": "npm:^9.18.0"
     "@modelcontextprotocol/sdk": "npm:^1.29.0"
@@ -895,7 +895,7 @@ __metadata:
     typescript-eslint: "npm:^8.20.0"
     vitest: "npm:^3.0.0"
   bin:
-    truenas-mcp-server: ./dist/cli.js
+    truenas-mcp: ./dist/cli.js
   languageName: unknown
   linkType: soft
 

@@ -1,5 +1,5 @@
 /**
- * `truenas-mcp-server init` — interactive creation of the config file, so the
+ * `truenas-mcp init` — interactive creation of the config file, so the
  * "one file the user writes once" doesn't have to be written by hand.
  */
 
@@ -394,7 +394,7 @@ export async function runInit(options: InitOptions): Promise<boolean> {
       }
     }
 
-    write('\nDone. Point your MCP host at truenas-mcp-server (README has a Claude Desktop snippet).\n');
+    write('\nDone. Point your MCP host at truenas-mcp (README has a Claude Desktop snippet).\n');
     return true;
   } catch (error) {
     if (error instanceof InputEndedError) {

@@ -127,7 +127,7 @@ async function serve(
     console.error(`Tracing MCP frames to ${options.tracePath}`);
   }
   console.error(
-    `truenas-mcp-server ${VERSION}: serving ${registry.names().join(', ')} ` +
+    `truenas-mcp ${VERSION}: serving ${registry.names().join(', ')} ` +
       `over stdio (config: ${options.configPath})`,
   );
 }

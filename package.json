@@ -11,7 +11,7 @@
     "lint": "yarn workspaces foreach -At run lint",
     "test": "yarn workspaces foreach -At run test",
     "test:coverage": "yarn workspaces foreach -At run test:coverage",
-    "test:dist": "yarn workspace @truenas/mcp-server run test:dist",
+    "test:dist": "yarn workspace @truenas/mcp run test:dist",
     "verify": "yarn build && yarn typecheck && yarn lint && yarn test:coverage && yarn test:dist"
   },
   "engines": {

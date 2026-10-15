@@ -64,7 +64,7 @@ describe('cli', () => {
     const { code, stdout } = await cli(['--help']);
     expect(code).toBe(0);
     expect(stdout).toContain('Usage:');
-    expect(stdout).toContain('truenas-mcp-server init');
+    expect(stdout).toContain('truenas-mcp init');
   }, 30_000);
 
   it('prints the version on --version', async () => {

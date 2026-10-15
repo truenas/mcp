@@ -38,7 +38,7 @@ adapter. Pay particular attention to:
 - Resource lifecycle: API clients, subscriptions, and listeners should be
   cleaned up and not leak.
 
-## packages/server (`@truenas/mcp-server`)
+## packages/server (`@truenas/mcp`)
 
 This is the standalone (community) TrueNAS MCP server: the stdio adapter that
 wires the shared `@truenas/mcp-base` core (tool catalog, system registry,

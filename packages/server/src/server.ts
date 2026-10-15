@@ -101,7 +101,7 @@ export function createServer({
   requireElicitation,
 }: ServerDeps): Server {
   const server = new Server(
-    { name: 'truenas-mcp-server', version: VERSION },
+    { name: 'truenas-mcp', version: VERSION },
     { capabilities: { tools: {} } },
   );
   const gate = new ElicitationGate(server, confirmations, elicitationTimeoutMs);

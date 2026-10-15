@@ -11,11 +11,11 @@ import { runInit } from '@/init';
 import { runServer } from '@/run';
 import { VERSION } from '@/version';
 
-const USAGE = `truenas-mcp-server — TrueNAS MCP server over stdio
+const USAGE = `truenas-mcp — TrueNAS MCP server over stdio
 
 Usage:
-  truenas-mcp-server [options]         Run the MCP server (launched by an MCP host)
-  truenas-mcp-server init [options]    Create the config file interactively
+  truenas-mcp [options]         Run the MCP server (launched by an MCP host)
+  truenas-mcp init [options]    Create the config file interactively
 
 Options:
   -c, --config <path>  Config file (default: $TRUENAS_MCP_CONFIG, then ${defaultConfigPath()})

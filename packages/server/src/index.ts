@@ -1,7 +1,7 @@
 /**
- * @truenas/mcp-server — standalone (community) TrueNAS MCP server.
+ * @truenas/mcp — standalone (community) TrueNAS MCP server.
  *
- * The stdio adapter over @truenas/mcp-base. The CLI (`truenas-mcp-server`) is
+ * The stdio adapter over @truenas/mcp-base. The CLI (`truenas-mcp`) is
  * the product; this module exposes the pieces for tests and embedding.
  */
 

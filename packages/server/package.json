@@ -1,5 +1,5 @@
 {
-  "name": "@truenas/mcp-server",
+  "name": "@truenas/mcp",
   "version": "0.0.0",
   "description": "Standalone TrueNAS MCP server: stdio adapter over @truenas/mcp-base for self-hosted use with any MCP client",
   "type": "module",
@@ -19,7 +19,7 @@
     }
   },
   "bin": {
-    "truenas-mcp-server": "./dist/cli.js"
+    "truenas-mcp": "./dist/cli.js"
   },
   "files": [
     "dist"
