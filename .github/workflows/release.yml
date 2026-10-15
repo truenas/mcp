@@ -24,8 +24,29 @@ permissions:
   contents: read
 
 jobs:
+  pending:
+    name: check for unversioned changesets
+    runs-on: ubuntu-latest
+    outputs:
+      count: ${{ steps.count.outputs.count }}
+    steps:
+      - uses: actions/checkout@v4
+      # A changeset still in .changeset/ has not been versioned yet, so the
+      # versions in main are not the ones it describes: publishing now would
+      # publish the old number under the new code. Release only once
+      # `yarn version-packages` has consumed every one of them.
+      - id: count
+        run: |
+          count=$(find .changeset -maxdepth 1 -name '*.md' ! -name 'README.md' | wc -l | tr -d ' ')
+          echo "count=${count}" >> "$GITHUB_OUTPUT"
+          if [ "$count" -gt 0 ]; then
+            echo "::notice::${count} changeset(s) not versioned yet; nothing is published until a release PR runs yarn version-packages."
+          fi
+
   publish:
     name: publish to npm
+    needs: pending
+    if: needs.pending.outputs.count == '0'
     runs-on: ubuntu-latest
     permissions:
       # Push the release tags.
@@ -39,23 +60,9 @@ jobs:
         with:
           node-version: 24
           cache: yarn
-      # A changeset still in .changeset/ has not been versioned yet, so the
-      # versions in main are not the ones it describes: publishing now would
-      # publish the old number under the new code. Release only once
-      # `yarn version-packages` has consumed every one of them.
-      - id: pending
-        run: |
-          count=$(find .changeset -maxdepth 1 -name '*.md' ! -name 'README.md' | wc -l)
-          echo "count=${count}" >> "$GITHUB_OUTPUT"
-          if [ "$count" -gt 0 ]; then
-            echo "::notice::${count} changeset(s) not versioned yet; nothing is published until a release PR runs yarn version-packages."
-          fi
-      - if: steps.pending.outputs.count == '0'
-        run: yarn install --immutable
-      - if: steps.pending.outputs.count == '0'
-        run: yarn release
+      - run: yarn install --immutable
+      - run: yarn release
         env:
           YARN_NPM_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           YARN_NPM_CONFIG_PROVENANCE: 'true'
-      - if: steps.pending.outputs.count == '0'
-        run: git push origin --tags
+      - run: git push origin --tags
