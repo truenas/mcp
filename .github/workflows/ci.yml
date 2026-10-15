@@ -30,7 +30,11 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: yarn
       - run: yarn install --immutable
+      # First: the server resolves @truenas/mcp-base to the workspace package,
+      # whose types and entry points are its dist/.
+      - run: yarn build
       - run: yarn typecheck
       - run: yarn lint
       - run: yarn test:coverage
-      - run: yarn build
+      # The server's tier 2 runs against dist/, so it must come after build.
+      - run: yarn test:dist

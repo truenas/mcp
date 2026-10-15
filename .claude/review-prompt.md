@@ -8,6 +8,38 @@ Focus on:
 - Performance considerations
 - Security implications
 
+This repository holds two packages. Review each change against the section
+for the package it touches, and against both when it changes the base's
+public API, since the server is one of that API's consumers.
+
+## packages/base (`@truenas/mcp-base`)
+
+This is the shared core TypeScript library for TrueNAS MCP: the tool catalog,
+system registry, safety model (plan/confirm, roles), and multi-system fan-out
+used by both the standalone community server and the TrueNAS Connect browser
+adapter. Pay particular attention to:
+- Safety invariants: mutating tools must never execute without a valid,
+  single-use confirmation token bound to the exact tool + arguments + target
+  systems; irreversibly destructive operations must stay out of the catalog;
+  the advertised tool list must respect role filtering.
+- No environment assumptions: the core must not touch the filesystem, process,
+  network APIs, or DOM directly — everything environment-specific enters
+  through the injected interfaces (CredentialProvider, ConfirmationGate,
+  AuditSink). It must run in both Node and the browser.
+- Credential isolation: no shared state between registered systems; credentials
+  must never appear in results, plans, or audit events.
+- Type safety: avoid `any`, prefer precise types, and ensure generics are used
+  correctly.
+- Public API surface: exported types, functions, and method signatures are
+  contracts — watch for breaking changes, inconsistent naming, and missing or
+  misleading JSDoc.
+- Async correctness: unhandled promise rejections, missing `await`, and race
+  conditions — especially in the fan-out and executor paths.
+- Resource lifecycle: API clients, subscriptions, and listeners should be
+  cleaned up and not leak.
+
+## packages/server (`@truenas/mcp-server`)
+
 This is the standalone (community) TrueNAS MCP server: the stdio adapter that
 wires the shared `@truenas/mcp-base` core (tool catalog, system registry,
 plan/confirm safety model, multi-system fan-out) to an MCP host, a local

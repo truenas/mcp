@@ -88,7 +88,8 @@ jobs:
           node-version: 22
           cache: yarn
       - run: yarn install --immutable
-      # The suite drives the tier-2 fixture from dist/.
+      # The suite drives the tier-2 fixture from dist/; the root build does the
+      # base first, which the server's dist/ imports.
       - run: yarn build
       - name: Install ollama
         run: curl -fsSL https://ollama.com/install.sh | sh
@@ -263,4 +264,4 @@ jobs:
           # claude-code stayed dark across every green run before this.
           echo "goose: enabled ($TNMCP_GOOSE_MODEL)"
           echo "claude-code: ${HAS_CLAUDE_AUTH}"
-          yarn test:hosts
+          yarn workspace @truenas/mcp-server run test:hosts
