@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,7 +13,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
  */
 
 const root = fileURLToPath(new URL('..', import.meta.url));
-const tsxBin = join(root, 'node_modules', '.bin', 'tsx');
+// Resolved, not built from `root`: in the workspace tsx is hoisted to the
+// repository's node_modules, not this package's.
+const tsxCli = createRequire(import.meta.url).resolve('tsx/cli');
 const cliPath = join(root, 'src', 'cli.ts');
 
 interface CliResult {
@@ -29,7 +32,7 @@ function cli(args: string[], extraEnv: Record<string, string> = {}): Promise<Cli
     delete env['TRUENAS_MCP_TRACE'];
     delete env['TRUENAS_MCP_DEBUG'];
     Object.assign(env, extraEnv);
-    const child = spawn(tsxBin, [cliPath, ...args], { env });
+    const child = spawn(process.execPath, [tsxCli, cliPath, ...args], { env });
     const out: Buffer[] = [];
     const err: Buffer[] = [];
     child.stdout.on('data', (chunk: Buffer) => out.push(chunk));

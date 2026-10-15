@@ -55,13 +55,13 @@
   "engines": {
     "node": ">=22"
   },
-  "packageManager": "yarn@4.10.3",
   "publishConfig": {
     "access": "public"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/truenas-connect/truenas-mcp-base.git"
+    "url": "git+https://github.com/truenas-connect/truenas-mcp.git",
+    "directory": "packages/base"
   },
   "keywords": [
     "truenas",

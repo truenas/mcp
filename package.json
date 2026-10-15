@@ -1,0 +1,21 @@
+{
+  "name": "truenas-mcp",
+  "private": true,
+  "description": "TrueNAS MCP: the shared core (@truenas/mcp-base) and the standalone server (@truenas/mcp)",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "build": "yarn workspaces foreach -At run build",
+    "typecheck": "yarn workspaces foreach -At run typecheck",
+    "lint": "yarn workspaces foreach -At run lint",
+    "test": "yarn workspaces foreach -At run test",
+    "test:coverage": "yarn workspaces foreach -At run test:coverage",
+    "test:dist": "yarn workspace @truenas/mcp-server run test:dist",
+    "verify": "yarn build && yarn typecheck && yarn lint && yarn test:coverage && yarn test:dist"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "packageManager": "yarn@4.10.3"
+}

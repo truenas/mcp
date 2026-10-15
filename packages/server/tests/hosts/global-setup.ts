@@ -1,6 +1,6 @@
 import { chmodSync, existsSync } from 'node:fs';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
 
 export default function setup(): void {
   // node-pty's darwin prebuilds ship spawn-helper without its execute bit
@@ -9,9 +9,11 @@ export default function setup(): void {
   if (process.platform !== 'darwin') {
     return;
   }
-  const root = fileURLToPath(new URL('../..', import.meta.url));
+  // Resolved rather than joined onto this package: the workspace hoists
+  // node-pty to the repository's node_modules.
+  const nodePty = dirname(createRequire(import.meta.url).resolve('node-pty/package.json'));
   for (const arch of ['darwin-arm64', 'darwin-x64']) {
-    const helper = join(root, 'node_modules', 'node-pty', 'prebuilds', arch, 'spawn-helper');
+    const helper = join(nodePty, 'prebuilds', arch, 'spawn-helper');
     if (existsSync(helper)) {
       chmodSync(helper, 0o755);
     }
