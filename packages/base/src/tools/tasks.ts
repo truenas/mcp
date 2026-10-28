@@ -1,9 +1,10 @@
 import { isJobFinished } from '@truenas/api-client';
-import type { JobMethod, JobParams, JobState } from '@truenas/api-client';
+import type { CallParams, JobMethod, JobParams, JobState } from '@truenas/api-client';
 import { firstValueFrom, of } from 'rxjs';
 import { Role } from '@/interfaces';
 import { ApiSurface, MutatingTool, PlanStep, ReadOnlyTool, ToolContext } from '@/catalog/tool';
 import {
+  agreement,
   booleanOrNull,
   errorText,
   isoOrNull,
@@ -74,6 +75,9 @@ import {
  * six kinds through the same update methods, which is why it is written beside
  * that tool and reads through its kind table — and why its plan can state the
  * current and the requested schedule in the words the listings above use.
+ *
+ * `snapshot_task_create` makes the kind those two act on, for one dataset, and
+ * takes the schedule the tool above takes for it.
  *
  * `job_abort` is the sixth, and it is here because this family owns the job
  * vocabulary `tasks_recent_runs` reads: it stops one running job, by the
@@ -320,6 +324,21 @@ function cronFieldsOf(cron: Cron): CronFields {
   };
 }
 
+/**
+ * A periodic snapshot task's schedule: the five cron fields and the daily
+ * window, or null where the row carries no schedule record. The window is read
+ * here rather than in {@link cronFieldsOf}, which is shared with the cloud sync
+ * task and whose schedule carries none. Shared by `snapshot_tasks_list` and
+ * `snapshot_task_create`, so the created task is reported in the listing's
+ * reading of the same field.
+ */
+function snapshotScheduleOf(value: unknown): Schedule | null {
+  const cron = cronOf(value);
+  return cron === null
+    ? null
+    : { ...cronFieldsOf(cron), begin: fieldOrNull(cron.begin), end: fieldOrNull(cron.end) };
+}
+
 export const snapshotTasksList: ReadOnlyTool = {
   name: 'snapshot_tasks_list',
   description:
@@ -358,17 +377,7 @@ export const snapshotTasksList: ReadOnlyTool = {
     // there is nothing to bound and no option that changes how it arrives.
     const tasks = await firstValueFrom(system.client.api.query('pool.snapshottask.query'));
     return tasks.map((task) => {
-      const cron = cronOf(task.schedule);
-      // The window is read here rather than in `cronFieldsOf`, which is shared
-      // with the cloud sync task below and whose schedule carries none.
-      const schedule: Schedule | null =
-        cron === null
-          ? null
-          : {
-              ...cronFieldsOf(cron),
-              begin: fieldOrNull(cron.begin),
-              end: fieldOrNull(cron.end),
-            };
+      const schedule = snapshotScheduleOf(task.schedule);
       return {
         id: task.id,
         dataset: task.dataset,
@@ -2497,6 +2506,283 @@ export const scheduledTaskSetSchedule: MutatingTool = {
       resulting_schedule: resulting,
       changed,
       confirmed,
+    };
+  },
+};
+
+/**
+ * `snapshot_task_create`: setting up periodic snapshots for one dataset
+ * (truenas-mcp#16). It sits beside `scheduled_task_set_schedule` because its
+ * `schedule` is that tool's argument for `periodic_snapshot`, parsed by the same
+ * function, so the two cannot come to accept different schedules.
+ *
+ * NOTHING THE TASK STORES IS LEFT TO THE MIDDLEWARE'S DEFAULTS WHERE THE PLAN
+ * NAMES IT (#180). `recursive` and `enabled` are always sent, and a schedule
+ * sent without a window is sent the whole day, `00:00`–`23:59`, which is how
+ * {@link windowPhrase} already reads an unrestricted task. The fields this tool
+ * does not take — naming schema, exclusions, `allow_empty`, `vmware_sync` — are
+ * not sent, and the plan says the system's defaults apply to them.
+ *
+ * THE PLAN LEADS WITH WHAT THE TASK DESTROYS. Retention is the point of a
+ * periodic task and is also a deletion nobody approves again: every scheduled
+ * run ends in the system-wide retention pass `snapshot_task_run` describes. No
+ * `create_will_change_retention_for` exists to ask which existing snapshots the
+ * new task's naming schema will claim, so that is stated `(unconfirmed)` and
+ * pointed at `snapshots_list` rather than computed (#154).
+ *
+ * The dataset is checked at plan time only, as `snapshots_create` checks it
+ * (#119), so `execute` is the one create call and nothing else. The result
+ * reports the created task through `snapshot_tasks_list`'s fields (#191).
+ */
+
+/** What `pool.snapshottask.create` takes, derived off the call (#91). */
+type SnapshotTaskCreatePayload = CallParams<ApiSurface, 'pool.snapshottask.create'>[0];
+
+type LifetimeUnit = NonNullable<SnapshotTaskCreatePayload['lifetime_unit']>;
+
+/** The retention units, over the declared union so a unit the client adds or drops fails to compile (#190). */
+const LIFETIME_UNITS: Record<LifetimeUnit, true> = {
+  HOUR: true,
+  DAY: true,
+  WEEK: true,
+  MONTH: true,
+  YEAR: true,
+};
+
+const LIFETIME_UNIT_NAMES = Object.keys(LIFETIME_UNITS) as LifetimeUnit[];
+
+/** The payload as sent: every field this tool decides, and the whole schedule. */
+interface SnapshotTaskCreate {
+  dataset: string;
+  recursive: boolean;
+  enabled: true;
+  lifetime_value: number;
+  lifetime_unit: LifetimeUnit;
+  schedule: Required<SentSchedule>;
+}
+
+/**
+ * The caller's arguments as the payload they become, or the error naming what
+ * is wrong with them. Strict on `recursive` for `snapshots_create`'s reason: a
+ * coerced `"false"` would snapshot every child dataset.
+ */
+function parseSnapshotTaskCreate(args: Record<string, unknown>): SnapshotTaskCreate {
+  const dataset = textOrNull(args['dataset']);
+  if (dataset === null) {
+    throw new Error('"dataset" is required and must be a dataset name, as `storage_list_datasets` reports it');
+  }
+  const value = args['lifetime_value'];
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 1) {
+    throw new Error('"lifetime_value" is required and must be a whole number of at least 1');
+  }
+  const unit = args['lifetime_unit'];
+  if (typeof unit !== 'string' || !Object.hasOwn(LIFETIME_UNITS, unit)) {
+    throw new Error(`"lifetime_unit" is required and must be one of ${LIFETIME_UNIT_NAMES.join(', ')}`);
+  }
+  const recursive = args['recursive'] ?? false;
+  if (typeof recursive !== 'boolean') {
+    throw new Error('"recursive" must be a boolean');
+  }
+  const spec = TASK_KINDS_BY_NAME.get('periodic_snapshot') as TaskKind;
+  const schedule = parseSentSchedule(spec, args['schedule']);
+  return {
+    dataset,
+    recursive,
+    enabled: true,
+    lifetime_value: value,
+    lifetime_unit: unit as LifetimeUnit,
+    schedule: { ...schedule, begin: schedule.begin ?? FULL_DAY_BEGIN, end: schedule.end ?? FULL_DAY_END },
+  };
+}
+
+/**
+ * Whether the system lists the dataset under that name. The match is made on
+ * the response, never on the row count: a filter that did not apply comes back
+ * as every dataset (#121).
+ */
+async function snapshotDatasetExists(ctx: ToolContext, dataset: string): Promise<boolean> {
+  const rows: unknown = await firstValueFrom(
+    ctx.system.client.api.query('pool.dataset.query', [['id', '=', dataset]], {
+      extra: { retrieve_children: false, properties: ['used'] },
+    }),
+  );
+  return Array.isArray(rows) && rows.some((row) => textOrNull(recordOrNull(row)?.['id']) === dataset);
+}
+
+/** The retention, in the words the plan and `snapshot_task_run` state it in. */
+function retentionText(task: SnapshotTaskCreate): string {
+  return `${task.lifetime_value} ${task.lifetime_unit}`;
+}
+
+/** What the task destroys, which the plan states before anything else about it. */
+function creationRetentionSentence(task: SnapshotTaskCreate): string {
+  return (
+    'SNAPSHOTS OLDER THAN THE RETENTION PERIOD ARE REMOVED AUTOMATICALLY: each snapshot this task ' +
+    `takes is destroyed once it is older than ${retentionText(task)}, by the retention pass that ends ` +
+    'every scheduled run, with nobody asked again. That pass is system-wide — it also applies every ' +
+    "other periodic snapshot task's retention, as `snapshot_task_run` describes. Existing snapshots of " +
+    "this dataset whose names match this task's naming schema may fall under its retention too, and be " +
+    'destroyed once older than the period (unconfirmed); `snapshots_list` with ' +
+    '`report_scheduled_removal` reports removal dates once the task exists.'
+  );
+}
+
+/**
+ * One created task through `snapshot_tasks_list`'s fields, in that tool's key
+ * order, each read through a guard: the response is a declared type, and #91
+ * says that is a claim about what arrives rather than the value received.
+ */
+function createdSnapshotTask(row: Record<string, unknown>): Record<string, unknown> {
+  const schedule = snapshotScheduleOf(row['schedule']);
+  return {
+    id: numberOrNull(row['id']),
+    dataset: textOrNull(row['dataset']),
+    enabled: booleanOrNull(row['enabled']),
+    recursive: booleanOrNull(row['recursive']),
+    schedule,
+    schedule_description: schedule === null ? null : describeSchedule(schedule),
+    lifetime_value: numberOrNull(row['lifetime_value']),
+    lifetime_unit: textOrNull(row['lifetime_unit']),
+  };
+}
+
+/** The values `confirmed` compares, flat: every field sent, the schedule's included. */
+function comparableTask(
+  task: Record<string, unknown>,
+): Record<string, string | number | boolean | null> {
+  const schedule = (recordOrNull(task['schedule']) ?? {}) as Record<string, string | null>;
+  const field = (name: string) => schedule[name] ?? null;
+  return {
+    dataset: task['dataset'] as string | null,
+    recursive: task['recursive'] as boolean | null,
+    enabled: task['enabled'] as boolean | null,
+    lifetime_value: task['lifetime_value'] as number | null,
+    lifetime_unit: task['lifetime_unit'] as string | null,
+    ...Object.fromEntries([...CRON_FIELD_NAMES, 'begin', 'end'].map((name) => [name, field(name)])),
+  };
+}
+
+const SNAPSHOT_TASK_CREATE_GUIDANCE =
+  '`requested` is exactly what was sent. `task` is the created task read back off the response the ' +
+  'create itself answered with — never copied from the request — in the fields `snapshot_tasks_list` ' +
+  'reports: `id`, which is what `scheduled_task_set_enabled`, `scheduled_task_set_schedule` and ' +
+  '`snapshot_task_run` take with `kind` `periodic_snapshot`; `dataset`; `enabled`; `recursive`; ' +
+  '`schedule` with its seven fields; `schedule_description`; `lifetime_value` and `lifetime_unit`. ' +
+  'Each is null where the response carried no value this tool could read, and `task` is null where ' +
+  'the response was not a record. `confirmed` is whether `task` holds every value sent: true is the ' +
+  'system reporting back what was asked for; FALSE IS NOT A SUCCESS — the call did not reject and at ' +
+  'least one value was stored as something else, compared as the strings were spelled, so a cron ' +
+  'field stored under a different spelling reads as false; and null is a response in which some ' +
+  'value sent could not be read back and none read back as different. A null `task` means nothing ' +
+  'here establishes that a task was created, and is not evidence that none was — ' +
+  '`snapshot_tasks_list` shows what the system now holds.';
+
+export const snapshotTaskCreate: MutatingTool = {
+  name: 'snapshot_task_create',
+  description:
+    'Creates one periodic snapshot task for one dataset on this TrueNAS system: a schedule on which ' +
+    'the system snapshots the dataset, and a retention period after which those snapshots are ' +
+    'destroyed. Two-phase: called without a confirmation_token it returns a plan for user approval; ' +
+    'called with one it creates the task. `dataset` is the dataset\'s name as ' +
+    '`storage_list_datasets` reports it, and PLANNING AGAINST A DATASET THE SYSTEM DOES NOT LIST ' +
+    'FAILS, naming it. `schedule` is what `scheduled_task_set_schedule` takes for ' +
+    '`periodic_snapshot`: ALL FIVE cron fields — `minute`, `hour`, `dom`, `month`, `dow` — and ' +
+    'optionally `begin` and `end`, the daily window as `HH:MM`, only together; WITHOUT THEM THE ' +
+    'WHOLE DAY, 00:00 TO 23:59, IS SENT. `lifetime_value` and `lifetime_unit` are the retention, ' +
+    `a whole number and one of ${LIFETIME_UNIT_NAMES.map((unit) => `\`${unit}\``).join(', ')}. ` +
+    '`recursive` is whether the dataset\'s children are snapshotted too, and is sent as false when ' +
+    'omitted. The task is created ENABLED. THE PLAN STATES THAT SNAPSHOTS OLDER THAN THE RETENTION ' +
+    'PERIOD ARE REMOVED AUTOMATICALLY, by a retention pass that ends every scheduled run and is ' +
+    "system-wide, and that existing snapshots whose names match the task's naming schema may fall " +
+    'under its retention (unconfirmed). The naming schema, exclusions, whether empty snapshots are ' +
+    'taken and VMware sync are not taken by this tool and are left to the system\'s defaults; ' +
+    '`snapshot_tasks_list` does not report them either. Whether the system accepts a second task ' +
+    'on a dataset that already has one is not checked here. `destructiveness` is `reversible`, ' +
+    'but NO TOOL IN THIS CATALOG DELETES A PERIODIC SNAPSHOT TASK: undoing this means disabling it ' +
+    'with `scheduled_task_set_enabled`, or deleting it outside this catalog, and neither brings back ' +
+    'a snapshot its retention already destroyed. ' +
+    SNAPSHOT_TASK_CREATE_GUIDANCE,
+  resultGuidance: SNAPSHOT_TASK_CREATE_GUIDANCE,
+  inputSchema: {
+    type: 'object',
+    properties: {
+      dataset: {
+        type: 'string',
+        description: 'The dataset to snapshot, as `storage_list_datasets` reports it, e.g. "tank/media".',
+      },
+      schedule: {
+        type: 'object',
+        description:
+          'When the task snapshots the dataset. All five cron fields are required. `begin` and `end` ' +
+          'are the daily window, only as a pair; without them the whole day is sent.',
+        properties: {
+          minute: { type: 'string', description: 'Cron minute field, e.g. "0" or "*/15".' },
+          hour: { type: 'string', description: 'Cron hour field, e.g. "2" or "*".' },
+          dom: { type: 'string', description: 'Cron day-of-month field, e.g. "*" or "1".' },
+          month: { type: 'string', description: 'Cron month field, e.g. "*".' },
+          dow: {
+            type: 'string',
+            description: 'Cron day-of-week field, e.g. "*" or "mon"; 0 and 7 are both Sunday.',
+          },
+          begin: { type: 'string', description: 'Start of the daily window, HH:MM.' },
+          end: { type: 'string', description: 'End of the daily window, HH:MM.' },
+        },
+        required: [...CRON_FIELD_NAMES],
+        additionalProperties: false,
+      },
+      lifetime_value: {
+        type: 'integer',
+        minimum: 1,
+        description: 'How many `lifetime_unit`s each snapshot is kept before it is destroyed.',
+      },
+      lifetime_unit: { type: 'string', enum: LIFETIME_UNIT_NAMES, description: 'The unit of `lifetime_value`.' },
+      recursive: {
+        type: 'boolean',
+        description: "Also snapshot the dataset's children. Default false, and sent either way.",
+      },
+    },
+    required: ['dataset', 'schedule', 'lifetime_value', 'lifetime_unit'],
+  },
+  requiredRole: Role.Full,
+  mutating: true,
+  destructiveness: 'reversible',
+  normalizeArgs(rawArgs) {
+    return { ...parseSnapshotTaskCreate(rawArgs) };
+  },
+  async plan(ctx, rawArgs): Promise<PlanStep[]> {
+    const task = parseSnapshotTaskCreate(rawArgs);
+    if (!(await snapshotDatasetExists(ctx, task.dataset))) {
+      throw new Error(
+        `No dataset "${task.dataset}" on this system — \`storage_list_datasets\` lists them by name`,
+      );
+    }
+    return [
+      {
+        method: 'pool.snapshottask.create',
+        params: [task],
+        description:
+          `Create a periodic snapshot task for dataset "${task.dataset}" ` +
+          `(${task.recursive ? 'AND ITS CHILDREN' : 'that dataset only, not its children'}), ` +
+          `${requestedWords(task.schedule)}, keeping each snapshot for ${retentionText(task)}. ` +
+          `It is created enabled. ${creationRetentionSentence(task)} The naming schema, exclusions, ` +
+          "whether empty snapshots are taken and VMware sync are not sent, so the system's defaults " +
+          'apply to them.',
+      },
+    ];
+  },
+  async execute(ctx, rawArgs) {
+    const task = parseSnapshotTaskCreate(rawArgs);
+    const created = recordOrNull(
+      await firstValueFrom(ctx.system.client.api.call('pool.snapshottask.create', [task])),
+    );
+    const row = created === null ? null : createdSnapshotTask(created);
+    return {
+      requested: task,
+      task: row,
+      confirmed:
+        row === null
+          ? null
+          : agreement(comparableTask(task as unknown as Record<string, unknown>), comparableTask(row)),
     };
   },
 };

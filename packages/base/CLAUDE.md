@@ -3435,6 +3435,29 @@ established is stated, not settled.
 widen; it has, and the follow-never-ends cost above is the price that route
 carries. Revisit `vm_logs` deliberately rather than as a side effect of this.
 
+### A create that schedules a deletion leads its plan with it (truenas-mcp#16)
+
+`snapshot_task_create` makes a task whose retention destroys snapshots with
+nobody asked again, so its plan states that before anything else it says about
+the task. **Ask what a created thing will do on its own later, and state it in
+the plan**: approving the task is the last approval those snapshots get.
+
+Its `schedule` is parsed by `parseSentSchedule`, the function
+`scheduled_task_set_schedule` uses for `periodic_snapshot`, so the two tools
+cannot come to accept different schedules. **Every field the plan names is
+sent, never left to the middleware's default** (#180): `recursive` and
+`enabled` always go, and a schedule with no window is sent `00:00`–`23:59`,
+which is how `windowPhrase` reads an unrestricted task. The fields it does not
+take (naming schema, exclusions, `allow_empty`, `vmware_sync`) are not sent, and
+the plan says the system's defaults apply.
+
+The surface has `update_will_change_retention_for` and
+`delete_will_change_retention_for` but no create counterpart, so which existing
+snapshots the new task's naming schema will claim is stated `(unconfirmed)` and
+pointed at `snapshots_list`, not computed (#154). The result reports the task
+through `snapshot_tasks_list`'s fields, sharing `snapshotScheduleOf` with it
+(#191).
+
 ## Conventions
 
 - **A tool description must not promise more than the normalization delivers.**

@@ -44,7 +44,7 @@ confirmation UX, audit sinks) enters through injected interfaces.
   `alerts_restore`, `scheduled_task_set_enabled`,
   `scheduled_task_set_schedule`, `cloudsync_run`,
   `automated_task_set_enabled`, `snapshot_clone`, `snapshot_task_run`,
-  `replication_run`, `snapshot_set_hold`, `vm_start`, `vm_stop`, `vm_restart`, `vm_clone`,
+  `snapshot_task_create`, `replication_run`, `snapshot_set_hold`, `vm_start`, `vm_stop`, `vm_restart`, `vm_clone`,
   `service_control`, `container_start`, `container_stop`, `container_restart`,
   `pool_scrub_task_create`, `pool_scrub_task_update`, `pool_scrub_run`, `share_set_enabled`,
   `smb_share_create`, `smb_share_update`, `nfs_share_create`,
@@ -194,6 +194,13 @@ confirmation UX, audit sinks) enters through injected interfaces.
   here; and a periodic snapshot task's schedule decides which existing
   snapshots its retention owns, so its plan reports what the middleware says
   the change does to them.
+  `snapshot_task_create` makes a periodic snapshot task for one dataset, with
+  the schedule `scheduled_task_set_schedule` takes for one and a retention
+  period, created enabled. A schedule sent without a window is sent the whole
+  day. Its plan leads with what the task destroys: every snapshot it takes is
+  removed once older than the retention, by the system-wide pass that ends each
+  run. The naming schema and the other fields it does not take are left to the
+  system's defaults, and nothing here deletes a periodic snapshot task.
   `pool_scrub_task_create` and `pool_scrub_task_update` add a periodic scrub
   task to a data pool, named by the pool's name, and change one's schedule,
   threshold, description or enabled state; `pool_scrub_tasks_list` is where

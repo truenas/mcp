@@ -107,6 +107,7 @@ import {
   jobAbort,
   scheduledTaskSetEnabled,
   scheduledTaskSetSchedule,
+  snapshotTaskCreate,
   snapshotTaskRun,
   snapshotTasksList,
   tasksRecentRuns,
@@ -123,7 +124,7 @@ import {
   vmStop,
 } from '@/tools/vms';
 
-/** The sketch's catalog: sixty-two read-only tools plus fifty-one mutating tools. */
+/** The sketch's catalog: sixty-two read-only tools plus fifty-two mutating tools. */
 export function createDefaultCatalog(): ToolCatalog {
   const catalog = new ToolCatalog();
   catalog.register(systemInfo);
@@ -197,6 +198,7 @@ export function createDefaultCatalog(): ToolCatalog {
   catalog.register(automatedTaskSetEnabled);
   catalog.register(snapshotClone);
   catalog.register(snapshotTaskRun);
+  catalog.register(snapshotTaskCreate);
   catalog.register(replicationRun);
   catalog.register(snapshotSetHold);
   catalog.register(vmStart);
@@ -331,6 +333,7 @@ export {
   snapshotClone,
   snapshotSetHold,
   snapshotsList,
+  snapshotTaskCreate,
   snapshotTaskRun,
   snapshotTasksList,
   systemDatasetConfig,

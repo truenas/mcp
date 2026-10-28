@@ -3,7 +3,7 @@ import { Role } from '@/interfaces';
 import { createDefaultCatalog } from '@/tools/index';
 
 describe('createDefaultCatalog', () => {
-  it('registers the one hundred and thirteen sketch tools', () => {
+  it('registers the one hundred and fourteen sketch tools', () => {
     expect(createDefaultCatalog().list(Role.Full).map((t) => t.name)).toEqual([
       'system_info',
       'system_update_status',
@@ -76,6 +76,7 @@ describe('createDefaultCatalog', () => {
       'automated_task_set_enabled',
       'snapshot_clone',
       'snapshot_task_run',
+      'snapshot_task_create',
       'replication_run',
       'snapshot_set_hold',
       'vm_start',
@@ -258,6 +259,12 @@ describe('createDefaultCatalog', () => {
     expect(createDefaultCatalog().list(Role.ReadOnly).map((t) => t.name)).not.toContain(
       'snapshot_task_run',
     );
+  });
+
+  it('advertises snapshot_task_create to a full-access credential only', () => {
+    expect(createDefaultCatalog().list(Role.Full).map((t) => t.name)).toContain('snapshot_task_create');
+    expect(createDefaultCatalog().list(Role.Sharing).map((t) => t.name)).not.toContain('snapshot_task_create');
+    expect(createDefaultCatalog().list(Role.ReadOnly).map((t) => t.name)).not.toContain('snapshot_task_create');
   });
 
   it('does not advertise replication_run to a read-only credential', () => {

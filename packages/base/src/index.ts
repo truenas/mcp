@@ -173,6 +173,7 @@ export {
   automatedTaskSetEnabled,
   snapshotClone,
   snapshotTaskRun,
+  snapshotTaskCreate,
   replicationRun,
   snapshotSetHold,
   vmStart,
