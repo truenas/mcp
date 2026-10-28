@@ -39,11 +39,12 @@ import {
  * misreading this family is most likely to produce, and it is only avoidable if
  * a caller reading one tool knows the other exists.
  *
- * Two tools here mutate: `app_upgrade` and `app_rollback` move one application
+ * Four tools here mutate: `app_upgrade` and `app_rollback` move one application
  * between catalog versions, and ship together so the upgrade's reversal is a
- * tool rather than a call a reader has to go elsewhere for (#197). Installing,
- * starting and stopping an app exist on the middleware and are not in this
- * catalog.
+ * tool rather than a call a reader has to go elsewhere for (#197); `app_start`
+ * and `app_stop` power one application on and off, as a pair for the same
+ * reason (truenas-mcp#6). Installing an app exists on the middleware and is not
+ * in this catalog.
  */
 
 /** Applications installed on a system: what is deployed, what is running, and
@@ -649,8 +650,9 @@ async function readApp(ctx: ToolContext, name: string): Promise<AppReading | nul
 }
 
 /**
- * The checks both plans make before anything is planned: the application is
- * listed, and the app engine is not reported as down.
+ * The checks every plan here makes before anything is planned: the application
+ * is listed, and the app engine is not reported as down. `verb` is what the
+ * refusal says cannot be done.
  *
  * An engine whose status could not be read, or whose word this catalog does not
  * know, does NOT refuse — a state that could not be read refuses nothing (#161)
@@ -663,7 +665,11 @@ async function readApp(ctx: ToolContext, name: string): Promise<AppReading | nul
  * the application first would refuse with "no application named …" — naming a
  * missing app rather than the stopped engine that is the actual cause.
  */
-async function planPreconditions(ctx: ToolContext, name: string): Promise<{ app: AppReading; engine: string }> {
+async function planPreconditions(
+  ctx: ToolContext,
+  name: string,
+  verb = 'deployed',
+): Promise<{ app: AppReading; engine: string }> {
   let status: string | null = null;
   let failure: string | null = null;
   try {
@@ -674,7 +680,7 @@ async function planPreconditions(ctx: ToolContext, name: string): Promise<{ app:
   const running = engineRunning(status);
   if (running === false) {
     throw new Error(
-      `The app engine on this system reports ${status}, not RUNNING, so no application can be deployed; ` +
+      `The app engine on this system reports ${status}, not RUNNING, so no application can be ${verb}; ` +
         '`app_engine_status` reports it',
     );
   }
@@ -763,23 +769,43 @@ function appJobAnswer(record: Record<string, unknown> | null, ended: boolean): A
   return { answered: entry === null ? null : appReading(entry) };
 }
 
+/** One listing read made by `execute`: what it found, or the failure that stopped it. */
+interface AppAttempt {
+  reading: AppReading | null;
+  error: string | null;
+}
+
+/**
+ * One listing read made by `execute`, with its failure caught and named. Neither
+ * read around a call may fail the tool (#161): before it, that would throw away
+ * an approval for a call still safe to make; after it, it would report a call
+ * that landed as a failed one.
+ */
+async function attemptApp(ctx: ToolContext, name: string): Promise<AppAttempt> {
+  try {
+    return { reading: await readApp(ctx, name), error: null };
+  } catch (reason) {
+    return { reading: null, error: errorText(reason) };
+  }
+}
+
+/** What one of `execute`'s reads did, where the reading alone cannot say. */
+function appLookupOf(attempt: AppAttempt): 'FOUND' | 'NOT_FOUND' | 'UNREADABLE' {
+  if (attempt.error !== null) return 'UNREADABLE';
+  return attempt.reading === null ? 'NOT_FOUND' : 'FOUND';
+}
+
 /**
  * The listing read after the watch, with its failure caught: the call has
  * already been made, and a failed read must not report it as a failed call
  * (#161).
  */
 async function resultingApp(ctx: ToolContext, name: string): Promise<Record<string, unknown>> {
-  let reading: AppReading | null = null;
-  let error: string | null = null;
-  try {
-    reading = await readApp(ctx, name);
-  } catch (reason) {
-    error = errorText(reason);
-  }
-  const held = reading ?? UNREAD_APP;
+  const attempt = await attemptApp(ctx, name);
+  const held = attempt.reading ?? UNREAD_APP;
   return {
-    resulting_lookup: error !== null ? 'UNREADABLE' : reading === null ? 'NOT_FOUND' : 'FOUND',
-    resulting_read_error: error,
+    resulting_lookup: appLookupOf(attempt),
+    resulting_read_error: attempt.error,
     resulting_version: held.version,
     resulting_human_version: held.human_version,
     resulting_state: held.state,
@@ -787,8 +813,8 @@ async function resultingApp(ctx: ToolContext, name: string): Promise<Record<stri
   };
 }
 
-/** The half of both results' guidance that is about the job and the read after it. */
-const APP_JOB_GUIDANCE =
+/** What every job-backed tool here says about its watch, in one wording. */
+const APP_WATCH_GUIDANCE =
   '`ended` is whether the job was ESTABLISHED to have reached a state it will not move out of. FALSE MEANS ' +
   'NOTHING WAS ESTABLISHED: the job may still be running, the watch may have been cut short by a dropped ' +
   'connection, or no job was seen at all — `job_state` and `job_id` narrow that and do not partition it, and ' +
@@ -797,8 +823,12 @@ const APP_JOB_GUIDANCE =
   'recorded, null where it recorded none. `finished_at` is when the job ended, as an ISO 8601 UTC timestamp, ' +
   "and null wherever `ended` is false. `job_id` is the job's numeric identity, taken from the job event that " +
   'named this request; it is null where no such event was seen, which does not mean nothing started. ' +
-  '`watched_seconds` is the ceiling that applied, not how long the watch lasted. `answered` is the ' +
-  "application as the job's own answer describes it — `name`, `version`, `human_version`, `state` and " +
+  '`watched_seconds` is the ceiling that applied, not how long the watch lasted. ';
+
+/** The half of both results' guidance that is about the job and the read after it. */
+const APP_JOB_GUIDANCE =
+  APP_WATCH_GUIDANCE +
+  "`answered` is the application as the job's own answer describes it — `name`, `version`, `human_version`, `state` and " +
   '`upgrade_available` and nothing else — read only where `ended` is true and null everywhere else, and also ' +
   'null where the job ended without answering with an application. THE APPLICATION\'S `config` IS NEVER IN ' +
   'THIS RESULT, in any form. `resulting_version`, `resulting_human_version`, `resulting_state` and ' +
@@ -1094,6 +1124,265 @@ export const appRollback: MutatingTool = {
       watched_seconds: APP_ROLLBACK_WATCH_SECONDS,
       ...job,
       ...(await resultingApp(ctx, args.name)),
+    };
+  },
+};
+
+/*
+ * `app_start` and `app_stop`: powering one installed application on and off
+ * (truenas-mcp#6).
+ *
+ * THEY SHIP TOGETHER for #161's reason: a start shipped alone would be a
+ * `reversible` mutation whose reversal no tool offers.
+ *
+ * NEITHER METHOD CHECKS THE APPLICATION'S STATE. Read from the middleware's
+ * `plugins/apps/app_scale.py` (`start_app` and `stop_app`, on `master`): a start
+ * runs compose `up` with `force_recreate`, and a stop runs compose `down`,
+ * whatever state the application is in. So neither plan refuses an application
+ * already in the state it aims at, and the result says it was (#119). The two
+ * are not alike there: a stop of a stopped application has nothing running to
+ * interrupt, and a start of a running one RECREATES ITS CONTAINERS, which
+ * interrupts what it serves. The plan says which, from the plan-time read.
+ *
+ * Both methods answer `null`, so the state is read on both sides of the call, as
+ * `vm_start` does (#161), and the plan names that read once (#156). Nothing
+ * branches on either read.
+ */
+
+/** The state each of the two tools aims at. */
+type AppPowerTarget = 'RUNNING' | 'STOPPED';
+
+/** States in which an application is serving nothing a call could interrupt, as `system_reboot` reads them (#201). */
+const APP_NOT_SERVING = new Set(['STOPPED', 'CRASHED']);
+
+/** How long `app_start` watches its job (#122). */
+const APP_START_WATCH_MS = 30_000;
+const APP_START_WATCH_SECONDS = APP_START_WATCH_MS / 1000;
+
+/** How long `app_stop` watches its job. Its own number, equal though they are (#154). */
+const APP_STOP_WATCH_MS = 30_000;
+const APP_STOP_WATCH_SECONDS = APP_STOP_WATCH_MS / 1000;
+
+/** What a start does to a running application, in the one wording the description and the plan share. */
+const APP_START_RECREATES =
+  "THE MIDDLEWARE STARTS AN APPLICATION BY RECREATING ITS CONTAINERS, WHATEVER STATE IT IS IN, so anything it is " +
+  'serving is interrupted while they come back. That is read from the TrueNAS implementation, not from the API ' +
+  'surface.';
+
+/** What a stop does, in the one wording the description and the plan share. */
+const APP_STOP_INTERRUPTS =
+  "STOPPING AN APPLICATION INTERRUPTS WHATEVER IT IS SERVING: its containers are taken down and stay down until it " +
+  'is started again, which `app_start` does.';
+
+/** The step for the read `execute` makes on both sides of the call: one call made twice (#156). */
+function appStateReadStep(name: string, seconds: number): PlanStep {
+  return {
+    method: 'app.query',
+    params: appReadParams(name),
+    description:
+      `Read the application "${name}" immediately before the call, to report the state it was in. Changes ` +
+      `nothing. THIS SAME READ IS MADE AGAIN WHEN THE WATCH BELOW ENDS — UP TO ${seconds} SECONDS AFTER THE ` +
+      'CALL IS MADE, AND NOT WHEN THE OPERATION FINISHES — to report the state reached by then. It is listed ' +
+      'once because it is one call made twice.',
+  };
+}
+
+/** The plan-time state, as the plan states it. */
+function appStatePhrase(state: string | null): string {
+  return state === null ? 'The system reported no state for it' : `It reads as ${state}`;
+}
+
+/** What starting the application does, given the state it read as when the plan was made. */
+function appStartSentence(state: string | null): string {
+  if (state !== null && APP_NOT_SERVING.has(state)) {
+    return `It reads as ${state}, so it is serving nothing this start interrupts.`;
+  }
+  if (state === 'RUNNING') {
+    return (
+      'IT IS ALREADY RUNNING. That is not an error and the call is not refused, but it is NOT A NO-OP: ' +
+      APP_START_RECREATES
+    );
+  }
+  return `${appStatePhrase(state)}. ${APP_START_RECREATES}`;
+}
+
+/** What stopping the application does, given the state it read as when the plan was made. */
+function appStopSentence(state: string | null): string {
+  if (state === 'STOPPED') {
+    return (
+      'IT IS ALREADY STOPPED. That is not an error and the call is not refused: the middleware takes an ' +
+      "application's containers down whatever state it is in, as read from the TrueNAS implementation, so the " +
+      'call is made and the result reports that it was already stopped.'
+    );
+  }
+  return `${appStatePhrase(state)}. ${APP_STOP_INTERRUPTS}`;
+}
+
+/** The two reads around the call, as the result reports them. */
+function appPowerOutcome(
+  target: AppPowerTarget,
+  previous: AppAttempt,
+  resulting: AppAttempt,
+): Record<string, unknown> {
+  const before = previous.reading?.state ?? null;
+  const after = resulting.reading?.state ?? null;
+  return {
+    previous_lookup: appLookupOf(previous),
+    previous_read_error: previous.error,
+    previously_state: before,
+    already_in_requested_state: before === null ? null : before === target,
+    resulting_lookup: appLookupOf(resulting),
+    resulting_read_error: resulting.error,
+    resulting_state: after,
+    changed: before === null || after === null ? null : before !== after,
+  };
+}
+
+/** The part of both results' guidance that is about the two state reads. */
+const APP_POWER_GUIDANCE =
+  '`app_name` is the application named and `requested_state` the state this call aims at: `RUNNING` for ' +
+  '`app_start`, `STOPPED` for `app_stop`. ' +
+  APP_WATCH_GUIDANCE +
+  "THE APPLICATION'S STATE IS READ RATHER THAN ASSUMED: the call answers with nothing, so this tool reads " +
+  '`app.query` immediately before the call and again WHEN THE WATCH ENDS, WHICH IS NOT WHEN THE OPERATION DOES. ' +
+  '`previously_state` and `resulting_state` are those two readings, in the state words `apps_list` reports; ' +
+  '`resulting_state` is the state the application had reached when the watch ended, so a transitional ' +
+  '`DEPLOYING` or `STOPPING` there is an application part-way, not a failed call. `previous_lookup` and ' +
+  '`resulting_lookup` say what each read did: `FOUND`, `NOT_FOUND`, or `UNREADABLE` with `previous_read_error` ' +
+  'or `resulting_read_error` naming why. The state is null under the last two, and a null state beside `FOUND` ' +
+  'is the system having reported none. `already_in_requested_state` is whether the read before the call found ' +
+  'the application in `requested_state`; TRUE IS NOT AN ERROR and the call is made anyway. It is null wherever ' +
+  '`previously_state` is. `changed` is the two readings compared, and is NULL WHERE EITHER IS, WHICH IS NOT ' +
+  '"NOTHING CHANGED". THE CALL IS MADE WHATEVER EITHER READ SAID, and a read that failed after the call is not ' +
+  'a failed call.';
+
+const APP_START_GUIDANCE =
+  APP_POWER_GUIDANCE +
+  ' `changed: false` ON A START DOES NOT MEAN NOTHING HAPPENED: an application already `RUNNING` has its ' +
+  'containers recreated and reads `RUNNING` on both sides.';
+
+/** The precondition refusal's words for these two tools. */
+const APP_POWER_VERB = 'started or stopped';
+
+export const appStart: MutatingTool = {
+  name: 'app_start',
+  description:
+    'Starts one installed application on a TrueNAS system. Two-phase: called without a confirmation_token it ' +
+    'returns a plan for user approval; called with one it starts the application. `app_name` is the `name` ' +
+    '`apps_list` reports; AN APPLICATION THE SYSTEM DOES NOT LIST FAILS THE PLAN, naming it, and so does an app ' +
+    'engine reported as not running, naming `app_engine_status`. The plan names the application, its version and ' +
+    'the state it read as. AN APPLICATION ALREADY RUNNING IS NOT REFUSED AND IS NOT AN ERROR, BUT STARTING ONE IS ' +
+    `NOT A NO-OP: ${APP_START_RECREATES} \`destructiveness\` is \`reversible\`: \`app_stop\` stops it again. ` +
+    'THE RESULT IS ABOUT THE JOB THIS CALL STARTED: the tool watches it for at most `watched_seconds` and then ' +
+    'returns what it has, leaving the start going. ' +
+    APP_START_GUIDANCE,
+  resultGuidance: APP_START_GUIDANCE,
+  inputSchema: {
+    type: 'object',
+    properties: {
+      app_name: { type: 'string', description: "The application's `name` as `apps_list` reports it." },
+    },
+    required: ['app_name'],
+  },
+  requiredRole: Role.Full,
+  mutating: true,
+  // Starting destroys nothing and `app_stop` is in this catalog.
+  destructiveness: 'reversible',
+  normalizeArgs(rawArgs) {
+    return { app_name: parseAppName(rawArgs) };
+  },
+  async plan(ctx, rawArgs): Promise<PlanStep[]> {
+    const name = parseAppName(rawArgs);
+    const { app, engine } = await planPreconditions(ctx, name, APP_POWER_VERB);
+    return [
+      appStateReadStep(name, APP_START_WATCH_SECONDS),
+      {
+        method: 'app.start',
+        params: [name],
+        description:
+          `Start the application "${name}", at ${versionPhrase(app.version, app.human_version)}. ` +
+          `${appStartSentence(app.state)} ${engine} ${appWatchSentence(APP_START_WATCH_SECONDS)} The state above is ` +
+          'from plan time; the read before the call reports the state then, and the call is made whatever it says.',
+      },
+    ];
+  },
+  async execute(ctx, rawArgs) {
+    const name = parseAppName(rawArgs);
+    const api = ctx.system.client.api;
+    const previous = await attemptApp(ctx, name);
+    const job = await watchJob(api, api.callAndGetJobId('app.start', [name]), {
+      watchMs: APP_START_WATCH_MS,
+      successStates: APP_JOB_SUCCESS_STATES,
+    });
+    const resulting = await attemptApp(ctx, name);
+    return {
+      app_name: name,
+      requested_state: 'RUNNING',
+      watched_seconds: APP_START_WATCH_SECONDS,
+      ...job,
+      ...appPowerOutcome('RUNNING', previous, resulting),
+    };
+  },
+};
+
+export const appStop: MutatingTool = {
+  name: 'app_stop',
+  description:
+    'Stops one installed application on a TrueNAS system. Two-phase: called without a confirmation_token it ' +
+    'returns a plan for user approval; called with one it stops the application. `app_name` is the `name` ' +
+    '`apps_list` reports; AN APPLICATION THE SYSTEM DOES NOT LIST FAILS THE PLAN, naming it, and so does an app ' +
+    'engine reported as not running, naming `app_engine_status`. The plan names the application, its version and ' +
+    `the state it read as. ${APP_STOP_INTERRUPTS} AN APPLICATION ALREADY STOPPED IS NOT REFUSED AND IS NOT AN ` +
+    'ERROR: the call is made and the result says it was already stopped. `destructiveness` is `reversible`: ' +
+    '`app_start` starts it again. THE RESULT IS ABOUT THE JOB THIS CALL STARTED: the tool watches it for at most ' +
+    '`watched_seconds` and then returns what it has, leaving the stop going. ' +
+    APP_POWER_GUIDANCE,
+  resultGuidance: APP_POWER_GUIDANCE,
+  inputSchema: {
+    type: 'object',
+    properties: {
+      app_name: { type: 'string', description: "The application's `name` as `apps_list` reports it." },
+    },
+    required: ['app_name'],
+  },
+  requiredRole: Role.Full,
+  mutating: true,
+  // Stopping takes containers down without removing volumes or images, and
+  // `app_start` is in this catalog.
+  destructiveness: 'reversible',
+  normalizeArgs(rawArgs) {
+    return { app_name: parseAppName(rawArgs) };
+  },
+  async plan(ctx, rawArgs): Promise<PlanStep[]> {
+    const name = parseAppName(rawArgs);
+    const { app, engine } = await planPreconditions(ctx, name, APP_POWER_VERB);
+    return [
+      appStateReadStep(name, APP_STOP_WATCH_SECONDS),
+      {
+        method: 'app.stop',
+        params: [name],
+        description:
+          `Stop the application "${name}", at ${versionPhrase(app.version, app.human_version)}. ` +
+          `${appStopSentence(app.state)} ${engine} ${appWatchSentence(APP_STOP_WATCH_SECONDS)} The state above is ` +
+          'from plan time; the read before the call reports the state then, and the call is made whatever it says.',
+      },
+    ];
+  },
+  async execute(ctx, rawArgs) {
+    const name = parseAppName(rawArgs);
+    const api = ctx.system.client.api;
+    const previous = await attemptApp(ctx, name);
+    const job = await watchJob(api, api.callAndGetJobId('app.stop', [name]), {
+      watchMs: APP_STOP_WATCH_MS,
+      successStates: APP_JOB_SUCCESS_STATES,
+    });
+    const resulting = await attemptApp(ctx, name);
+    return {
+      app_name: name,
+      requested_state: 'STOPPED',
+      watched_seconds: APP_STOP_WATCH_SECONDS,
+      ...job,
+      ...appPowerOutcome('STOPPED', previous, resulting),
     };
   },
 };

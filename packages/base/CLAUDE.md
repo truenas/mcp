@@ -3278,6 +3278,24 @@ finished first is reported rather than refused. A different job that is also
 on the list, under the same id, is not told apart from the planned one, and the
 description says so.
 
+### A no-op the middleware does not check for is not assumed to be one (truenas-mcp#6)
+
+`app_start` and `app_stop` take an app already in the requested state without
+refusing it, and the result reports `already_in_requested_state`. Neither
+method checks the state. That was read from the middleware's
+`plugins/apps/app_scale.py` (`start_app`, `stop_app`, on `master`): a start is
+compose `up` with `force_recreate`, and a stop is compose `down`. So unlike
+`vm_start` (#161) there is no rejection to refuse ahead of. **The start of a
+running app is still not harmless.** It recreates the containers and
+interrupts what the app serves, so the plan and the description say so, and
+`changed: false` on a start does not mean nothing happened. Before writing
+#119's already-in-the-target-state sentence, read what the method does with
+that state, not only whether it rejects it.
+
+The engine and listing checks are `planPreconditions`, shared with
+`app_upgrade` and `app_rollback`. Its refusal now takes the verb. The read on
+both sides of the call is one plan step (#156).
+
 ### SMB sessions: two levels, no join, and the service state beside them (truenas-mcp#2)
 
 `smb_clients` (`src/tools/smb.ts`) reads `smb.status` through

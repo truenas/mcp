@@ -3,7 +3,7 @@ import { concat, NEVER, Observable, from, of, throwError } from 'rxjs';
 import { Role } from '@/interfaces';
 import { SystemHandle, ToolContext } from '@/catalog/tool';
 import { failingSystem, fakeSystem } from '@/testing/fake-systems';
-import { appEngineStatus, appRollback, appsList, appsUpdateSummary, appUpgrade } from '@/tools/index';
+import { appEngineStatus, appRollback, appsList, appStart, appStop, appsUpdateSummary, appUpgrade } from '@/tools/index';
 
 describe('apps_list', () => {
   // Every property the middleware's app row carries, so the assertions below
@@ -921,5 +921,174 @@ describe('app_rollback', () => {
         app_version: '1.2.0',
       }),
     ).rejects.toThrow('did not answer with a list of versions');
+  });
+});
+
+describe.each([
+  ['app_start', appStart, 'app.start', 'RUNNING'],
+  ['app_stop', appStop, 'app.stop', 'STOPPED'],
+] as const)('%s, what both power tools share', (name, tool, method, target) => {
+  const args = { app_name: 'plex' };
+
+  it('is a reversible mutating tool needing the full role, taking the name and nothing else', () => {
+    expect(tool).toMatchObject({ name, mutating: true, destructiveness: 'reversible', requiredRole: Role.Full });
+    expect(tool.normalizeArgs?.({ app_name: 'plex', systems: 'all' })).toEqual({ app_name: 'plex' });
+    expect(() => tool.normalizeArgs?.({ app_name: '' })).toThrow('"app_name" is required');
+  });
+
+  it('fails the plan on an application the system does not list, naming it', async () => {
+    const { ctx } = appJobSystem({ rows: { value: [appRow({ name: 'other' })] } });
+    await expect(tool.plan(ctx, args)).rejects.toThrow('No application named "plex" is installed');
+  });
+
+  it('fails the plan where the app engine is not running, in words about starting and stopping', async () => {
+    const { ctx } = appJobSystem({ engine: { value: { status: 'STOPPED' } } });
+    await expect(tool.plan(ctx, args)).rejects.toThrow(
+      /reports STOPPED, not RUNNING, so no application can be started or stopped.*`app_engine_status`/,
+    );
+  });
+
+  it('plans the read once, then the call, naming the application, its version and its state', async () => {
+    const { ctx, query } = appJobSystem({ rows: { value: [appRow({ state: 'CRASHED' })] } });
+    const steps = await tool.plan(ctx, args);
+    expect(steps).toHaveLength(2);
+    expect(steps[0]).toMatchObject({ method: 'app.query', params: [[['name', '=', 'plex']], SELECT] });
+    expect(steps[0].description).toContain('immediately before the call');
+    expect(steps[0].description).toContain('MADE AGAIN WHEN THE WATCH BELOW ENDS');
+    expect(query).toHaveBeenCalledWith('app.query', [['name', '=', 'plex']], SELECT);
+    expect(steps[1]).toMatchObject({ method, params: ['plex'] });
+    expect(steps[1].description).toContain('"plex", at version 1.2.3 (1.41.0_1.2.3)');
+    expect(steps[1].description).toContain('It reads as CRASHED');
+    expect(steps[1].description).toContain('The app engine reads as RUNNING.');
+    expect(steps[1].description).toContain('for at most 30 seconds');
+  });
+
+  it('does not refuse an engine it could not read, and says the call may be rejected', async () => {
+    const steps = await tool.plan(appJobSystem({ engine: { fails: new Error('no docker') } }).ctx, args);
+    expect(steps[1].description).toContain('could not be read (no docker), so the call may be rejected');
+  });
+
+  it('makes the call with the name, and reports the job and the state on both sides', async () => {
+    const before = target === 'RUNNING' ? 'STOPPED' : 'RUNNING';
+    const { ctx, start, track } = appJobSystem({
+      rows: [{ value: [appRow({ state: before })] }, { value: [appRow({ state: target })] }],
+      job: of(appJob('SUCCESS', { result: null })),
+    });
+    const result = (await tool.execute(ctx, args)) as Record<string, unknown>;
+    expect(start).toHaveBeenCalledWith(method, ['plex']);
+    expect(track).toHaveBeenCalledWith(77);
+    expect(result).toEqual({
+      app_name: 'plex',
+      requested_state: target,
+      watched_seconds: 30,
+      job_id: 77,
+      ended: true,
+      succeeded: true,
+      job_state: 'SUCCESS',
+      error: null,
+      finished_at: new Date(1_756_000_000_000).toISOString(),
+      previous_lookup: 'FOUND',
+      previous_read_error: null,
+      previously_state: before,
+      already_in_requested_state: false,
+      resulting_lookup: 'FOUND',
+      resulting_read_error: null,
+      resulting_state: target,
+      changed: true,
+    });
+  });
+
+  it('reports an application already in the requested state as such, not as an error', async () => {
+    const { ctx, start } = appJobSystem({ rows: { value: [appRow({ state: target })] } });
+    const result = (await tool.execute(ctx, args)) as Record<string, unknown>;
+    expect(start).toHaveBeenCalled();
+    expect(result).toMatchObject({ already_in_requested_state: true, changed: false, resulting_state: target });
+  });
+
+  it('keeps config out of the result where a read is padded with it', async () => {
+    const result = await tool.execute(appJobSystem().ctx, args);
+    expect(JSON.stringify(result)).not.toContain(SECRET);
+    expect(JSON.stringify(result)).not.toContain('config');
+  });
+
+  it('still makes the call where either read fails or lists no such app, and fails neither', async () => {
+    const { ctx, start } = appJobSystem({
+      rows: [{ fails: new Error('socket closed') }, { value: [] }],
+    });
+    const result = (await tool.execute(ctx, args)) as Record<string, unknown>;
+    expect(start).toHaveBeenCalledWith(method, ['plex']);
+    expect(result).toMatchObject({
+      previous_lookup: 'UNREADABLE',
+      previous_read_error: 'socket closed',
+      previously_state: null,
+      already_in_requested_state: null,
+      resulting_lookup: 'NOT_FOUND',
+      resulting_read_error: null,
+      resulting_state: null,
+      changed: null,
+    });
+  });
+
+  it('reports ended false and the job id where the watch ends first', async () => {
+    vi.useFakeTimers();
+    try {
+      const job = concat(of(appJob('RUNNING')), NEVER);
+      const pending = tool.execute(appJobSystem({ job }).ctx, args);
+      await vi.advanceTimersByTimeAsync(30_000);
+      const result = (await pending) as Record<string, unknown>;
+      expect(result).toMatchObject({ ended: false, succeeded: null, job_id: 77, finished_at: null });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('fails where the call fails before any job was named', async () => {
+    const started = throwError(() => new Error('[EINVAL] app_name: not found'));
+    await expect(tool.execute(appJobSystem({ started }).ctx, args)).rejects.toThrow('EINVAL');
+  });
+});
+
+describe('app_start', () => {
+  it('says a start of a running application recreates its containers, without refusing it', async () => {
+    const [, step] = await appStart.plan(appJobSystem().ctx, { app_name: 'plex' });
+    expect(step.description).toContain('IT IS ALREADY RUNNING. That is not an error and the call is not refused');
+    expect(step.description).toContain('RECREATING ITS CONTAINERS');
+    expect(appStart.description).toContain('RECREATING ITS CONTAINERS');
+    expect(appStart.resultGuidance).toContain('`changed: false` ON A START DOES NOT MEAN NOTHING HAPPENED');
+  });
+
+  it('says a stopped application is serving nothing the start interrupts', async () => {
+    const { ctx } = appJobSystem({ rows: { value: [appRow({ state: 'STOPPED' })] } });
+    const [, step] = await appStart.plan(ctx, { app_name: 'plex' });
+    expect(step.description).toContain('It reads as STOPPED, so it is serving nothing this start interrupts.');
+    expect(step.description).not.toContain('RECREATING');
+  });
+
+  it('states the recreation where the state is transitional or unreported', async () => {
+    const deploying = await appStart.plan(
+      appJobSystem({ rows: { value: [appRow({ state: 'DEPLOYING' })] } }).ctx,
+      { app_name: 'plex' },
+    );
+    expect(deploying[1].description).toContain('It reads as DEPLOYING. THE MIDDLEWARE STARTS AN APPLICATION BY');
+    const unreported = await appStart.plan(
+      appJobSystem({ rows: { value: [appRow({ state: null })] } }).ctx,
+      { app_name: 'plex' },
+    );
+    expect(unreported[1].description).toContain('The system reported no state for it. THE MIDDLEWARE STARTS');
+  });
+});
+
+describe('app_stop', () => {
+  it('says in its plan that whatever the application serves is interrupted', async () => {
+    const [, step] = await appStop.plan(appJobSystem().ctx, { app_name: 'plex' });
+    expect(step.description).toContain('It reads as RUNNING. STOPPING AN APPLICATION INTERRUPTS WHATEVER IT IS SERVING');
+    expect(appStop.description).toContain('STOPPING AN APPLICATION INTERRUPTS WHATEVER IT IS SERVING');
+  });
+
+  it('says an already-stopped application is not refused, and is reported as already stopped', async () => {
+    const { ctx } = appJobSystem({ rows: { value: [appRow({ state: 'STOPPED' })] } });
+    const [, step] = await appStop.plan(ctx, { app_name: 'plex' });
+    expect(step.description).toContain('IT IS ALREADY STOPPED. That is not an error and the call is not refused');
+    expect(step.description).not.toContain('INTERRUPTS');
   });
 });

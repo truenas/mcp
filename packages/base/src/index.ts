@@ -111,6 +111,8 @@ export {
   appsUpdateSummary,
   appUpgrade,
   appRollback,
+  appStart,
+  appStop,
   vmsList,
   vmLogs,
   vmDevices,

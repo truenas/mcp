@@ -53,13 +53,14 @@ confirmation UX, audit sinks) enters through injected interfaces.
   `user_set_locked`, `dataset_set_quota`, `pool_device_set_online`,
   `dataset_set_property`, `dataset_create`, `dataset_rename`, `disk_identify`,
   `certificate_csr_create`, `alert_class_set`, `app_upgrade`, `app_rollback`,
-  `vm_create`, `vm_disk_image_import`, `system_update_apply`,
-  `boot_environment_activate`, `system_reboot`, `job_abort` —
+  `app_start`, `app_stop`, `vm_create`, `vm_disk_image_import`,
+  `system_update_apply`, `boot_environment_activate`, `system_reboot`,
+  `job_abort` —
   `cloudsync_run`, `snapshot_task_run`, `vm_stop`, `vm_restart`,
   `service_control`, `container_stop`, `container_restart`,
-  `certificate_csr_create`, `app_upgrade`, `app_rollback`,
-  `vm_disk_image_import`, `system_update_apply` and `system_reboot` the
-  thirteen that start a background job,
+  `certificate_csr_create`, `app_upgrade`, `app_rollback`, `app_start`,
+  `app_stop`, `vm_disk_image_import`, `system_update_apply` and
+  `system_reboot` the fifteen that start a background job,
   which each watches for a bounded time and then reports on rather than waiting
   out — and `container_start` the one whose answer depends on the version it is
   talking to, a job on TrueNAS 25.10 and a synchronous call on 26 and later,
@@ -341,8 +342,14 @@ confirmation UX, audit sinks) enters through injected interfaces.
   app's volume snapshot. A rollback restores the version and not the data an
   upgrade may have migrated, which both descriptions and plans say. The job's
   answer and the listing read after the watch are reported by named field, so
-  the app's `config` is never returned. Nothing here installs, starts or stops
-  an app.
+  the app's `config` is never returned.
+  `app_start` and `app_stop` start and stop one installed application, with
+  the same two plan refusals. The plan names the app, its version and its
+  state. A stop's plan says whatever the app serves is interrupted. An app
+  already in the requested state is not refused, and the result says so, but
+  starting a running app is not a no-op: the middleware recreates its
+  containers, which the plan says. The result reads the app's state before the
+  call and when the watch ends. Nothing here installs an app.
   `container_list` and the three container power tools are the first family
   written against the client's `ops` layer rather than `api.call`, because every
   one of these operations changes SHAPE between TrueNAS versions and not just

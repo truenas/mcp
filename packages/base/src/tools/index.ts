@@ -7,7 +7,7 @@ import {
   usersList,
 } from '@/tools/accounts';
 import { alertClassSet, alertsDismiss, alertSettings, alertsList, alertsRestore } from '@/tools/alerts';
-import { appEngineStatus, appRollback, appsList, appsUpdateSummary, appUpgrade } from '@/tools/apps';
+import { appEngineStatus, appRollback, appsList, appStart, appStop, appsUpdateSummary, appUpgrade } from '@/tools/apps';
 import {
   fcList,
   iscsiList,
@@ -218,6 +218,8 @@ export function createDefaultCatalog(): ToolCatalog {
   catalog.register(alertClassSet);
   catalog.register(appUpgrade);
   catalog.register(appRollback);
+  catalog.register(appStart);
+  catalog.register(appStop);
   catalog.register(vmCreate);
   catalog.register(vmDiskImageImport);
   catalog.register(systemUpdateApply);
@@ -236,6 +238,8 @@ export {
   appEngineStatus,
   appRollback,
   appsList,
+  appStart,
+  appStop,
   appsUpdateSummary,
   appUpgrade,
   auditConfig,
