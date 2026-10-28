@@ -61,7 +61,7 @@ import {
 } from '@/tools/reporting';
 import { securityConfig } from '@/tools/security';
 import { smbClients } from '@/tools/smb';
-import { serviceControl, servicesStatus } from '@/tools/services';
+import { serviceControl, serviceSetStartOnBoot, servicesStatus } from '@/tools/services';
 import {
   nfsShareCreate,
   nfsShareUpdate,
@@ -207,6 +207,7 @@ export function createDefaultCatalog(): ToolCatalog {
   catalog.register(vmRestart);
   catalog.register(vmClone);
   catalog.register(serviceControl);
+  catalog.register(serviceSetStartOnBoot);
   catalog.register(containerStart);
   catalog.register(containerStop);
   catalog.register(containerRestart);
@@ -326,6 +327,7 @@ export {
   scrubHistory,
   securityConfig,
   serviceControl,
+  serviceSetStartOnBoot,
   servicesStatus,
   shareAccess,
   shareSetEnabled,

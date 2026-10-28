@@ -84,6 +84,7 @@ describe('createDefaultCatalog', () => {
       'vm_restart',
       'vm_clone',
       'service_control',
+      'service_set_start_on_boot',
       'container_start',
       'container_stop',
       'container_restart',
@@ -299,6 +300,12 @@ describe('createDefaultCatalog', () => {
     expect(createDefaultCatalog().list(Role.ReadOnly).map((t) => t.name)).not.toContain(
       'service_control',
     );
+  });
+
+  it('advertises service_set_start_on_boot to a full-access credential only', () => {
+    expect(createDefaultCatalog().list(Role.Full).map((t) => t.name)).toContain('service_set_start_on_boot');
+    expect(createDefaultCatalog().list(Role.Sharing).map((t) => t.name)).not.toContain('service_set_start_on_boot');
+    expect(createDefaultCatalog().list(Role.ReadOnly).map((t) => t.name)).not.toContain('service_set_start_on_boot');
   });
 
   it('advertises fleet_health_rollup to a read-only credential', () => {

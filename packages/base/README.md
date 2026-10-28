@@ -45,8 +45,8 @@ confirmation UX, audit sinks) enters through injected interfaces.
   `scheduled_task_set_schedule`, `cloudsync_run`,
   `automated_task_set_enabled`, `snapshot_clone`, `snapshot_task_run`,
   `snapshot_task_create`, `replication_run`, `snapshot_set_hold`, `vm_start`, `vm_stop`, `vm_restart`, `vm_clone`,
-  `service_control`, `container_start`, `container_stop`, `container_restart`,
-  `pool_scrub_task_create`, `pool_scrub_task_update`, `pool_scrub_run`, `share_set_enabled`,
+  `service_control`, `service_set_start_on_boot`, `container_start`,
+  `container_stop`, `container_restart`, `pool_scrub_task_create`, `pool_scrub_task_update`, `pool_scrub_run`, `share_set_enabled`,
   `smb_share_create`, `smb_share_update`, `nfs_share_create`,
   `nfs_share_update`, `iscsi_target_create`, `iscsi_target_update`,
   `nvmeof_subsystem_create`, `nvmeof_subsystem_update`, `user_create`,
@@ -169,9 +169,12 @@ confirmation UX, audit sinks) enters through injected interfaces.
   is its fourth verb and is deliberately not offered, since a reload leaves the
   service running and is neither a start, a stop nor a restart. A service
   already in the state the verb aims at is planned and called like any other,
-  and reported as having been there already. Neither it nor anything else in
-  this catalog changes whether a service starts at boot, which is the other
-  half of what `services_status` reports and stays read-only. `destructiveness`
+  and reported as having been there already. It does not change whether a
+  service starts at boot, which is the other half of what `services_status`
+  reports; `service_set_start_on_boot` changes that, by the same service name,
+  and does not start or stop the service now. Its method answers a row id
+  rather than the service, so the setting is read back after the call.
+  `destructiveness`
   is about a tool's own operation and not about the data that operation acts
   on: `cloudsync_run` starts a task whose own `transfer_mode` may delete data
   for good, `snapshot_task_run` starts a run that ends in a system-wide

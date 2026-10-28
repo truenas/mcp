@@ -3,7 +3,7 @@ import { concat, EMPTY, NEVER, Observable, of, throwError } from 'rxjs';
 import { Role } from '@/interfaces';
 import { PlanStep, SystemHandle, ToolContext } from '@/catalog/tool';
 import { fakeSystem } from '@/testing/fake-systems';
-import { serviceControl, servicesStatus } from '@/tools/index';
+import { serviceControl, serviceSetStartOnBoot, servicesStatus } from '@/tools/index';
 
 describe('services_status', () => {
   /** A service row as `service.query` reports one. */
@@ -771,6 +771,270 @@ describe('service_control', () => {
         '"service" is required',
       );
       expect(start).not.toHaveBeenCalled();
+    });
+  });
+});
+
+/**
+ * `service_set_start_on_boot`'s tests live here under #87's default, beside
+ * `service_control`'s: the merged file is well under the 1,500-line trigger.
+ */
+describe('service_set_start_on_boot', () => {
+  /** A service row as `service.query` answers with one. */
+  const row = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
+    id: 4,
+    service: 'cifs',
+    enable: false,
+    state: 'RUNNING',
+    pids: [2451],
+    ...over,
+  });
+
+  /** One answer to a `service.query` read: the rows it listed, or the failure that stopped it. */
+  type Read = { rows: unknown[] } | { fails: unknown };
+
+  /**
+   * A system answering `service.query` from a queue, so the reads on either side
+   * of the call can disagree, and `service.update` with the row id or a failure.
+   */
+  function bootSystem(options: { reads?: Read[]; update?: Observable<unknown> } = {}): {
+    ctx: ToolContext;
+    query: ReturnType<typeof vi.fn>;
+    call: ReturnType<typeof vi.fn>;
+  } {
+    const reads = options.reads ?? [{ rows: [row()] }, { rows: [row({ enable: true })] }];
+    let index = 0;
+    const query = vi.fn(() => {
+      const read = reads[Math.min(index, reads.length - 1)];
+      index += 1;
+      return 'fails' in read ? throwError(() => read.fails) : of(read.rows);
+    });
+    const call = vi.fn(() => options.update ?? of(4));
+    const system = { name: 'nas', client: { api: { query, call } } } as unknown as SystemHandle;
+    return { ctx: { system }, query, call };
+  }
+
+  const onArgs = { service: 'cifs', start_on_boot: true };
+
+  /** The update step's description, for a plan made against these rows. */
+  const planText = async (rows: unknown[], args: Record<string, unknown> = onArgs): Promise<string> => {
+    const steps = await serviceSetStartOnBoot.plan(bootSystem({ reads: [{ rows }] }).ctx, args);
+    return steps[1].description;
+  };
+
+  it('is a reversible mutating tool needing the full role', () => {
+    expect(serviceSetStartOnBoot).toMatchObject({
+      name: 'service_set_start_on_boot',
+      mutating: true,
+      destructiveness: 'reversible',
+      requiredRole: Role.Full,
+    });
+  });
+
+  it('takes the service name and the setting, both required', () => {
+    const schema = serviceSetStartOnBoot.inputSchema as {
+      properties: Record<string, { type: string }>;
+      required: string[];
+    };
+    expect(Object.keys(schema.properties)).toEqual(['service', 'start_on_boot']);
+    expect(schema.properties['start_on_boot'].type).toBe('boolean');
+    expect(schema.required).toEqual(['service', 'start_on_boot']);
+  });
+
+  it('says it does not start or stop the service now, and names the tool that does', () => {
+    expect(serviceSetStartOnBoot.description).toContain('THIS DOES NOT START OR STOP THE SERVICE NOW');
+    expect(serviceSetStartOnBoot.description).toContain('`service_control` is what starts or stops it now');
+  });
+
+  it('carries the reading of its result as guidance, and still in the description', () => {
+    expect(serviceSetStartOnBoot.resultGuidance).toContain('`confirmed: false` IS NOT A SUCCESS');
+    expect(serviceSetStartOnBoot.description.endsWith(serviceSetStartOnBoot.resultGuidance ?? '')).toBe(true);
+  });
+
+  it('is named by the two sibling tools as what changes the boot setting', () => {
+    expect(servicesStatus.description).toContain('`service_set_start_on_boot` is what changes');
+    expect(serviceControl.description).toContain('`service_set_start_on_boot` is what changes it');
+  });
+
+  describe('normalizeArgs', () => {
+    it('drops the executor arguments and keeps the two it takes', () => {
+      expect(serviceSetStartOnBoot.normalizeArgs?.({ ...onArgs, systems: 'all' })).toEqual(onArgs);
+    });
+
+    it.each([{ start_on_boot: true }, { service: '', start_on_boot: true }, { service: 7, start_on_boot: true }])(
+      'refuses a service name it cannot read: %o',
+      (args) => {
+        expect(() => serviceSetStartOnBoot.normalizeArgs?.(args)).toThrow('"service" is required');
+      },
+    );
+
+    it.each([{ service: 'cifs' }, { service: 'cifs', start_on_boot: 'true' }, { service: 'cifs', start_on_boot: 1 }])(
+      'refuses a setting that is not a boolean: %o',
+      (args) => {
+        expect(() => serviceSetStartOnBoot.normalizeArgs?.(args)).toThrow(
+          '"start_on_boot" is required and must be true or false',
+        );
+      },
+    );
+  });
+
+  describe('plan', () => {
+    it('names the read and the update, in the order execute makes them', async () => {
+      const steps = await serviceSetStartOnBoot.plan(bootSystem().ctx, onArgs);
+      expect(steps.map((step) => step.method)).toEqual(['service.query', 'service.update']);
+      expect(steps[0].params).toEqual([[], {}]);
+      // The name, which the method takes beside the row id, and `enable` alone.
+      expect(steps[1].params).toEqual(['cifs', { enable: true }]);
+    });
+
+    it('says the read is made again immediately after the call', async () => {
+      const [read] = await serviceSetStartOnBoot.plan(bootSystem().ctx, onArgs);
+      expect(read.description).toContain('Changes nothing');
+      expect(read.description).toContain('THIS SAME READ IS MADE AGAIN IMMEDIATELY AFTER THE CALL');
+    });
+
+    it('fails naming a service the system does not have, and lists the ones it does', async () => {
+      const { ctx } = bootSystem({ reads: [{ rows: [row(), row({ id: 5, service: 'nfs' })] }] });
+      await expect(serviceSetStartOnBoot.plan(ctx, { service: 'smb', start_on_boot: true })).rejects.toThrow(
+        'No service named "smb" on this system. The names that would have worked are: cifs, nfs',
+      );
+    });
+
+    it('says the call changes the setting where it reads the other way', async () => {
+      expect(await planText([row({ enable: false })])).toContain(
+        'It read as not set to start at boot when this plan was made, and this call changes that.',
+      );
+      expect(await planText([row({ enable: true })], { service: 'cifs', start_on_boot: false })).toContain(
+        'Set the service "cifs" on this system to not start at boot.',
+      );
+    });
+
+    it('does not refuse a service already set the way asked', async () => {
+      expect(await planText([row({ enable: true })])).toContain(
+        'It already read as set to start at boot when this plan was made. That is not an error',
+      );
+    });
+
+    it('says a setting it could not read may mean the call changes nothing', async () => {
+      expect(await planText([row({ enable: null })])).toContain(
+        'could not be read when this plan was made, so this may change nothing',
+      );
+    });
+
+    it('says the service is not started or stopped now, naming its run state', async () => {
+      const text = await planText([row({ state: 'STOPPED' })]);
+      expect(text).toContain('THIS DOES NOT START OR STOP THE SERVICE NOW');
+      expect(text).toContain('It read as `STOPPED` when this plan was made.');
+      expect(text).toContain('`service_control` is what starts or stops it now');
+    });
+
+    it('says so where the run state could not be read', async () => {
+      expect(await planText([row({ state: null })])).toContain(
+        'Its run state could not be read when this plan was made.',
+      );
+    });
+  });
+
+  describe('execute', () => {
+    it('sends the params the plan named, and reads the setting back', async () => {
+      const { ctx, call, query } = bootSystem({
+        reads: [{ rows: [row()] }, { rows: [row()] }, { rows: [row({ enable: true })] }],
+      });
+      const [, update] = await serviceSetStartOnBoot.plan(ctx, onArgs);
+      const result = await serviceSetStartOnBoot.execute(ctx, onArgs);
+      expect(call).toHaveBeenCalledWith('service.update', update.params);
+      // The plan's read, then one on each side of the call.
+      expect(query).toHaveBeenCalledTimes(3);
+      expect(result).toEqual({
+        service: 'cifs',
+        requested_start_on_boot: true,
+        previous_lookup: 'FOUND',
+        previous_read_error: null,
+        previously_start_on_boot: false,
+        previously_state: 'RUNNING',
+        resulting_lookup: 'FOUND',
+        resulting_read_error: null,
+        resulting_start_on_boot: true,
+        resulting_state: 'RUNNING',
+        changed: true,
+        confirmed: true,
+        state_changed: false,
+      });
+    });
+
+    it('reports a service already set the way asked as unchanged, not as an error', async () => {
+      const { ctx } = bootSystem({ reads: [{ rows: [row({ enable: true })] }] });
+      expect(await serviceSetStartOnBoot.execute(ctx, onArgs)).toMatchObject({
+        changed: false,
+        confirmed: true,
+      });
+    });
+
+    it('takes the outcome from the read after the call, not from the request', async () => {
+      // The call did not reject and the setting did not move: not a success.
+      const { ctx } = bootSystem({ reads: [{ rows: [row()] }, { rows: [row()] }] });
+      expect(await serviceSetStartOnBoot.execute(ctx, onArgs)).toMatchObject({
+        resulting_start_on_boot: false,
+        changed: false,
+        confirmed: false,
+      });
+    });
+
+    it('reports a run state that moved across the call', async () => {
+      const { ctx } = bootSystem({
+        reads: [{ rows: [row()] }, { rows: [row({ enable: true, state: 'STOPPED' })] }],
+      });
+      expect(await serviceSetStartOnBoot.execute(ctx, onArgs)).toMatchObject({ state_changed: true });
+    });
+
+    it('makes the call where the read before it failed, and nulls what depends on it', async () => {
+      const { ctx, call } = bootSystem({
+        reads: [{ fails: new Error('connection reset') }, { rows: [row({ enable: true })] }],
+      });
+      const result = await serviceSetStartOnBoot.execute(ctx, onArgs);
+      expect(call).toHaveBeenCalledTimes(1);
+      expect(result).toMatchObject({
+        previous_lookup: 'UNREADABLE',
+        previous_read_error: 'connection reset',
+        previously_start_on_boot: null,
+        changed: null,
+        state_changed: null,
+        confirmed: true,
+      });
+    });
+
+    it('does not fail a call that landed because the read after it failed', async () => {
+      const { ctx } = bootSystem({ reads: [{ rows: [row()] }, { fails: new Error('timed out') }] });
+      expect(await serviceSetStartOnBoot.execute(ctx, onArgs)).toMatchObject({
+        resulting_lookup: 'UNREADABLE',
+        resulting_read_error: 'timed out',
+        resulting_start_on_boot: null,
+        changed: null,
+        confirmed: null,
+      });
+    });
+
+    it('reports a read that listed no such service as NOT_FOUND', async () => {
+      const { ctx } = bootSystem({ reads: [{ rows: [row()] }, { rows: [] }] });
+      expect(await serviceSetStartOnBoot.execute(ctx, onArgs)).toMatchObject({
+        resulting_lookup: 'NOT_FOUND',
+        resulting_start_on_boot: null,
+        confirmed: null,
+      });
+    });
+
+    it('fails where the update itself is rejected', async () => {
+      const { ctx } = bootSystem({ update: throwError(() => new Error('[EINVAL] no such service')) });
+      await expect(serviceSetStartOnBoot.execute(ctx, onArgs)).rejects.toThrow('no such service');
+    });
+
+    it('rejects arguments it cannot read before making any call', async () => {
+      const { ctx, call, query } = bootSystem();
+      await expect(serviceSetStartOnBoot.execute(ctx, { service: 'cifs' })).rejects.toThrow(
+        '"start_on_boot" is required',
+      );
+      expect(call).not.toHaveBeenCalled();
+      expect(query).not.toHaveBeenCalled();
     });
   });
 });

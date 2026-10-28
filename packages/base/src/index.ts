@@ -188,6 +188,7 @@ export {
   systemReboot,
   jobAbort,
   serviceControl,
+  serviceSetStartOnBoot,
   containerStart,
   containerStop,
   containerRestart,

@@ -3477,6 +3477,21 @@ username and resolved again in `execute` (#181), as `user_create`'s groups are.
 `smb` is false unless asked for and always sent (#180). The tests are in
 `group-create.spec.ts`, since `accounts.spec.ts` would pass the #87 trigger.
 
+### A switch whose method answers an id reads the row back (truenas-mcp#22)
+
+`service_set_start_on_boot` moves one boolean, `enable`, and would be a
+`switchOutcome` tool except that `service.update` answers the row id rather than
+the updated row, and `switchOutcome` reads the resulting value off the response.
+So it reads `service.query` on both sides of the call through `services.ts`'s
+own `attemptService`, the shape #161 gives a method with nothing to read an
+outcome off, and the second read is made on the next line rather than after a
+watch. It takes the service NAME, which the method accepts beside the id,
+because that is what `services_status` reports and `service_control` takes.
+
+**The run state is reported on both sides as well**, as `state_changed`. The
+plan says the call does not start or stop the service; the two readings are what
+let a caller see that held rather than taking the plan's word for it.
+
 ## Conventions
 
 - **A tool description must not promise more than the normalization delivers.**

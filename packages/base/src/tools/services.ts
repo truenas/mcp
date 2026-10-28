@@ -1,4 +1,4 @@
-import type { JobParams } from '@truenas/api-client';
+import type { CallParams, JobParams } from '@truenas/api-client';
 import { firstValueFrom } from 'rxjs';
 import { Role } from '@/interfaces';
 import { ApiSurface, MutatingTool, PlanStep, ReadOnlyTool, ToolContext } from '@/catalog/tool';
@@ -6,7 +6,8 @@ import { booleanOrNull, errorText, textOrNull, watchJob, WatchedJob } from '@/to
 
 /**
  * Services family: which of the system's services are meant to run, which are
- * running, and — since #164 — starting, stopping and restarting one.
+ * running, and — since #164 — starting, stopping and restarting one, and since
+ * truenas-mcp#22 choosing whether one starts at boot.
  *
  * Every other tool that touches a served protocol reports the CONFIGURATION and
  * stops there — `shares_list` says an SMB share exists, `iscsi_list` says a
@@ -31,10 +32,10 @@ import { booleanOrNull, errorText, textOrNull, watchJob, WatchedJob } from '@/to
  *   {@link servicesStatus} reported, and nothing between them translates.
  * - **It does not read or change a service's own configuration.** `smb.config`,
  *   `nfs.config` and `ssh.config` answer a different question and are not
- *   called, and nothing here writes one. `service.update` is what sets whether
- *   a service starts at boot and is in no tool here either — RUNNING NOW AND
- *   STARTING AT BOOT ARE THE TWO INDEPENDENT FACTS THIS FAMILY IS BUILT AROUND,
- *   and only the first of them is mutable from here.
+ *   called, and nothing here writes one. RUNNING NOW AND STARTING AT BOOT ARE
+ *   THE TWO INDEPENDENT FACTS THIS FAMILY IS BUILT AROUND, and each has its own
+ *   tool: {@link serviceControl} moves the first and never the second, and
+ *   {@link serviceSetStartOnBoot} moves the second and never the first.
  */
 
 /** One service, as {@link servicesStatus} reports it. */
@@ -106,9 +107,10 @@ export const servicesStatus: ReadOnlyTool = {
     'configuration — `smb.config`, `nfs.config` and the like are a different ' +
     'question and are not read here. THIS TOOL CHANGES NOTHING: ' +
     '`service_control` is what starts, stops or restarts a service, and it ' +
-    'takes the `service` name exactly as reported here. NOTHING IN THIS ' +
-    'CATALOG CHANGES WHETHER A SERVICE STARTS AT BOOT, so `start_on_boot` is ' +
-    'read-only from here and `service_control` does not move it. NO field ' +
+    'takes the `service` name exactly as reported here, and it does not move ' +
+    '`start_on_boot`. `service_set_start_on_boot` is what changes whether a ' +
+    'service starts at boot, takes the same name, and does not start or stop ' +
+    'it. NO field ' +
     'beyond the three named here is returned, whatever a later TrueNAS ' +
     'release adds to a service record.',
   inputSchema: { type: 'object', properties: {} },
@@ -442,22 +444,23 @@ function alreadyInStateSentence(args: ServiceControlArgs, reading: ServiceReadin
  *
  * `start_on_boot` and `state` are the two independent facts this family exists
  * to keep apart, and a person who has just started a service by hand is exactly
- * the person about to assume it will come back after a reboot. Nothing in this
- * catalog writes that setting, so the plan says so rather than leaving the
- * silence to be read as "both were dealt with".
+ * the person about to assume it will come back after a reboot. This call does
+ * not write that setting, so the plan says so and names the tool that does,
+ * rather than leaving the silence to be read as "both were dealt with".
  */
 function bootSettingSentence(reading: ServiceReading): string {
   if (reading.start_on_boot === null) {
     return (
       'Whether this service is set to start at boot could not be read, and THIS CALL DOES NOT ' +
-      'CHANGE IT EITHER WAY — nothing in this catalog does.'
+      'CHANGE IT EITHER WAY — `service_set_start_on_boot` is what does.'
     );
   }
   return reading.start_on_boot
     ? 'This service IS set to start at boot, and THIS CALL DOES NOT CHANGE THAT: stopping it now ' +
-        'leaves it configured to come back at the next boot.'
+        'leaves it configured to come back at the next boot. `service_set_start_on_boot` is what ' +
+        'changes that setting.'
     : 'This service is NOT set to start at boot, and THIS CALL DOES NOT CHANGE THAT: starting it ' +
-        'now does not make it survive a reboot, and nothing in this catalog sets that flag.';
+        'now does not make it survive a reboot. `service_set_start_on_boot` is what sets that.';
 }
 
 /** What this call does to whatever the service was serving, per verb. */
@@ -628,10 +631,10 @@ export const serviceControl: MutatingTool = {
     'session, an iSCSI or NVMe-oF initiator, an SSH login, a transfer in ' +
     'flight. An interrupted write can leave a file half written on the far ' +
     'side and NOTHING HERE RECOVERS THAT. THIS TOOL DOES NOT CHANGE WHETHER A ' +
-    'SERVICE STARTS AT BOOT, and nothing in this catalog does: starting a ' +
-    'service that is not set to start at boot does not make it survive a ' +
-    'reboot, and stopping one that is leaves it configured to come back. ' +
-    '`services_status` is where that setting is read. THE RESULT IS ABOUT THE ' +
+    'SERVICE STARTS AT BOOT: starting a service that is not set to start at ' +
+    'boot does not make it survive a reboot, and stopping one that is leaves ' +
+    'it configured to come back. `services_status` is where that setting is ' +
+    'read and `service_set_start_on_boot` is what changes it. THE RESULT IS ABOUT THE ' +
     'JOB THIS CALL STARTED, AND "STARTED" IS NOT "DONE". Stopping a service ' +
     'waits on clients and on the daemon itself, so this tool WATCHES THE JOB ' +
     'FOR AT MOST `watched_seconds` AND THEN RETURNS WHATEVER IT HAS, leaving ' +
@@ -705,8 +708,8 @@ export const serviceControl: MutatingTool = {
     '`watched_seconds` is the CEILING that applied, not how long the watch ' +
     'actually lasted. THIS TOOL CANNOT STOP A RUNNING JOB once it has started ' +
     'one, cannot reload a service, cannot change a service\'s configuration ' +
-    '(`smb.config` and the like are in no tool here), cannot change whether one ' +
-    'starts at boot, and does not touch applications or containers, whose ' +
+    '(`smb.config` and the like are in no tool here), does not change whether ' +
+    'one starts at boot, and does not touch applications or containers, whose ' +
     'lifecycle is a different surface entirely.',
   inputSchema: {
     type: 'object',
@@ -798,6 +801,247 @@ export const serviceControl: MutatingTool = {
           : previouslyState !== resultingState,
       watched_seconds: SERVICE_CONTROL_WATCH_SECONDS,
       ...job,
+    };
+  },
+};
+
+/**
+ * `service_set_start_on_boot`: whether one service starts at boot, the other of
+ * the two facts {@link servicesStatus} reports.
+ *
+ * `service.update(id_or_name, { enable })` is the method, and `ServiceUpdate`
+ * declares `enable` and nothing else, so the boot setting is the whole of what
+ * is sent. It takes the service's NAME, which the method accepts beside the row
+ * id: that is the identifier {@link serviceControl} takes and `services_status`
+ * reports, and the row id is dropped from that listing on purpose.
+ *
+ * THE METHOD ANSWERS A NUMBER, NOT THE UPDATED ROW, so `switchOutcome` in
+ * `common.ts` does not fit — it reads the resulting value off the response. The
+ * setting is read back with a second `service.query` instead, which is #161's
+ * shape for a method with nothing to read an outcome off, without a job: the
+ * second read is made on the next line after the call. Both reads go through
+ * {@link attemptService}, so neither can fail the call.
+ *
+ * Both reads also carry the run `state`, and it is reported on both sides. The
+ * plan says this call does not start or stop the service; the two readings are
+ * what lets a caller see that held, rather than taking the plan's word for it.
+ */
+
+/** What `service_set_start_on_boot` was asked to do. */
+interface StartOnBootArgs {
+  service: string;
+  start_on_boot: boolean;
+}
+
+/**
+ * The caller's arguments, or the error naming what is wrong with them.
+ *
+ * `start_on_boot` is required and a boolean: there is no toggle, because a
+ * toggle's effect depends on a reading the confirmation token does not bind.
+ */
+function parseStartOnBootArgs(args: Record<string, unknown>): StartOnBootArgs {
+  const service = args['service'];
+  if (typeof service !== 'string' || service.length === 0) {
+    throw new Error(`"service" is required and must be the name of a service — ${SERVICE_NAMES_FROM}`);
+  }
+  const startOnBoot = args['start_on_boot'];
+  if (typeof startOnBoot !== 'boolean') {
+    throw new Error('"start_on_boot" is required and must be true or false — this is not a toggle.');
+  }
+  return { service, start_on_boot: startOnBoot };
+}
+
+/** The params `service.update` is called with: the name, and the one field this tool sends. */
+function startOnBootParams(args: StartOnBootArgs): CallParams<ApiSurface, 'service.update'> {
+  return [args.service, { enable: args.start_on_boot }];
+}
+
+/** "set" or "not set", for a boot setting in a sentence. */
+function bootWords(startOnBoot: boolean): string {
+  return startOnBoot ? 'set to start at boot' : 'not set to start at boot';
+}
+
+/**
+ * What the plan says about the setting as it read when the plan was made.
+ *
+ * Three cases, as `switchSentence` has: a setting that could not be read is
+ * neither already there nor about to move. Already-there is not refused
+ * (#119), and the sentence says what the CALL does rather than what the result
+ * will hold (#164), since both readings in the result are made at execute time.
+ */
+function startOnBootSentence(current: boolean | null, wanted: boolean): string {
+  if (current === null) {
+    return (
+      'Whether it is set to start at boot could not be read when this plan was made, so this may ' +
+      'change nothing.'
+    );
+  }
+  if (current === wanted) {
+    return (
+      `It already read as ${bootWords(current)} when this plan was made. That is not an error ` +
+      'here and the call is still made.'
+    );
+  }
+  return `It read as ${bootWords(current)} when this plan was made, and this call changes that.`;
+}
+
+/**
+ * What the plan says about the service's run state, which this call leaves
+ * alone — the ticket's second criterion, and the reading a person setting a
+ * boot flag is most likely to get wrong in one direction or the other.
+ */
+function runNowSentence(reading: ServiceReading): string {
+  const now =
+    reading.state === null
+      ? 'Its run state could not be read when this plan was made.'
+      : `It read as \`${reading.state}\` when this plan was made.`;
+  return (
+    'THIS DOES NOT START OR STOP THE SERVICE NOW: the setting takes effect at the next boot, and ' +
+    `\`enable\` is the only field sent. ${now} \`service_control\` is what starts or stops it now.`
+  );
+}
+
+/**
+ * The plan step for the read `execute` makes on either side of the call: one
+ * call made twice, listed once (#156), saying when the second happens (#161).
+ */
+function startOnBootReadStep(name: string): PlanStep {
+  return {
+    method: 'service.query',
+    params: serviceReadParams(),
+    description:
+      `Read the services this system reports, to report whether "${name}" was set to start at ` +
+      'boot, and its run state, before this call. Changes nothing, and reads every service rather ' +
+      'than filtering for one. THIS SAME READ IS MADE AGAIN IMMEDIATELY AFTER THE CALL, to report ' +
+      'the setting and the run state as the system then holds them. It is listed once because it ' +
+      'is one call made twice.',
+  };
+}
+
+/** Both readings or nothing, as `switchOutcome` derives it. */
+function comparedOrNull<T>(before: T | null, after: T | null): boolean | null {
+  return before === null || after === null ? null : before !== after;
+}
+
+/** How to read `service_set_start_on_boot`'s result: its description's suffix, and its `resultGuidance` (#131). */
+const SERVICE_SET_START_ON_BOOT_GUIDANCE =
+  'THE SETTING IS READ BACK FROM THE SYSTEM RATHER THAN INFERRED FROM THE ' +
+  'CALL BEING ACCEPTED: the method answers the service\'s row id and nothing ' +
+  'about the setting, so this tool reads `service.query` immediately before ' +
+  'the call and again immediately after it. `requested_start_on_boot` is what ' +
+  'was asked for. `previously_start_on_boot` and `resulting_start_on_boot` ' +
+  'are the two readings of the setting, and `previously_state` and ' +
+  '`resulting_state` the two readings of the run state, as the same words ' +
+  '`services_status` reports. `changed` compares the two setting readings and ' +
+  '`state_changed` the two run states; each is NULL WHERE EITHER OF ITS ' +
+  'READINGS IS, WHICH IS NOT "NOTHING CHANGED". `confirmed` is whether ' +
+  '`resulting_start_on_boot` is what was asked for, null where it could not ' +
+  'be read, and `confirmed: false` IS NOT A SUCCESS: the call did not reject ' +
+  'and the setting is not what was asked. `previous_lookup` and ' +
+  '`resulting_lookup` say what each read did: `FOUND` is a read that named ' +
+  'this service, `NOT_FOUND` a read that completed and listed no service ' +
+  'under this name, `UNREADABLE` a read that failed — with ' +
+  '`previous_read_error` and `resulting_read_error` naming why and null ' +
+  'otherwise. A `FOUND` beside a null setting or state is a fourth case those ' +
+  'three words do not separate: the service was listed and reported no value ' +
+  'this tool could read. THE CALL IS MADE IN ALL OF THOSE CASES AND NOTHING ' +
+  'BRANCHES ON EITHER READ, and a read that failed after the call is not a ' +
+  'failed call. NO field beyond the ones named here is returned.';
+
+export const serviceSetStartOnBoot: MutatingTool = {
+  name: 'service_set_start_on_boot',
+  description:
+    'Sets whether one service on a TrueNAS system starts at boot, and reports ' +
+    'the setting as the system holds it afterwards. Two-phase: called without ' +
+    'a confirmation_token it returns a plan for user approval; called with one ' +
+    'it sends the change. `service` IS THE MIDDLEWARE\'S OWN INTERNAL NAME FOR ' +
+    'THE SERVICE, NOT THE NAME THE WEB UI SHOWS — SMB is `cifs` and iSCSI is ' +
+    '`iscsitarget` — and is taken exactly as `services_status` reports it in ' +
+    'its `service` field, with no translation and no fuzzy matching. PLANNING ' +
+    'AGAINST A NAME NO SERVICE HAS FAILS, NAMING IT AND LISTING THE NAMES THAT ' +
+    'WOULD HAVE WORKED. `start_on_boot` is the setting to move it to, true or ' +
+    'false, and is required: there is no toggle. It is the field ' +
+    '`services_status` reports as `start_on_boot`, which the middleware calls ' +
+    '`enable`, and that is the ONLY field sent. THIS DOES NOT START OR STOP THE ' +
+    'SERVICE NOW: turning the setting on leaves a stopped service stopped until ' +
+    'the next boot, and turning it off leaves a running one running. ' +
+    '`service_control` is what starts or stops it now, and a share that has to ' +
+    'be reachable both now and after a reboot needs both. A SERVICE ALREADY SET ' +
+    'THE WAY ASKED IS NOT AN ERROR: the call is planned and made like any ' +
+    'other, and the result says it was already there. `destructiveness` is ' +
+    '`reversible`: the same call with `start_on_boot` flipped puts it back. ' +
+    'This tool does not change a service\'s configuration. ' +
+    SERVICE_SET_START_ON_BOOT_GUIDANCE,
+  resultGuidance: SERVICE_SET_START_ON_BOOT_GUIDANCE,
+  inputSchema: {
+    type: 'object',
+    properties: {
+      service: {
+        type: 'string',
+        description:
+          "The service's name as `services_status` reports it in its `service` " +
+          'field, on the system being targeted — the middleware\'s own internal ' +
+          'name (`cifs` for SMB, `iscsitarget` for iSCSI), not the web UI label.',
+      },
+      start_on_boot: {
+        type: 'boolean',
+        description:
+          'The setting to move it to: true starts the service at boot, false does not. ' +
+          'Required — this is not a toggle. Does not start or stop the service now.',
+      },
+    },
+    required: ['service', 'start_on_boot'],
+  },
+  requiredRole: Role.Full,
+  mutating: true,
+  // One boolean on one row, and the call with it flipped puts it back.
+  destructiveness: 'reversible',
+  normalizeArgs(rawArgs) {
+    const args = parseStartOnBootArgs(rawArgs);
+    return { service: args.service, start_on_boot: args.start_on_boot };
+  },
+  async plan(ctx, rawArgs): Promise<PlanStep[]> {
+    const args = parseStartOnBootArgs(rawArgs);
+    const reading = await readService(ctx, args.service);
+    if (!reading.listed) throw new Error(missingServiceError(args.service, reading.names));
+    return [
+      startOnBootReadStep(args.service),
+      {
+        method: 'service.update',
+        params: startOnBootParams(args),
+        description:
+          `Set the service "${args.service}" on this system to ` +
+          `${args.start_on_boot ? 'start' : 'not start'} at boot. ` +
+          `${startOnBootSentence(reading.start_on_boot, args.start_on_boot)} ` +
+          runNowSentence(reading),
+      },
+    ];
+  },
+  async execute(ctx, rawArgs) {
+    const args = parseStartOnBootArgs(rawArgs);
+    const previous = await attemptService(ctx, args.service);
+    // The answer is the row id and says nothing about the setting, so it is not
+    // read; the outcome is the read below.
+    await firstValueFrom(ctx.system.client.api.call('service.update', startOnBootParams(args)));
+    const resulting = await attemptService(ctx, args.service);
+    const before = previous.reading?.start_on_boot ?? null;
+    const after = resulting.reading?.start_on_boot ?? null;
+    const stateBefore = previous.reading?.state ?? null;
+    const stateAfter = resulting.reading?.state ?? null;
+    return {
+      service: args.service,
+      requested_start_on_boot: args.start_on_boot,
+      previous_lookup: serviceLookupOf(previous),
+      previous_read_error: previous.error,
+      previously_start_on_boot: before,
+      previously_state: stateBefore,
+      resulting_lookup: serviceLookupOf(resulting),
+      resulting_read_error: resulting.error,
+      resulting_start_on_boot: after,
+      resulting_state: stateAfter,
+      changed: comparedOrNull(before, after),
+      confirmed: after === null ? null : after === args.start_on_boot,
+      state_changed: comparedOrNull(stateBefore, stateAfter),
     };
   },
 };
