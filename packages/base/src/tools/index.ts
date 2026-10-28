@@ -17,7 +17,7 @@ import {
   nvmeofSubsystemCreate,
   nvmeofSubsystemUpdate,
 } from '@/tools/block';
-import { bootPoolStatus } from '@/tools/boot';
+import { bootEnvironmentActivate, bootPoolStatus } from '@/tools/boot';
 import { certificateCsrCreate, certificatesList } from '@/tools/certificates';
 import {
   containerList,
@@ -112,7 +112,7 @@ import {
   vmStop,
 } from '@/tools/vms';
 
-/** The sketch's catalog: sixty read-only tools plus forty-six mutating tools. */
+/** The sketch's catalog: sixty read-only tools plus forty-seven mutating tools. */
 export function createDefaultCatalog(): ToolCatalog {
   const catalog = new ToolCatalog();
   catalog.register(systemInfo);
@@ -219,6 +219,7 @@ export function createDefaultCatalog(): ToolCatalog {
   catalog.register(vmCreate);
   catalog.register(vmDiskImageImport);
   catalog.register(systemUpdateApply);
+  catalog.register(bootEnvironmentActivate);
   catalog.register(systemReboot);
   catalog.register(jobAbort);
   return catalog;
@@ -239,6 +240,7 @@ export {
   auditLogQuery,
   automatedTaskSetEnabled,
   automatedTasksList,
+  bootEnvironmentActivate,
   bootPoolStatus,
   certificateCsrCreate,
   certificatesList,

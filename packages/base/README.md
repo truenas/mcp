@@ -52,8 +52,8 @@ confirmation UX, audit sinks) enters through injected interfaces.
   `user_set_locked`, `dataset_set_quota`, `pool_device_set_online`,
   `dataset_set_property`, `dataset_create`, `dataset_rename`, `disk_identify`,
   `certificate_csr_create`, `alert_class_set`, `app_upgrade`, `app_rollback`,
-  `vm_create`, `vm_disk_image_import`, `system_update_apply`, `system_reboot`,
-  `job_abort` —
+  `vm_create`, `vm_disk_image_import`, `system_update_apply`,
+  `boot_environment_activate`, `system_reboot`, `job_abort` —
   `cloudsync_run`, `snapshot_task_run`, `vm_stop`, `vm_restart`,
   `service_control`, `container_stop`, `container_restart`,
   `certificate_csr_create`, `app_upgrade`, `app_rollback`,
@@ -113,7 +113,15 @@ confirmation UX, audit sinks) enters through injected interfaces.
   and on a system licensed for HA. Whether the new boot environment is marked
   for the next boot is not established from here, so the result reads the boot
   environments back after the watch rather than assuming it. Pool feature flags
-  are not upgraded, and no tool here activates the previous boot environment.
+  are not upgraded.
+  `boot_environment_activate` marks one installed boot environment, by the
+  `name` `boot_pool_status` reports, for the next boot — with
+  `system_reboot`, how a bad update is rolled back. It deletes nothing and does
+  not reboot. Its plan names the environment running, the one marked for the
+  next boot now and the one marked after, and fails for a name the system does
+  not list or an environment it reports `can_activate` false for; activating
+  the environment already marked is not an error. The result reports the
+  previously marked environment, which is what undoes the change.
   `system_reboot` reboots a system with a required reason, passed to
   `system.reboot` unmodified; `delay` is refused. Its plan names what the
   reboot interrupts — VMs and apps not reported stopped, connected NFS clients

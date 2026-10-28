@@ -3301,6 +3301,25 @@ service to be told apart from a running one with nobody connected. Whether
 checked, so the tool cannot rely on either. A later live-session tool facing
 the same requirement should do the same.
 
+### Activating a boot environment refuses on `can_activate`, and only on false (truenas-mcp#5)
+
+`boot_environment_activate` (`src/tools/boot.ts`) takes the `name`
+`boot_pool_status` reports, which is the middleware's `id`, and sends it as
+`{ id }` exactly as written. The plan refuses an environment whose row says
+`can_activate: false`. Whether the middleware itself refuses one is
+`(unconfirmed)`. The refusal rests on the system's own statement, because
+marking an environment the system says it cannot boot is the costly direction
+to be wrong in. A `can_activate` that could not be read refuses nothing, which
+is #154's reading of `enabled`, and the plan says the call may be rejected.
+
+The method answers with the environment, so `resulting_active_on_reboot` is
+read off the response (#121). It reports no `confirmed`, because the requested
+state is always "marked" and `confirmed` would repeat that field. The
+environment marked before the call is reported as `previous_next_boot`, which
+is what undoes the change. `soleMarked` lives in `boot.ts` and
+`system_update_apply` imports it, so the two tools read "which environment is
+marked" one way.
+
 ## Conventions
 
 - **A tool description must not promise more than the normalization delivers.**

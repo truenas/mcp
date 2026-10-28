@@ -174,6 +174,7 @@ export {
   vmCreate,
   vmDiskImageImport,
   systemUpdateApply,
+  bootEnvironmentActivate,
   systemReboot,
   jobAbort,
   serviceControl,

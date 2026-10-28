@@ -88,14 +88,14 @@ describe('system_update_apply', () => {
   const run = async (options: Options = {}) =>
     (await systemUpdateApply.execute(updateSystem(options).ctx, {})) as Record<string, unknown>;
 
-  it('is a reversible mutating tool needing the full role, whose description says nothing here undoes it', () => {
+  it('is a reversible mutating tool needing the full role, whose description names the tool that undoes it', () => {
     expect(systemUpdateApply).toMatchObject({
       name: 'system_update_apply',
       mutating: true,
       destructiveness: 'reversible',
       requiredRole: Role.Full,
     });
-    expect(systemUpdateApply.description).toContain('NO TOOL HERE ACTIVATES A BOOT ENVIRONMENT');
+    expect(systemUpdateApply.description).toContain('`boot_environment_activate` marks it for the next boot again');
     expect(systemUpdateApply.resultGuidance).toBeDefined();
   });
 

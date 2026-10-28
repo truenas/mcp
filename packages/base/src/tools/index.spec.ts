@@ -3,7 +3,7 @@ import { Role } from '@/interfaces';
 import { createDefaultCatalog } from '@/tools/index';
 
 describe('createDefaultCatalog', () => {
-  it('registers the one hundred and six sketch tools', () => {
+  it('registers the one hundred and seven sketch tools', () => {
     expect(createDefaultCatalog().list(Role.Full).map((t) => t.name)).toEqual([
       'system_info',
       'system_update_status',
@@ -109,13 +109,14 @@ describe('createDefaultCatalog', () => {
       'vm_create',
       'vm_disk_image_import',
       'system_update_apply',
+      'boot_environment_activate',
       'system_reboot',
       'job_abort',
     ]);
   });
 
-  it('advertises system_update_apply, system_reboot and job_abort to a full-access credential only', () => {
-    for (const name of ['system_update_apply', 'system_reboot', 'job_abort']) {
+  it('advertises system_update_apply, boot_environment_activate, system_reboot and job_abort to a full-access credential only', () => {
+    for (const name of ['system_update_apply', 'boot_environment_activate', 'system_reboot', 'job_abort']) {
       expect(createDefaultCatalog().list(Role.Full).map((t) => t.name)).toContain(name);
       expect(createDefaultCatalog().list(Role.Sharing).map((t) => t.name)).not.toContain(name);
       expect(createDefaultCatalog().list(Role.ReadOnly).map((t) => t.name)).not.toContain(name);

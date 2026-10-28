@@ -4,7 +4,7 @@ import { Role } from '@/interfaces';
 import type { MutatingTool, PlanStep, ToolContext } from '@/catalog/tool';
 import { ApiSurface, ReadOnlyTool, SystemHandle } from '@/catalog/tool';
 import { appsList } from '@/tools/apps';
-import { readEnvironments, type BootEnvironment } from '@/tools/boot';
+import { readEnvironments, soleMarked } from '@/tools/boot';
 import {
   MAX_TIME_MS,
   MiddlewareDate,
@@ -1688,21 +1688,6 @@ function bootEnvironmentStep(): PlanStep {
 }
 
 /**
- * The one environment the list marks with `flag`, by name, or null where that
- * is not established: the read failed, no entry or more than one is marked, an
- * entry's flag could not be read (it may be the marked one), or the marked
- * entry's name could not be read.
- */
-function soleMarked(
-  entries: BootEnvironment[] | null,
-  flag: 'active' | 'active_on_reboot',
-): string | null {
-  if (entries === null || entries.some((entry) => entry[flag] === null)) return null;
-  const marked = entries.filter((entry) => entry[flag] === true);
-  return marked.length === 1 ? (marked[0] as BootEnvironment).name : null;
-}
-
-/**
  * Which boot environment is running and which is marked for the next boot,
  * read after the watch. A failed read is data, not a failed call: the install
  * has already been started (#161).
@@ -1760,9 +1745,9 @@ export const systemUpdateApply: MutatingTool = {
     'rather than assuming it. NOTHING ON THE POOLS IS CHANGED: a system update does NOT upgrade pool ZFS feature ' +
     'flags, which `storage_pool_status` reports as `feature_flags_current`. Under fan-out this runs on every ' +
     'system selected, under one confirmation, and the plan is made per system — read each system\'s. ' +
-    '`destructiveness` is `reversible` because the previous boot environment remains and can be activated from ' +
-    'the TrueNAS UI, and that MUST NOT be read as "this catalog can undo it": NO TOOL HERE ACTIVATES A BOOT ' +
-    'ENVIRONMENT. Choosing a train or a version, a manual update file, and restarting are not done here. THE ' +
+    '`destructiveness` is `reversible` because the previous boot environment remains, and ' +
+    '`boot_environment_activate` marks it for the next boot again. Choosing a train or a version, a manual ' +
+    'update file, and restarting are not done here. THE ' +
     'RESULT IS ABOUT THE JOB THIS CALL STARTED: the tool watches it for at most `watched_seconds` and then ' +
     'returns what it has, leaving the install going. ' +
     UPDATE_APPLY_GUIDANCE,
@@ -1770,8 +1755,8 @@ export const systemUpdateApply: MutatingTool = {
   inputSchema: { type: 'object', properties: {} },
   requiredRole: Role.Full,
   mutating: true,
-  // The previous boot environment stays, so the system can go back to it. No
-  // tool here activates one, which the description says beside the field (#153).
+  // The previous boot environment stays, and `boot_environment_activate` marks
+  // it for the next boot again.
   destructiveness: 'reversible',
   normalizeArgs(rawArgs) {
     parseUpdateApplyArgs(rawArgs);
