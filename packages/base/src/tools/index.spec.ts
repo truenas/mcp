@@ -3,7 +3,7 @@ import { Role } from '@/interfaces';
 import { createDefaultCatalog } from '@/tools/index';
 
 describe('createDefaultCatalog', () => {
-  it('registers the seventy-five sketch tools', () => {
+  it('registers the ninety sketch tools', () => {
     expect(createDefaultCatalog().list(Role.Full).map((t) => t.name)).toEqual([
       'system_info',
       'system_update_status',
@@ -18,6 +18,7 @@ describe('createDefaultCatalog', () => {
       'storage_pool_topology',
       'storage_scrub_history',
       'pool_resilver_config',
+      'pool_scrub_tasks_list',
       'boot_pool_status',
       'storage_list_datasets',
       'datasets_quota_report',
@@ -67,6 +68,7 @@ describe('createDefaultCatalog', () => {
       'alerts_dismiss',
       'alerts_restore',
       'scheduled_task_set_enabled',
+      'scheduled_task_set_schedule',
       'cloudsync_run',
       'automated_task_set_enabled',
       'snapshot_clone',
@@ -80,7 +82,119 @@ describe('createDefaultCatalog', () => {
       'container_start',
       'container_stop',
       'container_restart',
+      'pool_scrub_task_create',
+      'pool_scrub_task_update',
+      'share_set_enabled',
+      'smb_share_create',
+      'smb_share_update',
+      'nfs_share_create',
+      'nfs_share_update',
+      'iscsi_target_create',
+      'iscsi_target_update',
+      'nvmeof_subsystem_create',
+      'nvmeof_subsystem_update',
+      'user_create',
+      'user_set_locked',
+      'dataset_set_quota',
+      'pool_device_set_online',
+      'dataset_set_property',
+      'dataset_create',
+      'dataset_rename',
+      'disk_identify',
+      'certificate_csr_create',
+      'alert_class_set',
+      'app_upgrade',
+      'app_rollback',
+      'vm_create',
+      'vm_disk_image_import',
+      'system_update_apply',
+      'system_reboot',
+      'job_abort',
     ]);
+  });
+
+  it('advertises system_update_apply, system_reboot and job_abort to a full-access credential only', () => {
+    for (const name of ['system_update_apply', 'system_reboot', 'job_abort']) {
+      expect(createDefaultCatalog().list(Role.Full).map((t) => t.name)).toContain(name);
+      expect(createDefaultCatalog().list(Role.Sharing).map((t) => t.name)).not.toContain(name);
+      expect(createDefaultCatalog().list(Role.ReadOnly).map((t) => t.name)).not.toContain(name);
+    }
+  });
+
+  it('advertises vm_create and vm_disk_image_import to a full-access credential only', () => {
+    for (const name of ['vm_create', 'vm_disk_image_import']) {
+      expect(createDefaultCatalog().list(Role.Full).map((t) => t.name)).toContain(name);
+      expect(createDefaultCatalog().list(Role.Sharing).map((t) => t.name)).not.toContain(name);
+      expect(createDefaultCatalog().list(Role.ReadOnly).map((t) => t.name)).not.toContain(name);
+    }
+  });
+
+  it('advertises pool_device_set_online, disk_identify, certificate_csr_create and alert_class_set to a full-access credential only', () => {
+    for (const name of ['pool_device_set_online', 'disk_identify', 'certificate_csr_create', 'alert_class_set']) {
+      expect(createDefaultCatalog().list(Role.Full).map((t) => t.name)).toContain(name);
+      expect(createDefaultCatalog().list(Role.Sharing).map((t) => t.name)).not.toContain(name);
+      expect(createDefaultCatalog().list(Role.ReadOnly).map((t) => t.name)).not.toContain(name);
+    }
+  });
+
+  it('advertises app_upgrade and app_rollback to a full-access credential only', () => {
+    for (const name of ['app_upgrade', 'app_rollback']) {
+      expect(createDefaultCatalog().list(Role.Full).map((t) => t.name)).toContain(name);
+      expect(createDefaultCatalog().list(Role.Sharing).map((t) => t.name)).not.toContain(name);
+      expect(createDefaultCatalog().list(Role.ReadOnly).map((t) => t.name)).not.toContain(name);
+    }
+  });
+
+  it('advertises user_create and user_set_locked to a full-access credential only', () => {
+    for (const name of ['user_create', 'user_set_locked']) {
+      expect(createDefaultCatalog().list(Role.Full).map((t) => t.name)).toContain(name);
+      expect(createDefaultCatalog().list(Role.Sharing).map((t) => t.name)).not.toContain(name);
+      expect(createDefaultCatalog().list(Role.ReadOnly).map((t) => t.name)).not.toContain(name);
+    }
+  });
+
+  it('advertises dataset_set_quota, dataset_set_property, dataset_create and dataset_rename to a full-access credential only', () => {
+    for (const name of ['dataset_set_quota', 'dataset_set_property', 'dataset_create', 'dataset_rename']) {
+      expect(createDefaultCatalog().list(Role.Full).map((t) => t.name)).toContain(name);
+      expect(createDefaultCatalog().list(Role.Sharing).map((t) => t.name)).not.toContain(name);
+      expect(createDefaultCatalog().list(Role.ReadOnly).map((t) => t.name)).not.toContain(name);
+    }
+  });
+
+  it('advertises the SMB, NFS, iSCSI target and NVMe-oF subsystem mutations to a sharing credential, and not to a read-only one', () => {
+    const sharing = createDefaultCatalog().list(Role.Sharing).map((t) => t.name);
+    const readOnly = createDefaultCatalog().list(Role.ReadOnly).map((t) => t.name);
+    for (const name of [
+      'smb_share_create',
+      'smb_share_update',
+      'nfs_share_create',
+      'nfs_share_update',
+      'iscsi_target_create',
+      'iscsi_target_update',
+      'nvmeof_subsystem_create',
+      'nvmeof_subsystem_update',
+    ]) {
+      expect(sharing).toContain(name);
+      expect(readOnly).not.toContain(name);
+    }
+  });
+
+  it('advertises share_set_enabled to a sharing credential, and not to a read-only one', () => {
+    // The first mutating tool at the `Sharing` tier: a sharing-admin credential
+    // reaches it without being given full access.
+    expect(createDefaultCatalog().list(Role.Sharing).map((t) => t.name)).toContain(
+      'share_set_enabled',
+    );
+    expect(createDefaultCatalog().list(Role.ReadOnly).map((t) => t.name)).not.toContain(
+      'share_set_enabled',
+    );
+  });
+
+  it('advertises pool_scrub_tasks_list to a read-only credential, and not the two scrub task mutations', () => {
+    const readOnly = createDefaultCatalog().list(Role.ReadOnly).map((t) => t.name);
+    expect(readOnly).toContain('pool_scrub_tasks_list');
+    expect(readOnly).not.toContain('pool_scrub_task_create');
+    expect(readOnly).not.toContain('pool_scrub_task_update');
   });
 
   it('does not advertise the container power tools to a read-only credential', () => {
@@ -104,6 +218,12 @@ describe('createDefaultCatalog', () => {
   it('does not advertise scheduled_task_set_enabled to a read-only credential', () => {
     expect(createDefaultCatalog().list(Role.ReadOnly).map((t) => t.name)).not.toContain(
       'scheduled_task_set_enabled',
+    );
+  });
+
+  it('does not advertise scheduled_task_set_schedule to a read-only credential', () => {
+    expect(createDefaultCatalog().list(Role.ReadOnly).map((t) => t.name)).not.toContain(
+      'scheduled_task_set_schedule',
     );
   });
 

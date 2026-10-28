@@ -238,7 +238,13 @@ Where the line falls, since "shared" is not the same as "generic":
 - **What belongs there says the same thing for every family** — a type
   narrowing, the wording of a stated absence, the `Date` bound. Since #166 it is
   also `watchJob`, which is behaviour rather than a narrowing: the test is that
-  every family does the same thing, not that the thing is small.
+  every family does the same thing, not that the thing is small. Since #182 it
+  also holds the switching tools' shared half — `rowWithId`, `switchSentence`,
+  `readStep`, `switchOutcome` and `NONE_REPORTED` — moved out of `tasks.ts`
+  when `share_set_enabled` became the first switching tool in a second family.
+  A tool that moves one row's `enabled` through an `(id, { enabled })` update
+  answering with the row reads through those, and adds only its own naming;
+  since #188 `switchOutcome` also takes another boolean field by name.
 - **What does not is anything whose meaning is a family's own**: a limit's
   default, a state vocabulary, a field name. `effectiveLimit` is shared and
   takes its two bounds as arguments precisely because the bounding is common
@@ -701,9 +707,13 @@ credential-boundary regression.** The client's own types state why: middleware
 honours `select` on its CURRENT api version, and a client talking to a newer
 appliance over an older one gets the version-adaptation step filling in every
 non-required field's default — so a projected row comes back PADDED. Measured by
-the client's authors on a 27.0.0 appliance: over `/api/v26.0.0`, 25 of 44 query
-methods returned unrequested fields; over `/api/v27.0.0`, none did. The client's
-`MAX_SUPPORTED_VERSION` lags on purpose. An `app.query` row's `config` holds
+the client's authors before 9.0.0 renumbered the versions (#176), so in today's
+names: on a 28.0.0 appliance, over `/api/v27.0.0`, 25 of 44 query methods
+returned unrequested fields; over `/api/v28.0.0`, none did. 9.0.0 still says so
+in its own types — a projected row is `Pick`, meaning "at least". The client's
+`MAX_SUPPORTED_VERSION` is the newest version it has a client for, not the
+newest a system runs, so an appliance ahead of it is spoken to over an older
+path and padded. An `app.query` row's `config` holds
 install-time values that routinely include an API key or a claim token, and
 padding can put it back on the wire. `select` is a bandwidth measure and the
 allowlist is the boundary; the second is not optional because the first is
@@ -1514,10 +1524,12 @@ targets and sessions worth reporting.
 carries the subsystems published through it — reduced to `subsystem_id` and
 `subsystem` (#100), never forwarded, and the NQN deliberately not repeated
 because it is reported once on the subsystem itself. iSCSI has the same
-relationship in a target's own `groups[].portal` and **this catalog does not
+relationship in a target's own `groups[].portal` and **`iscsi_list` does not
 read it**: `portal` sits beside `initiator` and `auth`, which are the initiator
 allowlist and the CHAP credential, and reading the group was out of #138's
-scope. So `iscsi_list` reports the portals and states outright that it does not
+scope. (`iscsi_target_create` and `iscsi_target_update` write `groups` and
+report them back since #185; the listing still does not.) So `iscsi_list`
+reports the portals and states outright that it does not
 say which portal serves which target. **A tool reporting two lists a caller
 would expect to be joined has to say it did not join them** — side by side is
 what an implied join looks like from the outside.
@@ -2674,6 +2686,597 @@ Two mechanical facts that make it work, both checked rather than assumed:
   time.
 - **It is a separate file from `fake-systems.ts`**, which every tool spec
   imports. Nothing about this seam belongs in a blast radius that wide.
+
+### A whole value is sent, and the half that cannot be is stated (#180)
+
+`scheduled_task_set_schedule` requires all five cron fields and sends them
+together, because whether the middleware merges a partial `schedule` with the
+stored one or fills the gaps with defaults is not readable from here — and
+either way a caller who said "2am" and sent only `hour` gets a schedule nobody
+showed them. **Where an update takes a nested record, send the whole record or
+refuse the call**; a partial one asks the middleware to make up the rest.
+
+The daily window is the half that cannot be closed that way. Four kinds must not
+be sent one, and the two that have one may reasonably leave it alone, so `begin`
+and `end` are optional — and where they are omitted the plan names the stored
+window and says outright that whether it survives is `(unconfirmed)`, rather
+than asserting either answer (#154: the reassuring guess is the costly one).
+
+**A replication schedule is never set back to null.** Null is how a task that
+runs after its periodic snapshot task is stored, so setting it is a change of
+TRIGGER rather than of time — a different operation that would need its own
+plan, under a name that does not say it. The tool requires `schedule`, so giving
+an unscheduled task one is one-way from this catalog, and the description says
+so.
+
+**A supporting read can be the MIDDLEWARE's own account of an effect.**
+`pool.snapshottask.update_will_change_retention_for` is what the webui asks
+before the same edit, and the plan reports what it answered — counted per
+dataset and all-or-nothing under #93, because a shorter count reads as "fewer
+snapshots affected". It is plan-time only and therefore not a step (#119), and
+its failure does not fail the plan (#154). What it does NOT say is what happens
+to each snapshot it names, and the plan says that too.
+
+### A name argument is resolved again when the call runs, and the lookup is a step (#181)
+
+`pool_scrub_task_create` takes a pool's NAME, because every other tool names a
+pool that way, and `pool.scrub.create` takes the pool's numeric id. The
+confirmation token binds the arguments and not the plan, so the id the plan
+resolved is not something `execute` can be handed — it reads `pool.query`
+again, by name, and creates against the id it finds. That read is therefore a
+call `execute` makes and is the plan's first step (#119), whose description
+gives the id as it was when the plan was made. **A name that no longer resolves
+fails before anything is created**; that is a refusal, not a branch to a
+different call. The task the plan approved is "a scrub task on the pool named
+X", and that is what runs.
+
+The scrub schedules are **stated as their five cron fields, quoted, and never
+put into words.** `describeSchedule` is the tasks family's rendering (#95), and
+importing it into `pools.ts` would be re-siting another family's code rather
+than matching its convention (#141). The fields are the same five, spelled as
+cron spells them and as `automated_tasks_list` reports them, and the plan
+quotes exactly what will be sent. If a later ticket wants scrub schedules in
+words, that is the moment to promote the rendering deliberately, not to add a
+second one here.
+
+### A path belongs to the dataset whose mountpoint it sits under (#183)
+
+`smb_share_create` takes a `path` and has to name the dataset it belongs to.
+**It reads every dataset's `mountpoint` and takes the deepest one the path is,
+or lies inside — never a dataset id derived from the string.** `/mnt/<pool>/…`
+is a convention and a mountpoint is a fact, so a lookup that strips `/mnt/` and
+filters on the remainder would be guessing at the one thing the read exists to
+establish. The walk is `storage.ts`'s (`retrieve_children: true`, `properties:
+[]`), and a row whose id cannot be read — or a filesystem reporting no
+mountpoint, which the client declares nullable and a locked dataset plausibly
+sends — is COUNTED and stated, because if it is the deepest mountpoint over the
+path the dataset named is its parent (#93). Only a `VOLUME`, or a mountpoint
+of `none` or `legacy`, is skipped as having no directory to compare. The path
+itself is refused unless written plainly — no empty, `.` or `..` segment and no
+trailing slash — because the comparison is by string, and `/mnt/tank/../x` or
+`/mnt/tank//projects` would otherwise match the wrong mountpoint. A directory
+inside a dataset is legal and is said to be one, not refused.
+
+**A middleware pre-check is a plan-time read whose REJECTION is a refusal.**
+`sharing.smb.share_precheck` answers `null`, so the only thing it can say is
+no: a rejection fails the plan with its reason, and a system with no such
+method — `isMissingMethod`, promoted from `block.ts` to `common.ts` — gets a
+plan saying the check was not run. Every other failure is read as the check
+having refused, since being wrong that way costs a plan to retry and the other
+way lets a refused share reach approval. What it validates is `(unconfirmed)`
+and the plan says so.
+
+**A name compared the way clients compare it.** SMB share names are matched
+ignoring letter case, because Windows clients do not tell them apart that way;
+whether the middleware refuses such a name is `(unconfirmed)`, so a match is
+named in the plan rather than refused (#120).
+
+`agreement` moved to `common.ts` beside it: the scrub-task and SMB-share
+mutations both derive `confirmed` as "every field sent read back the same", and
+that comparison means the same thing in both families (#86).
+
+### A value sent as null is compared as a value, not as unread (#184)
+
+`nfs_share_update` clears an identity mapping by sending `maproot_user: null`,
+and `agreement` reads null on either side as "could not be read" — so a clear
+compared as sent could never confirm, and would report `confirmed: null` for a
+call that did exactly what was asked. **Where null is a value a tool SENDS,
+compare it through a token that is not null**: `storedMapping` reads null and
+`""` (the system may spell "none" either way) as `''`, keeps a name as itself,
+and leaves null for a value of any other shape, which is the one case that IS
+unread. The row a caller sees still reports none as null; the token exists for
+the comparison alone. A list is compared the same way, as its exact JSON
+spelling, since `agreement` takes scalars.
+
+**Which clients may mount an export is stated in words** (`accessSentence`),
+because two empty lists mean ANY client and read as nobody — #154's
+reassuring-silence direction. `plainPath` is the SMB path check, lifted out so
+both protocols refuse the same spellings.
+
+### Three numbers in a group, and one of them is not an id (#185)
+
+An iSCSI target's `groups[]` entry is `{ portal, initiator, authmethod, auth }`,
+all three references typed as bare numbers. `portal` and `initiator` are ROW IDS
+into `iscsi.portal` and `iscsi.initiator`; **`auth` is a CHAP credential's
+TAG**, which several `iscsi.auth` rows may share, and the middleware validates
+it with a query on `tag`. That is read from the TrueNAS implementation, not from
+the surface, so `iscsi_target_create` and `iscsi_target_update` match it on
+`tag`, say so in the schema and the description, and a plan naming an `id` that
+is not a tag fails rather than resolving to the wrong credential. (`iscsi_list`'s
+code comment used to say `portal` named a portal by tag; it names it by id.)
+
+**A reference the plan cannot resolve fails the plan, including where its table
+could not be read** — unlike #154's supporting reads, because the thing the
+approver would otherwise be shown is a bare number they cannot check. Each
+table is read once per plan and only where a group refers into it. A CHAP row is
+read through `tag` and `user` alone: it carries `secret` and `peersecret`.
+
+`refuseArgs` moved to `common.ts` beside `agreement`, as the second family to
+refuse API arguments by name.
+
+### A mutation on a feature the system may lack reads support the way its listing does (#186)
+
+`nvmeof_subsystem_create` and `nvmeof_subsystem_update` act on NVMe-oF, which a
+TrueNAS predating it has no methods for. **Both plans read `nvmet.subsys.query`
+and fail on an absent-method rejection with the same verdict `nvmeof_list`
+reports as `supported: false`**, so an approver is never shown a call the
+system cannot make, and the two tools cannot disagree with the listing about
+the same system. Any other rejection is not read as unsupported, for the
+listing's reason. On the update that read is the existence check and a step,
+so it raises; on the create it is plan-time only and not a step (#119), asks
+for one row because no row is used, and its failure is stated in the plan
+rather than failing it (#154).
+
+`subnqn` left out is derived by the middleware by a rule the surface does not
+state, so the create plan does not predict it and the result reads it back —
+#170's rule for an identifier the middleware invents. A `null` or empty
+`subnqn` is refused rather than read as "derive", so omitting the field is the
+only way to ask for that.
+
+### A tool that creates a principal refuses to hand it authority (#187)
+
+`user_create` makes an account, and an account's authority comes from its
+GROUPS: a privilege is granted to a group and never to a user
+(`privileges_list`), and a group can carry sudo commands of its own. So the
+ticket's decision — refuse a privileged group, or allow it and state the roles
+— was taken as **refuse**, and widened to sudo for the same reason:
+`sudo_commands` is refused as an argument, and a group carrying them would hand
+the account the same thing by another route. The refusal names the group and
+the privilege. **That is the whole of the check, and it is narrower than "no
+administrator":** a group whose authority comes from the operating system
+rather than from a privilege or a sudo list — `root`, gid 0, if the system
+lists it as local — is not refused, and nothing here reads `builtin`.
+
+**Every way the answer can fail to be read refuses too** — a failed
+`privilege.query`, a privilege whose `local_groups` is not a list, an entry
+with neither `gid` nor `id` readable, a group's sudo list present and
+unreadable. That is the reverse of #154's supporting reads, and on purpose:
+there an unread fact costs a sentence, here it costs an unnoticed admin. An
+entry matches on `gid` OR `id`, since matching more refuses more. Only
+`local_groups` is read because only local groups are accepted.
+
+**The check is a STEP and runs again in `execute`**, with the group lookup
+(#181). A group that becomes privileged between plan and approval fails the
+create before anything is sent; that is a refusal, not a branch to another
+call, so `execute` stays a function of the arguments.
+
+**The primary group is a required argument**, where the ticket listed only
+`groups`. `group_create` is refused, and the middleware will not create an
+account with neither a `group` nor `group_create` — read from the TrueNAS
+implementation, not this surface. `smb: false` is SENT rather than left out
+for the same kind of reason: the middleware's own default is SMB on, and it
+refuses SMB beside a disabled password (also read from the implementation).
+Neither is left to be discovered as a rejection at `execute`. Neither has been
+checked against a live system.
+
+### Locking an account refuses the catalog's own, and promises nothing past the password (#188)
+
+`user_set_locked` is a switching tool over `locked` rather than `enabled`, so
+`switchOutcome` in `common.ts` now takes the field's name (default `enabled`)
+and names its two readings after it. `switchSentence` was NOT generalised: its
+words are "enabled" and "disabled", and the words are each tool's own (#86).
+
+**The catalog will not lock the account it is signed in as.** `auth.me` names
+the session's user by `pw_name` and `pw_uid`, not by the record id the tool
+takes, so the target is matched on username OR uid — matching more refuses
+more. Whether a lock ends a session already using it is `(unconfirmed)`, and
+that is the reason it is refused rather than warned about: if it does, nothing
+here could unlock it again. A failed or empty `auth.me` refuses too. Only a
+lock is checked; an unlock cannot lock the catalog out.
+
+**What a lock stops is stated, not settled (#120).** It is understood to bar
+password login; whether it revokes API keys or ends open sessions is not on the
+surface. The description and the lock plan share one text (`LOCK_REACH`) saying
+so, and the result carries `api_key_count` so a caller can see access that may
+remain. An admin offboarding someone acts on "disabled", so over-promising is
+the costly direction.
+
+The local / `builtin` / `immutable` and own-account refusals are plan-time only
+— the id cannot come to name a different account, and `execute` re-reading
+would branch on state the token cannot bind. The privileges the account's
+groups hold are a supporting read (#154): a failure is stated, and "holds
+none" is said only where every group and privilege entry was read.
+
+### A redundancy check is a refusal, made twice, over what was read (#193)
+
+`pool_device_set_online` refuses to take a device offline wherever its vdev
+would be left unable to serve its data, and **every case it cannot read
+refuses too**. That covers an unreadable vdev type or another member's state, and a dRAID
+parity that neither the type nor the vdev's name spells. It also covers a device
+nested beneath another inside its vdev, such as a member being replaced or one
+covered by a spare, which the mirror and parity counting does not model. A check
+that defaults to "safe" is #154's costly direction. The check is made only for
+`data`, `special` and `dedup`, the categories whose loss faults the pool. A
+device already OFFLINE is not refused, because sending it offline again takes
+nothing more away.
+
+**A member's state is not enough to count it as a working copy.** A member being
+resilvered reads ONLINE before it holds all of its data. Counted as a copy, it
+would let the one complete member of a mirror be taken offline. So the check
+also refuses while the pool's `scan` is a RESILVER still SCANNING, or where the
+scan could not be read. The scan record belongs to the pool, so this is
+pool-wide rather than per vdev, which is the conservative direction.
+
+**The check is made again in `execute`, on the read the call's params come
+from**, as `user_create`'s privilege check is (#187). The token binds the pool
+and disk names and not the ids or member states the plan read (#181), so a
+mirror that lost its other member between plan and approval is refused before
+anything is sent. That is a refusal, not a branch to another call.
+
+**A disk listed twice is refused, not resolved.** A spare in use appears in
+`spare` and again inside the vdev it stands in for, and the two listings do not
+say which role a change would reach. For the same reason, a topology that could
+not be read in full refuses in both directions: the unread part could hold the
+second listing.
+
+**The read after the call finds the device by GUID, not by disk name.** The GUID
+is what the call was sent, and a device that faults can lose its resolved disk.
+That read passes over parts it cannot read rather than refusing, because the
+call has already landed (#161). So `NOT_FOUND` there also covers a topology that
+did not read, and the guidance says so.
+
+### A limit below current usage is refused, because ZFS refuses it (#189)
+
+The ticket asked whether `dataset_set_quota` should refuse or warn on a limit
+below current usage, on the premise that ZFS accepts one. **It does not.**
+OpenZFS's quota and refquota set-checks answer `ENOSPC` for a new value under
+`used` or `referenced` respectively ("size is less than current used or
+reserved space"). That is read from the OpenZFS implementation, not from this
+API surface, and the plan and description say so. So the plan fails, naming
+both numbers. That is #161's rule: a plan-time refusal is owed where the
+middleware refuses, and a plan promising a call that will be rejected promises
+more than the call delivers.
+
+**A limit exactly at usage is accepted, and it is warned about in capitals.**
+That is how a quota stops a runaway writer, and the ticket's use case survives
+at that value rather than below it. Where the usage could not be read, the plan
+says the call may be rejected. Silence there would read as "there is room". The
+read is plan-time only, so a dataset that grows before confirmation can still
+see the change refused. The description says so, and also that a limit below
+the dataset's reservation (for `refquota`, its refreservation) is refused for the
+same reason and is not read here. A volume is refused too, since neither limit
+is a property a volume has.
+
+**The same refusal narrows `reversible`.** Sending back the old values the plan
+names undoes the change only while usage is still at or below them. A dataset
+that grows past a limit after it was raised or removed cannot be given that
+limit back, so the description says so beside the field (#153's trap).
+
+**The limits are read the way `datasets_quota_report` reads them, through the
+same `quotaLimit`.** There is one account of what `0`, null and an unreadable
+property mean. A removal is sent as passed, `0` or null, and both are compared
+as `0` when `confirmed` is derived. Otherwise a null sent could never confirm
+(#184's problem, met here by normalising rather than by a token, because both
+spellings mean the same thing on the update).
+
+The read is plan-time only and is not a step, as `snapshots_create`'s is
+(#119). `execute` makes one call, and the result reads the limits off the
+updated dataset it answers with (#121).
+
+### An input enum is a `Record` over the declared union, and a list the system owns is read (#190)
+
+`dataset_set_property` validates a value against the union the update declares
+for that property, written as a `Record<union, true>` per property. That is
+exhaustive both ways: a value the client adds or drops fails to compile, rather
+than being silently refused or accepted. The union is the oldest surface's
+(#101), so a newer system may accept a value this refuses. For a write that is
+the conservative direction. `recordsize` is declared a plain `string`, so there
+is no union to check against. It is checked against the system's own
+`pool.dataset.recordsize_choices` instead. A list that could not be read refuses
+the plan, because a size would otherwise reach approval unchecked.
+
+**A property whose type does not state that it accepts `INHERIT` is
+override-only.** Every enumerated property here declares `INHERIT` in its union.
+`recordsize`'s `string` says nothing either way, so `INHERIT` is refused for it.
+That is #102's rule about an unstated meaning, applied to an input.
+
+**The state is a value AND a source, and both are compared.** The same value
+inherited and set locally are different states: setting it makes it local, and
+INHERIT is what undoes that. So the plan's "changes nothing" needs both to
+match, `changed` compares both pairs, and `confirmed` for an override needs
+source `LOCAL`. The source names (`LOCAL`, `INHERITED`, `DEFAULT`) are ZFS's and
+not declared by the surface, so the guidance marks them `(unconfirmed)`.
+
+### A create reports through the listing's fields, and inherits what it cannot state (#191)
+
+`dataset_create` reports the new dataset through `storage_list_datasets`' six
+fields, with an absent field null rather than missing, and its spec compares the
+key list against the listing's. **Do not forward `PoolDatasetEntry`**, which
+carries `user_properties` and every property of the dataset.
+
+Encryption is inherited, never chosen. The plan reads the parent's `encrypted`,
+`encryption_root` and `locked` and states the outcome, because an approver
+cannot see what "inherited" will mean. `share_type` is limited to GENERIC, SMB
+and NFS. MULTIPROTOCOL and APPS prepare a dataset for purposes no tool here
+serves, and the surface states what none of them change. `ix-applications` and
+`.system` are refused here whether or not the middleware refuses them
+`(unconfirmed)`. `compression` and `atime` reuse `dataset_set_property`'s
+lists, typed over the create's unions, so a value only the create declares fails
+to compile.
+
+### A rename lists what refers to the dataset, and promises nothing about it (#192)
+
+`dataset_rename`'s plan lists what `pool.dataset.attachments` reports, by type
+and name, and says that what happens to each reference is not established here.
+It never says a reference "will be updated". Names are read through
+`strictTextList`, and an entry that cannot be read is counted, because a
+shorter list says fewer things refer to the dataset (#93). A failed read is
+stated, not silent. **The system dataset check refuses when
+`systemdataset.config` cannot be read**, which is #193's direction: a check
+that defaults to "safe" lets the one rename that matters most reach approval
+unchecked. `renamed` comes from one `pool.dataset.query` over both names after
+the call, because the method answers `null` (#161). That read is a plan step,
+and it does not repeat any plan step, so it is not named "runs again". The
+plan-time reads are not steps (#119). The tests have their own spec,
+`dataset-rename.spec.ts`, with a local fake that honours the `id =` and `id in`
+filters. `fakeSystem` answers every read from one list, so it cannot tell "the
+dataset exists" from "the new name is free".
+
+### A disk's enclosure slot is found by its device name, not `disk.query`'s `enclosure` (#194)
+
+`disk_identify` finds the slot to light by the slot element in `enclosure2.query`
+whose `dev` is the disk's name, and sends that entry's `id` and the slot's key to
+`enclosure2.set_slot_status`. The ticket's route was `disk.query`'s
+`enclosure: { number, slot }`, mapped to an enclosure id. Read from the
+`truenas/middleware` source on master, 2026-10-22, **that route does not
+exist**. `enclosure` is computed from a database column, `disk_enclosure_slot`,
+as `number * 1000 + slot`, and neither `disk.py` nor `disk_/sync.py` writes it.
+No `enclosure2.query` entry carries a `number` either. `set_slot_status` looks up
+the enclosure by `id` and the slot by its key under
+`elements['Array Device Slot']`, which is the record the `dev` match reads. The
+whole repository was not searched for a writer of the column, so a later tool
+must not rely on `enclosure` being null either.
+
+The slot keys this reads are `dev`, `supports_identify_light` and
+`drive_bay_light_status`, and the enclosure keys are `id` and `label`. All of
+them are confirmed from the same source, so the allowlist is a plain one rather
+than #98's form. None was checked against a live system with a shelf.
+`drive_bay_light_status` is the slot's sysfs `locate` attribute, so a read-back of
+`ON` is the kernel's setting and not an observation of the LED. The guidance
+says so. The tests are in `disk-identify.spec.ts`, which is named for the tool as
+the ticket asked, and `disks.spec.ts` is left as it was.
+
+### A job's answer carrying a secret is read by named field, in `extra` (#195)
+
+`certificate_csr_create` is the first job-backed tool whose job ANSWERS with an
+entity, and that entity — the new certificate entry — carries `privatekey` and
+`privatekey_path` beside the `CSR` the tool exists to return. #97's credential
+rule reaches a job result here: `csrResult` is `watchJob`'s `extra` callback and
+reads `id`, `name` and `CSR` by name, gated on `ended`, and nothing else of the
+record leaves. Its spec seeds a key in a successful, a failed and a still-running
+job and asserts it is in no result.
+
+**A key parameter is accepted only beside the key type it describes, NAMED.**
+`key_length` needs `key_type: RSA` and `ec_curve` needs `key_type: EC`; with no
+`key_type` both are refused, because the surface does not state the default key
+type and an omitted one cannot be read as either. An omitted key type, length,
+curve or digest is planned as "the system's default, which this API surface
+does not state" rather than as a guessed value (#102).
+
+**Where the watch ends first, nothing here returns the CSR later.**
+`certificates_list` lists the entry by name and returns no PEM, and does not
+say an entry is a signing request. The plan and the guidance both say so,
+rather than pointing at a tool that cannot answer (#135).
+
+### A whole-map update is a read and a write, and the overwrite is stated (#196)
+
+`alertclasses.update` takes the per-class map, and whether one naming a single
+class merges or replaces is `(unconfirmed)`. So `alert_class_set` assumes it
+replaces. `execute` reads `alertclasses.config`, changes one entry and writes
+every entry back. That read is the plan's first step (#119). The other entries
+are written back exactly as sent, never through a guard, so a field this
+repository does not name survives the write.
+
+**The overwrite is stated, not prevented.** A change another session makes to a
+different class between the read and the write is lost. Comparing against the
+plan-time map and refusing on a difference would be `execute` branching on state
+the token cannot bind, so the plan and the description say so in capitals
+instead. A read that fails, or answers no map, refuses before anything is sent:
+writing one entry alone would delete every other class's setting under the
+assumption above. That is a refusal, not a branch (#181).
+
+The class name is checked against `alert.list_categories` at plan time, and an
+unreadable list refuses too (#190). A reset removes the key rather than writing
+default values. That also drops a stored `proactive_support`, which no tool here
+sets, so the plan names it and the description narrows `reversible` (#153).
+
+### An excluded flag is sent as false, and a job's answer sits beside a read (#197)
+
+`app_rollback` refuses `rollback_snapshot` as an argument and SENDS it as
+`false`, because the surface does not state the middleware's default and an
+omitted field would leave that decision to it. Leaving a field out is not the
+same as refusing it. `app_upgrade` refuses `values` (#179) and defaults
+`snapshot_hostpaths` to true, as the ticket recommended.
+
+Both jobs answer with an `AppEntry`, whose `config` holds install-time secrets.
+That answer is read by named field into `answered`, gated on `ended` (#195).
+The ticket also asks for the state read after the job, so `app.query` is read
+again when the watch ends, into `resulting_*`. That read is a plan step after
+the mutation (#153). These are two readings at two moments, and neither is
+used to correct the other. A `DEPLOYING` state at the end of the watch is an
+app still coming up.
+
+The engine check refuses only an engine READ as not running. A failed read, or
+a status word this catalog does not know, adds a sentence saying the call may
+be rejected (#161). The engine is read BEFORE the app listing: whether
+`app.query` still lists apps while the engine is down is `(unconfirmed)`, and
+checking the app first would name a missing app instead of the stopped engine.
+A rollback version list that could not be read refuses
+instead, because the version would otherwise reach approval unchecked (#190).
+
+### Several mutating calls: the first one's failure throws, a later one's is data (#198)
+
+`vm_create` is the first tool whose `execute` makes more than one MUTATING call:
+`vm.create`, then one `vm.device.create` each for the disk, the NIC and the
+optional CDROM. **Only the first call's rejection fails the tool**, because
+until it answers nothing exists. After it, the machine exists. A device call
+that fails is listed in `failed_devices`, `complete` is false, the remaining
+devices are still attempted, and nothing is rolled back. No tool here deletes a
+VM or a zvol, and a cleanup that can itself fail would leave two unknowns
+instead of one partial result.
+
+**The plan-time checks exist to keep that partial case rare, not to rule it
+out.** Four refusals that can be read beforehand fail the PLAN, including where
+the read itself fails: a zvol name that is taken, a missing parent, an interface
+`interface.query` does not list, an ISO that does not stat. The middleware may
+refuse a device for other reasons this tool does not check, and those still
+arrive as partial results. A refusal
+at plan time costs a retry. The same refusal at execute time leaves a half-made
+machine. The pool's free space is the exception. It is a supporting read
+(#154), and a zvol larger than the free space is warned about rather than
+refused, because whether the zvol reserves its whole size is `(unconfirmed)`.
+
+**A step whose params need an id an earlier step creates names where it comes
+from**: `vm` is the text `(the id the vm.create call answers with)` rather than a
+number. The token binds the arguments rather than the plan (#181), so this costs
+nothing, and a guessed number would be a call the plan shows and `execute` does
+not make.
+
+`bytesText` and `DATASET_NAME_CHARS` moved from `storage.ts` to `common.ts`
+here, as the second family to state bytes in a plan and to name a new dataset.
+
+### A method's preconditions read from the middleware decide the call sequence (#199)
+
+`vm_disk_image_import` was filed with two questions open: which way
+`vm.device.convert({ source, destination })` converts, and whether it creates
+the zvol. Neither is on the API surface. Both were read from the middleware's
+`plugins/vm/vm_device_convert.py` (`convert_disk`, on `master`): a `source`
+ending in `qcow2`, `qed`, `raw`, `vdi`, `vhdx` or `vmdk` is an import, and the
+zvol must ALREADY EXIST, with a `volsize` at least the image's virtual size
+(`qemu-img info`). So the tool is two calls, `pool.dataset.create` then the
+convert job. The create is the call whose failure throws. The convert's failure
+is data, under #198's rule.
+
+**The ticket's argument list did not survive that reading.** It asked for
+`image_path` and `zvol` and a zvol sized from the image. The middleware's
+`vm.device.virtual_size` is not on `DefaultApiDirectory`, so the tool also
+takes `zvol_volsize`. Only for a raw image is the file size the virtual size,
+so only there is a too-small zvol refused at plan time (#161). For every other
+format the plan says the file size is not the virtual size.
+
+**Creating first also changed the race the ticket described.** A dataset of
+that name made between plan and confirmation makes the create fail, so nothing
+is overwritten. The plan says that rather than the overwrite the ticket
+expected. **Before writing a plan's account of a race, check which call meets
+it.**
+
+`checkNewZvol` and `zvolSpaceSentence` now take the tool's own sentence for a
+taken name and for a refused create. Those sentences are each tool's own, and
+the checks are shared.
+
+### An effect the source could not settle is read back, not described (#200)
+
+`system_update_apply` sends `update.run` with `reboot: false`. The middleware's
+`plugins/update_/update.py` (`run`, on `master`) confirms that false skips the
+restart and nothing else. Whether the install marks the new boot environment
+for the next boot happens inside the `truenas_install` subprocess, which was
+not readable from here, so it stays `(unconfirmed)`. The result reads
+`boot.environment.query` when the watch ends and reports `running_environment`,
+`active_on_reboot` and whether they differ. **Where the source cannot settle an
+effect and a read after the call can observe it, report the read.** That
+read goes through `boot.ts`'s `readEnvironments`, which is exported for this
+purpose, so a boot environment has one reading.
+
+**The HA refusal also refuses an unreadable licence.** #161 says a state that
+could not be read refuses nothing. That rule is about the middleware's own
+refusals. Keeping this tool off HA pairs is this catalog's scope line, and an
+unreadable `failover.licensed` has not put the system outside that line, so
+the plan fails as #198's plan-time checks do.
+
+### A plan names what a mutation interrupts by composing the listings (#201)
+
+`system_reboot`'s plan says what the reboot interrupts. It gets that from the
+`vms_list`, `apps_list`, `nfs_clients` and `tasks_recent_runs` handlers, not
+from the API, under #44, so "running" in the plan means what those tools
+report. Each composed read is caught, and one that failed is named in the plan
+as not established. **A plan must never say "nothing is interrupted" about a
+read it did not make.** Each kind also keeps a row whose state could not be
+read. The list is written as the states that are NOT interrupted (`STOPPED`
+for a VM, `STOPPED`/`CRASHED` for an app, the five ended job states), so a
+state this tool does not know counts as interrupted (#93's direction).
+`tasks_recent_runs` is called with `since` set to the epoch. Its default day
+would drop the long-running job that most needs naming.
+
+**HA is stated, not refused, unlike in #200.** Rebooting the connected node of
+a pair is something this tool does, so the plan says it is doing that and
+points at `ha_status`. `system_update_apply` refuses an HA system because
+updating one is outside the catalog's scope. Rebooting one is not.
+
+**The confirming read is a join this repository cannot check.** The result
+carries `boot_id_before` from `system.boot_id`, and the guidance tells the
+caller to compare it with `system_reboot_info`'s `boot_id`, which comes from
+`system.reboot.info`. The TrueNAS implementation builds the second from the
+first. The surface does not say so, so the guidance marks it `(unconfirmed)`
+rather than adding a second boot id read to `system_info`. The comparison also
+assumes that the same node answers both reads. After an HA failover the
+catalog may be talking to the peer, whose boot id differs either way, so the
+guidance points at `ha_status`.
+
+**Name what the composed reads leave out.** Incus containers, which
+`vms_list` excludes, and SMB, iSCSI, NVMe-oF and Fibre Channel clients are not
+read, and they are interrupted too. The plan says so
+in a sentence shared with the description. Otherwise a plan where all four
+reads come back empty reads as "nothing is interrupted", which is the
+reassuring silence #154 rules out.
+
+### An abort is followed, not read once, and its rejection is data (#202)
+
+`job_abort` calls `core.job_abort` and then passes the job id straight to
+`watchJob` as `of(id)`, so the read after the call is the client's tracking
+rather than one `core.get_jobs`. The ticket asked for one read. Whether a job
+is already `ABORTED` when `core.job_abort` answers is `(unconfirmed)`. If it is
+not, a single read made at once would report a working abort as
+`confirmed: false`. Following the job until it ends, within the bound, reports
+the state it actually ended in. The job already exists, so the call is made
+before the watch and no error from the watch can fail the tool (#166).
+
+**A rejected `core.job_abort` is reported as `abort_error`, and the job is
+still read.** A job that finished between the plan and the confirmation may be
+why it was rejected, and the ticket calls that case "not an error". The read
+says how the job ended either way. This is the opposite of #198's rule for a
+first mutating call. Here the call creates nothing, so there is no partial
+state for a thrown error to protect.
+
+**The allowlist is checked with `satisfies` against `JobMethod<ApiSurface>`**,
+so a method that is not a job on the surface does not compile. `abortable`
+refuses unless it is an explicit `true`: the scope is a job that reports itself
+abortable, and a job that reports nothing has not. That is this catalog's scope
+line, not a middleware refusal, so #161's "an unread state refuses nothing"
+does not apply to it. An unreadable `state` does follow #161: it refuses
+nothing, and the plan says the state was not read.
+
+**The scope is checked again in `execute`, because the token binds the id and
+not the job.** The system numbers its jobs, and whether an id can name a
+different job after a middleware restart or an HA failover is `(unconfirmed)`.
+If it can, a plan approved for a cloud sync would abort whatever holds that id
+by the time the call runs, such as a pool replace. So `execute` reads the job
+first. Where the id then names no job, a job off the list, or a job that does
+not report itself abortable, it refuses before anything is sent. That is #181's
+re-resolution: a refusal, not a branch, and the read is the plan's first step
+(#119). Whether the job has ENDED is not re-checked, because a job that
+finished first is reported rather than refused. A different job that is also
+on the list, under the same id, is not told apart from the planned one, and the
+description says so.
 
 ## Conventions
 

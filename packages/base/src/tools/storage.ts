@@ -1,11 +1,19 @@
+import type { CallParams } from '@truenas/api-client';
 import { firstValueFrom } from 'rxjs';
 import { Role } from '@/interfaces';
-import { ReadOnlyTool, SystemHandle } from '@/catalog/tool';
+import { ApiSurface, MutatingTool, PlanStep, ReadOnlyTool, SystemHandle, ToolContext } from '@/catalog/tool';
 import {
+  agreement,
   booleanOrNull,
+  bytesText,
+  DATASET_NAME_CHARS,
   errorText,
   numberOrNull,
+  plural,
   recordOrNull,
+  refuseArgs,
+  strictTextList,
+  textList,
   textOrNull,
 } from '@/tools/common';
 
@@ -1003,6 +1011,1567 @@ export const datasetPermissions: ReadOnlyTool = {
       // NOT cover is a descendant whose id could not be read, which is dropped
       // before this count is taken; the guidance names that separately.
       children_truncated: wantChildren ? descendants.length > reported.length : null,
+    };
+  },
+};
+
+/** The two limits `dataset_set_quota` sets, by the argument that names each. */
+const QUOTA_ARGS = { quota: 'quota_bytes', refquota: 'refquota_bytes' } as const;
+
+type QuotaKind = keyof typeof QUOTA_ARGS;
+
+/**
+ * What `dataset_set_quota` was asked to do. A limit not passed is absent, never
+ * null: null is a value the caller sends, and it means "no limit" exactly as `0`
+ * does — the client types both fields `number | (0 | null)` on the update.
+ */
+interface QuotaRequest {
+  dataset: string;
+  limits: Partial<Record<QuotaKind, number | null>>;
+}
+
+function parseQuotaRequest(args: Record<string, unknown>): QuotaRequest {
+  const dataset = args['dataset'];
+  if (typeof dataset !== 'string' || dataset === '') {
+    throw new Error('"dataset" is required and must be a dataset name, such as "tank/media"');
+  }
+  const limits: QuotaRequest['limits'] = {};
+  for (const kind of Object.keys(QUOTA_ARGS) as QuotaKind[]) {
+    const key = QUOTA_ARGS[kind];
+    const value = args[key];
+    if (value === undefined) continue;
+    if (value !== null && (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0)) {
+      throw new Error(`"${key}" must be a whole number of bytes, 0 or more, or null`);
+    }
+    limits[kind] = value;
+  }
+  if (Object.keys(limits).length === 0) {
+    throw new Error('Nothing to change: pass at least one of quota_bytes, refquota_bytes');
+  }
+  return { dataset, limits };
+}
+
+/**
+ * The update's params, typed off the call (#91) and built in one place, so the
+ * plan step names exactly the call `execute` makes.
+ */
+function quotaUpdateParams(request: QuotaRequest): CallParams<ApiSurface, 'pool.dataset.update'> {
+  return [request.dataset, { ...request.limits }];
+}
+
+/** The arguments as passed, under their own names, for the confirmation token and the result. */
+function quotaArgs(limits: QuotaRequest['limits']): Record<string, number | null> {
+  return Object.fromEntries(
+    (Object.keys(limits) as QuotaKind[]).map((kind) => [QUOTA_ARGS[kind], limits[kind] ?? null]),
+  );
+}
+
+/** A limit as {@link quotaLimit} reads it, in words: `0` is no limit, null unreadable. */
+function limitText(limit: number | null): string {
+  if (limit === null) return 'a value that could not be read';
+  return limit === 0 ? 'no limit' : bytesText(limit);
+}
+
+/** What each limit caps, in `datasets_quota_report`'s own words, and the usage read beside it. */
+const QUOTA_CAPS: Record<QuotaKind, { caps: string; usage: 'used' | 'referenced' }> = {
+  quota: { caps: '`used`, the dataset together with its descendants and snapshots', usage: 'used' },
+  refquota: { caps: '`referenced`, the data the dataset itself holds alone', usage: 'referenced' },
+};
+
+/**
+ * Where ZFS's own refusal of a limit below usage is read from. It is not on the
+ * API surface, so every sentence that relies on it says so.
+ */
+const BELOW_USAGE_SOURCE = 'read from the OpenZFS implementation, not from this API surface';
+
+/**
+ * One limit's sentence in the plan: what it caps, what it is now, what it will
+ * be, and the usage it caps.
+ *
+ * **A limit BELOW current usage fails the plan**, because ZFS refuses it: the
+ * quota and refquota set-checks answer `ENOSPC` for a new value under `used` or
+ * `referenced` respectively. That is #161's rule — a plan-time refusal is owed
+ * where the middleware refuses — and the ticket's premise that ZFS accepts such
+ * a limit was wrong. A limit EQUAL to usage is accepted and leaves no room, so
+ * it is warned about: that is the "stop a runaway writer" case, and it is the
+ * one thing an approver must not miss. Where the usage could not be read the
+ * plan says the comparison was not made rather than staying silent, since
+ * silence reads as "there is room".
+ */
+function limitSentence(
+  dataset: string,
+  kind: QuotaKind,
+  sent: number | null,
+  row: Record<string, unknown>,
+): string {
+  const { caps, usage } = QUOTA_CAPS[kind];
+  const current = quotaLimit(row[kind]);
+  const used = propertyBytes(row[usage]);
+  const wanted = sent ?? 0;
+  if (wanted > 0 && used !== null && wanted < used) {
+    throw new Error(
+      `The new ${kind} for dataset "${dataset}", ${bytesText(wanted)}, is below its current \`${usage}\` ` +
+        `of ${bytesText(used)}, and ZFS refuses a ${kind} below what the dataset already holds ` +
+        `(${BELOW_USAGE_SOURCE}). To stop further writes, set it to the current \`${usage}\` or above`,
+    );
+  }
+  const spelled = sent === null ? 'null' : String(sent);
+  const usageText = used === null ? `its current \`${usage}\` could not be read` : `it currently has ${bytesText(used)} \`${usage}\``;
+  let effect = '';
+  if (current === wanted) {
+    effect = ' It already holds that limit, so this changes nothing for it and is not an error.';
+  }
+  if (wanted > 0 && used === null) {
+    effect +=
+      ` ZFS refuses a ${kind} below what the dataset already holds (${BELOW_USAGE_SOURCE}), and that ` +
+      'usage could not be read, so the call may be rejected.';
+  } else if (wanted > 0 && wanted === used) {
+    effect +=
+      ` THE NEW ${kind.toUpperCase()} IS EXACTLY WHAT THE DATASET ALREADY HOLDS, SO WRITES THAT ADD ` +
+      `TO ITS \`${usage}\` WILL FAIL` +
+      `${kind === 'quota' ? ', in the dataset and in every descendant,' : ''} until space is freed or ` +
+      'the limit is raised. If the dataset has grown by the time this is confirmed, ZFS refuses ' +
+      `the change instead (${BELOW_USAGE_SOURCE}).`;
+  }
+  return (
+    ` \`${kind}\` (caps ${caps}): now ${limitText(current)}; will be ` +
+    `${wanted === 0 ? `no limit (sent as ${spelled})` : bytesText(wanted)}; ${usageText}.${effect}`
+  );
+}
+
+/**
+ * The options a one-dataset read is sent with: named by id, so the walk is off —
+ * `snapshots.ts`'s existence read — and only the properties the caller reports.
+ * One function for the read and for any plan step naming it, so the two cannot
+ * drift apart.
+ */
+function datasetReadOptions(properties: string[]): { extra: Record<string, unknown> } {
+  return { extra: { retrieve_children: false, properties } };
+}
+
+/**
+ * The one dataset named, matched by id on the response (#153), or null where
+ * the system listed none that was. A failed read rejects.
+ */
+async function datasetRow(
+  ctx: ToolContext,
+  dataset: string,
+  properties: string[],
+): Promise<Record<string, unknown> | null> {
+  const rows = await firstValueFrom(
+    // The filter is inlined so the call's own parameter types apply, as above.
+    ctx.system.client.api.query('pool.dataset.query', [['id', '=', dataset]], datasetReadOptions(properties)),
+  );
+  return rows.map(recordOrNull).find((held) => held !== null && textOrNull(held['id']) === dataset) ?? null;
+}
+
+/**
+ * The dataset row as a plan reads it, failing the plan where it could not be
+ * read or is not there.
+ */
+async function readPlannedDataset(
+  ctx: ToolContext,
+  dataset: string,
+  properties: string[],
+): Promise<Record<string, unknown>> {
+  let row: Record<string, unknown> | null;
+  try {
+    row = await datasetRow(ctx, dataset, properties);
+  } catch (reason) {
+    throw new Error(
+      `Dataset "${dataset}" could not be read (pool.dataset.query failed: ${errorText(reason)}), so nothing is planned`,
+    );
+  }
+  if (row === null) {
+    throw new Error(
+      `Dataset "${dataset}" does not exist on this system — \`storage_list_datasets\` reports each ` +
+        "dataset's `id`, which is the name this takes",
+    );
+  }
+  return row;
+}
+
+const DATASET_SET_QUOTA_GUIDANCE =
+  '`dataset` is the dataset named. `requested` is exactly what was passed, under the ' +
+  "arguments' own names. `quota_bytes` and `refquota_bytes` are both limits as the " +
+  'response the update itself answered with states them — never copied from the request ' +
+  '— read the way `datasets_quota_report` reads them: `0` is no limit of that kind, and ' +
+  'null is a limit that could not be read, which is NOT "no limit". Both are reported ' +
+  'whichever was sent. `used_bytes` and `referenced_bytes` are the usage each limit caps, ' +
+  'off the same response, and null where it carried no value this tool could read; ' +
+  '`referenced` is not a field the API declares, so a null there is ordinary and is not ' +
+  'evidence of anything about the dataset. `confirmed` is whether every limit sent reads ' +
+  'back as sent, a null sent comparing as `0`: true is the system reporting back what was ' +
+  'asked for; FALSE IS NOT A SUCCESS — the call did not reject and a limit was stored as ' +
+  'something else; and null is a response in which a limit sent could not be read back ' +
+  'and none read back as different.';
+
+export const datasetSetQuota: MutatingTool = {
+  name: 'dataset_set_quota',
+  description:
+    "Sets, changes or removes one ZFS dataset's `quota`, its `refquota`, or both, on " +
+    'this TrueNAS system. Two-phase: called without a confirmation_token it returns a plan ' +
+    'for user approval; called with one it sends the change. `dataset` is the dataset\'s ' +
+    'full name, as `storage_list_datasets` and `datasets_quota_report` report it in `id`; ' +
+    'a name the system does not list fails the plan, naming it. `quota_bytes` and ' +
+    '`refquota_bytes` are limits in bytes, and at least one is required; ONLY THE LIMITS ' +
+    'PASSED ARE SENT. `0` and null both REMOVE that limit. The two limits cap different ' +
+    'things, as `datasets_quota_report` describes: `quota` caps `used`, the dataset with ' +
+    'its descendants and snapshots, and `refquota` caps `referenced`, the data the dataset ' +
+    'itself holds alone. THE PLAN STATES EACH LIMIT AS IT IS NOW, AS IT WILL BE, AND THE ' +
+    'USAGE IT CAPS, in bytes and in binary units, so wherever the current limit could be ' +
+    'read the call that undoes this is in the plan. A VOLUME FAILS THE PLAN: `quota` and ' +
+    '`refquota` are filesystem properties, and a dataset whose type could not be read is ' +
+    'planned with a sentence saying the call may be rejected. A LIMIT BELOW THE USAGE IT ' +
+    'CAPS FAILS THE PLAN, naming both, because ZFS refuses one (read from the OpenZFS ' +
+    'implementation, not from this API surface); where that usage could not be read, the ' +
+    'plan says instead that the call may be rejected. A LIMIT EXACTLY AT THAT USAGE IS ACCEPTED ' +
+    'AND THE PLAN SAYS WRITES WILL THEN FAIL — that is how a quota stops a runaway writer. ' +
+    "ZFS also refuses a `quota` below the dataset's reservation, and a `refquota` below its " +
+    'refreservation, neither of which this tool reads; the call is then rejected. The ' +
+    'current values are read when the plan is made and not ' +
+    'again, so a dataset that grows before confirmation can still have the change ' +
+    'refused. Setting a limit the dataset already holds is not an error, unless its usage ' +
+    'has already passed that limit, which fails the plan as above. This tool does ' +
+    'not set the quota warning or critical alert thresholds, per-user or per-group ' +
+    "quotas, reservations, or a volume's size. `destructiveness` is `reversible`: nothing " +
+    'is deleted, and sending back the old values the plan names puts the limits back — ' +
+    'BUT ONLY WHILE THE USAGE EACH CAPS IS STILL AT OR BELOW THE OLD VALUE. A dataset that ' +
+    'grows past an old limit after it was raised or removed cannot be given it back, by ' +
+    'this tool or by ZFS. ' +
+    DATASET_SET_QUOTA_GUIDANCE,
+  resultGuidance: DATASET_SET_QUOTA_GUIDANCE,
+  inputSchema: {
+    type: 'object',
+    properties: {
+      dataset: {
+        type: 'string',
+        description: 'The dataset\'s full name, e.g. "tank/media", as `storage_list_datasets` reports it in `id`.',
+      },
+      quota_bytes: {
+        oneOf: [{ type: 'integer', minimum: 0 }, { type: 'null' }],
+        description:
+          'The new `quota`, in bytes: caps the dataset with its descendants and snapshots. 0 or null removes it.',
+      },
+      refquota_bytes: {
+        oneOf: [{ type: 'integer', minimum: 0 }, { type: 'null' }],
+        description: 'The new `refquota`, in bytes: caps the data the dataset itself holds. 0 or null removes it.',
+      },
+    },
+    // "At least one limit" is enforced by the parse, as every sibling update
+    // tool's "at least one field" is: a combinator at the root of a tool's
+    // input schema is refused by some hosts, which would take down the whole
+    // catalog rather than this tool.
+    required: ['dataset'],
+  },
+  requiredRole: Role.Full,
+  mutating: true,
+  // Two numbers on one dataset, and the plan names the values to send back.
+  // A limit at usage stops writes and deletes nothing.
+  destructiveness: 'reversible',
+  normalizeArgs(rawArgs) {
+    const { dataset, limits } = parseQuotaRequest(rawArgs);
+    return { dataset, ...quotaArgs(limits) };
+  },
+  async plan(ctx, rawArgs): Promise<PlanStep[]> {
+    const request = parseQuotaRequest(rawArgs);
+    const { dataset, limits } = request;
+    // The four properties are `datasets_quota_report`'s.
+    const row = await readPlannedDataset(ctx, dataset, ['used', 'referenced', 'quota', 'refquota']);
+    // The middleware refuses these limits on a volume, so the plan does too
+    // (#161). An unreadable type does not refuse anything (#154); it is stated.
+    const type = textOrNull(row['type']);
+    if (type === 'VOLUME') {
+      throw new Error(
+        `Dataset "${dataset}" is a volume, and \`quota\` and \`refquota\` are filesystem properties ` +
+          "that ZFS does not set on one — a volume's size is its `volsize`, which this tool does not change",
+      );
+    }
+    const typeNote =
+      type === null
+        ? ' Whether this dataset is a filesystem could not be read; ZFS does not set these limits on a ' +
+          'volume, so the call may be rejected.'
+        : '';
+    const sentences = (Object.keys(limits) as QuotaKind[])
+      .map((kind) => limitSentence(dataset, kind, limits[kind] ?? null, row))
+      .join('');
+    return [
+      {
+        method: 'pool.dataset.update',
+        params: quotaUpdateParams(request),
+        description:
+          `Set limits on dataset "${dataset}". Only ${Object.keys(limits).join(' and ')} ` +
+          `${Object.keys(limits).length === 1 ? 'is' : 'are'} sent.${typeNote}${sentences} The current values ` +
+          'and usage were read when this plan was made and are not read again.',
+      },
+    ];
+  },
+  async execute(ctx, rawArgs) {
+    const request = parseQuotaRequest(rawArgs);
+    const { dataset, limits } = request;
+    const updated: unknown = await firstValueFrom(
+      ctx.system.client.api.call('pool.dataset.update', quotaUpdateParams(request)),
+    );
+    // The update answers with the updated dataset, so the limits are read off
+    // that rather than echoed from the request (#121), through the same reading
+    // `datasets_quota_report` gives them.
+    const held = recordOrNull(updated);
+    const quota = held === null ? null : quotaLimit(held['quota']);
+    const refquota = held === null ? null : quotaLimit(held['refquota']);
+    const sent = Object.fromEntries(
+      (Object.keys(limits) as QuotaKind[]).map((kind) => [kind, limits[kind] ?? 0]),
+    );
+    return {
+      dataset,
+      requested: quotaArgs(limits),
+      quota_bytes: quota,
+      used_bytes: held === null ? null : propertyBytes(held['used']),
+      refquota_bytes: refquota,
+      referenced_bytes: held === null ? null : propertyBytes(held['referenced']),
+      confirmed: agreement(sent, { quota, refquota }),
+    };
+  },
+};
+
+/** The update's data argument, typed off the call (#91). */
+type DatasetUpdate = CallParams<ApiSurface, 'pool.dataset.update'>[1];
+
+/**
+ * The properties `dataset_set_property` sets. The test for a place here is that
+ * changing it loses no data, and setting it back undoes it. `readonly` is
+ * disruptive — writers start failing — and passes, so it is in. `snapdir`
+ * passes and still EXPOSES data: anything but DISABLED leaves every snapshot's
+ * copy readable under the mountpoint, so the description and its plan say so,
+ * as they say `readonly` ON fails writes. `sync`, `deduplication`, `checksum`,
+ * `copies`, `acltype` and `aclmode` are excluded for the reasons the
+ * description names (#102).
+ */
+const SETTABLE_PROPERTIES = [
+  'compression',
+  'atime',
+  'recordsize',
+  'snapdir',
+  'exec',
+  'readonly',
+] as const satisfies readonly (keyof DatasetUpdate)[];
+
+type SettableProperty = (typeof SETTABLE_PROPERTIES)[number];
+
+/** The properties whose values are a declared union rather than a system's list. */
+type EnumProperty = Exclude<SettableProperty, 'recordsize'>;
+
+/**
+ * Every value the update declares for each enumerated property, `INHERIT`
+ * included. A `Record` over the declared union, so a value the client adds or
+ * drops fails to compile here rather than being refused or accepted silently —
+ * and the union is the OLDEST surface's (#101), so a newer system may accept a
+ * value this list refuses. That is the conservative direction for a write.
+ */
+const DECLARED_VALUES: { [P in EnumProperty]: Record<NonNullable<DatasetUpdate[P]>, true> } = {
+  compression: {
+    'ON': true,
+    'OFF': true,
+    'LZ4': true,
+    'GZIP': true,
+    'GZIP-1': true,
+    'GZIP-9': true,
+    'ZSTD': true,
+    'ZSTD-FAST': true,
+    'ZLE': true,
+    'LZJB': true,
+    'ZSTD-1': true,
+    'ZSTD-2': true,
+    'ZSTD-3': true,
+    'ZSTD-4': true,
+    'ZSTD-5': true,
+    'ZSTD-6': true,
+    'ZSTD-7': true,
+    'ZSTD-8': true,
+    'ZSTD-9': true,
+    'ZSTD-10': true,
+    'ZSTD-11': true,
+    'ZSTD-12': true,
+    'ZSTD-13': true,
+    'ZSTD-14': true,
+    'ZSTD-15': true,
+    'ZSTD-16': true,
+    'ZSTD-17': true,
+    'ZSTD-18': true,
+    'ZSTD-19': true,
+    'ZSTD-FAST-1': true,
+    'ZSTD-FAST-2': true,
+    'ZSTD-FAST-3': true,
+    'ZSTD-FAST-4': true,
+    'ZSTD-FAST-5': true,
+    'ZSTD-FAST-6': true,
+    'ZSTD-FAST-7': true,
+    'ZSTD-FAST-8': true,
+    'ZSTD-FAST-9': true,
+    'ZSTD-FAST-10': true,
+    'ZSTD-FAST-20': true,
+    'ZSTD-FAST-30': true,
+    'ZSTD-FAST-40': true,
+    'ZSTD-FAST-50': true,
+    'ZSTD-FAST-60': true,
+    'ZSTD-FAST-70': true,
+    'ZSTD-FAST-80': true,
+    'ZSTD-FAST-90': true,
+    'ZSTD-FAST-100': true,
+    'ZSTD-FAST-500': true,
+    'ZSTD-FAST-1000': true,
+    'INHERIT': true,
+  },
+  atime: { ON: true, OFF: true, INHERIT: true },
+  snapdir: { DISABLED: true, VISIBLE: true, HIDDEN: true, INHERIT: true },
+  exec: { ON: true, OFF: true, INHERIT: true },
+  readonly: { ON: true, OFF: true, INHERIT: true },
+};
+
+/** ZFS sets these on a filesystem only; a volume has none of them. */
+const FILESYSTEM_ONLY: ReadonlySet<SettableProperty> = new Set(['atime', 'recordsize', 'snapdir', 'exec']);
+
+/** The two properties whose change reaches only blocks written afterwards. */
+const NEW_WRITES_ONLY: ReadonlySet<SettableProperty> = new Set(['compression', 'recordsize']);
+
+/**
+ * The sources ZFS reports for a value this dataset does not set itself. These
+ * are ZFS's own source names, not something this API surface declares — the
+ * client types `source` a plain string — so the reading is (unconfirmed).
+ */
+const NOT_LOCAL_SOURCES: ReadonlySet<string> = new Set(['INHERITED', 'DEFAULT']);
+
+interface PropertyRequest {
+  dataset: string;
+  property: SettableProperty;
+  value: string;
+}
+
+function parsePropertyRequest(args: Record<string, unknown>): PropertyRequest {
+  const dataset = args['dataset'];
+  if (typeof dataset !== 'string' || dataset === '') {
+    throw new Error('"dataset" is required and must be a dataset name, such as "tank/media"');
+  }
+  const property = args['property'];
+  if (typeof property !== 'string' || !(SETTABLE_PROPERTIES as readonly string[]).includes(property)) {
+    throw new Error(
+      `"property" must be one of ${SETTABLE_PROPERTIES.join(', ')}; sync, deduplication, checksum, copies, ` +
+        'acltype and aclmode are deliberately not set by this tool',
+    );
+  }
+  const value = args['value'];
+  if (typeof value !== 'string' || value === '') {
+    throw new Error('"value" is required and must be a value for the property, or INHERIT');
+  }
+  const settable = property as SettableProperty;
+  if (settable === 'recordsize') {
+    if (value === 'INHERIT') {
+      throw new Error(
+        '`recordsize` is override-only here: the API declares it a plain string and does not state that it ' +
+          'accepts INHERIT, so pass a size from the system\'s own record size choices',
+      );
+    }
+  } else if (!Object.hasOwn(DECLARED_VALUES[settable], value)) {
+    throw new Error(
+      `"${value}" is not a value of \`${settable}\`; it accepts ${Object.keys(DECLARED_VALUES[settable]).join(', ')}`,
+    );
+  }
+  return { dataset, property: settable, value };
+}
+
+/**
+ * The update's params. The value was checked against the property's declared
+ * union by the parse, or against the system's own list by the plan, and a
+ * computed key cannot carry that to the compiler — hence the one cast.
+ */
+function propertyUpdateParams(request: PropertyRequest): CallParams<ApiSurface, 'pool.dataset.update'> {
+  return [request.dataset, { [request.property]: request.value } as DatasetUpdate];
+}
+
+/** A property's value and source as the system spelled them; null where either could not be read. */
+interface PropertyReading {
+  value: string | null;
+  source: string | null;
+}
+
+/**
+ * The value is the property object's `value`, not its `parsed`: it is a string
+ * on every property here, and passed through as the system spelled it, so a
+ * value this catalog does not list is still reported rather than nulled.
+ */
+function propertyReading(row: Record<string, unknown> | null, property: SettableProperty): PropertyReading {
+  const held = row === null ? null : recordOrNull(row[property]);
+  return {
+    value: held === null ? null : textOrNull(held['value']),
+    source: held === null ? null : textOrNull(held['source']),
+  };
+}
+
+/**
+ * Whether a reading is the state a request asks for: the value set on this
+ * dataset itself, or, for INHERIT, a value it does not set. False wherever what
+ * was read says otherwise; null where it does not settle it either way.
+ */
+function readingMatches(requested: string, reading: PropertyReading): boolean | null {
+  const source = reading.source?.toUpperCase() ?? null;
+  if (requested === 'INHERIT') {
+    if (source === null) return null;
+    if (NOT_LOCAL_SOURCES.has(source)) return true;
+    return source === 'LOCAL' ? false : null;
+  }
+  // ZFS reports these values in lower case where the API takes upper case, so
+  // the comparison ignores letter case; the value is still reported as spelled.
+  if (reading.value !== null && reading.value.toUpperCase() !== requested.toUpperCase()) return false;
+  if (source !== null && NOT_LOCAL_SOURCES.has(source)) return false;
+  // Any other source — `RECEIVED`, `TEMPORARY` — is neither the setting landing
+  // nor plainly its absence, so it settles nothing.
+  return reading.value === null || source !== 'LOCAL' ? null : true;
+}
+
+function readingText(reading: PropertyReading): string {
+  const value = reading.value ?? 'a value that could not be read';
+  const source = reading.source === null ? 'a source that could not be read' : `source ${reading.source}`;
+  return `${value} (${source})`;
+}
+
+/**
+ * Refuses a `recordsize` the system does not offer, reading the system's own
+ * list rather than one written here. Plan-time only and not a step (#119). A
+ * list that could not be read refuses too: the size would otherwise reach
+ * approval unchecked, and nothing is lost by planning again. `row` is the
+ * dataset whose pool is asked about — for `dataset_create`, the parent.
+ */
+async function checkRecordsize(
+  ctx: ToolContext,
+  row: Record<string, unknown>,
+  request: { dataset: string; value: string },
+): Promise<void> {
+  const pool = textOrNull(row['pool']);
+  let choices: string[] | null;
+  try {
+    choices = textList(
+      await firstValueFrom(ctx.system.client.api.call('pool.dataset.recordsize_choices', pool === null ? [] : [pool])),
+    );
+  } catch (reason) {
+    throw new Error(
+      `The record sizes this system accepts could not be read (pool.dataset.recordsize_choices failed: ` +
+        `${errorText(reason)}), so "${request.value}" was not checked and nothing is planned`,
+    );
+  }
+  if (choices === null) {
+    throw new Error(
+      'The record sizes this system accepts could not be read (pool.dataset.recordsize_choices answered with ' +
+        `something that is not a list), so "${request.value}" was not checked and nothing is planned`,
+    );
+  }
+  if (!choices.includes(request.value)) {
+    throw new Error(
+      `"${request.value}" is not a record size this system accepts for dataset "${request.dataset}"; it accepts ` +
+        `${choices.length === 0 ? 'none it listed' : choices.join(', ')}`,
+    );
+  }
+}
+
+/**
+ * What a `snapdir` other than DISABLED makes readable. One text, so the
+ * description and every plan sentence say the same thing about it.
+ */
+const SNAPDIR_EXPOSURE =
+  "`.zfs/snapshot` under the dataset's mountpoint, and so through any SMB or NFS share of it, holds every " +
+  "snapshot's copy of the data — files deleted since the snapshot was taken, and files as they were before a " +
+  'later `chmod` or ACL change, since a snapshot keeps the permissions a file had when it was taken. That is ' +
+  'ZFS behaviour, not stated by this API surface.';
+
+/** What the plan says the change does, beyond setting the value. */
+function propertyEffect(request: PropertyRequest, current: PropertyReading): string {
+  const { property, value } = request;
+  let effect = '';
+  const unchanged = readingMatches(value, current) === true;
+  if (unchanged) {
+    effect +=
+      value === 'INHERIT'
+        ? ' It already inherits, so this changes nothing and is not an error.'
+        : ' It is already set to that on this dataset, so this changes nothing and is not an error.';
+  }
+  if (property === 'recordsize' && current.source !== null && NOT_LOCAL_SOURCES.has(current.source.toUpperCase())) {
+    effect +=
+      ` NOTHING IN THIS CATALOG CAN PUT BACK ITS SOURCE ${current.source}: INHERIT is refused for \`recordsize\`, ` +
+      'and setting the old size again sets it on this dataset.';
+  }
+  if (NEW_WRITES_ONLY.has(property)) {
+    effect +=
+      ` EXISTING DATA IS NOT REWRITTEN: only blocks written after the change use the new \`${property}\`, and ` +
+      'what is already on the dataset keeps the one it was written with.';
+  }
+  // The `readonly` and `snapdir` warnings below are not given for a change the
+  // plan has just said does nothing: the two read as contradicting. The
+  // not-rewritten sentence above is still given, and is about the property.
+  if (unchanged) return effect;
+  if (property === 'readonly' && value === 'ON') {
+    effect +=
+      ' WRITES TO THE DATASET WILL FAIL once this is applied — every application, share and client writing to ' +
+      'it gets an error — until `readonly` is set back.';
+  } else if (property === 'readonly' && value === 'INHERIT') {
+    effect +=
+      ' If the parent is read-only, WRITES TO THE DATASET WILL FAIL once this is applied; the parent\'s ' +
+      'value is not read here.';
+  }
+  if (property === 'snapdir' && value === 'VISIBLE') {
+    effect += ` SNAPSHOT CONTENTS BECOME BROWSABLE once this is applied: ${SNAPDIR_EXPOSURE}`;
+  } else if (property === 'snapdir' && value === 'HIDDEN') {
+    effect += ` SNAPSHOT CONTENTS STAY REACHABLE BY PATH while HIDDEN — \`.zfs\` is not listed, but opening it by name works: ${SNAPDIR_EXPOSURE}`;
+  } else if (property === 'snapdir' && value === 'INHERIT') {
+    effect +=
+      " If the parent's `snapdir` is VISIBLE or HIDDEN, SNAPSHOT CONTENTS BECOME REACHABLE once this is applied; " +
+      `the parent's value is not read here. ${SNAPDIR_EXPOSURE}`;
+  }
+  return effect;
+}
+
+const DATASET_SET_PROPERTY_GUIDANCE =
+  '`dataset` and `property` are as named, and `requested` is the value passed, `INHERIT` included. ' +
+  '`previous_value` and `previous_source` are the property as a read made immediately before the call ' +
+  'reported it; `resulting_value` and `resulting_source` are as the response the update itself answered ' +
+  'with states it — never copied from the request. A value is passed through as the system spelled it, ' +
+  'including one this catalog does not list, and null is a value that could not be read, NEVER "unset". ' +
+  'A source is where ZFS says the value comes from — `LOCAL` set on this dataset, `INHERITED` from an ' +
+  'ancestor, `DEFAULT` from ZFS itself — as the system spelled it; those names are ZFS\'s, not declared ' +
+  'by this API surface (unconfirmed). `lookup` is what the read before the call did: `FOUND`, `NOT_FOUND` ' +
+  '(it listed no such dataset) or `UNREADABLE`, with the reason in `lookup_error`; the call is made ' +
+  'whichever it was. `changed` compares the value and source before with the value and source after, ' +
+  'and is null where any of the four could not be read. `confirmed` is whether the response shows the ' +
+  'state asked for — the value, compared ignoring letter case, with source `LOCAL`; or for INHERIT, a ' +
+  'source of `INHERITED` or `DEFAULT`. FALSE IS NOT A SUCCESS: the call did not reject and the property ' +
+  'is not in the state asked for. Null is a response that settles it neither way — a value or source ' +
+  'that could not be read, or a source other than those three.';
+
+export const datasetSetProperty: MutatingTool = {
+  name: 'dataset_set_property',
+  description:
+    'Sets one ZFS property on one dataset to a value, or back to inheriting it, on this TrueNAS system. ' +
+    'Two-phase: called without a confirmation_token it returns a plan for user approval; called with one ' +
+    "it sends the change. `dataset` is the dataset's full name, as `storage_list_datasets` reports it in " +
+    '`id`; a name the system does not list fails the plan, naming it. `property` is one of `compression`, ' +
+    '`atime`, `recordsize`, `snapdir`, `exec` and `readonly` — properties whose change loses no data, and ' +
+    'is undone by setting it back. `snapdir` CAN EXPOSE DATA: VISIBLE lists `.zfs/snapshot` and HIDDEN ' +
+    'leaves it reachable by name, so anything but DISABLED makes snapshot contents readable — ' +
+    SNAPDIR_EXPOSURE +
+    ' Its plan says so. DELIBERATELY NOT SETTABLE HERE: `sync` (DISABLED ' +
+    'acknowledges writes before they are on stable storage, so a power loss loses data a client was told ' +
+    'was written), `deduplication` (its memory cost, and data written while it was on stays deduplicated ' +
+    'after it is turned off), `checksum` (OFF disables ZFS\'s integrity check), `copies` (it affects new ' +
+    'writes only), and `acltype` and `aclmode` (they change how every permission on the dataset is ' +
+    'interpreted). Quotas are `dataset_set_quota`; reservations and user properties are set by no tool ' +
+    'here. `value` is one of the values the API declares for that property, or `INHERIT`, which clears ' +
+    "this dataset's own setting so the value comes from its nearest ancestor that sets one, or from ZFS's " +
+    'default; anything else fails the plan, naming the accepted values. `recordsize` takes a size from ' +
+    "the system's own record size choices, checked when the plan is made, and IS OVERRIDE-ONLY: the API " +
+    'declares it a plain string and does not state that it accepts INHERIT, so INHERIT is refused for it. ' +
+    '`atime`, `recordsize`, `snapdir` and `exec` are filesystem properties, and a volume fails the plan ' +
+    'for them. THE PLAN STATES THE CURRENT VALUE AND SOURCE AND THE VALUE REQUESTED, so wherever the ' +
+    'current value could be read the call that undoes this is in the plan — a value whose source was ' +
+    'INHERITED or DEFAULT is put back by INHERIT, not by setting that value, which would set it locally — ' +
+    'EXCEPT FOR `recordsize`, where INHERIT is refused, so a record size that was inherited or default ' +
+    'CANNOT BE PUT BACK TO INHERITING BY ANY TOOL HERE, and its plan says so. ' +
+    '`compression` and `recordsize` DO NOT REWRITE EXISTING DATA: only blocks written afterwards use the ' +
+    'new setting. `readonly` ON MAKES EVERY WRITE TO THE DATASET FAIL until it is set back. The current ' +
+    'value is read when the plan is made and again immediately before the call, for the result; the ' +
+    'call is made whatever that second read finds. Setting a value the dataset already holds locally, or ' +
+    'INHERIT on one that already inherits, is not an error. `destructiveness` is `reversible`: nothing is ' +
+    'deleted, and setting the property back undoes the setting, `recordsize`\'s source aside — but blocks written while a ' +
+    '`compression` or `recordsize` was in force keep it, and nothing here rewrites them. ' +
+    DATASET_SET_PROPERTY_GUIDANCE,
+  resultGuidance: DATASET_SET_PROPERTY_GUIDANCE,
+  inputSchema: {
+    type: 'object',
+    properties: {
+      dataset: {
+        type: 'string',
+        description: 'The dataset\'s full name, e.g. "tank/media", as `storage_list_datasets` reports it in `id`.',
+      },
+      property: {
+        type: 'string',
+        enum: [...SETTABLE_PROPERTIES],
+        description: 'The one ZFS property to set.',
+      },
+      value: {
+        type: 'string',
+        description:
+          'The new value as the API spells it — e.g. LZ4, ZSTD or OFF for `compression`; ON or OFF for ' +
+          '`atime`, `exec` and `readonly`; DISABLED, VISIBLE or HIDDEN for `snapdir`; a size such as 128K ' +
+          'for `recordsize` — or INHERIT, which every property here but `recordsize` accepts.',
+      },
+    },
+    required: ['dataset', 'property', 'value'],
+  },
+  requiredRole: Role.Full,
+  mutating: true,
+  // One property on one dataset, and the plan names the value to send back.
+  // Nothing is deleted; what a setting does to blocks already written is the
+  // description's to state (#122).
+  destructiveness: 'reversible',
+  normalizeArgs(rawArgs) {
+    const { dataset, property, value } = parsePropertyRequest(rawArgs);
+    return { dataset, property, value };
+  },
+  async plan(ctx, rawArgs): Promise<PlanStep[]> {
+    const request = parsePropertyRequest(rawArgs);
+    const { dataset, property, value } = request;
+    const row = await readPlannedDataset(ctx, dataset, [property]);
+    // The middleware refuses filesystem properties on a volume, so the plan
+    // does too (#161). An unreadable type does not refuse anything (#154).
+    const type = textOrNull(row['type']);
+    let typeNote = '';
+    if (FILESYSTEM_ONLY.has(property)) {
+      if (type === 'VOLUME') {
+        throw new Error(
+          `Dataset "${dataset}" is a volume, and \`${property}\` is a filesystem property that ZFS does not ` +
+            'set on one',
+        );
+      }
+      if (type === null) {
+        typeNote =
+          ` Whether this dataset is a filesystem could not be read; ZFS does not set \`${property}\` on a ` +
+          'volume, so the call may be rejected.';
+      }
+    }
+    if (property === 'recordsize') await checkRecordsize(ctx, row, request);
+    const current = propertyReading(row, property);
+    const target =
+      value === 'INHERIT'
+        ? "INHERIT: clear this dataset's own setting, so the value comes from its nearest ancestor that sets " +
+          "one, or from ZFS's default, which this plan does not read"
+        : value;
+    return [
+      {
+        method: 'pool.dataset.query',
+        params: [[['id', '=', dataset]], datasetReadOptions([property])],
+        description:
+          `Read dataset "${dataset}"'s \`${property}\`, to report its value and source as they were ` +
+          'immediately before the change. Changes nothing.',
+      },
+      {
+        method: 'pool.dataset.update',
+        params: propertyUpdateParams(request),
+        description:
+          `Set \`${property}\` on dataset "${dataset}". Now: ${readingText(current)}. Will be: ${target}.` +
+          `${typeNote}${propertyEffect(request, current)} The current value was read when this plan was made.`,
+      },
+    ];
+  },
+  async execute(ctx, rawArgs) {
+    const request = parsePropertyRequest(rawArgs);
+    const { dataset, property, value } = request;
+    // The read is caught rather than thrown and nothing branches on it: it
+    // describes the outcome, and failing here would throw away an approval
+    // already given for a change that is still safe to make (#119).
+    let before: Record<string, unknown> | null = null;
+    let lookupError: string | null = null;
+    try {
+      before = await datasetRow(ctx, dataset, [property]);
+    } catch (reason) {
+      lookupError = errorText(reason);
+    }
+    const updated: unknown = await firstValueFrom(
+      ctx.system.client.api.call('pool.dataset.update', propertyUpdateParams(request)),
+    );
+    const previous = propertyReading(before, property);
+    // The update answers with the updated dataset, so the outcome is read off
+    // that rather than echoed from the request (#121).
+    const resulting = propertyReading(recordOrNull(updated), property);
+    const readings = [previous.value, previous.source, resulting.value, resulting.source];
+    return {
+      dataset,
+      property,
+      requested: value,
+      lookup: lookupError !== null ? 'UNREADABLE' : before === null ? 'NOT_FOUND' : 'FOUND',
+      lookup_error: lookupError,
+      previous_value: previous.value,
+      previous_source: previous.source,
+      resulting_value: resulting.value,
+      resulting_source: resulting.source,
+      changed: readings.includes(null)
+        ? null
+        : previous.value !== resulting.value || previous.source !== resulting.source,
+      confirmed: readingMatches(value, resulting),
+    };
+  },
+};
+
+/** The create's argument, typed off the call (#91) and narrowed to the filesystem arm. */
+type FilesystemCreate = Exclude<CallParams<ApiSurface, 'pool.dataset.create'>[0], { volsize: number }>;
+
+/**
+ * The values `dataset_create` accepts for its two enumerated properties, typed
+ * over the CREATE's declared unions. They are `dataset_set_property`'s lists:
+ * a value the create declares and the update does not fails to compile here,
+ * and one the update declares and the create does not would be accepted and
+ * left to the middleware to refuse.
+ */
+const CREATE_VALUES: { [P in 'compression' | 'atime']: Record<NonNullable<FilesystemCreate[P]>, true> } = {
+  compression: DECLARED_VALUES.compression,
+  atime: DECLARED_VALUES.atime,
+};
+
+/**
+ * The `share_type`s this tool sends. The API also declares MULTIPROTOCOL and
+ * APPS, which prepare a dataset for an SMB-and-NFS share and for an
+ * application's storage; what either changes is not stated by the surface, and
+ * no tool here serves either purpose, so they are refused rather than guessed
+ * at.
+ */
+const SHARE_TYPES = ['GENERIC', 'SMB', 'NFS'] as const satisfies readonly NonNullable<
+  FilesystemCreate['share_type']
+>[];
+
+type ShareType = (typeof SHARE_TYPES)[number];
+
+/**
+ * Names TrueNAS keeps for its own datasets. Whether the middleware refuses a
+ * new one is (unconfirmed), so this tool refuses them regardless.
+ */
+const RESERVED_DATASET_NAMES: readonly string[] = ['ix-applications', '.system'];
+
+/** The properties `dataset_create` sets, by API name, and the argument that names each. */
+const CREATE_SETTINGS = {
+  comments: 'comments',
+  compression: 'compression',
+  atime: 'atime',
+  recordsize: 'recordsize',
+  quota: 'quota_bytes',
+  refquota: 'refquota_bytes',
+} as const satisfies Partial<Record<keyof FilesystemCreate, string>>;
+
+type CreateSetting = keyof typeof CREATE_SETTINGS;
+
+interface CreateRequest {
+  name: string;
+  parent: string;
+  /** Only the settings passed; one not passed is absent and is not sent. */
+  settings: Partial<Record<CreateSetting, string | number>>;
+  shareType: ShareType | null;
+}
+
+function parseCreateRequest(args: Record<string, unknown>): CreateRequest {
+  refuseArgs(args, ['type', 'volsize'], 'this tool creates a filesystem dataset only');
+  refuseArgs(
+    args,
+    ['encryption', 'encryption_options', 'inherit_encryption'],
+    "encryption is inherited from the parent; a passphrase or key of the caller's own is a secret argument, " +
+      'which this catalog does not take',
+  );
+  refuseArgs(args, ['create_ancestors'], 'the parent must already exist, so nothing is created that was not named');
+  const name = args['name'];
+  if (typeof name !== 'string' || name === '') {
+    throw new Error('"name" is required and must be the new dataset\'s full name, such as "tank/projects/new"');
+  }
+  const segments = name.split('/');
+  if (segments.length < 2 || segments.includes('')) {
+    throw new Error(
+      `"${name}" is not a dataset name under a parent: write the parent's full name, a slash and the new name, ` +
+        'with no empty part, such as "tank/projects/new"',
+    );
+  }
+  const leaf = segments[segments.length - 1] as string;
+  if (!DATASET_NAME_CHARS.test(leaf)) {
+    throw new Error(
+      `"${leaf}" has a character ZFS does not accept in a dataset name; it accepts letters, digits, "_", "-", ` +
+        '".", ":" and space',
+    );
+  }
+  if (RESERVED_DATASET_NAMES.includes(leaf)) {
+    throw new Error(`"${leaf}" is a name TrueNAS reserves for its own datasets, so this tool does not create one`);
+  }
+  const settings: CreateRequest['settings'] = {};
+  const comments = args['comments'];
+  if (comments !== undefined) {
+    if (typeof comments !== 'string') throw new Error('"comments" must be text');
+    settings.comments = comments;
+  }
+  for (const property of ['compression', 'atime'] as const) {
+    const value = args[property];
+    if (value === undefined) continue;
+    if (typeof value !== 'string' || !Object.hasOwn(CREATE_VALUES[property], value)) {
+      throw new Error(
+        `"${String(value)}" is not a value of \`${property}\`; it accepts ${Object.keys(CREATE_VALUES[property]).join(', ')}`,
+      );
+    }
+    settings[property] = value;
+  }
+  const recordsize = args['recordsize'];
+  if (recordsize !== undefined) {
+    if (typeof recordsize !== 'string' || recordsize === '') {
+      throw new Error('"recordsize" must be a size from the system\'s own record size choices, such as "128K"');
+    }
+    settings.recordsize = recordsize;
+  }
+  for (const kind of ['quota', 'refquota'] as const) {
+    const key = CREATE_SETTINGS[kind];
+    const value = args[key];
+    if (value === undefined) continue;
+    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+      throw new Error(`"${key}" must be a whole number of bytes, 0 or more`);
+    }
+    settings[kind] = value;
+  }
+  const shareType = args['share_type'];
+  if (shareType !== undefined && !(SHARE_TYPES as readonly unknown[]).includes(shareType)) {
+    throw new Error(
+      `"share_type" must be one of ${SHARE_TYPES.join(', ')}; MULTIPROTOCOL and APPS are not sent by this tool`,
+    );
+  }
+  return {
+    name,
+    parent: segments.slice(0, -1).join('/'),
+    settings,
+    shareType: (shareType as ShareType | undefined) ?? null,
+  };
+}
+
+/** The arguments as passed, under their own names, for the confirmation token and the result. */
+function createArgs(request: CreateRequest): Record<string, string | number> {
+  const args: Record<string, string | number> = { name: request.name };
+  for (const setting of Object.keys(request.settings) as CreateSetting[]) {
+    args[CREATE_SETTINGS[setting]] = request.settings[setting] as string | number;
+  }
+  if (request.shareType !== null) args['share_type'] = request.shareType;
+  return args;
+}
+
+/**
+ * The create's params, built in one place so the plan step names exactly the
+ * call `execute` makes. `type` is sent explicitly. The enumerated values were
+ * checked against the create's declared unions by the parse, and `recordsize`
+ * against the system's own list by the plan; spreading a record of them cannot
+ * carry that to the compiler, hence the one cast.
+ */
+function createParams(request: CreateRequest): CallParams<ApiSurface, 'pool.dataset.create'> {
+  return [
+    {
+      name: request.name,
+      type: 'FILESYSTEM',
+      ...request.settings,
+      ...(request.shareType === null ? {} : { share_type: request.shareType }),
+    } as FilesystemCreate,
+  ];
+}
+
+/**
+ * The ZFS properties the parent is read with. The `encrypted`,
+ * `encryption_root` and `locked` fields the plan reads are fields of the entry
+ * rather than properties, and are asked for by the properties they describe so
+ * that a read narrowed to a property list cannot leave them unfilled; whether
+ * the middleware needs that is not stated by the surface.
+ */
+const PARENT_PROPERTIES = ['encryption', 'encryptionroot', 'keystatus'];
+
+/** What the plan says about the new dataset's encryption, read off its parent. */
+function encryptionSentence(parent: string, row: Record<string, unknown>): string {
+  const encrypted = booleanOrNull(row['encrypted']);
+  if (encrypted === false) {
+    return ` It will NOT be encrypted: encryption is inherited from the parent, and "${parent}" is not encrypted.`;
+  }
+  if (encrypted === null) {
+    return (
+      ` Whether "${parent}" is encrypted could not be read, so whether the new dataset will be is not stated; ` +
+      'it inherits the parent\'s encryption either way.'
+    );
+  }
+  const root = textOrNull(row['encryption_root']);
+  let text =
+    ` It WILL BE ENCRYPTED, inheriting the encryption of "${parent}" under ` +
+    `${root === null ? 'an encryption root that could not be read' : `encryption root "${root}"`}.`;
+  const locked = booleanOrNull(row['locked']);
+  if (locked === true) {
+    text +=
+      ` "${parent}" IS LOCKED. Whether a dataset can be created under a locked encryption root is ` +
+      '(unconfirmed), so the call may be rejected.';
+  } else if (locked === null) {
+    text += ` Whether "${parent}" is locked could not be read.`;
+  }
+  return text;
+}
+
+/** What the plan says about `share_type`, claiming nothing the surface does not state. */
+function shareTypeSentence(shareType: ShareType | null): string {
+  switch (shareType) {
+    case null:
+      return ' No `share_type` is sent; the default is understood to be GENERIC (unconfirmed).';
+    case 'GENERIC':
+      return ' `share_type` GENERIC is sent, which is understood to be the default (unconfirmed).';
+    case 'SMB':
+      return (
+        ' `share_type` SMB is sent. It is understood to set the dataset\'s ACL type and mode for SMB ' +
+        '(unconfirmed: the API declares only the name).'
+      );
+    case 'NFS':
+      return ' `share_type` NFS is sent. What it changes is not stated by the API (unconfirmed).';
+  }
+}
+
+/** The properties the plan says are set, in words; every one not passed is inherited. */
+function settingsSentence(settings: CreateRequest['settings']): string {
+  const parts = (Object.keys(settings) as CreateSetting[]).map((setting) => {
+    const value = settings[setting];
+    if (setting === 'quota' || setting === 'refquota') {
+      return `\`${setting}\` ${value === 0 ? 'no limit (sent as 0)' : bytesText(value as number)}`;
+    }
+    return setting === 'comments' ? `\`comments\` ${JSON.stringify(value)}` : `\`${setting}\` ${String(value)}`;
+  });
+  if (parts.length === 0) {
+    return " No property is set, so every property is inherited from the parent or is ZFS's default.";
+  }
+  return ` Set on it: ${parts.join('; ')}. Every other property is inherited from the parent or is ZFS's default.`;
+}
+
+/**
+ * The created dataset, through `storage_list_datasets`' allowlist — the same
+ * six fields, read the same way, and never the entry forwarded. A field the
+ * response did not carry is null rather than absent, so the shape is the one
+ * the guidance describes; the spec holds the key list against the listing's.
+ */
+function createdDataset(row: Record<string, unknown>): Record<string, unknown> {
+  return {
+    id: row['id'] ?? null,
+    pool: row['pool'] ?? null,
+    type: row['type'] ?? null,
+    mountpoint: row['mountpoint'] ?? null,
+    used: (row['used'] as ZfsProperty | undefined)?.parsed ?? null,
+    available: (row['available'] as ZfsProperty | undefined)?.parsed ?? null,
+  };
+}
+
+const DATASET_CREATE_GUIDANCE =
+  '`name` is the dataset named, and `requested` is exactly what was passed, under the arguments\' own ' +
+  'names. `created` is the dataset as the response the create itself answered with states it — never ' +
+  'copied from the request — through the fields `storage_list_datasets` reports: `id`, `pool`, `type`, ' +
+  '`mountpoint`, `used` and `available`, each as the system sent it and null where the response carried ' +
+  'none. `created` is null where the response was not a dataset at all, which is NOT evidence that ' +
+  'nothing was created: `storage_list_datasets` is how to check.';
+
+export const datasetCreate: MutatingTool = {
+  name: 'dataset_create',
+  description:
+    'Creates one ZFS filesystem dataset under an existing parent on this TrueNAS system. Two-phase: called ' +
+    'without a confirmation_token it returns a plan for user approval; called with one it sends the create. ' +
+    '`name` is the new dataset\'s full name — the parent\'s full name as `storage_list_datasets` reports it in ' +
+    '`id`, a slash, and the new name. THE PARENT MUST EXIST: one the system does not list fails the plan, ' +
+    'naming it, and no intermediate dataset is ever created. A name that already exists fails the plan. The ' +
+    'new name may hold only letters, digits, `_`, `-`, `.`, `:` and space, and `ix-applications` and ' +
+    '`.system`, which TrueNAS reserves, are refused. ONLY FILESYSTEMS: volumes (zvols) are not created here. ' +
+    'ENCRYPTION IS INHERITED FROM THE PARENT and is not chosen here — no encryption setting, passphrase or ' +
+    'key is taken — and THE PLAN STATES WHETHER THE NEW DATASET WILL BE ENCRYPTED, and under which ' +
+    'encryption root, as read from the parent. Optional settings: `comments`; `compression` and `atime`, ' +
+    'each one of the values the API declares; `recordsize`, a size from the system\'s own record size ' +
+    'choices, checked when the plan is made; `quota_bytes` and `refquota_bytes`, limits in bytes, `0` being ' +
+    'no limit; and `share_type`, one of GENERIC, SMB and NFS. MULTIPROTOCOL and APPS are refused: what they ' +
+    'change is not stated by the API and no tool here serves them. What `share_type` changes is not stated ' +
+    'by the API either: SMB is understood to set the dataset\'s ACL type and mode for SMB, and GENERIC to be ' +
+    'the default, both (unconfirmed). Every setting not passed is inherited from the parent or is ZFS\'s ' +
+    'default. The plan states the `share_type` and every setting it sends. The parent and the name are read ' +
+    'when the plan is made and not again. `destructiveness` is `reversible`: nothing is deleted or changed. ' +
+    'BUT NO TOOL IN THIS CATALOG DELETES A DATASET, so undoing this is a deletion a person makes elsewhere. ' +
+    DATASET_CREATE_GUIDANCE,
+  resultGuidance: DATASET_CREATE_GUIDANCE,
+  inputSchema: {
+    type: 'object',
+    properties: {
+      name: {
+        type: 'string',
+        description: 'The new dataset\'s full name, e.g. "tank/projects/new"; its parent must already exist.',
+      },
+      comments: { type: 'string', description: 'A comment stored on the dataset.' },
+      compression: {
+        type: 'string',
+        description:
+          'The compression algorithm, as the API spells it, e.g. LZ4, ZSTD or OFF; any other value fails the ' +
+          'plan, naming the accepted ones.',
+      },
+      atime: {
+        type: 'string',
+        enum: Object.keys(CREATE_VALUES.atime),
+        description: 'Whether reads update access times.',
+      },
+      recordsize: {
+        type: 'string',
+        description: "A record size from the system's own record size choices, e.g. 128K or 1M.",
+      },
+      quota_bytes: {
+        type: 'integer',
+        minimum: 0,
+        description: 'A `quota` in bytes: caps the dataset with its descendants and snapshots. 0 is no limit.',
+      },
+      refquota_bytes: {
+        type: 'integer',
+        minimum: 0,
+        description: 'A `refquota` in bytes: caps the data the dataset itself holds. 0 is no limit.',
+      },
+      share_type: {
+        type: 'string',
+        enum: [...SHARE_TYPES],
+        description: 'What the dataset is prepared for. Omitted, the system\'s default is used.',
+      },
+    },
+    required: ['name'],
+  },
+  requiredRole: Role.Full,
+  mutating: true,
+  // One new dataset, and nothing existing is deleted or changed. Undoing it is
+  // a deletion no tool here makes, which the description says (#153).
+  destructiveness: 'reversible',
+  normalizeArgs(rawArgs) {
+    return createArgs(parseCreateRequest(rawArgs));
+  },
+  async plan(ctx, rawArgs): Promise<PlanStep[]> {
+    const request = parseCreateRequest(rawArgs);
+    const { name, parent } = request;
+    let parentRow: Record<string, unknown> | null;
+    try {
+      parentRow = await datasetRow(ctx, parent, PARENT_PROPERTIES);
+    } catch (reason) {
+      throw new Error(
+        `Parent dataset "${parent}" could not be read (pool.dataset.query failed: ${errorText(reason)}), so ` +
+          'nothing is planned',
+      );
+    }
+    if (parentRow === null) {
+      throw new Error(
+        `Parent dataset "${parent}" does not exist on this system, and this tool does not create it — ` +
+          "`storage_list_datasets` reports each dataset's `id`",
+      );
+    }
+    // A volume holds no datasets, so the middleware refuses one under it
+    // (#161). An unreadable type does not refuse anything (#154); it is stated.
+    const parentType = textOrNull(parentRow['type']);
+    if (parentType === 'VOLUME') {
+      throw new Error(`Parent dataset "${parent}" is a volume, and ZFS does not create a dataset under one`);
+    }
+    const typeNote =
+      parentType === null
+        ? ` Whether "${parent}" is a filesystem could not be read; ZFS does not create a dataset under a volume, ` +
+          'so the call may be rejected.'
+        : '';
+    let existing: Record<string, unknown> | null;
+    try {
+      existing = await datasetRow(ctx, name, []);
+    } catch (reason) {
+      throw new Error(
+        `Whether dataset "${name}" already exists could not be read (pool.dataset.query failed: ` +
+          `${errorText(reason)}), so nothing is planned`,
+      );
+    }
+    if (existing !== null) {
+      throw new Error(`Dataset "${name}" already exists on this system`);
+    }
+    const recordsize = request.settings.recordsize;
+    if (typeof recordsize === 'string') await checkRecordsize(ctx, parentRow, { dataset: name, value: recordsize });
+    return [
+      {
+        method: 'pool.dataset.create',
+        params: createParams(request),
+        description:
+          `Create filesystem dataset "${name}" under "${parent}".${typeNote}` +
+          `${encryptionSentence(parent, parentRow)}${shareTypeSentence(request.shareType)}` +
+          `${settingsSentence(request.settings)} The parent and the name were read when this plan was made ` +
+          'and are not read again.',
+      },
+    ];
+  },
+  async execute(ctx, rawArgs) {
+    const request = parseCreateRequest(rawArgs);
+    const created: unknown = await firstValueFrom(
+      ctx.system.client.api.call('pool.dataset.create', createParams(request)),
+    );
+    // The create answers with the new dataset, so what was created is read off
+    // that rather than echoed from the request (#121).
+    const held = recordOrNull(created);
+    return {
+      name: request.name,
+      requested: createArgs(request),
+      created: held === null ? null : createdDataset(held),
+    };
+  },
+};
+
+/**
+ * The most descendants `dataset_rename`'s plan names. Every descendant moves
+ * with the dataset, and a pool can hold hundreds, so the list is capped and the
+ * count is stated beside it (#168): a cap may drop the line naming a dataset,
+ * never the fact that it moves.
+ */
+const RENAME_DESCENDANTS_LIMIT = 50;
+
+interface RenameRequest {
+  dataset: string;
+  newName: string;
+  /** The parent the dataset will sit under once renamed. */
+  newParent: string;
+}
+
+function parseRenameRequest(args: Record<string, unknown>): RenameRequest {
+  refuseArgs(
+    args,
+    ['recursive'],
+    'what it means on a dataset rename is not established (ZFS applies `rename -r` to snapshots), so it is not sent',
+  );
+  refuseArgs(
+    args,
+    ['force'],
+    'a busy dataset is left for the system to refuse, not unmounted from under what holds it open',
+  );
+  const dataset = args['dataset'];
+  if (typeof dataset !== 'string' || dataset === '') {
+    throw new Error('"dataset" is required and must be the dataset\'s full name, such as "tank/projects"');
+  }
+  const segments = dataset.split('/');
+  if (segments.includes('')) {
+    throw new Error(`"${dataset}" is not a dataset name: write its full name with no empty part, such as "tank/projects"`);
+  }
+  if (segments.length === 1) {
+    throw new Error(
+      `"${dataset}" is a pool's root dataset, whose name is the pool's own; this tool does not rename a pool`,
+    );
+  }
+  const newName = args['new_name'];
+  if (typeof newName !== 'string' || newName === '') {
+    throw new Error('"new_name" is required and must be the dataset\'s new full name, such as "tank/archive"');
+  }
+  const newSegments = newName.split('/');
+  if (newSegments.length < 2 || newSegments.includes('')) {
+    throw new Error(
+      `"${newName}" is not a dataset name under a parent: write the parent's full name, a slash and the new name, ` +
+        'with no empty part, such as "tank/archive"',
+    );
+  }
+  if (newSegments[0] !== segments[0]) {
+    throw new Error(
+      `"${newName}" is in pool "${newSegments[0]}" and "${dataset}" is in pool "${segments[0]}"; a rename stays ` +
+        'in its pool, and moving a dataset to another pool is a replication, which this tool does not do',
+    );
+  }
+  if (newName === dataset) throw new Error(`"${newName}" is already the dataset's name`);
+  if (newName.startsWith(`${dataset}/`)) {
+    throw new Error(`"${newName}" is beneath "${dataset}" itself, and ZFS does not move a dataset beneath itself`);
+  }
+  const leaf = newSegments[newSegments.length - 1] as string;
+  if (!DATASET_NAME_CHARS.test(leaf)) {
+    throw new Error(
+      `"${leaf}" has a character ZFS does not accept in a dataset name; it accepts letters, digits, "_", "-", ` +
+        '".", ":" and space',
+    );
+  }
+  if (leaf === '.' || leaf === '..') {
+    throw new Error(`"${leaf}" names a directory, not a dataset, and ZFS does not accept it as a dataset name`);
+  }
+  if (RESERVED_DATASET_NAMES.includes(leaf)) {
+    throw new Error(`"${leaf}" is a name TrueNAS reserves for its own datasets, so this tool does not rename to it`);
+  }
+  return { dataset, newName, newParent: newSegments.slice(0, -1).join('/') };
+}
+
+/** The rename's params, built in one place so the plan step names exactly the call `execute` makes. */
+function renameParams(request: RenameRequest): CallParams<ApiSurface, 'pool.dataset.rename'> {
+  return [request.dataset, { new_name: request.newName }];
+}
+
+/**
+ * The options the read after the rename is made with: both names in the filter,
+ * so the walk is off, and no property, because only `id` is read.
+ *
+ * The FILTER is written twice — inlined in {@link readBothNames}, because
+ * written to a `const` it widens out of the filter tuple, and again in
+ * {@link bothNamesParams} for the plan step — so a test takes the step back out
+ * of the plan and asserts `execute` made its read with it (#153).
+ */
+const BOTH_NAMES_OPTIONS = { extra: { retrieve_children: false, properties: [] } };
+
+function bothNamesParams(request: RenameRequest): unknown {
+  return [[['id', 'in', [request.dataset, request.newName]]], BOTH_NAMES_OPTIONS];
+}
+
+/** Which of the two names the system lists, matched by id on the response (#153). */
+async function readBothNames(
+  ctx: ToolContext,
+  request: RenameRequest,
+): Promise<{ oldListed: boolean; newListed: boolean }> {
+  const rows = await firstValueFrom(
+    ctx.system.client.api.query(
+      'pool.dataset.query',
+      [['id', 'in', [request.dataset, request.newName]]],
+      BOTH_NAMES_OPTIONS,
+    ),
+  );
+  const ids = rows.map((row) => textOrNull(recordOrNull(row)?.['id']));
+  return { oldListed: ids.includes(request.dataset), newListed: ids.includes(request.newName) };
+}
+
+/**
+ * Refuses a dataset that is, holds or sits inside the system dataset.
+ *
+ * `systemdataset.config` names it in `basename`. A configuration that could not
+ * be read refuses too: a check that defaults to "safe" is the costly direction
+ * (#193), and moving the dataset middleware keeps its own state on is the one
+ * rename this tool must not reach approval with unchecked.
+ */
+async function refuseSystemDataset(ctx: ToolContext, dataset: string): Promise<void> {
+  let basename: string | null;
+  try {
+    const config = recordOrNull(await firstValueFrom(ctx.system.client.api.call('systemdataset.config')));
+    basename = config === null ? null : textOrNull(config['basename']);
+  } catch (reason) {
+    throw new Error(
+      `Whether "${dataset}" is or holds the system dataset could not be read (systemdataset.config failed: ` +
+        `${errorText(reason)}), so nothing is planned`,
+    );
+  }
+  if (basename === null) {
+    throw new Error(
+      `Whether "${dataset}" is or holds the system dataset could not be read (systemdataset.config named no ` +
+        'dataset), so nothing is planned',
+    );
+  }
+  if (basename === dataset || basename.startsWith(`${dataset}/`) || dataset.startsWith(`${basename}/`)) {
+    throw new Error(
+      `"${dataset}" ${basename === dataset ? 'is' : basename.startsWith(`${dataset}/`) ? 'holds' : 'is inside'} ` +
+        `the system dataset "${basename}", where middleware keeps its own state, so this tool does not rename it ` +
+        '— `system_dataset_config` reports which pool holds it',
+    );
+  }
+}
+
+/** What the plan says about the descendants that move with the dataset. */
+async function descendantsSentence(ctx: ToolContext, request: RenameRequest): Promise<string> {
+  const { dataset, newName } = request;
+  let rows: unknown[];
+  try {
+    // Every dataset, through the walk, and the prefix matched on the response:
+    // `dataset_permissions`' descendant read, for its reasons (#168).
+    rows = await firstValueFrom(
+      ctx.system.client.api.query('pool.dataset.query', [], { extra: { retrieve_children: true, properties: [] } }),
+    );
+  } catch (reason) {
+    return (
+      ` Its descendants could not be read (pool.dataset.query failed: ${errorText(reason)}), so which datasets ` +
+      'move with it is not stated here; every one of them does.'
+    );
+  }
+  // A row whose id cannot be read is counted, not dropped (#183): it may be a
+  // descendant, and dropping it moves the sentence towards "moves alone" (#93).
+  const ids = rows.map((row) => textOrNull(recordOrNull(row)?.['id']));
+  const unreadable = ids.filter((id) => id === null).length;
+  const unreadSentence =
+    unreadable === 0
+      ? ''
+      : ` ${plural(unreadable, 'listed dataset')} could not be read by name, and any of them may move with it too.`;
+  const descendants = ids
+    .filter((id): id is string => id !== null && id.startsWith(`${dataset}/`))
+    .sort((left, right) => left.localeCompare(right));
+  if (descendants.length === 0) {
+    return unreadable === 0
+      ? ' No descendant of it was listed, so it moves alone.'
+      : ` No descendant of it was listed by name.${unreadSentence}`;
+  }
+  const named = descendants
+    .slice(0, RENAME_DESCENDANTS_LIMIT)
+    .map((id) => `"${id}" becomes "${newName}${id.slice(dataset.length)}"`);
+  const rest = descendants.length - named.length;
+  return (
+    ` ${plural(descendants.length, 'descendant')} ${descendants.length === 1 ? 'moves' : 'move'} with it: ` +
+    `${named.join('; ')}${rest > 0 ? `; and ${rest} more, not named here (the first ${RENAME_DESCENDANTS_LIMIT} are)` : ''}.` +
+    unreadSentence
+  );
+}
+
+/**
+ * What the plan says refers to the dataset, as `pool.dataset.attachments`
+ * reports it.
+ *
+ * Each entry is named by its type and its names, through an allowlist. The
+ * names are read with `strictTextList` (#93): a list one name shorter says one
+ * fewer thing refers to the dataset, which is the claim an approver acts on. An
+ * entry that could not be read is counted, for the same reason. A failed read
+ * does not fail the plan, and says so, because silence there reads as
+ * "nothing refers to it".
+ */
+async function attachmentsSentence(ctx: ToolContext, dataset: string): Promise<string> {
+  const unknownFate =
+    ' WHAT HAPPENS TO EACH OF THESE ON RENAME IS NOT ESTABLISHED HERE: this tool does not update them, and does ' +
+    'not state that the system will.';
+  let answer: unknown;
+  try {
+    answer = await firstValueFrom(ctx.system.client.api.call('pool.dataset.attachments', [dataset]));
+  } catch (reason) {
+    return (
+      ` WHAT REFERS TO "${dataset}" COULD NOT BE ESTABLISHED (pool.dataset.attachments failed: ` +
+      `${errorText(reason)}); shares, tasks, apps and VMs may refer to it by name or path.`
+    );
+  }
+  if (!Array.isArray(answer)) {
+    return (
+      ` WHAT REFERS TO "${dataset}" COULD NOT BE ESTABLISHED (pool.dataset.attachments did not answer with a ` +
+      'list); shares, tasks, apps and VMs may refer to it by name or path.'
+    );
+  }
+  if (answer.length === 0) {
+    return (
+      ` The system reports nothing referring to "${dataset}" (pool.dataset.attachments listed none); whether ` +
+      'that read covers everything that can refer to a dataset is not stated by the API (unconfirmed).'
+    );
+  }
+  let unreadable = 0;
+  const parts: string[] = [];
+  for (const entry of answer) {
+    const held = recordOrNull(entry);
+    if (held === null) {
+      unreadable += 1;
+      continue;
+    }
+    const type = textOrNull(held['type']);
+    const service = textOrNull(held['service']);
+    const names = strictTextList(held['attachments']);
+    parts.push(
+      `${type === null ? 'an entry of a type that could not be read' : type}` +
+        `${service === null ? '' : ` (service ${service})`}: ` +
+        `${names === null ? 'names that could not be read' : names.length === 0 ? 'no name listed' : names.map((name) => `"${name}"`).join(', ')}`,
+    );
+  }
+  if (unreadable > 0) parts.push(`${plural(unreadable, 'entry')} that could not be read`);
+  return ` The system reports these referring to "${dataset}": ${parts.join('; ')}.${unknownFate}`;
+}
+
+const DATASET_RENAME_GUIDANCE =
+  '`dataset` and `new_name` are the names passed. `renamed` is read off `pool.dataset.query` made after the ' +
+  'call, NEVER from the call returning, since the call answers with nothing: true is the old name no longer ' +
+  'listed and the new one listed; false is that read completing and showing anything else, which ' +
+  '`old_name_listed` and `new_name_listed` spell out; null is that read failing, with `read_error` naming ' +
+  'why. NULL IS NOT "NOT RENAMED" — the call had already been accepted, and `storage_list_datasets` is how ' +
+  'to check. `lookup` is `READ` or `UNREADABLE`, and both listed fields are null under the second.';
+
+export const datasetRename: MutatingTool = {
+  name: 'dataset_rename',
+  description:
+    'Renames one ZFS dataset within its pool on this TrueNAS system, after a plan naming what refers to it. ' +
+    'Two-phase: called without a confirmation_token it returns a plan for user approval; called with one it ' +
+    'sends the rename. `dataset` is the full name as `storage_list_datasets` reports it in `id`, and ' +
+    '`new_name` the full new name; the new name may sit under a different parent, which must already exist ' +
+    'in the same pool. THE PLAN FAILS, NAMING THE REASON, for a dataset the system does not list, a pool\'s ' +
+    'root dataset, the system dataset or a dataset that holds it or sits inside it (as `systemdataset.config` ' +
+    'names it — a configuration that could not be read refuses too), a new name in another pool, a new name ' +
+    'that already exists or that sits beneath the dataset itself, a new parent that does not exist or is a ' +
+    'volume, a new last part that is `.` or `..` or holds a character other than letters, digits, `_`, `-`, ' +
+    '`.`, `:` and space, and `ix-applications` and `.system`. Name length is not checked here, and ZFS ' +
+    'rejects a name that is too long. EVERY DESCENDANT MOVES WITH IT: ' +
+    `"tank/a/b" becomes "tank/new/b". The plan names them, the first ${RENAME_DESCENDANTS_LIMIT} by name and ` +
+    'the rest by count. THE PLAN LISTS WHAT `pool.dataset.attachments` REPORTS REFERS TO THE DATASET — ' +
+    'shares, tasks, apps, VMs, whatever the system reports — by type and name. THIS TOOL DOES NOT UPDATE ' +
+    'THOSE REFERENCES AND DOES NOT CLAIM THE SYSTEM WILL: what happens to each kind on rename is ' +
+    '(unconfirmed), and a reference left pointing at the old name or path breaks. Where that read fails the ' +
+    'plan says what refers to the dataset could not be established; it does not say "nothing". `recursive` ' +
+    'and `force` are not taken. A BUSY DATASET — open files, a running VM — IS REJECTED BY THE SYSTEM, and ' +
+    'that rejection is passed through naming the dataset. Everything is read when the plan is made and not ' +
+    "again. `destructiveness` is `reversible`: renaming back restores the name, BUT NOT WHAT BROKE IN " +
+    'BETWEEN — a share, task, app or VM that failed while its reference pointed at a name that did not ' +
+    'exist. ' +
+    DATASET_RENAME_GUIDANCE,
+  resultGuidance: DATASET_RENAME_GUIDANCE,
+  inputSchema: {
+    type: 'object',
+    properties: {
+      dataset: {
+        type: 'string',
+        description: 'The dataset\'s full name, e.g. "tank/projects", as `storage_list_datasets` reports it in `id`.',
+      },
+      new_name: {
+        type: 'string',
+        description: 'The new full name in the same pool, e.g. "tank/archive"; its parent must already exist.',
+      },
+    },
+    required: ['dataset', 'new_name'],
+  },
+  requiredRole: Role.Full,
+  mutating: true,
+  // Renaming back undoes the name; what broke while it was gone is not undone,
+  // which the description says (#153).
+  destructiveness: 'reversible',
+  normalizeArgs(rawArgs) {
+    const { dataset, newName } = parseRenameRequest(rawArgs);
+    return { dataset, new_name: newName };
+  },
+  async plan(ctx, rawArgs): Promise<PlanStep[]> {
+    const request = parseRenameRequest(rawArgs);
+    const { dataset, newName, newParent } = request;
+    await readPlannedDataset(ctx, dataset, []);
+    await refuseSystemDataset(ctx, dataset);
+    let existing: Record<string, unknown> | null;
+    try {
+      existing = await datasetRow(ctx, newName, []);
+    } catch (reason) {
+      throw new Error(
+        `Whether dataset "${newName}" already exists could not be read (pool.dataset.query failed: ` +
+          `${errorText(reason)}), so nothing is planned`,
+      );
+    }
+    if (existing !== null) throw new Error(`Dataset "${newName}" already exists on this system`);
+    // ZFS renames under an existing parent only; this tool creates none.
+    let parentRow: Record<string, unknown> | null;
+    try {
+      parentRow = await datasetRow(ctx, newParent, []);
+    } catch (reason) {
+      throw new Error(
+        `New parent dataset "${newParent}" could not be read (pool.dataset.query failed: ${errorText(reason)}), ` +
+          'so nothing is planned',
+      );
+    }
+    if (parentRow === null) {
+      throw new Error(`New parent dataset "${newParent}" does not exist on this system, and this tool does not create it`);
+    }
+    if (textOrNull(parentRow['type']) === 'VOLUME') {
+      throw new Error(`New parent dataset "${newParent}" is a volume, and ZFS does not hold a dataset under one`);
+    }
+    const descendants = await descendantsSentence(ctx, request);
+    const attachments = await attachmentsSentence(ctx, dataset);
+    return [
+      {
+        method: 'pool.dataset.rename',
+        params: renameParams(request),
+        description:
+          `Rename dataset "${dataset}" to "${newName}".${descendants}${attachments} A busy dataset is rejected ` +
+          'by the system, since `force` is not sent. Everything above was read when this plan was made and is ' +
+          'not read again.',
+      },
+      {
+        method: 'pool.dataset.query',
+        params: bothNamesParams(request),
+        description:
+          `After the rename, read whether "${dataset}" and "${newName}" are listed, to report whether the ` +
+          'rename took effect. Changes nothing.',
+      },
+    ];
+  },
+  async execute(ctx, rawArgs) {
+    const request = parseRenameRequest(rawArgs);
+    const { dataset, newName } = request;
+    try {
+      await firstValueFrom(ctx.system.client.api.call('pool.dataset.rename', renameParams(request)));
+    } catch (reason) {
+      throw new Error(`Renaming dataset "${dataset}" to "${newName}" failed: ${errorText(reason)}`);
+    }
+    // The call answers `null`, so the outcome is read rather than assumed
+    // (#161). The rename has landed by here, so this read may not fail the tool.
+    let reading: { oldListed: boolean; newListed: boolean } | null = null;
+    let readError: string | null = null;
+    try {
+      reading = await readBothNames(ctx, request);
+    } catch (reason) {
+      readError = errorText(reason);
+    }
+    return {
+      dataset,
+      new_name: newName,
+      lookup: reading === null ? 'UNREADABLE' : 'READ',
+      read_error: readError,
+      old_name_listed: reading?.oldListed ?? null,
+      new_name_listed: reading?.newListed ?? null,
+      renamed: reading === null ? null : !reading.oldListed && reading.newListed,
     };
   },
 };

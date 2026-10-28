@@ -26,8 +26,10 @@
  * default, a state vocabulary, a field name. Those stay in the file that
  * defines them and are passed in.
  *
- * {@link watchJob} is the one thing here that is not a narrowing, and it is here
- * for the same reason the narrowings are: four tool families had copied it (#166).
+ * {@link watchJob} is not a narrowing, and it is here for the same reason the
+ * narrowings are: four tool families had copied it (#166). The switching
+ * helpers at the end — {@link switchOutcome} and the three beside it — came
+ * here the same way, when a second family gained a switching tool (#182).
  */
 
 import type { TrueNasApiClient } from '@truenas/api-client';
@@ -42,7 +44,7 @@ import {
   throwError,
   timer,
 } from 'rxjs';
-import type { ApiSurface } from '@/catalog/tool';
+import type { ApiSurface, PlanStep } from '@/catalog/tool';
 
 /**
  * One string field of a row, or null where the system reported no value.
@@ -164,6 +166,14 @@ export function unreportedKeys(
 export const NO_REASON = 'the system reported no reason';
 
 /**
+ * What a label the system named no value for is stated as, in a plan that
+ * names a row in human terms. Stated rather than dropped: a plan silently
+ * omitting a label reads as a row without one, and the approver cannot tell
+ * which.
+ */
+export const NONE_REPORTED = '(the system reported none)';
+
+/**
  * Why a read failed, in words.
  *
  * A rejection is not necessarily an `Error` — the client rejects with whatever
@@ -191,10 +201,125 @@ export function errorText(reason: unknown): string {
   return textOrNull(reason) ?? NO_REASON;
 }
 
+/** The JSON-RPC code for a method the server does not have. */
+const METHOD_NOT_FOUND = -32601;
+
+/** The middleware's own name for the same thing. */
+const NO_SUCH_METHOD = 'ENOMETHOD';
+
+/**
+ * Whether a rejection is the system saying it has no such method, rather than a
+ * method it has and would not run.
+ *
+ * It recognises only the two spellings that mean exactly that — the JSON-RPC
+ * code for an absent method, and the middleware's own error name for it — in
+ * the four places the client documents an error arriving: the rejection itself,
+ * a nested `data`, and the `reason` or `message` text either carries. It
+ * deliberately does not match looser English like "not found", which is also
+ * what a system says about an id that does not exist.
+ *
+ * Here since #183, when `smb_share_create` became the second family to need it:
+ * `nvmeof_list` reports a system without the method as having no NVMe-oF, and
+ * the share create reads it as a pre-check it cannot call rather than one that
+ * refused. In both, getting it wrong costs a raised error rather than a wrong
+ * answer — an unrecognised rejection is treated as the method having run.
+ *
+ * (unconfirmed) Which of those shapes a TrueNAS lacking a method actually
+ * rejects with has not been observed against a live system — only read off the
+ * client's own error types.
+ */
+export function isMissingMethod(reason: unknown): boolean {
+  if (reason instanceof Error) return namesMissingMethod(reason.message);
+  if (typeof reason !== 'object' || reason === null) return namesMissingMethod(reason);
+  const carrier = reason as Record<string, unknown>;
+  if (carrier['code'] === METHOD_NOT_FOUND) return true;
+  if (carrier['errname'] === NO_SUCH_METHOD) return true;
+  if (namesMissingMethod(carrier['reason']) || namesMissingMethod(carrier['message'])) return true;
+  const data = carrier['data'];
+  return typeof data === 'object' && data !== null && isMissingMethod(data);
+}
+
+/** Whether some text the system sent names the absent-method error. */
+function namesMissingMethod(text: unknown): boolean {
+  return typeof text === 'string' && text.includes(NO_SUCH_METHOD);
+}
+
+/**
+ * Whether `got` holds what `wanted` names, key by key: false as soon as one key
+ * reads back as a different value, null where none does but at least one could
+ * not be read on either side, and true only where every key was read on both
+ * and agrees. A definite mismatch outranks an unreadable field — one value the
+ * system reported back as something else is already "not what was asked for".
+ *
+ * Only the keys of `wanted` are compared, so a caller passes the fields a
+ * request SENT and a field nobody asked about cannot make a call read as
+ * unconfirmed. Here since #183, when the SMB share mutations became the second
+ * family to derive `confirmed` this way after the scrub tasks (#181).
+ */
+export function agreement(
+  wanted: Record<string, string | number | boolean | null | undefined>,
+  got: Record<string, string | number | boolean | null | undefined>,
+): boolean | null {
+  let unread = false;
+  for (const key of Object.keys(wanted)) {
+    const want = wanted[key] ?? null;
+    const have = got[key] ?? null;
+    if (want === null || have === null) {
+      unread = true;
+    } else if (want !== have) {
+      return false;
+    }
+  }
+  return unread ? null : true;
+}
+
+/**
+ * Arguments the API takes and a mutating tool does not, refused by name.
+ * Silently dropping one would let a caller believe it was applied. Here since
+ * #185, when the iSCSI target mutations became the second family to refuse
+ * arguments this way after the SMB and NFS shares (#183, #184).
+ */
+export function refuseArgs(args: Record<string, unknown>, keys: readonly string[], why: string): void {
+  for (const key of keys) {
+    if (args[key] !== undefined) throw new Error(`"${key}" is not accepted by this tool: ${why}`);
+  }
+}
+
 /** `1 alert` / `2 alerts`, so a rendered reason reads as English at either count. */
 export function plural(count: number, noun: string): string {
   return `${count} ${noun}${count === 1 ? '' : 's'}`;
 }
+
+const BYTE_UNITS = ['KiB', 'MiB', 'GiB', 'TiB', 'PiB', 'EiB'];
+
+/**
+ * A byte count as a plan states it: the exact number, then the same size in
+ * binary units so an approver does not have to count digits. The exact number
+ * comes first because it is what is sent; the rendering is marked "about"
+ * wherever rounding it to two places changed it. Here since #198, when
+ * `vm_create`'s zvol size became the second family to state bytes in a plan
+ * after the dataset quotas (#189).
+ */
+export function bytesText(bytes: number): string {
+  const exact = `${bytes} ${bytes === 1 ? 'byte' : 'bytes'}`;
+  if (bytes < 1024) return exact;
+  let value = bytes;
+  let unit = -1;
+  while (value >= 1024 && unit < BYTE_UNITS.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  const rounded = Number(value.toFixed(2));
+  const approximate = rounded * 1024 ** (unit + 1) === bytes ? '' : 'about ';
+  return `${exact} (${approximate}${rounded} ${BYTE_UNITS[unit]})`;
+}
+
+/**
+ * ZFS's dataset-name character set: letters, digits, `_`, `-`, `.`, `:` and
+ * space. Here since #198, when `vm_create` became the second family to name a
+ * new dataset — a zvol — after `dataset_create` (#191).
+ */
+export const DATASET_NAME_CHARS = /^[A-Za-z0-9_.: -]+$/;
 
 /**
  * The largest instant `Date` accepts, in milliseconds since the epoch.
@@ -409,3 +534,144 @@ export async function watchJob<Extra extends object = Record<never, never>>(
   };
   return { ...reported, ...options.extra?.(record, ended) } as WatchedJob & Extra;
 }
+
+/*
+ * THE SWITCHING TOOLS' SHARED HALF. `scheduled_task_set_enabled` and
+ * `automated_task_set_enabled` in `tasks.ts` and `share_set_enabled` in
+ * `shares.ts` each move one row's `enabled` flag through an `(id, { enabled })`
+ * update that answers with the updated row, and each reports the move the same
+ * way. Everything below says the same thing for all three — which row an id
+ * names, which way the switch will move, the read step's wording, and how the
+ * outcome is derived — so it is here rather than copied into a second family
+ * (#182). What each tool names the thing it switches, and where its ids come
+ * from, stays in its own file and is passed in.
+ *
+ * `user_set_locked` in `accounts.ts` moves a different boolean, `locked`,
+ * through the same shape of call (#188), so {@link switchOutcome} takes the
+ * field's name. {@link switchSentence} does not: its words are "enabled" and
+ * "disabled", and the words are the tool's own.
+ */
+
+/**
+ * The row the system listed under this id, or null where it listed none that
+ * did.
+ *
+ * The id is checked on the RESPONSE and not only asked for in the filter. An
+ * unrecognised query parameter is dropped rather than refused, so a filter that
+ * did not apply comes back as the whole table and looks exactly like one that
+ * matched everything — and the first row of that is a different row, which is
+ * the one mistake a switching tool must not make. The filter is still sent, for
+ * the same reason `select` is sent in `tasks_recent_runs`: it bounds what
+ * crosses the wire, and it is not what decides.
+ */
+export function rowWithId(rows: unknown, id: number): Record<string, unknown> | null {
+  if (!Array.isArray(rows)) return null;
+  for (const row of rows) {
+    const held = recordOrNull(row);
+    if (held !== null && numberOrNull(held['id']) === id) return held;
+  }
+  return null;
+}
+
+/**
+ * What the plan says the call will do, given the state the row is in now.
+ *
+ * Three cases and not two, as `alerts_dismiss`'s is: a row whose `enabled`
+ * could not be read as a boolean is neither already there nor about to move,
+ * and saying either would be a claim the read did not establish.
+ */
+export function switchSentence(current: boolean | null, target: boolean): string {
+  if (current === null) {
+    return 'Whether it is enabled could not be read, so this may change nothing.';
+  }
+  if (current === target) {
+    return `It is already ${current ? 'enabled' : 'disabled'}, so this changes nothing and is not an error.`;
+  }
+  return `It is ${current ? 'enabled' : 'disabled'}, so this will ${target ? 'enable' : 'disable'} it.`;
+}
+
+/**
+ * The params the read step actually reaches the middleware with.
+ *
+ * The empty options object is not padding: `api.query(method, filters)`
+ * dispatches `[filters ?? [], options ?? {}]`, so the call carries two
+ * positional params whether or not the caller passed the second. A plan step
+ * naming only the filter would be showing the user a call one argument shorter
+ * than the one that runs — which is the same defect as a plan naming only the
+ * mutation, one level down.
+ */
+function readParams(id: number): unknown {
+  return [[['id', '=', id]], {}];
+}
+
+/**
+ * The plan's first step: the read `execute` makes before the mutation.
+ *
+ * One wording for every switching tool. A step that said "changes nothing" in
+ * one tool and something subtly different in another would be two accounts of
+ * one call, and this is the sentence a person reads before approving.
+ */
+export function readStep(method: string, noun: string, id: number): PlanStep {
+  return {
+    method,
+    params: readParams(id),
+    description:
+      `Read this system's ${noun} with id ${id}, to report whether it was ` +
+      'already in the state this call moves it to. Changes nothing.',
+  };
+}
+
+/**
+ * What a switching tool reports about the change it just made, given the read
+ * before the call and the response to it.
+ *
+ * Shared because every field is derived the same way, and derived wrongly in
+ * ways that are easy to reintroduce one copy at a time: `changed` compares the
+ * two READINGS rather than the request, `confirmed` is the separate fact that
+ * the response agrees with the request, and both are null wherever a reading
+ * behind them is. What is NOT here is anything naming the thing switched — the
+ * caller adds its own `id` and, where it has one, its discriminator.
+ *
+ * The read is caught rather than thrown: it exists to describe the outcome, and
+ * letting it fail the call would lose an approval the user has already given
+ * for a mutation that is still safe to make. The update is then issued
+ * unconditionally, whatever the read said — skipping it for a row the read no
+ * longer lists would be `execute` branching on state read at execution time,
+ * which is what the confirmation token cannot bind.
+ *
+ * `field` is the boolean switched, and names the two readings
+ * `previously_<field>` and `resulting_<field>`.
+ */
+export async function switchOutcome(
+  read: () => Promise<unknown>,
+  update: () => Promise<unknown>,
+  id: number,
+  wanted: boolean,
+  field = 'enabled',
+): Promise<Record<string, unknown>> {
+  let row: Record<string, unknown> | null = null;
+  let lookupError: string | null = null;
+  try {
+    row = rowWithId(await read(), id);
+  } catch (reason) {
+    lookupError = errorText(reason);
+  }
+  const updated = await update();
+  const previous = row === null ? null : booleanOrNull(row[field]);
+  // The update methods answer with the updated entity, so what the response
+  // says about the field is the state that actually resulted — read back
+  // through the same guard rather than echoing what was asked for.
+  const resulting = booleanOrNull(recordOrNull(updated)?.[field]);
+  return {
+    lookup: lookupError !== null ? 'UNREADABLE' : row === null ? 'NOT_FOUND' : 'FOUND',
+    lookup_error: lookupError,
+    [`previously_${field}`]: previous,
+    [`resulting_${field}`]: resulting,
+    // Both readings or nothing. A `changed` derived from the request rather
+    // than from the response would report a call the system did not apply as
+    // having changed something.
+    changed: previous === null || resulting === null ? null : previous !== resulting,
+    confirmed: resulting === null ? null : resulting === wanted,
+  };
+}
+

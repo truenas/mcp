@@ -1,6 +1,10 @@
+import type { JobParams } from '@truenas/api-client';
 import { firstValueFrom } from 'rxjs';
 import { Role } from '@/interfaces';
-import { ReadOnlyTool, SystemHandle } from '@/catalog/tool';
+import type { MutatingTool, PlanStep, ToolContext } from '@/catalog/tool';
+import { ApiSurface, ReadOnlyTool, SystemHandle } from '@/catalog/tool';
+import { appsList } from '@/tools/apps';
+import { readEnvironments, type BootEnvironment } from '@/tools/boot';
 import {
   MAX_TIME_MS,
   MiddlewareDate,
@@ -8,10 +12,16 @@ import {
   booleanOrNull,
   errorText,
   numberOrNull,
+  plural,
   recordOrNull,
+  refuseArgs,
   strictTextList,
   textOrNull,
+  watchJob,
 } from '@/tools/common';
+import { nfsClients } from '@/tools/nfs';
+import { tasksRecentRuns } from '@/tools/tasks';
+import { vmsList } from '@/tools/vms';
 
 /**
  * Grounds the LLM on what it is talking to — version, hostname, hardware —
@@ -780,8 +790,9 @@ function rebootReasons(value: unknown): RebootReason[] | null {
  *
  * WHAT THIS TOOL DELIBERATELY DOES NOT DO:
  *
- * - **It does not reboot anything, or schedule or cancel one.** `system.reboot`
- *   exists and is mutating; no tool here is.
+ * - **It does not reboot anything, or schedule or cancel one.** That is
+ *   `system_reboot` (#201), whose `boot_id_before` is compared against this
+ *   tool's `boot_id`.
  * - **It does not read the other node of an HA pair.**
  *   `failover.reboot.info` answers the same question about the peer, and
  *   `ha_status` is the tool that would grow it.
@@ -1539,6 +1550,606 @@ export const upsConfig: ReadOnlyTool = {
       // refusal `automated_tasks_list` makes about an rsync task's remote end.
       remote_host: textOrNull(settings['remotehost']),
       remote_port: numberOrNull(settings['remoteport']),
+    };
+  },
+};
+
+/**
+ * The arguments `update.run` takes and this tool does not, refused by name
+ * (#200). `reboot` above all: the restart is a separate approval, and this tool
+ * always sends it as false. The rest choose WHAT is installed, which this tool
+ * leaves to the update `system_update_status` reports as available.
+ */
+const UPDATE_RUN_REFUSED = ['reboot', 'train', 'version', 'dataset_name', 'resume'] as const;
+
+function parseUpdateApplyArgs(args: Record<string, unknown>): void {
+  refuseArgs(
+    args,
+    UPDATE_RUN_REFUSED,
+    'this tool installs the update `system_update_status` reports as available, on the configured train, and ' +
+      'never reboots',
+  );
+}
+
+/**
+ * The params the install is made with. `reboot` is SENT as false rather than
+ * left out, because the surface does not state the middleware's default and an
+ * omitted field would leave the restart to it (#197).
+ */
+function updateRunParams(): JobParams<ApiSurface, 'update.run'> {
+  return [{ reboot: false }];
+}
+
+/**
+ * Fails the plan unless `failover.licensed` reads as false.
+ *
+ * An HA pair updates through a failover-aware flow, and whether `update.run` is
+ * valid on one is (unconfirmed), so this tool stays off HA systems. That is this
+ * catalog's scope line rather than a middleware refusal, so #161's "a state that
+ * could not be read does not refuse" does not apply: an unreadable licence has
+ * not placed the system outside the line, and the plan refuses it as #198's
+ * plan-time checks refuse an unreadable precondition.
+ */
+async function refuseHaSystem(ctx: ToolContext): Promise<void> {
+  let licensed: unknown;
+  try {
+    licensed = await firstValueFrom(ctx.system.client.api.call('failover.licensed'));
+  } catch (reason) {
+    throw new Error(
+      `Whether this system is an HA pair could not be read (failover.licensed failed: ${errorText(reason)}), so ` +
+        'nothing is planned; `ha_status` reports it',
+    );
+  }
+  if (licensed === true) {
+    throw new Error(
+      'This system is licensed for HA (failover.licensed is true). An HA pair updates through a failover-aware ' +
+        'flow, and this tool does not update one; `ha_status` reports the pair',
+    );
+  }
+  if (licensed !== false) {
+    throw new Error(
+      'failover.licensed did not answer true or false, so whether this system is an HA pair is not established ' +
+        'and nothing is planned; `ha_status` reports it',
+    );
+  }
+}
+
+/** What the plan read about the update it is approving. */
+interface UpdateTarget {
+  train: string | null;
+  target: string;
+  current: VersionAttempt;
+}
+
+/**
+ * The update the system reports as available, read through
+ * `system_update_status`'s own seam — {@link readStatus}, {@link checkFailure}
+ * and {@link readVersion} — so the two tools cannot disagree about what
+ * "available" means.
+ *
+ * No update and an update that could not be established both fail the plan,
+ * and SAY WHICH: a null check is not "no update" (#93), and neither is a reason
+ * to approve an install.
+ */
+async function readUpdateTarget(ctx: ToolContext): Promise<UpdateTarget> {
+  let report: UpdateReport;
+  let current: VersionAttempt;
+  try {
+    [report, current] = await Promise.all([readStatus(ctx.system), readVersion(ctx.system)]);
+  } catch (reason) {
+    throw new Error(
+      `Whether an update is available could not be read (update.status failed: ${errorText(reason)}), so nothing ` +
+        'is planned',
+    );
+  }
+  // The same gate `system_update_status` applies: an answer exists only where
+  // the system said its own check worked and sent a status.
+  const status = report.code === 'NORMAL' ? report.status : null;
+  if (status === null) {
+    throw new Error(
+      `Whether an update is available could not be established (${checkFailure(report)}). That is not "no ` +
+        'update"; nothing is planned. `system_update_status` reports the same check',
+    );
+  }
+  const train = textOrNull(recordOrNull(status.current_version)?.['train']);
+  if (status.new_version === null) {
+    throw new Error(
+      `No update is available${train === null ? '' : ` on the train "${train}"`}: the system reports it is up to ` +
+        'date, so there is nothing to install',
+    );
+  }
+  const target = textOrNull(recordOrNull(status.new_version)?.['version']);
+  if (target === null) {
+    throw new Error(
+      'The system reports an update is available but names no version this tool could read, so the plan cannot ' +
+        'say what would be installed; nothing is planned',
+    );
+  }
+  return { train, target, current };
+}
+
+/** How long `system_update_apply` watches its job: a ceiling on its patience, not an estimate (#122). */
+const UPDATE_APPLY_WATCH_MS = 30_000;
+const UPDATE_APPLY_WATCH_SECONDS = UPDATE_APPLY_WATCH_MS / 1000;
+
+/** The job state this tool reads as an install that worked. Its own (#86, #161). */
+const UPDATE_JOB_SUCCESS_STATES = new Set(['SUCCESS']);
+
+/** The step for the read `execute` makes after the watch (#153). */
+function bootEnvironmentStep(): PlanStep {
+  return {
+    method: 'boot.environment.query',
+    params: [],
+    description:
+      `Read the boot environments WHEN THE WATCH ENDS — UP TO ${UPDATE_APPLY_WATCH_SECONDS} SECONDS AFTER THE ` +
+      'CALL IS MADE, AND NOT WHEN THE INSTALL FINISHES — to report which one the system is running and which one ' +
+      'is marked for the next boot. Changes nothing.',
+  };
+}
+
+/**
+ * The one environment the list marks with `flag`, by name, or null where that
+ * is not established: the read failed, no entry or more than one is marked, an
+ * entry's flag could not be read (it may be the marked one), or the marked
+ * entry's name could not be read.
+ */
+function soleMarked(
+  entries: BootEnvironment[] | null,
+  flag: 'active' | 'active_on_reboot',
+): string | null {
+  if (entries === null || entries.some((entry) => entry[flag] === null)) return null;
+  const marked = entries.filter((entry) => entry[flag] === true);
+  return marked.length === 1 ? (marked[0] as BootEnvironment).name : null;
+}
+
+/**
+ * Which boot environment is running and which is marked for the next boot,
+ * read after the watch. A failed read is data, not a failed call: the install
+ * has already been started (#161).
+ */
+async function nextBoot(ctx: ToolContext): Promise<Record<string, unknown>> {
+  const environments = await readEnvironments(ctx.system);
+  const running = soleMarked(environments.value, 'active');
+  const next = soleMarked(environments.value, 'active_on_reboot');
+  return {
+    environments_read_error: environments.error,
+    running_environment: running,
+    active_on_reboot: next,
+    next_boot_changes_environment: running === null || next === null ? null : running !== next,
+  };
+}
+
+const UPDATE_APPLY_GUIDANCE =
+  '`ended` is whether the install job was ESTABLISHED to have reached a state it will not move out of. FALSE ' +
+  'MEANS NOTHING WAS ESTABLISHED: the download and install may still be running — A LARGE DOWNLOAD ROUTINELY ' +
+  'OUTLIVES THE WATCH, so `ended` false with a `job_id` is the ordinary answer — the watch may have been cut ' +
+  'short by a dropped connection, or no job was seen at all, and in none of them has anything failed. ' +
+  '`tasks_recent_runs` is where the job is followed after that. `succeeded` is true where the job ended in ' +
+  '`SUCCESS`, false where it ended in any other state, and null wherever `ended` is false. `job_state` is the ' +
+  'state the watch last saw, `error` the text the job recorded (null where it recorded none), and `finished_at` ' +
+  'when it ended, as an ISO 8601 UTC timestamp, null wherever `ended` is false. `job_id` is the job\'s numeric ' +
+  'identity; null where no job event named this request, which does not mean nothing started. ' +
+  '`watched_seconds` is the ceiling that applied, not how long the watch lasted. `running_environment` and ' +
+  '`active_on_reboot` are the boot environment the system is running and the one marked for the NEXT boot, ' +
+  'read from `boot.environment.query` WHEN THE WATCH ENDS, NOT WHEN THE INSTALL DOES. Each is null where it was ' +
+  'not established — the read failed (`environments_read_error` says why), no environment or more than one was ' +
+  'marked, or an entry could not be read — and a null is never "none". `next_boot_changes_environment` is true ' +
+  'where both are known and differ, which means ONLY that the next boot runs a different environment from the ' +
+  'one running now: WHETHER THAT ENVIRONMENT IS THIS UPDATE\'S IS NOT ESTABLISHED, since nothing was read ' +
+  'before the call and an environment marked earlier reads the same, so compare `active_on_reboot` with the ' +
+  'target version the plan named. It is false where they are the same, which AFTER A JOB THAT SUCCEEDED means ' +
+  'the next boot does NOT run the update, and null wherever either is null. Read before the job has ended it ' +
+  'describes the system part-way through, not the outcome. ' +
+  '`system_reboot_info` reports whether the system says it needs restarting.';
+
+export const systemUpdateApply: MutatingTool = {
+  name: 'system_update_apply',
+  description:
+    'Downloads and installs the TrueNAS update a system reports as available, into a new boot environment, ' +
+    'WITHOUT REBOOTING. Two-phase: called without a confirmation_token it returns a plan for user approval; ' +
+    'called with one it starts the install. It takes no arguments: it installs the update ' +
+    '`system_update_status` reports as available, on the train the system is configured with, and `reboot`, ' +
+    '`train`, `version`, `dataset_name` and `resume` are refused. `update.run` is always sent `reboot: false`; ' +
+    'the system keeps running its current version until it is restarted, and THIS TOOL NEVER RESTARTS IT. The ' +
+    'plan fails where no update is available, and where availability could not be established, saying which — ' +
+    'the second is not "no update". It also fails on a system licensed for HA, naming `ha_status`: an HA pair ' +
+    'updates through a failover-aware flow this tool does not take. The plan states the current version, the ' +
+    'target version and the train. Every check is made when the plan is made and NOT AGAIN; the middleware ' +
+    'installs whichever update it finds available when the call runs. WHETHER THE MIDDLEWARE MARKS THE NEW BOOT ' +
+    'ENVIRONMENT FOR THE NEXT BOOT IS (unconfirmed) here, so the result reads it back from the boot environments ' +
+    'rather than assuming it. NOTHING ON THE POOLS IS CHANGED: a system update does NOT upgrade pool ZFS feature ' +
+    'flags, which `storage_pool_status` reports as `feature_flags_current`. Under fan-out this runs on every ' +
+    'system selected, under one confirmation, and the plan is made per system — read each system\'s. ' +
+    '`destructiveness` is `reversible` because the previous boot environment remains and can be activated from ' +
+    'the TrueNAS UI, and that MUST NOT be read as "this catalog can undo it": NO TOOL HERE ACTIVATES A BOOT ' +
+    'ENVIRONMENT. Choosing a train or a version, a manual update file, and restarting are not done here. THE ' +
+    'RESULT IS ABOUT THE JOB THIS CALL STARTED: the tool watches it for at most `watched_seconds` and then ' +
+    'returns what it has, leaving the install going. ' +
+    UPDATE_APPLY_GUIDANCE,
+  resultGuidance: UPDATE_APPLY_GUIDANCE,
+  inputSchema: { type: 'object', properties: {} },
+  requiredRole: Role.Full,
+  mutating: true,
+  // The previous boot environment stays, so the system can go back to it. No
+  // tool here activates one, which the description says beside the field (#153).
+  destructiveness: 'reversible',
+  normalizeArgs(rawArgs) {
+    parseUpdateApplyArgs(rawArgs);
+    return {};
+  },
+  async plan(ctx, rawArgs): Promise<PlanStep[]> {
+    parseUpdateApplyArgs(rawArgs);
+    await refuseHaSystem(ctx);
+    const { train, target, current } = await readUpdateTarget(ctx);
+    const now =
+      current.value === null
+        ? `a version that could not be read (${current.error ?? 'the system reported none'})`
+        : `version ${current.value}`;
+    return [
+      {
+        method: 'update.run',
+        params: updateRunParams(),
+        description:
+          `Download and install the TrueNAS update ${target}` +
+          `${train === null ? ', on a train the system reported no name for' : ` on the train "${train}"`}, as ` +
+          `\`update.status\` reported it when this plan was made; the system is running ${now}. THE SYSTEM ` +
+          `WILL NOT REBOOT: \`reboot\` is sent as false, so it keeps running ${now} until it is restarted, and ` +
+          'this tool does not restart it. The install goes into a new boot environment; whether it is marked for ' +
+          'the next boot is (unconfirmed) and is read back below. The middleware installs whichever update it ' +
+          'finds available when the call runs, which is this one unless the train publishes another first; ' +
+          'nothing read for this plan is read again. Nothing on the pools changes, and pool ZFS feature flags ' +
+          'are not upgraded. This starts a background job; the job is then followed through the client\'s own ' +
+          `tracking, which reads \`core.get_jobs\` and changes nothing, for at most ${UPDATE_APPLY_WATCH_SECONDS} ` +
+          'seconds. The download and install continue after that whether or not they have finished, and ' +
+          '`tasks_recent_runs` is where the job is followed.',
+      },
+      bootEnvironmentStep(),
+    ];
+  },
+  async execute(ctx, rawArgs) {
+    parseUpdateApplyArgs(rawArgs);
+    const api = ctx.system.client.api;
+    // `update.run` declares the literal `true` as its answer, which carries
+    // nothing, so no `extra` reads it; the outcome is the job's state (#164).
+    const job = await watchJob(api, api.callAndGetJobId('update.run', updateRunParams()), {
+      watchMs: UPDATE_APPLY_WATCH_MS,
+      successStates: UPDATE_JOB_SUCCESS_STATES,
+    });
+    return { watched_seconds: UPDATE_APPLY_WATCH_SECONDS, ...job, ...(await nextBoot(ctx)) };
+  },
+};
+
+/**
+ * `delay` is the one argument `system.reboot` takes beside the reason, and it is
+ * refused rather than passed through: the surface declares it a bare number with
+ * no unit (#96), and an approver acts on "60 seconds" differently from "60
+ * minutes". Left out of the first version, as #201 put it.
+ */
+const REBOOT_REFUSED = ['delay'] as const;
+
+/**
+ * The reason the reboot is made with, exactly as the caller wrote it.
+ *
+ * Non-empty is checked on the text with its whitespace ignored, because a reason
+ * of spaces records nothing, but what is SENT is the argument unmodified: it is
+ * what TrueNAS records, and a trimmed copy would be this tool editing the
+ * caller's words in the audit trail (S3.3).
+ */
+function parseRebootArgs(args: Record<string, unknown>): string {
+  refuseArgs(
+    args,
+    REBOOT_REFUSED,
+    'the reboot is immediate; the surface states no unit for a delay, so this tool does not send one',
+  );
+  const reason = args['reason'];
+  if (typeof reason !== 'string' || reason.trim().length === 0) {
+    throw new Error('"reason" is required: a non-empty string saying why the system is being rebooted');
+  }
+  return reason;
+}
+
+/** How long `system_reboot` watches its job: a ceiling on its patience, not an estimate (#122). */
+const REBOOT_WATCH_MS = 30_000;
+const REBOOT_WATCH_SECONDS = REBOOT_WATCH_MS / 1000;
+
+/** The job state this tool reads as a reboot job that worked. Its own (#86, #161). */
+const REBOOT_JOB_SUCCESS_STATES = new Set(['SUCCESS']);
+
+/**
+ * The job states this tool reads as a job that has ENDED, and so is not one the
+ * reboot interrupts. Its own vocabulary (#86): `tasks_recent_runs` states the
+ * same words in its description, and this list is what the plan's sentence says.
+ * Written as what is EXCLUDED, so a state nobody here has heard of counts as a
+ * job that may be running — the direction #93 asks of a list that would
+ * otherwise run towards "nothing is interrupted".
+ */
+const REBOOT_ENDED_JOB_STATES = new Set(['SUCCESS', 'FINISHED', 'FAILED', 'ERROR', 'ABORTED']);
+
+/** The state word each kind reports when it is not running, and so is not interrupted. */
+const VM_NOT_RUNNING = new Set(['STOPPED']);
+const APP_NOT_RUNNING = new Set(['STOPPED', 'CRASHED']);
+
+/** How many names of one kind the plan spells out. Counts are over everything (#44). */
+const REBOOT_NAMED_MAX = 10;
+
+/**
+ * `system.boot_id`, or why it was not read — a rejection, or an answer that is
+ * not an identifier. Exactly one of the two is null, so a null boot id always
+ * carries its reason.
+ */
+async function readBootId(
+  system: SystemHandle,
+): Promise<{ value: string; error: null } | { value: null; error: string }> {
+  try {
+    const value = textOrNull(await firstValueFrom(system.client.api.call('system.boot_id')));
+    return value === null ? { value, error: 'the system reported no boot id this tool could read' } : { value, error: null };
+  } catch (reason) {
+    return { value: null, error: errorText(reason) };
+  }
+}
+
+/** A composed handler's answer, or why it gave none. */
+async function composed(read: () => Promise<unknown>): Promise<{ value: unknown; error: string | null }> {
+  try {
+    return { value: await read(), error: null };
+  } catch (reason) {
+    return { value: undefined, error: errorText(reason) };
+  }
+}
+
+/** `a, b and 2 more` — at most {@link REBOOT_NAMED_MAX} named, the rest counted. */
+function namedList(names: string[]): string {
+  const shown = names.slice(0, REBOOT_NAMED_MAX);
+  const rest = names.length - shown.length;
+  return rest > 0 ? `${shown.join(', ')} and ${rest} more` : shown.join(', ');
+}
+
+/**
+ * The rows a composed listing returned that are not reported in a state the
+ * kind is known to be stopped in, each as `name (STATE)`. A row whose state
+ * could not be read is kept and says so: dropping it would run the list
+ * towards "nothing is interrupted", which the read did not establish (#93).
+ */
+function notStopped(rows: unknown[], stopped: ReadonlySet<string>): string[] {
+  const kept: string[] = [];
+  for (const row of rows) {
+    const held = recordOrNull(row);
+    const state = textOrNull(held?.['state']);
+    if (state !== null && stopped.has(state)) continue;
+    const name = textOrNull(held?.['name']) ?? 'one the system reported no name for';
+    kept.push(`${name} (${state ?? 'state not read'})`);
+  }
+  return kept;
+}
+
+/** The VM sentence of the plan, from `vms_list`'s answer. */
+function vmSentence(read: { value: unknown; error: string | null }): string {
+  const answer = recordOrNull(read.value);
+  const vms = answer?.['vms'];
+  if (read.error !== null || !Array.isArray(vms)) {
+    return `Virtual machines were NOT READ (vms_list failed: ${read.error ?? 'no list came back'}), so it is not established that none is running.`;
+  }
+  const running = notStopped(vms, VM_NOT_RUNNING);
+  const failures = Array.isArray(answer?.['failures']) ? (answer['failures'] as unknown[]) : [];
+  const partial = failures.map((failure) => {
+    const held = recordOrNull(failure);
+    return `the ${textOrNull(held?.['source']) ?? 'unnamed'} stack could not be read (${textOrNull(held?.['error']) ?? NO_REASON})`;
+  });
+  const found =
+    running.length === 0
+      ? 'No virtual machine was read in a state other than STOPPED'
+      : `${plural(running.length, 'virtual machine')} not reported STOPPED will be interrupted: ${namedList(running)}`;
+  return partial.length === 0
+    ? `${found}.`
+    : `${found}; THAT LIST IS INCOMPLETE: ${partial.join('; ')}.`;
+}
+
+/** The app sentence of the plan, from `apps_list`'s answer. */
+function appSentence(read: { value: unknown; error: string | null }): string {
+  if (read.error !== null || !Array.isArray(read.value)) {
+    return `Applications were NOT READ (apps_list failed: ${read.error ?? 'no list came back'}), so it is not established that none is running.`;
+  }
+  const running = notStopped(read.value, APP_NOT_RUNNING);
+  return running.length === 0
+    ? 'No application was read in a state other than STOPPED or CRASHED.'
+    : `${plural(running.length, 'application')} not reported STOPPED or CRASHED will be interrupted: ${namedList(running)}.`;
+}
+
+/** The NFS sentence of the plan, from `nfs_clients`'s answer — one clause per version. */
+function nfsSentence(read: { value: unknown; error: string | null }): string {
+  if (read.error !== null || recordOrNull(read.value) === null) {
+    return `NFS clients were NOT READ (nfs_clients failed: ${read.error ?? 'no answer came back'}), so it is not established that none is connected.`;
+  }
+  const answer = recordOrNull(read.value) as Record<string, unknown>;
+  const failures = Array.isArray(answer['failures']) ? (answer['failures'] as unknown[]) : [];
+  // The reason a version could not be read, as `nfs_clients` named it.
+  const why = (source: string): string => {
+    const failure = failures.map(recordOrNull).find((held) => textOrNull(held?.['source']) === source);
+    return textOrNull(failure?.['error']) ?? NO_REASON;
+  };
+  const v3 = answer['nfsv3'];
+  const v4 = answer['nfsv4'];
+  const v3Clause = Array.isArray(v3)
+    ? plural(v3.length, 'NFSv3 mount')
+    : `NFSv3 mounts were NOT READ (${why('nfsv3')}), so none is not established`;
+  const v4Clause = Array.isArray(v4)
+    ? plural(v4.length, 'registered NFSv4 client')
+    : `NFSv4 clients were NOT READ (${why('nfsv4')}), so none is not established`;
+  return `NFS: ${v3Clause}; ${v4Clause}. Any client connected loses the server while the system is down.`;
+}
+
+/** The job sentence of the plan, from `tasks_recent_runs`'s answer over every job the system holds. */
+function jobSentence(read: { value: unknown; error: string | null }): string {
+  if (read.error !== null || !Array.isArray(read.value)) {
+    return `Running jobs were NOT READ (tasks_recent_runs failed: ${read.error ?? 'no list came back'}), so it is not established that none is running.`;
+  }
+  const running: string[] = [];
+  for (const row of read.value) {
+    const held = recordOrNull(row);
+    const state = textOrNull(held?.['state']);
+    if (state !== null && REBOOT_ENDED_JOB_STATES.has(state)) continue;
+    const method = textOrNull(held?.['method']) ?? 'a job naming no method';
+    const id = numberOrNull(held?.['id']);
+    running.push(`${method} (${id === null ? 'no id' : `job ${id}`}, ${state ?? 'state not read'})`);
+  }
+  return running.length === 0
+    ? 'No job was read in a state other than SUCCESS, FINISHED, FAILED, ERROR or ABORTED.'
+    : `${plural(running.length, 'job')} not reported as ended will be interrupted: ${namedList(running)}.`;
+}
+
+/**
+ * The HA sentence of the plan. Not a refusal, unlike `system_update_apply`'s:
+ * rebooting the connected node of a pair is a thing this tool does, and what the
+ * plan owes is that the approver knows that is what it is (#201).
+ */
+function haSentence(licensed: { value: unknown; error: string | null }): string {
+  if (licensed.error === null && licensed.value === false) return '';
+  const pointer = 'whether a failover follows is (unconfirmed) here, and `ha_status` reports the pair.';
+  if (licensed.error === null && licensed.value === true) {
+    return ` THIS SYSTEM IS LICENSED FOR HA: this reboots the node the catalog is connected to, and ${pointer}`;
+  }
+  const why = licensed.error === null ? 'it did not answer true or false' : `failover.licensed failed: ${licensed.error}`;
+  return ` Whether this system is an HA pair could not be read (${why}); if it is one, this reboots the node the catalog is connected to, and ${pointer}`;
+}
+
+/**
+ * What the plan's account of interruptions does not cover, said in the plan and
+ * the description alike so an account that found nothing is not read as
+ * "nothing is interrupted" (#154).
+ */
+const UNREAD_SESSIONS =
+  'THIS IS NOT EVERYTHING THE REBOOT INTERRUPTS: running incus containers (`container_list` lists them), SMB ' +
+  'sessions, iSCSI initiators (`iscsi_list` reports its sessions), NVMe-oF hosts and Fibre Channel clients are ' +
+  'NOT READ here, and every one of them is stopped or loses the server while the system is down.';
+
+/** The step for the boot id read `execute` makes immediately before the call (#119). */
+function bootIdStep(): PlanStep {
+  return {
+    method: 'system.boot_id',
+    params: [],
+    description:
+      'Read the boot id IMMEDIATELY BEFORE THE REBOOT CALL, reported as `boot_id_before`, so that a later read ' +
+      'differing from it confirms the system restarted. Changes nothing.',
+  };
+}
+
+const REBOOT_GUIDANCE =
+  '`ended` is whether the reboot job was ESTABLISHED to have reached a state it will not move out of. FALSE IS ' +
+  'THE ORDINARY ANSWER AND IS NOT A FAILED REBOOT: the system drops the connection as it goes down, which ends ' +
+  'the watch with nothing established, and the watch may equally have run out first. `succeeded` is true where ' +
+  'the job ended in `SUCCESS`, false where it ended in any other state, and null wherever `ended` is false. ' +
+  '`job_state` is the state the watch last saw, `error` the text the job recorded (null where it recorded none), ' +
+  'and `finished_at` when it ended, as an ISO 8601 UTC timestamp, null wherever `ended` is false. `job_id` is the ' +
+  "job's numeric identity; null where no job event named this request, which does not mean nothing started. " +
+  '`watched_seconds` is the ceiling that applied, not how long the watch lasted. `boot_id_before` is the ' +
+  '`system.boot_id` read immediately before the call — an opaque identifier whose contents mean nothing and ' +
+  'are not to be reasoned about — and null where it could not be read, with `boot_id_read_error` saying why. ' +
+  'WHETHER THE REBOOT HAPPENED IS CONFIRMED BY A LATER READ, NOT BY THIS RESULT: call `system_reboot_info` once ' +
+  'the system is back, and a `boot_id` there that differs from `boot_id_before` is a system that restarted in ' +
+  'between. THAT HOLDS ONLY WHERE THE SAME NODE ANSWERS BOTH READS: on an HA pair a failover may leave the ' +
+  'catalog connected to the other node, whose boot id differs whether or not this one went down, so read ' +
+  '`ha_status` for which node answered before comparing. `system_reboot_info` reads ' +
+  "`system.reboot.info`, whose `boot_id` TrueNAS builds from `system.boot_id`; that the two are one identifier " +
+  'is read from the TrueNAS implementation and is not stated on the API surface, so it is (unconfirmed) here. A ' +
+  'call that fails while the system is down is the system being down, not an answer.';
+
+export const systemReboot: MutatingTool = {
+  name: 'system_reboot',
+  description:
+    'Reboots a TrueNAS system, with a stated reason that TrueNAS records. Two-phase: called without a ' +
+    'confirmation_token it returns a plan for user approval; called with one it starts the reboot. `reason` is ' +
+    'required and is passed to `system.reboot` exactly as written; it is an argument, so it is recorded in the ' +
+    'audit trail — DO NOT PUT ANYTHING SECRET IN IT. `delay` is refused: the reboot is immediate. The plan names ' +
+    'what the reboot interrupts — virtual machines not reported stopped, applications not reported stopped or ' +
+    'crashed, connected NFS clients, and jobs not reported as ended — read through `vms_list`, `apps_list`, ' +
+    '`nfs_clients` and `tasks_recent_runs` WHEN THE PLAN IS MADE AND NOT AGAIN, and names every one of those reads ' +
+    'that failed as not established rather than as nothing running. ' +
+    UNREAD_SESSIONS +
+    ' It also states the boot id the system had then. ON AN HA SYSTEM THIS REBOOTS THE NODE THE CATALOG IS CONNECTED TO; whether a failover follows is ' +
+    '(unconfirmed), and the plan points at `ha_status`. UNDER FAN-OUT, SELECTING SEVERAL SYSTEMS REBOOTS THEM ' +
+    "TOGETHER, AT ONCE, UNDER ONE CONFIRMATION; the plan is made per system — read each system's. " +
+    '`destructiveness` is `reversible` because nothing is destroyed; a reboot is not undone, and what it ' +
+    'interrupted is not resumed by anything here. Shutting a system down and HA failover are not done here. THE ' +
+    'RESULT IS ABOUT THE JOB THIS CALL STARTED: the tool watches it for at most `watched_seconds` and then ' +
+    'returns what it has. ' +
+    REBOOT_GUIDANCE,
+  resultGuidance: REBOOT_GUIDANCE,
+  inputSchema: {
+    type: 'object',
+    properties: {
+      reason: {
+        type: 'string',
+        minLength: 1,
+        description:
+          'Why the system is being rebooted, in words. Sent to TrueNAS unmodified and recorded by it, and recorded ' +
+          'in the audit trail — nothing secret.',
+      },
+    },
+    required: ['reason'],
+  },
+  requiredRole: Role.Full,
+  mutating: true,
+  // Nothing is destroyed. A reboot is not undone either, which the description
+  // says beside the field (#153).
+  destructiveness: 'reversible',
+  normalizeArgs(rawArgs) {
+    return { reason: parseRebootArgs(rawArgs) };
+  },
+  async plan(ctx, rawArgs): Promise<PlanStep[]> {
+    const reason = parseRebootArgs(rawArgs);
+    // Every read is issued before any is awaited, and none may fail the plan:
+    // each sentence says what its read established, a failed one included.
+    // The four listings are their tools' handlers rather than the API (#44), so
+    // "running" here is read through the same normalization a caller sees.
+    const [licensed, bootId, vms, apps, nfs, jobs] = await Promise.all([
+      composed(() => firstValueFrom(ctx.system.client.api.call('failover.licensed'))),
+      readBootId(ctx.system),
+      composed(() => vmsList.handler(ctx, {})),
+      composed(() => appsList.handler(ctx, {})),
+      composed(() => nfsClients.handler(ctx, {})),
+      // From the epoch rather than the listing's default day: a job started
+      // two days ago and still running is the one most worth naming.
+      composed(() => tasksRecentRuns.handler(ctx, { since: '1970-01-01' })),
+    ]);
+    const boot =
+      bootId.value === null
+        ? `The boot id could not be read when this plan was made (${bootId.error}).`
+        : `The boot id when this plan was made was ${bootId.value}.`;
+    return [
+      bootIdStep(),
+      {
+        method: 'system.reboot',
+        params: [reason],
+        description:
+          `Reboot the system, recording the reason as given. This starts a background job; the connection drops ` +
+          `as the system goes down, and the job is followed through the client's own tracking, which reads ` +
+          `\`core.get_jobs\` and changes nothing, for at most ${REBOOT_WATCH_SECONDS} seconds.` +
+          `${haSentence(licensed)} ${boot} WHAT THE REBOOT INTERRUPTS, as read when this plan was made and not ` +
+          `read again: ${vmSentence(vms)} ${appSentence(apps)} ${nfsSentence(nfs)} ${jobSentence(jobs)} The ` +
+          'scheduled runs of cron jobs and init/shutdown scripts do not go through the job system and are not ' +
+          `covered by that last read. ${UNREAD_SESSIONS}`,
+      },
+    ];
+  },
+  async execute(ctx, rawArgs) {
+    const reason = parseRebootArgs(rawArgs);
+    const api = ctx.system.client.api;
+    // Read unconditionally and branched on by nothing, so `execute` stays a
+    // pure function of (args, system) (#119). A failed read is data: the
+    // reboot is still the call that was approved.
+    const before = await readBootId(ctx.system);
+    // `system.reboot` declares `response: null`, so no `extra` reads it (#166).
+    // The connection dropping mid-job is `watchJob`'s second failure era, which
+    // ends the watch rather than failing the call (#122).
+    const job = await watchJob(api, api.callAndGetJobId('system.reboot', [reason]), {
+      watchMs: REBOOT_WATCH_MS,
+      successStates: REBOOT_JOB_SUCCESS_STATES,
+    });
+    return {
+      watched_seconds: REBOOT_WATCH_SECONDS,
+      ...job,
+      boot_id_before: before.value,
+      boot_id_read_error: before.error,
     };
   },
 };
