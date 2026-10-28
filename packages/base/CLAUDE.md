@@ -3492,6 +3492,34 @@ because that is what `services_status` reports and `service_control` takes.
 plan says the call does not start or stop the service; the two readings are what
 let a caller see that held rather than taking the plan's word for it.
 
+### Changing an account refuses what only a credential could do (truenas-mcp#23)
+
+`user_update` takes the account's record id, as `user_set_locked` does, and
+sends only the fields named. Two things it does not do follow from the
+middleware, read from `plugins/account.py` (`user.update`, on `master`) and not
+checked against a live system:
+
+- **SMB access is turned off, never on.** The middleware refuses to turn SMB on
+  for an account unless the same call sets a password, and this catalog sets
+  none, so `smb` accepts only false, as on `user_create`, and says why (#161).
+  Turning it off removes the account's SMB password entry, so the plan says it
+  cannot be undone from here (#153).
+- **A moved home is copied by a job nobody watches.** Where the old home is not
+  `/var/empty`, the middleware copies it to the new path in a background job.
+  The plan says so, and calls whether the old directory is removed
+  `(unconfirmed)`.
+
+`groups` is the complete new set, and #187's refusal applies to the groups
+being ADDED only. A group the account is already in hands it nothing new, so an
+administrator's other groups can still be edited. The same rule makes removing
+a privileged or sudo group one-way: adding it back is refused, here and by
+`user_create`, so the description and the plan name it beside SMB (#153).
+Which groups are added is read from the account in `execute` too. Where that
+read fails, every group named is checked as if it were being added, because
+matching more refuses more. The catalog will not change its own account's
+groups, because removing one could take away the authority it is using (#188).
+The tests are in `user-update.spec.ts`.
+
 ## Conventions
 
 - **A tool description must not promise more than the normalization delivers.**

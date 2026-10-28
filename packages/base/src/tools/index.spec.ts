@@ -103,6 +103,7 @@ describe('createDefaultCatalog', () => {
       'user_create',
       'user_set_locked',
       'group_create',
+      'user_update',
       'dataset_set_quota',
       'pool_device_set_online',
       'dataset_set_property',
@@ -156,8 +157,8 @@ describe('createDefaultCatalog', () => {
     }
   });
 
-  it('advertises user_create, user_set_locked and group_create to a full-access credential only', () => {
-    for (const name of ['user_create', 'user_set_locked', 'group_create']) {
+  it('advertises user_create, user_set_locked, group_create and user_update to a full-access credential only', () => {
+    for (const name of ['user_create', 'user_set_locked', 'group_create', 'user_update']) {
       expect(createDefaultCatalog().list(Role.Full).map((t) => t.name)).toContain(name);
       expect(createDefaultCatalog().list(Role.Sharing).map((t) => t.name)).not.toContain(name);
       expect(createDefaultCatalog().list(Role.ReadOnly).map((t) => t.name)).not.toContain(name);

@@ -62,6 +62,11 @@ import {
  * for the group it made, and `privilege.query` for a privilege naming a gid no
  * group holds, which a new group given that gid would inherit.
  *
+ * `user_update` is the fourth. It reads `user.query` for the account, as
+ * `user_set_locked` does, and `group.query` and `privilege.query` as
+ * `user_create` does, for the groups it is given by name; `auth.me` to refuse
+ * changing the groups of the account the catalog is signed in as.
+ *
  * All three payloads are ones where over-returning is a hazard rather than a
  * cost. The account record holds `unixhash`, `smbhash`, `sshpubkey` and
  * `password_history`; the directory services configuration embeds the
@@ -751,6 +756,18 @@ function parseUserCreate(args: Record<string, unknown>): UserCreateArgs {
       `"${parsed.group}" is named as the primary group and again in "groups": name it once, as "group"`,
     );
   }
+  Object.assign(parsed, parseHome(args));
+  if (args['shell'] !== undefined) parsed.shell = requiredText(args, 'shell');
+  if (args['sshpubkey'] !== undefined) parsed.sshpubkey = requiredText(args, 'sshpubkey');
+  return parsed;
+}
+
+/**
+ * `home` and `home_create`, as `user_create` and `user_update` both take them:
+ * an absolute path, and a create flag kept only where it is `true`.
+ */
+function parseHome(args: Record<string, unknown>): { home?: string; home_create?: true } {
+  const parsed: { home?: string; home_create?: true } = {};
   const home = args['home'];
   if (home !== undefined) {
     if (typeof home !== 'string' || !home.startsWith('/')) {
@@ -768,8 +785,6 @@ function parseUserCreate(args: Record<string, unknown>): UserCreateArgs {
       parsed.home_create = true;
     }
   }
-  if (args['shell'] !== undefined) parsed.shell = requiredText(args, 'shell');
-  if (args['sshpubkey'] !== undefined) parsed.sshpubkey = requiredText(args, 'sshpubkey');
   return parsed;
 }
 
@@ -803,23 +818,26 @@ function groupText(group: MemberGroup): string {
  *   authority exactly as a privilege is, and `sudo_commands` is refused as an
  *   argument for that reason. A list that is present and unreadable is refused
  *   too, since it cannot be ruled out; an absent one is a version that does not
- *   report it.
+ *   report it. A group whose id is in `held` is exempt: the account is in it
+ *   already, so keeping it there hands the account nothing new.
+ *
+ * `nothing` is what the refusal says is not done, worded by the caller.
  */
-async function resolveGroups(ctx: ToolContext, names: string[]): Promise<MemberGroup[]> {
+async function resolveGroups(
+  ctx: ToolContext,
+  names: string[],
+  held: ReadonlySet<number> = new Set(),
+  nothing = 'no account is created in them',
+): Promise<MemberGroup[]> {
+  if (names.length === 0) return [];
   let rows: unknown;
   try {
     rows = await firstValueFrom(ctx.system.client.api.query('group.query', [['name', 'in', names]]));
   } catch (reason) {
-    throw new Error(
-      `The groups named could not be read (group.query failed: ${errorText(reason)}), so no ` +
-        'account is created in them',
-    );
+    throw new Error(`The groups named could not be read (group.query failed: ${errorText(reason)}), so ${nothing}`);
   }
   if (!Array.isArray(rows)) {
-    throw new Error(
-      'The groups named could not be read (group.query did not answer with a list), so no ' +
-        'account is created in them',
-    );
+    throw new Error(`The groups named could not be read (group.query did not answer with a list), so ${nothing}`);
   }
   const records = rows.map((row) => recordOrNull(row));
   return names.map((name) => {
@@ -847,6 +865,7 @@ async function resolveGroups(ctx: ToolContext, names: string[]): Promise<MemberG
           'in local groups only',
       );
     }
+    if (held.has(id)) return { name, id, gid };
     for (const key of ['sudo_commands', 'sudo_commands_nopasswd']) {
       if (row[key] === undefined) continue;
       const commands = strictTextList(row[key]);
@@ -884,8 +903,14 @@ async function resolveGroups(ctx: ToolContext, names: string[]): Promise<MemberG
  * the answer being read — the read failing, a privilege that is not a record, a
  * `local_groups` that is not a list, an entry with neither number readable —
  * refuses too, because a privilege that could not be ruled out has not been.
+ *
+ * `nothing` is what the refusal says is not done, worded by the caller.
  */
-async function refusePrivilegedGroups(ctx: ToolContext, groups: MemberGroup[]): Promise<void> {
+async function refusePrivilegedGroups(
+  ctx: ToolContext,
+  groups: MemberGroup[],
+  nothing = 'no account is created',
+): Promise<void> {
   const where = '`privileges_list` reports which groups hold which roles';
   let rows: unknown;
   try {
@@ -893,13 +918,13 @@ async function refusePrivilegedGroups(ctx: ToolContext, groups: MemberGroup[]): 
   } catch (reason) {
     throw new Error(
       `Which groups hold a privilege could not be read (privilege.query failed: ` +
-        `${errorText(reason)}), so no account is created — ${where}`,
+        `${errorText(reason)}), so ${nothing} — ${where}`,
     );
   }
   if (!Array.isArray(rows)) {
     throw new Error(
       'Which groups hold a privilege could not be read (privilege.query did not answer with a ' +
-        `list), so no account is created — ${where}`,
+        `list), so ${nothing} — ${where}`,
     );
   }
   for (const row of rows) {
@@ -910,7 +935,7 @@ async function refusePrivilegedGroups(ctx: ToolContext, groups: MemberGroup[]): 
     if (privilege === null || !Array.isArray(entries)) {
       throw new Error(
         `Privilege "${label}" could not be read as granting to any list of local groups, so ` +
-          `whether it covers a group named cannot be ruled out, and no account is created — ${where}`,
+          `whether it covers a group named cannot be ruled out, and ${nothing} — ${where}`,
       );
     }
     for (const entry of entries) {
@@ -920,7 +945,7 @@ async function refusePrivilegedGroups(ctx: ToolContext, groups: MemberGroup[]): 
       if (gid === null && id === null) {
         throw new Error(
           `Privilege "${label}" names a local group this tool could not read, so it may be a ` +
-            `group named here, and no account is created — ${where}`,
+            `group named here, and ${nothing} — ${where}`,
         );
       }
       const match = groups.find((group) => group.gid === gid || group.id === id);
@@ -1072,7 +1097,8 @@ function idList(value: unknown): number[] | null {
 }
 
 /**
- * The created account, field by field. NAMED, NEVER TRIMMED: the response
+ * An account, field by field: what `user.create` and `user.update` answer
+ * with, and the row `user_update` reads first. NAMED, NEVER TRIMMED: the response
  * carries `unixhash` and `smbhash`, which are password hashes, and `password`,
  * which is where a generated password would be returned — none of which may
  * reach a result, since results are recorded verbatim in the audit trail.
@@ -1296,14 +1322,20 @@ export const userCreate: MutatingTool = {
 /** The caller's arguments to `user_set_locked`, or the error naming what is wrong with them. */
 function parseUserSetLocked(args: Record<string, unknown>): { id: number; locked: boolean } {
   // Strict on both, as `share_set_enabled` is: a coerced `"false"` would lock
-  // an account the caller asked to unlock, and `3.5` is no account's record id.
+  // an account the caller asked to unlock.
+  const id = accountId(args);
+  const locked = args['locked'];
+  if (typeof locked !== 'boolean') throw new Error('"locked" is required and must be a boolean');
+  return { id, locked };
+}
+
+/** The account's record id argument, strictly: `3.5` is no account's record id. */
+function accountId(args: Record<string, unknown>): number {
   const id = args['id'];
   if (typeof id !== 'number' || !Number.isInteger(id)) {
     throw new Error("\"id\" is required and must be a whole number: the account's `id` as `users_list` reports it");
   }
-  const locked = args['locked'];
-  if (typeof locked !== 'boolean') throw new Error('"locked" is required and must be a boolean');
-  return { id, locked };
+  return id;
 }
 
 /**
@@ -1325,27 +1357,48 @@ function accountText(row: Record<string, unknown>, id: number): string {
 }
 
 /**
- * Refuses an account this tool does not lock or unlock: one that is not local,
- * and one that is `builtin` or `immutable`, naming the field. A field that
- * cannot be read refuses too, since an account that could not be ruled out has
- * not been — the same direction `user_create`'s privilege check takes.
+ * The account a plan is about, read by id and matched on the response, or the
+ * error saying why there is none — `user_set_locked`'s and `user_update`'s.
  */
-function refuseProtectedAccount(row: Record<string, unknown>, label: string): void {
+async function targetAccount(ctx: ToolContext, id: number): Promise<Record<string, unknown>> {
+  let rows: unknown;
+  try {
+    rows = await readAccount(ctx, id);
+  } catch (reason) {
+    throw new Error(`The account with id ${id} could not be read (user.query failed: ${errorText(reason)}), so nothing is planned`);
+  }
+  const row = rowWithId(rows, id);
+  if (row === null) {
+    throw new Error(
+      `No user account with id ${id} on this system — \`users_list\` reports each account's ` +
+        '`id`, which is the record id and not the `uid`',
+    );
+  }
+  return row;
+}
+
+/**
+ * Refuses an account this tool does not `verb`: one that is not local, and one
+ * that is `builtin` or `immutable`, naming the field. A field that cannot be
+ * read refuses too, since an account that could not be ruled out has not been
+ * — the same direction `user_create`'s privilege check takes.
+ */
+function refuseProtectedAccount(row: Record<string, unknown>, label: string, verb = 'lock or unlock'): void {
   if (row['local'] !== true) {
     throw new Error(
-      `Account ${label} is not reported as a local account, and this tool locks local accounts ` +
-        'only — a directory-service account is disabled in its directory',
+      `Account ${label} is not reported as a local account, and this tool does not ${verb} it — ` +
+        'a directory-service account is managed in its directory',
     );
   }
   for (const field of ['builtin', 'immutable'] as const) {
     const value = booleanOrNull(row[field]);
     if (value === true) {
-      throw new Error(`Account ${label} is ${field} (${field} true), and this tool does not lock or unlock it`);
+      throw new Error(`Account ${label} is ${field} (${field} true), and this tool does not ${verb} it`);
     }
     if (value === null) {
       throw new Error(
         `Account ${label}'s ${field} could not be read, so whether it is ${field} cannot be ruled ` +
-          'out, and this tool does not lock or unlock it',
+          `out, and this tool does not ${verb} it`,
       );
     }
   }
@@ -1369,6 +1422,25 @@ async function refuseOwnAccount(ctx: ToolContext, row: Record<string, unknown>, 
       `Which account this catalog is signed in as could not be read (${why}), so locking ` +
         `${label} cannot be ruled out as locking the catalog out of this system, and nothing is planned`,
     );
+  if (await signedInAs(ctx, row, unread)) {
+    throw new Error(
+      `Account ${label} is the account this catalog is signed in to this system as (auth.me), and ` +
+        'the catalog will not lock its own account: whether a lock ends the session it is using is ' +
+        '(unconfirmed), and if it did, nothing here could unlock it again',
+    );
+  }
+}
+
+/**
+ * Whether `row` is the account this catalog is signed in as, by username OR
+ * uid since `auth.me` names neither by record id. A read that fails or names
+ * no user throws `unread`'s error: the one thing asked has not been ruled out.
+ */
+async function signedInAs(
+  ctx: ToolContext,
+  row: Record<string, unknown>,
+  unread: (why: string) => Error,
+): Promise<boolean> {
   let me: unknown;
   try {
     me = await firstValueFrom(ctx.system.client.api.call('auth.me'));
@@ -1379,16 +1451,10 @@ async function refuseOwnAccount(ctx: ToolContext, row: Record<string, unknown>, 
   const name = textOrNull(session?.['pw_name']);
   const uid = numberOrNull(session?.['pw_uid']);
   if (name === null && uid === null) throw unread('auth.me named no user');
-  if (
+  return (
     (name !== null && name === textOrNull(row['username'])) ||
     (uid !== null && uid === numberOrNull(row['uid']))
-  ) {
-    throw new Error(
-      `Account ${label} is the account this catalog is signed in to this system as (auth.me), and ` +
-        'the catalog will not lock its own account: whether a lock ends the session it is using is ' +
-        '(unconfirmed), and if it did, nothing here could unlock it again',
-    );
-  }
+  );
 }
 
 /**
@@ -1566,19 +1632,7 @@ export const userSetLocked: MutatingTool = {
   },
   async plan(ctx, rawArgs): Promise<PlanStep[]> {
     const { id, locked } = parseUserSetLocked(rawArgs);
-    let rows: unknown;
-    try {
-      rows = await readAccount(ctx, id);
-    } catch (reason) {
-      throw new Error(`The account with id ${id} could not be read (user.query failed: ${errorText(reason)}), so nothing is planned`);
-    }
-    const row = rowWithId(rows, id);
-    if (row === null) {
-      throw new Error(
-        `No user account with id ${id} on this system — \`users_list\` reports each account's ` +
-          '`id`, which is the record id and not the `uid`',
-      );
-    }
+    const row = await targetAccount(ctx, id);
     const label = accountText(row, id);
     refuseProtectedAccount(row, label);
     if (locked) await refuseOwnAccount(ctx, row, label);
@@ -1992,6 +2046,433 @@ export const groupCreate: MutatingTool = {
               { name: requested.name, smb: requested.smb, users: membershipToken(requested.users) },
               { name: group.name, smb: group.smb, users: membershipToken(group.users) },
             ),
+    };
+  },
+};
+
+/** Why `user_update` refuses every credential argument, worded once. */
+const CREDENTIAL_REFUSED =
+  'passwords, SSH keys and other credentials are never set or changed by this tool. A credential ' +
+  'is a secret, and tool arguments are recorded verbatim in the audit trail';
+
+/** Why `user_update` takes `smb` only as false. */
+const SMB_ON_REFUSED =
+  '"smb" may only be false: TrueNAS turns SMB access on for an account only together with a new ' +
+  'password, and this tool sets none — turning it on is done outside this catalog';
+
+/** What a refusal in `user_update` says is not done. */
+const UPDATE_REFUSED = 'the account is not changed';
+
+/**
+ * What `user_update` was asked to change, with groups still by NAME. Built in a
+ * fixed key order and only from what was passed, so it is what `normalizeArgs`
+ * returns and what the confirmation token binds. `groups` is the complete new
+ * set of auxiliary groups, so an empty list removes the account from all of
+ * them. `smb` is only ever false (`SMB_ON_REFUSED`).
+ */
+interface UserUpdateArgs {
+  id: number;
+  full_name?: string;
+  shell?: string;
+  home?: string;
+  home_create?: true;
+  groups?: string[];
+  smb?: false;
+}
+
+/** The fields `user_update` changes; at least one must be named. */
+const UPDATE_FIELDS = ['full_name', 'shell', 'home', 'groups', 'smb'] as const;
+
+function parseUserUpdate(args: Record<string, unknown>): UserUpdateArgs {
+  refuseArgs(
+    args,
+    ['password', 'random_password', 'password_disabled', 'ssh_password_enabled', 'sshpubkey'],
+    CREDENTIAL_REFUSED,
+  );
+  refuseArgs(args, ['locked'], '`user_set_locked` locks and unlocks an account');
+  refuseArgs(
+    args,
+    ['username', 'uid', 'group', 'email', 'sudo_commands', 'sudo_commands_nopasswd', 'userns_idmap', 'home_mode'],
+    SCOPE_REFUSED,
+  );
+  const parsed: UserUpdateArgs = { id: accountId(args) };
+  if (args['full_name'] !== undefined) parsed.full_name = requiredText(args, 'full_name');
+  if (args['shell'] !== undefined) parsed.shell = requiredText(args, 'shell');
+  Object.assign(parsed, parseHome(args));
+  if (args['groups'] !== undefined) parsed.groups = uniqueNames(args['groups'], 'groups', 'group names');
+  const smb = args['smb'];
+  if (smb !== undefined) {
+    if (typeof smb !== 'boolean') throw new Error('"smb" must be a boolean');
+    if (smb) throw new Error(SMB_ON_REFUSED);
+    parsed.smb = false;
+  }
+  if (UPDATE_FIELDS.every((key) => parsed[key] === undefined)) {
+    throw new Error('Name at least one of "full_name", "shell", "home", "groups" or "smb" to change');
+  }
+  return parsed;
+}
+
+/** Exactly what `user.update` is sent besides the id: the fields named, and nothing else. */
+function userUpdateRequest(parsed: UserUpdateArgs, groups: MemberGroup[]) {
+  return {
+    ...(parsed.full_name === undefined ? {} : { full_name: parsed.full_name }),
+    ...(parsed.shell === undefined ? {} : { shell: parsed.shell }),
+    ...(parsed.home === undefined ? {} : { home: parsed.home }),
+    ...(parsed.home_create === undefined ? {} : { home_create: parsed.home_create }),
+    ...(parsed.groups === undefined ? {} : { groups: groups.map((group) => group.id) }),
+    ...(parsed.smb === undefined ? {} : { smb: parsed.smb }),
+  };
+}
+
+/**
+ * Refuses a change to the groups of the account this catalog is signed in as:
+ * removing one could take away the authority the catalog is using, with nothing
+ * here able to give it back. Plan-time only, for the reason `refuseOwnAccount`
+ * is (#188), and an unreadable `auth.me` refuses too.
+ */
+async function refuseOwnGroups(ctx: ToolContext, row: Record<string, unknown>, label: string): Promise<void> {
+  const unread = (why: string) =>
+    new Error(
+      `Which account this catalog is signed in as could not be read (${why}), so changing the groups ` +
+        `of ${label} cannot be ruled out as removing the catalog's own authority, and nothing is planned`,
+    );
+  if (await signedInAs(ctx, row, unread)) {
+    throw new Error(
+      `Account ${label} is the account this catalog is signed in to this system as (auth.me), and the ` +
+        'catalog will not change its own groups: removing one could take away the authority it is ' +
+        'using, and nothing here could give it back',
+    );
+  }
+}
+
+/**
+ * The names of the groups an account is in now, for the plan, or why they
+ * could not be read. Plan-time only and not a step (#119), and a failure is
+ * stated rather than failing the plan (#154): the ids are still named.
+ */
+async function heldGroupNames(ctx: ToolContext, ids: number[]): Promise<Map<number, string> | string> {
+  if (ids.length === 0) return new Map();
+  let rows: unknown;
+  try {
+    rows = await firstValueFrom(ctx.system.client.api.query('group.query', [['id', 'in', ids]]));
+  } catch (reason) {
+    return `group.query failed: ${errorText(reason)}`;
+  }
+  if (!Array.isArray(rows)) return 'group.query did not answer with a list';
+  const names = new Map<number, string>();
+  for (const row of rows) {
+    const record = recordOrNull(row);
+    const id = numberOrNull(record?.['id']);
+    const name = textOrNull(record?.['name']);
+    if (id !== null && name !== null && ids.includes(id)) names.set(id, name);
+  }
+  return names;
+}
+
+/** A group the account is in now, as the plan names it. */
+function heldGroupText(id: number, names: Map<number, string> | string): string {
+  const name = typeof names === 'string' ? undefined : names.get(id);
+  return name === undefined ? `id ${id} (name not read)` : `"${name}" (id ${id})`;
+}
+
+/** A list of groups in a plan sentence, or the words for none. */
+function groupListText(texts: string[]): string {
+  return texts.length === 0 ? 'no group beyond its primary one' : texts.join(', ');
+}
+
+/** One text field's line in the plan: its value now, and the value it is set to. */
+function fieldChange(field: string, now: unknown, next: string): string {
+  if (typeof now !== 'string') return ` ${field}: not readable now; set to ${JSON.stringify(next)}.`;
+  if (now === next) return ` ${field}: already ${JSON.stringify(next)}, so unchanged.`;
+  return ` ${field}: ${JSON.stringify(now)} → ${JSON.stringify(next)}.`;
+}
+
+/** What `user.update` stores for an account with no home directory. */
+const NO_HOME = '/var/empty';
+
+/**
+ * The home directory's line in the plan. What the middleware does with a moved
+ * home is read from the TrueNAS implementation (`user.update`, on `master`),
+ * not from this surface, and has not been checked against a live system.
+ */
+function homeChange(parsed: UserUpdateArgs, now: unknown): string {
+  if (parsed.home === undefined) return '';
+  const target =
+    parsed.home_create === true
+      ? `a new directory CREATED inside "${parsed.home}", which TrueNAS names after the user — the result reads back the path stored`
+      : `"${parsed.home}", recorded as it is; nothing is created there and whether it exists is not checked here`;
+  const current = typeof now === 'string' ? JSON.stringify(now) : 'not readable now';
+  let copy: string;
+  if (typeof now !== 'string') {
+    copy = 'Whether the old home is copied could not be told, since it could not be read.';
+  } else if (now === NO_HOME) {
+    copy = `The current home is ${NO_HOME}, which is none, so nothing is copied.`;
+  } else {
+    copy =
+      'Where the path changes, TrueNAS copies the old home directory into the new one in a ' +
+      'background job this tool does not watch; whether the old directory is then removed is ' +
+      '(unconfirmed).';
+  }
+  return ` Home directory: ${current} → ${target}. ${copy} (Read from the TrueNAS implementation, not checked against a live system.)`;
+}
+
+/** The auxiliary groups' line in the plan: now, afterwards, and what is added and removed. */
+function groupsChange(held: number[] | null, next: MemberGroup[], names: Map<number, string> | string): string {
+  const after = groupListText(next.map(groupText));
+  if (held === null) {
+    return (
+      ` Other groups: which ones the account is in now could not be read, so what this adds and ` +
+      `removes is not stated; afterwards it is in exactly ${after}.`
+    );
+  }
+  const unnamed = typeof names === 'string' ? ` (Their names could not be read: ${names}.)` : '';
+  const now = groupListText(held.map((id) => heldGroupText(id, names)));
+  const added = next.filter((group) => !held.includes(group.id));
+  const removed = held.filter((id) => !next.some((group) => group.id === id));
+  if (added.length === 0 && removed.length === 0) {
+    return ` Other groups: already exactly ${now}, so unchanged.${unnamed}`;
+  }
+  const adds = added.length === 0 ? '' : ` Adds ${added.map(groupText).join(', ')}.`;
+  const removes =
+    removed.length === 0
+      ? ''
+      : ` REMOVES ${removed.map((id) => heldGroupText(id, names)).join(', ')}, and with it whatever ` +
+        'privilege those groups give the account — `privileges_list` names which. A group removed ' +
+        'that holds a privilege or grants sudo commands CANNOT BE ADDED BACK from this catalog, ' +
+        'since adding one is refused here and by `user_create`.';
+  return ` Other groups: ${now} → ${after}.${adds}${removes}${unnamed}`;
+}
+
+/** The SMB line in the plan; `smb` is only ever sent as false. */
+function smbChange(now: boolean | null): string {
+  if (now === false) return ' SMB access: already off, so unchanged.';
+  const lead =
+    now === null ? ' SMB access: whether it is on now could not be read; it is turned OFF.' : ' SMB access: on → OFF.';
+  return (
+    `${lead} The account can no longer authenticate to SMB shares, and TrueNAS removes its SMB ` +
+    'password entry (read from the TrueNAS implementation). TURNING IT BACK ON NEEDS A NEW ' +
+    'PASSWORD, which no tool in this catalog sets.'
+  );
+}
+
+/** Whether the updated account holds what was sent, field by field (#121). */
+function updateConfirmed(requested: ReturnType<typeof userUpdateRequest>, user: CreatedUser): boolean | null {
+  const wanted: Record<string, string | boolean | null> = {};
+  const got: Record<string, string | boolean | null> = {};
+  if (requested.full_name !== undefined) [wanted['full_name'], got['full_name']] = [requested.full_name, user.full_name];
+  if (requested.shell !== undefined) [wanted['shell'], got['shell']] = [requested.shell, user.shell];
+  // A created home is stored under a name the system chose, so only a recorded one compares.
+  if (requested.home !== undefined && requested.home_create === undefined) {
+    [wanted['home'], got['home']] = [requested.home, user.home];
+  }
+  if (requested.groups !== undefined) {
+    [wanted['groups'], got['groups']] = [membershipToken(requested.groups), membershipToken(user.groups)];
+  }
+  if (requested.smb !== undefined) [wanted['smb'], got['smb']] = [requested.smb, user.smb];
+  return agreement(wanted, got);
+}
+
+const USER_UPDATE_GUIDANCE =
+  '`requested` is exactly what was sent besides the id, with the groups as the ' +
+  'ids they resolved to when the call was made. `previous` is the account as ' +
+  'read immediately before the call, and `user` is the account the update ' +
+  'itself answered with — never copied from the request. Both carry the same ' +
+  "fields: `id`, the middleware's record id; `uid`, the POSIX user id; " +
+  '`username`; `full_name`; `email`; `primary_group`, the record id of the ' +
+  'group it owns new files as; `groups`, the record ids of its other groups, ' +
+  'null where the list was absent or any entry of it could not be read; ' +
+  '`home`, the path the system stored, which where a home directory was ' +
+  'created is the new directory and not the path sent; `shell`; ' +
+  '`password_disabled`; `smb`; and `locked`. Each is null where the system ' +
+  'stated no value this tool could read. NO PASSWORD HASH, GENERATED PASSWORD ' +
+  'OR SSH KEY IS RETURNED. `previous` is null either where the read failed, ' +
+  'with `lookup_error` naming why, or where it listed no account with that id, ' +
+  'with `lookup_error` null; the update is attempted in both cases. `user` is ' +
+  'null where the response was not a record, which is not evidence that ' +
+  'nothing changed — `users_list` shows what the system now holds. ' +
+  '`confirmed` is whether `user` holds every field that was sent, the home ' +
+  'directory only where none was created: true is the system reporting back ' +
+  'what was asked for; FALSE IS NOT A SUCCESS — the call did not reject and at ' +
+  'least one of those was stored as something else; and null is a `user` that ' +
+  'is null or in which one could not be read back and none read back as ' +
+  'different.';
+
+export const userUpdate: MutatingTool = {
+  name: 'user_update',
+  description:
+    'Changes one existing local user account on this TrueNAS system: its full ' +
+    'name, login shell, home directory, other groups, or SMB access. ' +
+    'Two-phase: called without a confirmation_token it returns a plan for user ' +
+    "approval; called with one it sends the change. `id` is the account's `id` " +
+    "as `users_list` reports it — the middleware's record id, NOT the `uid` — " +
+    'and at least one of `full_name`, `shell`, `home`, `groups` and `smb` is ' +
+    'required. ONLY THE FIELDS NAMED ARE SENT, and every other field stays as ' +
+    'it is. The plan states each one as it is now and as it will be. `groups` ' +
+    'is the COMPLETE NEW SET of groups beyond the primary one, by name as ' +
+    '`users_list` reports them — a group left out is removed, and an empty ' +
+    'list removes them all — and the plan names which are added and which ' +
+    'removed. A group added must be local, and A GROUP ADDED THAT HOLDS A ' +
+    'PRIVILEGE OR GRANTS SUDO COMMANDS IS REFUSED, as `user_create` refuses ' +
+    'one; a group the account is already in is kept whatever it holds. Those ' +
+    'checks are made when the plan is made and again when the change is sent. ' +
+    'The catalog will not change the groups of the account it is itself ' +
+    'signed in as. `home` is an absolute path, and `home_create` true creates ' +
+    'a directory for the account inside it; where the account already has a ' +
+    'home, TrueNAS copies it to the new one in a background job. `smb` ' +
+    'accepts only false: TURNING SMB ACCESS ON NEEDS A NEW PASSWORD, and ' +
+    'PASSWORDS, SSH KEYS AND EVERY OTHER CREDENTIAL ARE REFUSED as arguments, ' +
+    'as are the username, uid, primary group, email and sudo commands. Locking ' +
+    'is `user_set_locked`. THE PLAN FAILS — naming why — for an id ' +
+    '`users_list` does not report, and for an account that is not local, or ' +
+    'is `builtin` or `immutable`, or where either could not be read. ' +
+    '`destructiveness` is `reversible`: the same call with the earlier values ' +
+    'puts them back, EXCEPT SMB access, which turned off cannot be turned on ' +
+    'again from this catalog; a home directory already copied, which is not ' +
+    'uncopied; and a group removed that holds a privilege or grants sudo ' +
+    'commands, which cannot be added back, since adding one is refused here ' +
+    'and by `user_create`. ' +
+    USER_UPDATE_GUIDANCE,
+  resultGuidance: USER_UPDATE_GUIDANCE,
+  inputSchema: {
+    type: 'object',
+    properties: {
+      id: {
+        type: 'integer',
+        description:
+          "The account's `id` as `users_list` reports it, on the system being targeted. Not the `uid`.",
+      },
+      full_name: { type: 'string', description: "Optional; the account holder's new full name." },
+      shell: { type: 'string', description: 'Optional; the new login shell, e.g. "/usr/bin/bash".' },
+      home: {
+        type: 'string',
+        description: 'Optional; the absolute path recorded as the home directory, or made in with `home_create`.',
+      },
+      home_create: {
+        type: 'boolean',
+        description: 'Optional, and only with `home`; true creates a home directory for the account in that path.',
+      },
+      groups: {
+        type: 'array',
+        items: { type: 'string' },
+        description:
+          'Optional; the complete new set of groups beyond the primary one, by name. A group left out is removed.',
+      },
+      smb: {
+        type: 'boolean',
+        enum: [false],
+        description: 'Optional, and only false: turns SMB access off.',
+      },
+    },
+    required: ['id'],
+  },
+  requiredRole: Role.Full,
+  mutating: true,
+  // The same call with the earlier values puts most of it back; what it does
+  // not is stated in the description and the plan rather than recorded here.
+  destructiveness: 'reversible',
+  normalizeArgs(rawArgs) {
+    return { ...parseUserUpdate(rawArgs) };
+  },
+  async plan(ctx, rawArgs): Promise<PlanStep[]> {
+    const parsed = parseUserUpdate(rawArgs);
+    const { id } = parsed;
+    const row = await targetAccount(ctx, id);
+    const label = accountText(row, id);
+    refuseProtectedAccount(row, label, 'change');
+    const held = idList(row['groups']);
+    const names = parsed.groups ?? [];
+    let groups: MemberGroup[] = [];
+    if (parsed.groups !== undefined) {
+      await refuseOwnGroups(ctx, row, label);
+      groups = await resolveGroups(ctx, names, new Set(held ?? []), UPDATE_REFUSED);
+      const added = groups.filter((group) => !(held ?? []).includes(group.id));
+      await refusePrivilegedGroups(ctx, added, UPDATE_REFUSED);
+    }
+    const steps: PlanStep[] = [
+      {
+        method: 'user.query',
+        params: [[['id', '=', id]], {}],
+        description:
+          `Read the account with id ${id}, to report every field as it was immediately before ` +
+          'the change. Changes nothing.' +
+          (parsed.groups === undefined
+            ? ''
+            : ' It is also what tells which groups named are being added; if it cannot be read ' +
+              'then, every group named is checked as though it were.'),
+      },
+    ];
+    if (names.length > 0) {
+      steps.push({
+        method: 'group.query',
+        params: [[['name', 'in', names]], {}],
+        description:
+          `Look up ${plural(names.length, 'group')} by name, to send the ids the system holds ` +
+          `them under — ${groups.map(groupText).join(', ')} when this plan was made. Changes ` +
+          'nothing. If any of them is not listed or not local when this runs, or one being added ' +
+          'grants sudo commands, nothing is changed.',
+      });
+    }
+    if (parsed.groups !== undefined) {
+      steps.push({
+        method: 'privilege.query',
+        params: [[], {}],
+        description:
+          'Read every privilege, to refuse the change if a group being added holds one — none ' +
+          'did when this plan was made. Changes nothing. If one does when this runs, nothing is changed.',
+      });
+    }
+    const groupLine =
+      parsed.groups === undefined ? '' : groupsChange(held, groups, await heldGroupNames(ctx, held ?? []));
+    steps.push({
+      method: 'user.update',
+      params: [id, userUpdateRequest(parsed, groups)],
+      description:
+        `Change local user ${label}. Only the fields below are sent, and nothing else about the ` +
+        'account changes; no password, SSH key or other credential is set.' +
+        (parsed.full_name === undefined ? '' : fieldChange('Full name', row['full_name'], parsed.full_name)) +
+        (parsed.shell === undefined ? '' : fieldChange('Login shell', row['shell'], parsed.shell)) +
+        homeChange(parsed, row['home']) +
+        groupLine +
+        (parsed.smb === undefined ? '' : smbChange(booleanOrNull(row['smb']))),
+    });
+    return steps;
+  },
+  async execute(ctx, rawArgs) {
+    const parsed = parseUserUpdate(rawArgs);
+    const { id } = parsed;
+    // Caught rather than thrown: it reports the state before the call and,
+    // for groups, narrows which are checked as added. Unread, every group named
+    // is checked — matching more refuses more.
+    let before: Record<string, unknown> | null = null;
+    let lookupError: string | null = null;
+    try {
+      before = rowWithId(await readAccount(ctx, id), id);
+    } catch (reason) {
+      lookupError = errorText(reason);
+    }
+    let groups: MemberGroup[] = [];
+    if (parsed.groups !== undefined) {
+      // Read again rather than taken from the plan: the token binds the
+      // arguments, which are NAMES (#181).
+      const held = idList(before?.['groups']) ?? [];
+      groups = await resolveGroups(ctx, parsed.groups, new Set(held), UPDATE_REFUSED);
+      await refusePrivilegedGroups(
+        ctx,
+        groups.filter((group) => !held.includes(group.id)),
+        UPDATE_REFUSED,
+      );
+    }
+    const requested = userUpdateRequest(parsed, groups);
+    const answer: unknown = await firstValueFrom(ctx.system.client.api.call('user.update', [id, requested]));
+    const updated = recordOrNull(answer);
+    const user = updated === null ? null : createdUser(updated);
+    return {
+      id,
+      requested,
+      previous: before === null ? null : createdUser(before),
+      lookup_error: lookupError,
+      user,
+      confirmed: user === null ? null : updateConfirmed(requested, user),
     };
   },
 };

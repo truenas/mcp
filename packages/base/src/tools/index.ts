@@ -6,6 +6,7 @@ import {
   userCreate,
   userSetLocked,
   usersList,
+  userUpdate,
 } from '@/tools/accounts';
 import { alertClassSet, alertsDismiss, alertSettings, alertsList, alertsRestore } from '@/tools/alerts';
 import {
@@ -226,6 +227,7 @@ export function createDefaultCatalog(): ToolCatalog {
   catalog.register(userCreate);
   catalog.register(userSetLocked);
   catalog.register(groupCreate);
+  catalog.register(userUpdate);
   catalog.register(datasetSetQuota);
   catalog.register(poolDeviceSetOnline);
   catalog.register(datasetSetProperty);
@@ -355,6 +357,7 @@ export {
   userCreate,
   userSetLocked,
   usersList,
+  userUpdate,
   vmClone,
   vmCreate,
   vmDevices,

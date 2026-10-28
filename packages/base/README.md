@@ -50,7 +50,7 @@ confirmation UX, audit sinks) enters through injected interfaces.
   `smb_share_create`, `smb_share_update`, `nfs_share_create`,
   `nfs_share_update`, `iscsi_target_create`, `iscsi_target_update`,
   `nvmeof_subsystem_create`, `nvmeof_subsystem_update`, `user_create`,
-  `user_set_locked`, `group_create`, `dataset_set_quota`, `pool_device_set_online`,
+  `user_set_locked`, `group_create`, `user_update`, `dataset_set_quota`, `pool_device_set_online`,
   `dataset_set_property`, `dataset_create`, `dataset_rename`, `disk_identify`,
   `certificate_csr_create`, `alert_class_set`, `app_upgrade`, `app_rollback`,
   `app_start`, `app_stop`, `vm_create`, `vm_disk_image_import`,
@@ -294,6 +294,16 @@ confirmation UX, audit sinks) enters through injected interfaces.
   group back to report it. A privilege names a local group by gid, so the plan
   names every gid a privilege holds that no group has, and the result reports
   the roles the group holds. Nothing here deletes a group.
+  `user_update` changes one local account's full name, login shell, home
+  directory, other groups or SMB access, named by the `id` `users_list`
+  reports, and sends only the fields given; its plan states each as it is now
+  and as it will be. `groups` is the complete new set, and the plan names what
+  is added and removed; a group being added is refused where it holds a
+  privilege or grants sudo, as `user_create` refuses one. It takes no password,
+  SSH key or other credential, so `smb` turns SMB access off and never on,
+  since TrueNAS turns it on only with a new password. It refuses a directory,
+  `builtin` or `immutable` account, and changing the groups of the account the
+  catalog is signed in as.
   `dataset_set_quota` sets, changes or removes one dataset's `quota`, its
   `refquota`, or both, in bytes; `0` and null both remove a limit. It is the
   mutating half of `datasets_quota_report` and reads the limits the same way.
