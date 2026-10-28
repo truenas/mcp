@@ -53,7 +53,7 @@ confirmation UX, audit sinks) enters through injected interfaces.
   `user_set_locked`, `group_create`, `user_update`, `dataset_set_quota`, `pool_device_set_online`,
   `dataset_set_property`, `dataset_create`, `dataset_rename`, `disk_identify`,
   `certificate_csr_create`, `alert_class_set`, `app_upgrade`, `app_rollback`,
-  `app_start`, `app_stop`, `vm_create`, `vm_disk_image_import`,
+  `app_start`, `app_stop`, `vm_create`, `vm_disk_image_import`, `vm_update`,
   `system_update_apply`, `boot_environment_activate`, `system_reboot`,
   `job_abort` —
   `cloudsync_run`, `snapshot_task_run`, `replication_run`, `vm_stop`, `vm_restart`,
@@ -65,7 +65,7 @@ confirmation UX, audit sinks) enters through injected interfaces.
   out — and `container_start` the one whose answer depends on the version it is
   talking to, a job on TrueNAS 25.10 and a synchronous call on 26 and later,
   which its result says rather than flattening.
-  The three VM power tools, `vm_clone` and `vm_create` are the catalog's only mutations
+  The three VM power tools, `vm_clone`, `vm_create` and `vm_update` are the catalog's only mutations
   over the older libvirt-backed `vm` stack, and the power tools between them are
   what makes
   `destructiveness: 'reversible'` true in the strong sense for the first time
@@ -99,6 +99,15 @@ confirmation UX, audit sinks) enters through injected interfaces.
   after the machine is made is reported, with `complete` false, rather than
   thrown or rolled back, since nothing here deletes a VM or a zvol. The NIC's
   MAC is read back off the answer.
+  `vm_update` changes one machine's virtual sockets, cores, threads, memory or
+  autostart, sending only the fields named. Its plan states each one as it is
+  now and as it will be, and the vCPU total the machine sees before and after.
+  It never starts, stops or restarts the machine: new vCPU and memory values
+  take effect at its next start, so a running machine keeps its current ones
+  until then, which the plan and the result say. Its plan fails where the
+  middleware would refuse the change: memory below the machine's memory floor,
+  or a vCPU total a pinned machine's `cpuset` does not count. The result is the
+  machine as the update answered with it.
   `vm_disk_image_import` converts a qcow2, qed, raw, vdi, vhdx or vmdk image
   already on the system into a new zvol. The middleware converts only into a
   zvol that exists, so the tool makes it first with `pool.dataset.create` and

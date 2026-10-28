@@ -1,6 +1,7 @@
 import type { CallParams, JobParams } from '@truenas/api-client';
 import { firstValueFrom } from 'rxjs';
 import { Role } from '@/interfaces';
+import { RESERVED_ARGS } from '@/catalog/catalog';
 import {
   ApiSurface,
   MutatingTool,
@@ -10,6 +11,7 @@ import {
   ToolContext,
 } from '@/catalog/tool';
 import {
+  agreement,
   booleanOrNull,
   bytesText,
   DATASET_NAME_CHARS,
@@ -3930,5 +3932,440 @@ export const vmDiskImageImport: MutatingTool = {
         complete: false,
       };
     }
+  },
+};
+
+/**
+ * `vm_update`: changing one libvirt-backed virtual machine's vCPU allocation,
+ * memory or autostart.
+ *
+ * WHAT THE CALL DOES TO A RUNNING MACHINE WAS READ FROM THE MIDDLEWARE, NOT
+ * FROM THIS API SURFACE. `do_update` in `plugins/vm/crud.py` (on `master`)
+ * merges the fields sent into the stored row and writes it; it checks the
+ * VM's state only for a rename and never touches the libvirt domain. `start_vm`
+ * in `plugins/vm/lifecycle.py` builds the domain from the stored row on every
+ * start. So a vCPU or memory change reaches the machine the next time it
+ * starts, and a running one keeps what it has until then. `autostart` is read
+ * only by `start_on_boot`, so it decides the next system boot and nothing now.
+ * Neither was checked against a live system, and the plan says so (#120).
+ *
+ * The same file's `validate` refuses a `min_memory` above `memory`, and a
+ * pinned machine (`pin_vcpus`) whose `cpuset` does not count as many host CPUs
+ * as the new total. Both are refused at plan time where the values were read
+ * (#161), and an unread value refuses nothing.
+ *
+ * `vm.update` answers with the updated entity, so the result is read off the
+ * response (#121), and the read before the call is caught, as `user_update`'s
+ * is: it reports, and nothing branches on it.
+ */
+
+/** What `vm_update` was asked to change. Built in a fixed key order and only from what was passed. */
+interface VmUpdateArgs {
+  id: number;
+  vcpus?: number;
+  cores?: number;
+  threads?: number;
+  memory?: number;
+  autostart?: boolean;
+}
+
+/** The CPU fields `vm_update` changes, which together make the count the machine sees. */
+const VM_CPU_FIELDS = ['vcpus', 'cores', 'threads'] as const;
+
+/** A whole-number argument of 1 or more where it was passed, and undefined where it was not. */
+function optionalCountArg(args: Record<string, unknown>, key: string): number | undefined {
+  const value = args[key];
+  if (value === undefined) return undefined;
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) {
+    throw new Error(`"${key}" must be a whole number, 1 or more`);
+  }
+  return value;
+}
+
+/** Every argument `vm_update` accepts: the id, the five fields, and the catalog's own. */
+const VM_UPDATE_ARGS: readonly string[] = ['id', ...VM_CPU_FIELDS, 'memory', 'autostart', ...RESERVED_ARGS];
+
+/**
+ * The caller's arguments, or the error naming what is wrong with them.
+ *
+ * Every other key is REFUSED, by an allowlist rather than a list of
+ * `vm.update`'s other fields: the result is built from the five fields alone,
+ * so a key such a list missed would be dropped while the caller believed it
+ * applied (`refuseArgs`).
+ */
+function parseVmUpdateArgs(args: Record<string, unknown>): VmUpdateArgs {
+  refuseArgs(
+    args,
+    Object.keys(args).filter((key) => !VM_UPDATE_ARGS.includes(key)),
+    'this tool changes only `vcpus`, `cores`, `threads`, `memory` and `autostart`',
+  );
+  const parsed: VmUpdateArgs = { id: parseVmId(args) };
+  for (const key of [...VM_CPU_FIELDS, 'memory'] as const) {
+    const value = optionalCountArg(args, key);
+    if (value !== undefined) parsed[key] = value;
+  }
+  const autostart = args['autostart'];
+  if (autostart !== undefined) {
+    if (typeof autostart !== 'boolean') throw new Error('"autostart" must be a boolean');
+    parsed.autostart = autostart;
+  }
+  if ([...VM_CPU_FIELDS, 'memory', 'autostart'].every((key) => parsed[key as keyof VmUpdateArgs] === undefined)) {
+    throw new Error('Name at least one of "vcpus", "cores", "threads", "memory" or "autostart" to change');
+  }
+  return parsed;
+}
+
+/** Whether the call changes what the machine is given when it starts, rather than autostart alone. */
+function changesHardware(args: VmUpdateArgs): boolean {
+  return [...VM_CPU_FIELDS, 'memory'].some((key) => args[key as keyof VmUpdateArgs] !== undefined);
+}
+
+/** Exactly what `vm.update` is sent besides the id: the fields named, and nothing else. */
+function vmUpdateFields(args: VmUpdateArgs): CallParams<ApiSurface, 'vm.update'>[1] {
+  return {
+    ...(args.vcpus === undefined ? {} : { vcpus: args.vcpus }),
+    ...(args.cores === undefined ? {} : { cores: args.cores }),
+    ...(args.threads === undefined ? {} : { threads: args.threads }),
+    ...(args.memory === undefined ? {} : { memory: args.memory }),
+    ...(args.autostart === undefined ? {} : { autostart: args.autostart }),
+  };
+}
+
+/** One machine's configuration, as `vm_update` reports it before the call and after. */
+interface VmConfig {
+  id: number | null;
+  name: string | null;
+  state: string | null;
+  vcpus: number | null;
+  cores: number | null;
+  threads: number | null;
+  total_vcpus: number | null;
+  memory: number | null;
+  min_memory: number | null;
+  autostart: boolean | null;
+}
+
+/**
+ * A `vm.query` row or a `vm.update` answer, by named field. `memory` is
+ * reported as the system stores it and not converted, since it is what this
+ * tool sends (see {@link vmMemorySentence}).
+ */
+function vmConfigOf(entry: Partial<VmEntry>): VmConfig {
+  const status = (recordOrNull(entry.status) ?? {}) as Partial<VmEntry['status']>;
+  return {
+    id: numberOrNull(entry.id),
+    name: textOrNull(entry.name),
+    state: textOrNull(status.state),
+    vcpus: numberOrNull(entry.vcpus),
+    cores: numberOrNull(entry.cores),
+    threads: numberOrNull(entry.threads),
+    total_vcpus: totalVcpus(entry.vcpus, entry.cores, entry.threads),
+    memory: numberOrNull(entry.memory),
+    min_memory: numberOrNull(entry.min_memory),
+    autostart: booleanOrNull(entry.autostart),
+  };
+}
+
+/** The row `vm.query` lists under that id, checked on the response (#121), or null where none. */
+async function readVmRow(ctx: ToolContext, id: number): Promise<VmEntry | null> {
+  const rows = await firstValueFrom(
+    // Inlined for the reason {@link vmReadParams} gives.
+    ctx.system.client.api.query('vm.query', [['id', '=', id]]),
+  );
+  return rows.find((candidate) => numberOrNull(candidate.id) === id) ?? null;
+}
+
+/**
+ * How many distinct host CPUs a `cpuset` such as `0-3,6` names, or null where it
+ * is not written in that form. A null refuses nothing (#161). Overlapping ranges
+ * count each CPU once, as the middleware's `parse_numeric_set` builds a set; the
+ * ranges are merged rather than listed, so a wide one costs nothing.
+ */
+function cpusetCount(cpuset: string): number | null {
+  const ranges: [number, number][] = [];
+  for (const part of cpuset.split(',')) {
+    const range = /^\s*(\d+)\s*(?:-\s*(\d+)\s*)?$/.exec(part);
+    if (range === null) return null;
+    const low = Number(range[1]);
+    const high = range[2] === undefined ? low : Number(range[2]);
+    if (high < low) return null;
+    ranges.push([low, high]);
+  }
+  ranges.sort((a, b) => a[0] - b[0]);
+  let count = 0;
+  let reached = -1;
+  for (const [low, high] of ranges) {
+    if (high > reached) {
+      count += high - Math.max(low, reached + 1) + 1;
+      reached = high;
+    }
+  }
+  return count;
+}
+
+/** The total vCPUs after the call, from the fields sent and the stored ones, or null where one is unread. */
+function newTotalVcpus(args: VmUpdateArgs, now: VmConfig): number | null {
+  return totalVcpus(args.vcpus ?? now.vcpus, args.cores ?? now.cores, args.threads ?? now.threads);
+}
+
+/**
+ * The refusals the middleware's `validate` makes, where the values it compares
+ * were read. Plan-time only (#161).
+ */
+function vmUpdateRefusal(args: VmUpdateArgs, now: VmConfig, row: VmEntry, label: string): string | null {
+  if (args.memory !== undefined && now.min_memory !== null && now.min_memory > args.memory) {
+    return (
+      `${label} has a memory floor (\`min_memory\`) of ${now.min_memory}, above the \`memory\` ${args.memory} ` +
+      'asked for, and the middleware refuses a floor above the memory. This tool does not change the floor.'
+    );
+  }
+  const cpuset = textOrNull(row.cpuset);
+  const total = newTotalVcpus(args, now);
+  if (VM_CPU_FIELDS.some((key) => args[key] !== undefined) && booleanOrNull(row.pin_vcpus) === true) {
+    const pinned = cpuset === null ? null : cpusetCount(cpuset);
+    if (pinned !== null && total !== null && pinned !== total) {
+      return (
+        `${label} pins its vCPUs to host CPUs \`${cpuset}\`, which is ${plural(pinned, 'CPU')}, and the ` +
+        `middleware refuses a pinned machine whose vCPU total is not that count; this would make it ${total}. ` +
+        'This tool does not change the pinning.'
+      );
+    }
+  }
+  return null;
+}
+
+/** One field's line in the plan: its value now, and the value it is set to. */
+function vmFieldChange(field: string, now: number | boolean | null, next: number | boolean): string {
+  if (now === null) return ` \`${field}\`: not readable now; set to ${next}.`;
+  if (now === next) return ` \`${field}\`: already ${next}, so unchanged.`;
+  return ` \`${field}\`: ${now} → ${next}.`;
+}
+
+/** The vCPU count the machine sees, before and after, where a CPU field is sent. */
+function vmTotalSentence(args: VmUpdateArgs, now: VmConfig): string {
+  if (VM_CPU_FIELDS.every((key) => args[key] === undefined)) return '';
+  const after = newTotalVcpus(args, now);
+  const before =
+    now.total_vcpus === null
+      ? ' How many vCPUs the machine sees now could not be read'
+      : ` The machine sees ${now.total_vcpus} vCPUs now`;
+  if (after === null) {
+    return `${before}, and what it will see could not be worked out, since a field not sent could not be read.`;
+  }
+  return now.total_vcpus === null
+    ? `${before}; it will see ${after} (sockets × cores × threads, as \`vms_list\` reports \`vcpus\`).`
+    : `${before} (sockets × cores × threads, as \`vms_list\` reports \`vcpus\`) and will see ${after}.`;
+}
+
+/** The memory line, with the unit it is NOT given and the floor it keeps. */
+function vmMemoryChange(args: VmUpdateArgs, now: VmConfig): string {
+  if (args.memory === undefined) return '';
+  const floor =
+    now.min_memory === null
+      ? ''
+      : ` Its memory floor (\`min_memory\`) of ${now.min_memory} is not changed.`;
+  return (
+    `${vmFieldChange('memory', now.memory, args.memory)} Sent as given — \`vms_list\` reads this field as MiB, ` +
+    `which is TrueNAS's documented unit for it and is NOT on this API surface (unconfirmed).${floor}`
+  );
+}
+
+/** When the CPU and memory change reaches the machine, given the state read at plan time. */
+function vmUpdateTimingSentence(args: VmUpdateArgs, now: VmConfig): string {
+  if (!changesHardware(args)) return '';
+  const rule =
+    'THE NEW vCPU AND MEMORY VALUES TAKE EFFECT THE NEXT TIME THE MACHINE STARTS: `vm.update` stores them and ' +
+    'does not touch a running machine, which is built from what is stored each time it starts (read from the ' +
+    'TrueNAS implementation, not checked against a live system).';
+  if (now.state === null) {
+    return ` ${rule} Its state could not be read when this plan was made, so whether it is running now is not established.`;
+  }
+  if (now.state === 'STOPPED') {
+    return ` ${rule} It read as \`STOPPED\` when this plan was made, so nothing is running on the old values.`;
+  }
+  return (
+    ` ${rule} It read as \`${now.state}\` when this plan was made, so IT KEEPS ITS CURRENT vCPUs AND MEMORY ` +
+    'UNTIL IT IS STARTED AGAIN — `vm_restart`, or `vm_stop` then `vm_start`, which this tool does not do.'
+  );
+}
+
+/** The autostart line, saying what it decides and what it does not. */
+function vmAutostartChange(args: VmUpdateArgs, now: VmConfig): string {
+  if (args.autostart === undefined) return '';
+  return (
+    `${vmFieldChange('autostart', now.autostart, args.autostart)} This decides whether the machine is started ` +
+    'when the system boots; it does not start or stop it now.'
+  );
+}
+
+/** Whether the answered configuration holds every field that was sent (#121). */
+function vmUpdateConfirmed(sent: VmUpdateArgs, vm: VmConfig): boolean | null {
+  const wanted: Record<string, number | boolean> = {};
+  const got: Record<string, number | boolean | null> = {};
+  for (const key of [...VM_CPU_FIELDS, 'memory', 'autostart'] as const) {
+    const value = sent[key];
+    if (value !== undefined) [wanted[key], got[key]] = [value, vm[key]];
+  }
+  return agreement(wanted, got);
+}
+
+/**
+ * Whether the machine was running on its old vCPUs and memory when the call
+ * was made: true where one of them was sent and the state read before the call
+ * was anything but `STOPPED` (a state this catalog does not know counts as
+ * running, #93), false where none was sent or it read `STOPPED`, null where
+ * the state was not read.
+ */
+function pendingUntilNextStart(args: VmUpdateArgs, previous: VmConfig | null): boolean | null {
+  if (!changesHardware(args)) return false;
+  if (previous?.state == null) return null;
+  return previous.state !== 'STOPPED';
+}
+
+const VM_UPDATE_GUIDANCE =
+  '`requested` is exactly what was sent besides the id. `previous` is the machine as read immediately before ' +
+  'the call, and `vm` is the machine the update itself answered with — never copied from the request. Both ' +
+  'carry the same fields: `id`; `name`; `state`, the middleware\'s own state word; `vcpus`, `cores` and ' +
+  '`threads`, the virtual sockets, cores per socket and threads per core; `total_vcpus`, their product, which ' +
+  'is what the machine sees and what `vms_list` reports as `vcpus`, null where any of the three could not be ' +
+  "read; `memory`, as the system stores it and NOT converted — `vms_list` reads it as MiB, TrueNAS's " +
+  'documented unit, which is (unconfirmed) on this API — and `min_memory`, the memory floor, null where none ' +
+  'is set; and `autostart`. Each is null where the system stated no value this tool could read. `lookup` is ' +
+  '`FOUND`, `NOT_FOUND` (the read listed no machine with that id) or `UNREADABLE` (the read failed, with ' +
+  '`lookup_error` naming why); `previous` is null under the last two, and the update is sent in all three. ' +
+  '`vm` is null where the answer was not a record, which is not evidence that nothing changed — `vms_list` ' +
+  'shows what the system now holds. `confirmed` is whether `vm` holds every field that was sent: FALSE IS NOT ' +
+  'A SUCCESS — the call did not reject and at least one was stored as something else — and null is a `vm` ' +
+  'that is null or in which one could not be read. `pending_until_next_start` is true where a vCPU or memory ' +
+  'field was sent and the machine was not `STOPPED` before the call: IT IS STILL RUNNING ON ITS OLD vCPUs AND ' +
+  'MEMORY, and the new ones take effect when it next starts. It is false where none was sent or the machine ' +
+  'read `STOPPED`, and null where its state was not read. `vm.state` is the state when the update answered and ' +
+  'is not changed by it.';
+
+export const vmUpdate: MutatingTool = {
+  name: 'vm_update',
+  description:
+    "Changes one virtual machine's vCPU allocation, memory or autostart on a TrueNAS system. Two-phase: " +
+    'called without a confirmation_token it returns a plan for user approval; called with one it sends the ' +
+    'change. ONLY THE OLDER LIBVIRT-BACKED VMs CAN BE CHANGED HERE — the ones `vms_list` reports with `source` ' +
+    "`vm`; `id` is that entry's numeric `id`. At least one of `vcpus`, `cores`, `threads`, `memory` and " +
+    '`autostart` is required, and ONLY THE FIELDS NAMED ARE SENT; every other field stays as it is. `vcpus`, ' +
+    '`cores` and `threads` are virtual sockets, cores per socket and threads per core, as `vm_create` takes ' +
+    'them, and the machine sees their product — so `vcpus` alone is NOT the total `vms_list` reports, and the ' +
+    'plan states the total before and after. `memory` CARRIES NO UNIT ON THIS API: `vms_list` reads it as MiB, ' +
+    "TrueNAS's documented unit, which is (unconfirmed) here, and the number is sent as given. The plan states " +
+    'each field as it is now and as it will be. THE MACHINE IS NOT STARTED, STOPPED OR RESTARTED: new vCPU and ' +
+    'memory values take effect the next time it starts, so a running machine keeps its current ones until ' +
+    '`vm_restart` or `vm_stop` and `vm_start`, and the plan says which case it is from the state it read. ' +
+    '`autostart` decides whether the machine starts when the system boots, not now. Those effects are read ' +
+    'from the TrueNAS implementation and not checked against a live system. THE PLAN FAILS — naming why — for ' +
+    'an id no machine on the `vm` stack has, for a `memory` below the memory floor (`min_memory`) the machine ' +
+    'has, and for a machine pinned to host CPUs whose count the new vCPU total would not match, since the ' +
+    'middleware refuses both; those checks are made only where the values were read, and only when the plan ' +
+    'is made. Any argument other than `id` and those five is refused, including the name, description, ' +
+    'memory floor, CPU mode and pinning, bootloader and secure boot. `destructiveness` is `reversible`: the same call with the earlier values puts them ' +
+    'back. ' +
+    VM_UPDATE_GUIDANCE,
+  resultGuidance: VM_UPDATE_GUIDANCE,
+  inputSchema: {
+    type: 'object',
+    properties: {
+      id: {
+        type: 'integer',
+        description:
+          "The virtual machine's numeric `id` as `vms_list` reports it for an entry whose `source` is `vm`, on " +
+          'the system being targeted.',
+      },
+      vcpus: { type: 'integer', minimum: 1, description: 'Optional; virtual sockets.' },
+      cores: { type: 'integer', minimum: 1, description: 'Optional; cores per socket.' },
+      threads: { type: 'integer', minimum: 1, description: 'Optional; threads per core.' },
+      memory: {
+        type: 'integer',
+        minimum: 1,
+        description: 'Optional; memory, sent as given. `vms_list` reads this field as MiB, which is (unconfirmed).',
+      },
+      autostart: {
+        type: 'boolean',
+        description: 'Optional; whether the machine is started when the system boots.',
+      },
+    },
+    required: ['id'],
+  },
+  requiredRole: Role.Full,
+  mutating: true,
+  // The same call with the earlier values puts every field back, and nothing
+  // is deleted.
+  destructiveness: 'reversible',
+  normalizeArgs(rawArgs) {
+    return { ...parseVmUpdateArgs(rawArgs) };
+  },
+  async plan(ctx, rawArgs): Promise<PlanStep[]> {
+    const args = parseVmUpdateArgs(rawArgs);
+    const row = await readVmRow(ctx, args.id);
+    if (row === null) {
+      throw new Error(
+        `No virtual machine with id ${args.id} on the \`vm\` stack of this system — ${VM_IDS_FROM}`,
+      );
+    }
+    const now = vmConfigOf(row);
+    // describeVm reads the name alone; the rest of the reading is not this tool's.
+    const label = describeVm(
+      { listed: true, name: now.name, state: now.state, domain_state: null, shutdown_timeout: null },
+      args.id,
+    );
+    const refusal = vmUpdateRefusal(args, now, row, label);
+    if (refusal !== null) throw new Error(`${refusal} Nothing is changed.`);
+    return [
+      {
+        method: 'vm.query',
+        params: vmReadParams(args.id),
+        description:
+          `Read the virtual machine with id ${args.id}, to report its vCPUs, memory, autostart and state as ` +
+          'they were immediately before the change. Changes nothing, and the change is sent whatever it answers.',
+      },
+      {
+        method: 'vm.update',
+        params: [args.id, vmUpdateFields(args)],
+        description:
+          `Change ${label}. Only the fields below are sent, and nothing else about the machine changes; it is ` +
+          'NOT started, stopped or restarted.' +
+          (args.vcpus === undefined ? '' : vmFieldChange('vcpus', now.vcpus, args.vcpus)) +
+          (args.cores === undefined ? '' : vmFieldChange('cores', now.cores, args.cores)) +
+          (args.threads === undefined ? '' : vmFieldChange('threads', now.threads, args.threads)) +
+          vmTotalSentence(args, now) +
+          vmMemoryChange(args, now) +
+          vmAutostartChange(args, now) +
+          vmUpdateTimingSentence(args, now),
+      },
+    ];
+  },
+  async execute(ctx, rawArgs) {
+    const args = parseVmUpdateArgs(rawArgs);
+    // Caught rather than thrown: it reports the machine before the call, and
+    // nothing branches on it.
+    let previous: VmConfig | null = null;
+    let lookupError: string | null = null;
+    let lookup: VmLookup = 'NOT_FOUND';
+    try {
+      const row = await readVmRow(ctx, args.id);
+      if (row !== null) [previous, lookup] = [vmConfigOf(row), 'FOUND'];
+    } catch (reason) {
+      [lookupError, lookup] = [errorText(reason), 'UNREADABLE'];
+    }
+    const answer: unknown = await firstValueFrom(
+      ctx.system.client.api.call('vm.update', [args.id, vmUpdateFields(args)]),
+    );
+    const answered = recordOrNull(answer);
+    const vm = answered === null ? null : vmConfigOf(answered as Partial<VmEntry>);
+    return {
+      vm_id: args.id,
+      requested: vmUpdateFields(args),
+      lookup,
+      lookup_error: lookupError,
+      previous,
+      vm,
+      confirmed: vm === null ? null : vmUpdateConfirmed(args, vm),
+      pending_until_next_start: pendingUntilNextStart(args, previous),
+    };
   },
 };

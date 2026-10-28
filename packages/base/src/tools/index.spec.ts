@@ -118,6 +118,7 @@ describe('createDefaultCatalog', () => {
       'app_stop',
       'vm_create',
       'vm_disk_image_import',
+      'vm_update',
       'system_update_apply',
       'boot_environment_activate',
       'system_reboot',
@@ -133,8 +134,8 @@ describe('createDefaultCatalog', () => {
     }
   });
 
-  it('advertises vm_create and vm_disk_image_import to a full-access credential only', () => {
-    for (const name of ['vm_create', 'vm_disk_image_import']) {
+  it('advertises vm_create, vm_disk_image_import and vm_update to a full-access credential only', () => {
+    for (const name of ['vm_create', 'vm_disk_image_import', 'vm_update']) {
       expect(createDefaultCatalog().list(Role.Full).map((t) => t.name)).toContain(name);
       expect(createDefaultCatalog().list(Role.Sharing).map((t) => t.name)).not.toContain(name);
       expect(createDefaultCatalog().list(Role.ReadOnly).map((t) => t.name)).not.toContain(name);

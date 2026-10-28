@@ -3520,6 +3520,25 @@ matching more refuses more. The catalog will not change its own account's
 groups, because removing one could take away the authority it is using (#188).
 The tests are in `user-update.spec.ts`.
 
+### A change that waits for the next start says so from the state it read (truenas-mcp#24)
+
+`vm_update` sends only the fields named to `vm.update`, as `user_update` does.
+What the call does to a running machine was read from the middleware, not from
+this surface, and was not checked against a live system: `do_update`
+(`plugins/vm/crud.py`, on `master`) merges the fields into the stored row and
+does not touch the libvirt domain, and `start_vm` (`plugins/vm/lifecycle.py`)
+builds the domain from the stored row on every start. So new vCPU and memory
+values take effect at the next start. The plan says that from the state it
+read, and the result's `pending_until_next_start` says it from the read before
+the call. A state that is not `STOPPED`, including one this catalog does not
+know, counts as running (#93). `autostart` is read only at system boot.
+
+The vCPU fields are the three `vm_create` takes, sockets, cores and threads,
+and the plan states the product, since that is the `vcpus` `vms_list` reports.
+The two `validate` refusals are made at plan time where their values were read
+(#161): a `memory` below `min_memory`, and a pinned machine whose `cpuset` would
+not count the new total. The tests are in `vm-update.spec.ts`.
+
 ## Conventions
 
 - **A tool description must not promise more than the normalization delivers.**

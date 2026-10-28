@@ -124,9 +124,10 @@ import {
   vmsList,
   vmStart,
   vmStop,
+  vmUpdate,
 } from '@/tools/vms';
 
-/** The sketch's catalog: sixty-two read-only tools plus fifty-three mutating tools. */
+/** The sketch's catalog: sixty-two read-only tools plus fifty-four mutating tools. */
 export function createDefaultCatalog(): ToolCatalog {
   const catalog = new ToolCatalog();
   catalog.register(systemInfo);
@@ -242,6 +243,7 @@ export function createDefaultCatalog(): ToolCatalog {
   catalog.register(appStop);
   catalog.register(vmCreate);
   catalog.register(vmDiskImageImport);
+  catalog.register(vmUpdate);
   catalog.register(systemUpdateApply);
   catalog.register(bootEnvironmentActivate);
   catalog.register(systemReboot);
@@ -367,4 +369,5 @@ export {
   vmsList,
   vmStart,
   vmStop,
+  vmUpdate,
 };

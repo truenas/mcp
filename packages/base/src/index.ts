@@ -184,6 +184,7 @@ export {
   vmClone,
   vmCreate,
   vmDiskImageImport,
+  vmUpdate,
   systemUpdateApply,
   bootEnvironmentActivate,
   systemReboot,
