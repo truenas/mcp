@@ -50,7 +50,7 @@ confirmation UX, audit sinks) enters through injected interfaces.
   `smb_share_create`, `smb_share_update`, `nfs_share_create`,
   `nfs_share_update`, `iscsi_target_create`, `iscsi_target_update`,
   `nvmeof_subsystem_create`, `nvmeof_subsystem_update`, `user_create`,
-  `user_set_locked`, `dataset_set_quota`, `pool_device_set_online`,
+  `user_set_locked`, `group_create`, `dataset_set_quota`, `pool_device_set_online`,
   `dataset_set_property`, `dataset_create`, `dataset_rename`, `disk_identify`,
   `certificate_csr_create`, `alert_class_set`, `app_upgrade`, `app_rollback`,
   `app_start`, `app_stop`, `vm_create`, `vm_disk_image_import`,
@@ -283,6 +283,14 @@ confirmation UX, audit sinks) enters through injected interfaces.
   to lock the account the catalog is itself signed in as. Its plan names the
   privileges the account's groups hold, since locking the last account holding
   one is a lockout.
+  `group_create` makes one local group, optionally with existing local accounts
+  as members, named by username and resolved to ids at plan time and again when
+  the group is created, and optionally available to SMB; SMB is off unless
+  asked for. It takes no sudo commands, since those would make every member an
+  administrator, and no gid: the system chooses it, and the result reads the
+  group back to report it. A privilege names a local group by gid, so the plan
+  names every gid a privilege holds that no group has, and the result reports
+  the roles the group holds. Nothing here deletes a group.
   `dataset_set_quota` sets, changes or removes one dataset's `quota`, its
   `refquota`, or both, in bytes; `0` and null both remove a limit. It is the
   mutating half of `datasets_quota_report` and reads the limits the same way.

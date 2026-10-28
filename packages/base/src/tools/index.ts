@@ -1,6 +1,7 @@
 import { ToolCatalog } from '@/catalog/catalog';
 import {
   directoryServicesStatus,
+  groupCreate,
   privilegesList,
   userCreate,
   userSetLocked,
@@ -124,7 +125,7 @@ import {
   vmStop,
 } from '@/tools/vms';
 
-/** The sketch's catalog: sixty-two read-only tools plus fifty-two mutating tools. */
+/** The sketch's catalog: sixty-two read-only tools plus fifty-three mutating tools. */
 export function createDefaultCatalog(): ToolCatalog {
   const catalog = new ToolCatalog();
   catalog.register(systemInfo);
@@ -223,6 +224,7 @@ export function createDefaultCatalog(): ToolCatalog {
   catalog.register(nvmeofSubsystemUpdate);
   catalog.register(userCreate);
   catalog.register(userSetLocked);
+  catalog.register(groupCreate);
   catalog.register(datasetSetQuota);
   catalog.register(poolDeviceSetOnline);
   catalog.register(datasetSetProperty);
@@ -286,6 +288,7 @@ export {
   fcList,
   fleetComplianceReport,
   fleetHealthRollup,
+  groupCreate,
   haStatus,
   iscsiList,
   iscsiTargetCreate,

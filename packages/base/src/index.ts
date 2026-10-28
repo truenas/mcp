@@ -146,6 +146,7 @@ export {
   usersList,
   userCreate,
   userSetLocked,
+  groupCreate,
   directoryServicesStatus,
   privilegesList,
   networkInterfaces,

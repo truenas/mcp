@@ -57,6 +57,11 @@ import {
  * given by id, `auth.me` to refuse locking the account the catalog itself is
  * signed in as, and `privilege.query` to name what the account's groups hold.
  *
+ * `group_create` is the third. It reads `user.query` to resolve the members it
+ * is given by username, `group.query` for a group already under the name and
+ * for the group it made, and `privilege.query` for a privilege naming a gid no
+ * group holds, which a new group given that gid would inherit.
+ *
  * All three payloads are ones where over-returning is a hazard rather than a
  * cost. The account record holds `unixhash`, `smbhash`, `sshpubkey` and
  * `password_history`; the directory services configuration embeds the
@@ -656,8 +661,8 @@ const PASSWORD_REFUSED =
   'is a secret, tool arguments are recorded verbatim in the audit trail, and setting one is ' +
   'not something this catalog does';
 
-/** Why the remaining `user.create` arguments are refused. */
-const USER_SCOPE_REFUSED = "out of this tool's scope";
+/** Why the remaining `user.create` and `group.create` arguments are refused. */
+const SCOPE_REFUSED = "out of this tool's scope";
 
 /**
  * What `user_create` was asked to do, with groups still by NAME. Built in a
@@ -688,15 +693,18 @@ function requiredText(args: Record<string, unknown>, key: string): string {
   return value as string;
 }
 
-/** The auxiliary group names: none where omitted, each named once. */
-function groupNames(value: unknown): string[] {
+/**
+ * A list argument of names — `user_create`'s auxiliary groups, `group_create`'s
+ * members — with none where omitted and each named once.
+ */
+function uniqueNames(value: unknown, key: string, what: string): string[] {
   if (value === undefined) return [];
   if (!Array.isArray(value) || value.some((name) => textOrNull(name) === null)) {
-    throw new Error('"groups" must be a list of group names');
+    throw new Error(`"${key}" must be a list of ${what}`);
   }
   const names = value as string[];
   const repeated = names.find((name, index) => names.indexOf(name) !== index);
-  if (repeated !== undefined) throw new Error(`"groups" names "${repeated}" more than once`);
+  if (repeated !== undefined) throw new Error(`"${key}" names "${repeated}" more than once`);
   return names;
 }
 
@@ -717,7 +725,7 @@ function parseUserCreate(args: Record<string, unknown>): UserCreateArgs {
       'home_mode',
       'locked',
     ],
-    USER_SCOPE_REFUSED,
+    SCOPE_REFUSED,
   );
   const smb = args['smb'];
   if (smb !== undefined) {
@@ -737,7 +745,7 @@ function parseUserCreate(args: Record<string, unknown>): UserCreateArgs {
   };
   if (args['email'] !== undefined) parsed.email = requiredText(args, 'email');
   parsed.group = requiredText(args, 'group');
-  parsed.groups = groupNames(args['groups']);
+  parsed.groups = uniqueNames(args['groups'], 'groups', 'group names');
   if (parsed.groups.includes(parsed.group)) {
     throw new Error(
       `"${parsed.group}" is named as the primary group and again in "groups": name it once, as "group"`,
@@ -927,41 +935,59 @@ async function refusePrivilegedGroups(ctx: ToolContext, groups: MemberGroup[]): 
   }
 }
 
+/** What a name is checked against: the read, the field it is compared on, and how the plan words it. */
+interface NameCheck {
+  read: () => Promise<unknown>;
+  method: 'user.query' | 'group.query';
+  field: 'username' | 'name';
+  number: 'uid' | 'gid';
+  noun: 'account' | 'group';
+}
+
 /**
- * What the plan says about an account already answering to the username.
+ * What the plan says about an account or group already answering to the name.
  *
  * An exact match fails the plan, naming it. Plan-time only and not a step,
  * since `execute` does not make this read (#119), and a failed read is stated
  * rather than failing the plan (#154): the middleware is where a duplicate is
  * finally refused.
  */
-async function usernameSentence(ctx: ToolContext, username: string): Promise<string> {
+async function nameSentence(check: NameCheck, name: string): Promise<string> {
+  const article = check.noun === 'account' ? 'an' : 'a';
+  const unread = (why: string) =>
+    ` Whether ${article} ${check.noun} named "${name}" already exists could not be read (${check.method} ${why}).`;
   let rows: unknown;
   try {
-    rows = await firstValueFrom(ctx.system.client.api.query('user.query', [['username', '=', username]]));
+    rows = await check.read();
   } catch (reason) {
-    return (
-      ` Whether an account named "${username}" already exists could not be read ` +
-      `(user.query failed: ${errorText(reason)}).`
-    );
+    return unread(`failed: ${errorText(reason)}`);
   }
-  if (!Array.isArray(rows)) {
-    return (
-      ` Whether an account named "${username}" already exists could not be read ` +
-      '(user.query did not answer with a list).'
-    );
-  }
+  if (!Array.isArray(rows)) return unread('did not answer with a list');
   const clash = rows
     .map((row) => recordOrNull(row))
-    .find((row) => row !== null && textOrNull(row['username']) === username);
+    .find((row) => row !== null && textOrNull(row[check.field]) === name);
   if (clash !== undefined && clash !== null) {
     throw new Error(
-      `An account named "${username}" already exists on this system (id ` +
-        `${numberOrNull(clash['id']) ?? 'unread'}, uid ${numberOrNull(clash['uid']) ?? 'unread'}) — ` +
-        '`users_list` reports it',
+      `${article === 'an' ? 'An' : 'A'} ${check.noun} named "${name}" already exists on this system (id ` +
+        `${numberOrNull(clash['id']) ?? 'unread'}, ${check.number} ` +
+        `${numberOrNull(clash[check.number]) ?? 'unread'}) — \`users_list\` reports it`,
     );
   }
-  return ` No account named "${username}" exists on this system now.`;
+  return ` No ${check.noun} named "${name}" exists on this system now.`;
+}
+
+/** The username check `user_create`'s plan makes. */
+function usernameSentence(ctx: ToolContext, username: string): Promise<string> {
+  return nameSentence(
+    {
+      read: () => firstValueFrom(ctx.system.client.api.query('user.query', [['username', '=', username]])),
+      method: 'user.query',
+      field: 'username',
+      number: 'uid',
+      noun: 'account',
+    },
+    username,
+  );
 }
 
 /** How the account can be logged in to, which is the question a password-less account raises. */
@@ -1591,6 +1617,381 @@ export const userSetLocked: MutatingTool = {
       requested_locked: locked,
       ...outcome,
       api_key_count: apiKeyCount(recordOrNull(updated)),
+    };
+  },
+};
+
+/** Why sudo is refused, worded once: the #187 rule applied to the group itself. */
+const SUDO_REFUSED =
+  'a group granting sudo commands makes every member an administrator, and this catalog creates ' +
+  'no administrative authority';
+
+/**
+ * What `group_create` was asked to do, with members still by USERNAME. Built in
+ * a fixed key order, so it is what `normalizeArgs` returns and what the
+ * confirmation token binds. `smb` is always present because it is always sent:
+ * an omitted one and an explicit false normalize to one.
+ */
+interface GroupCreateArgs {
+  name: string;
+  users: string[];
+  smb: boolean;
+}
+
+function parseGroupCreate(args: Record<string, unknown>): GroupCreateArgs {
+  refuseArgs(args, ['sudo_commands', 'sudo_commands_nopasswd'], SUDO_REFUSED);
+  refuseArgs(args, ['gid', 'userns_idmap', 'allow_duplicate_gid'], SCOPE_REFUSED);
+  const smb = args['smb'];
+  if (smb !== undefined && typeof smb !== 'boolean') throw new Error('"smb" must be a boolean');
+  return {
+    name: requiredText(args, 'name'),
+    users: uniqueNames(args['users'], 'users', 'usernames'),
+    smb: smb ?? false,
+  };
+}
+
+/** An account to be made a member, resolved from its username. */
+interface Member {
+  username: string;
+  id: number;
+  uid: number | null;
+}
+
+/** How a plan names a member: by username, and by the numbers it was resolved to. */
+function memberText(member: Member): string {
+  return `"${member.username}" (id ${member.id}, uid ${member.uid ?? 'unread'})`;
+}
+
+/** The read `execute` resolves members with, so the plan step and the call are one filter. */
+function readMembers(ctx: ToolContext, names: string[]): Promise<unknown> {
+  return firstValueFrom(ctx.system.client.api.query('user.query', [['username', 'in', names]]));
+}
+
+/**
+ * Every username named, resolved to the record id `group.create` takes, or the
+ * error naming the first that cannot be — `resolveGroups` from the other side.
+ *
+ * Matched on the RESPONSE, by username, never on the row count (#121, #153),
+ * and a failed read fails the create (#185). An account that is not LOCAL is
+ * refused: the group is local, and a directory account's memberships are the
+ * directory's. No account is refused for what it is otherwise — a new group
+ * carries no authority to hand it, which is what `refuseArgs` on sudo keeps
+ * true.
+ */
+async function resolveMembers(ctx: ToolContext, names: string[]): Promise<Member[]> {
+  if (names.length === 0) return [];
+  let rows: unknown;
+  try {
+    rows = await readMembers(ctx, names);
+  } catch (reason) {
+    throw new Error(
+      `The accounts named could not be read (user.query failed: ${errorText(reason)}), so no group ` +
+        'is created with them',
+    );
+  }
+  if (!Array.isArray(rows)) {
+    throw new Error(
+      'The accounts named could not be read (user.query did not answer with a list), so no group ' +
+        'is created with them',
+    );
+  }
+  const records = rows.map((row) => recordOrNull(row));
+  return names.map((username) => {
+    const matches = records.filter(
+      (row): row is Record<string, unknown> => row !== null && textOrNull(row['username']) === username,
+    );
+    if (matches.length === 0) {
+      throw new Error(
+        `No account named "${username}" on this system — \`users_list\` reports every account by ` +
+          'username, and this tool creates none',
+      );
+    }
+    if (matches.length > 1) {
+      throw new Error(`${matches.length} accounts are named "${username}", so which one is meant cannot be told`);
+    }
+    const [row] = matches;
+    const id = numberOrNull(row['id']);
+    if (id === null) {
+      throw new Error(`Account "${username}" is listed with no id this tool could read, so it is not made a member`);
+    }
+    if (row['local'] !== true) {
+      throw new Error(
+        `Account "${username}" is not reported as a local account, and this tool makes local ` +
+          'accounts members only',
+      );
+    }
+    return { username, id, uid: numberOrNull(row['uid']) };
+  });
+}
+
+/** The group-name check `group_create`'s plan makes. */
+function groupNameSentence(ctx: ToolContext, name: string): Promise<string> {
+  return nameSentence(
+    {
+      read: () => firstValueFrom(ctx.system.client.api.query('group.query', [['name', '=', name]])),
+      method: 'group.query',
+      field: 'name',
+      number: 'gid',
+      noun: 'group',
+    },
+    name,
+  );
+}
+
+/**
+ * What the plan says about privileges a new group could inherit by its gid.
+ *
+ * A privilege names a local group by gid, and one naming a gid no group holds
+ * is listed as UNMAPPED (`privileges_list`). The new group's gid is the
+ * system's to choose and is not predicted here, so where it is one of those the
+ * group holds that privilege's roles from the moment it exists — authority the
+ * approver never saw granted. Each such gid is named. Plan-time only and not a
+ * step (#119), and a failure is stated rather than failing the plan (#154):
+ * the result reads back the group's `roles`, which is where it is established.
+ */
+async function unmappedGidSentence(ctx: ToolContext): Promise<string> {
+  const after = " The result's `roles` says what the created group holds.";
+  const unread = (why: string) =>
+    ` Whether any privilege names a gid no group holds, which a new group given that gid would ` +
+    `inherit, could not be read (${why}).${after}`;
+  let rows: unknown;
+  try {
+    rows = await firstValueFrom(ctx.system.client.api.query('privilege.query'));
+  } catch (reason) {
+    return unread(`privilege.query failed: ${errorText(reason)}`);
+  }
+  if (!Array.isArray(rows)) return unread('privilege.query did not answer with a list');
+  const named: string[] = [];
+  let partial = false;
+  for (const entry of rows) {
+    const privilege = recordOrNull(entry);
+    const groups = privilege?.['local_groups'];
+    if (privilege === null || !Array.isArray(groups)) {
+      partial = true;
+      continue;
+    }
+    const label = textOrNull(privilege['name']) ?? `with id ${numberOrNull(privilege['id']) ?? 'unread'}`;
+    for (const group of groups) {
+      const held = recordOrNull(group);
+      if (held === null) partial = true;
+      else if (held['group'] === null) named.push(`gid ${numberOrNull(held['gid']) ?? 'unread'} (privilege "${label}")`);
+    }
+  }
+  const caveat = partial ? ' Not every privilege could be read, so there may be others.' : '';
+  if (named.length === 0) {
+    return partial
+      ? ` Not every privilege could be read, so whether one names a gid the new group could be given is not established.${after}`
+      : ' No privilege names a local gid that no group holds.';
+  }
+  return (
+    ` Privileges name ${named.join(', ')}, which no group on this system holds now: A GROUP GIVEN ` +
+    "ONE OF THOSE GIDS WOULD HOLD THAT PRIVILEGE'S ROLES, and the gid is the system's to choose." +
+    `${caveat}${after}`
+  );
+}
+
+/** Exactly what `group.create` is sent, in one fixed order. */
+function groupCreateRequest(parsed: GroupCreateArgs, members: Member[]) {
+  return { name: parsed.name, users: members.map((member) => member.id), smb: parsed.smb };
+}
+
+/** The params of the read made after the create, written once for the step and the call. */
+function createdGroupFilter(name: string): [['name', '=', string]] {
+  return [['name', '=', name]];
+}
+
+/**
+ * The created group, field by field, in `users_list`'s group fields plus what
+ * the create set and what the group holds. Named rather than trimmed, as every
+ * row in this family is.
+ */
+interface CreatedGroup {
+  id: number | null;
+  gid: number | null;
+  name: string | null;
+  local: boolean | null;
+  smb: boolean | null;
+  users: number[] | null;
+  roles: string[] | null;
+}
+
+function createdGroup(row: Record<string, unknown>): CreatedGroup {
+  return {
+    id: numberOrNull(row['id']),
+    gid: numberOrNull(row['gid']),
+    name: textOrNull(row['name']),
+    local: booleanOrNull(row['local']),
+    smb: booleanOrNull(row['smb']),
+    users: idList(row['users']),
+    // Strict per #93: a role list one name short says the group holds less.
+    roles: strictTextList(row['roles']),
+  };
+}
+
+/** The group the create made, read back by name and matched on the id it answered with. */
+async function readCreatedGroup(
+  ctx: ToolContext,
+  name: string,
+  id: number | null,
+): Promise<{ group: CreatedGroup | null; read_error: string | null }> {
+  let rows: unknown;
+  try {
+    rows = await firstValueFrom(ctx.system.client.api.query('group.query', createdGroupFilter(name)));
+  } catch (reason) {
+    return { group: null, read_error: errorText(reason) };
+  }
+  const row = id === null ? null : rowWithId(rows, id);
+  return { group: row === null ? null : createdGroup(row), read_error: null };
+}
+
+const GROUP_CREATE_GUIDANCE =
+  '`requested` is exactly what was sent, with the members as the account ids ' +
+  'they resolved to when the call was made. `group_id` is the record id the ' +
+  'create answered with, null where it answered with nothing this tool could ' +
+  'read as one. `group` is the created group READ BACK from the system after ' +
+  'the create, by its name and matched on that id — never copied from the ' +
+  "request. Its fields are `id`, the middleware's record id, which is what " +
+  "`users_list` reports an account's memberships in; `gid`, the POSIX group " +
+  'id the system chose, which is what a file on disk is owned by; `name`; ' +
+  '`local`; `smb`; `users`, the record ids of its members, null where the list ' +
+  'was absent or any entry could not be read; and `roles`, the administrative ' +
+  'roles the group holds through a privilege, null where any could not be ' +
+  'read. A NON-EMPTY `roles` IS A GROUP THAT WAS GIVEN A GID A PRIVILEGE ' +
+  'ALREADY NAMED, and its members hold those roles — `privileges_list` names ' +
+  'the privilege. Each field is null where the system stated no value this ' +
+  'tool could read. `group` is null in three cases: `read_error` set is the ' +
+  'read failing; with it null, `group_id` null is a create that named no id ' +
+  'to match, and `group_id` set is a read that listed no group with that id ' +
+  'under that name. NONE OF THE THREE IS EVIDENCE THAT NO GROUP WAS CREATED — ' +
+  '`users_list` shows what the system now holds. `confirmed` is whether ' +
+  '`group` holds the name, SMB setting and members that were sent: true is the ' +
+  'system reporting back what was asked for; FALSE IS NOT A SUCCESS — the call ' +
+  'did not reject and at least one of those was stored as something else; and ' +
+  'null is a `group` that is null or in which one could not be read back and ' +
+  'none read back as different.';
+
+export const groupCreate: MutatingTool = {
+  name: 'group_create',
+  description:
+    'Creates one local group on this TrueNAS system, optionally with existing ' +
+    'local accounts as members and optionally available to SMB. Two-phase: ' +
+    'called without a confirmation_token it returns a plan for user approval; ' +
+    'called with one it creates the group. `name` is required; `users` and ' +
+    '`smb` are optional. Members are named by username, as `users_list` reports ' +
+    'them, and resolved to the ids the system holds them under; a username no ' +
+    'local account has fails the plan, naming it, and this tool creates no ' +
+    'account. `smb` is false unless given and is always sent: true makes the ' +
+    'group available for SMB, so it can be named in SMB share permissions, and ' +
+    'grants it access to no share by itself. `sudo_commands` and ' +
+    '`sudo_commands_nopasswd` ARE REFUSED, because a group granting sudo makes ' +
+    'every member an administrator; `gid` and `userns_idmap` are refused too, ' +
+    'so THE SYSTEM CHOOSES THE GID and the result reports it. A privilege is ' +
+    'granted to a group by gid, so where the system gives the new group a gid ' +
+    'a privilege already names, the group holds that privilege: the plan names ' +
+    'every such gid, and the result reads back the roles the group holds. ' +
+    'Whether file permissions still naming a gid that a deleted group held ' +
+    'apply to a new group given it is likewise not ruled out (unconfirmed). ' +
+    'The members are resolved again when the group is created, and nothing is ' +
+    'created if one is then gone or not local. A name an existing group already ' +
+    'has fails the plan, naming it. `destructiveness` is `reversible`, but NO ' +
+    'TOOL IN THIS CATALOG DELETES A GROUP: undoing this means deleting the ' +
+    'group outside this catalog. `user_create` can put a new account in the ' +
+    'group once it exists. ' +
+    GROUP_CREATE_GUIDANCE,
+  resultGuidance: GROUP_CREATE_GUIDANCE,
+  inputSchema: {
+    type: 'object',
+    properties: {
+      name: { type: 'string', description: 'The name of the new group.' },
+      users: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'Optional; usernames of existing local accounts to make members, as `users_list` reports them.',
+      },
+      smb: {
+        type: 'boolean',
+        default: false,
+        description: 'Optional; true makes the group available for SMB share permissions. False when omitted.',
+      },
+    },
+    required: ['name'],
+  },
+  requiredRole: Role.Full,
+  mutating: true,
+  // Additive: the group is a new row and nothing existing is removed. What it
+  // may come to hold is stated in the plan rather than recorded here.
+  destructiveness: 'reversible',
+  normalizeArgs(rawArgs) {
+    return { ...parseGroupCreate(rawArgs) };
+  },
+  async plan(ctx, rawArgs): Promise<PlanStep[]> {
+    const parsed = parseGroupCreate(rawArgs);
+    const members = await resolveMembers(ctx, parsed.users);
+    const clash = await groupNameSentence(ctx, parsed.name);
+    const inherited = await unmappedGidSentence(ctx);
+    const membership =
+      members.length === 0
+        ? 'with no members'
+        : `with ${plural(members.length, 'member')} ${members.map(memberText).join(', ')}`;
+    const lookup: PlanStep[] =
+      members.length === 0
+        ? []
+        : [
+            {
+              method: 'user.query',
+              params: [[['username', 'in', parsed.users]], {}],
+              description:
+                `Look up ${plural(members.length, 'account')} by username, to send the ids the ` +
+                `system holds them under — ${members.map(memberText).join(', ')} when this plan ` +
+                'was made. Changes nothing. If any of them is not listed or not local when this ' +
+                'runs, nothing is created.',
+            },
+          ];
+    return [
+      ...lookup,
+      {
+        method: 'group.create',
+        params: [groupCreateRequest(parsed, members)],
+        description:
+          `Create local group "${parsed.name}" ${membership}. ` +
+          (parsed.smb
+            ? 'SMB is ON (smb true): the group can be named in SMB share permissions, and is given access to no share by this.'
+            : 'SMB is off (smb false).') +
+          ' No gid is sent, so the system chooses it, and no sudo commands are granted.' +
+          `${clash}${inherited}`,
+      },
+      {
+        method: 'group.query',
+        params: [createdGroupFilter(parsed.name), {}],
+        description:
+          `Read the group named "${parsed.name}" back after the create, to report the gid the ` +
+          'system gave it and the roles it holds. Changes nothing, and runs whatever the create ' +
+          'answered.',
+      },
+    ];
+  },
+  async execute(ctx, rawArgs) {
+    const parsed = parseGroupCreate(rawArgs);
+    // Read again rather than taken from the plan: the confirmation token binds
+    // the arguments, which are USERNAMES (#181).
+    const members = await resolveMembers(ctx, parsed.users);
+    const requested = groupCreateRequest(parsed, members);
+    const answer: unknown = await firstValueFrom(ctx.system.client.api.call('group.create', [requested]));
+    // Declared a bare id; a record carrying one is read too, as `ui_certificate` is (#102).
+    const groupId = numberOrNull(answer) ?? numberOrNull(recordOrNull(answer)?.['id']);
+    const { group, read_error } = await readCreatedGroup(ctx, parsed.name, groupId);
+    return {
+      requested,
+      group_id: groupId,
+      group,
+      read_error,
+      confirmed:
+        group === null
+          ? null
+          : agreement(
+              { name: requested.name, smb: requested.smb, users: membershipToken(requested.users) },
+              { name: group.name, smb: group.smb, users: membershipToken(group.users) },
+            ),
     };
   },
 };

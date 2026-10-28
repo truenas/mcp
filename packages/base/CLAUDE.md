@@ -3458,6 +3458,25 @@ pointed at `snapshots_list`, not computed (#154). The result reports the task
 through `snapshot_tasks_list`'s fields, sharing `snapshotScheduleOf` with it
 (#191).
 
+### A new group can inherit authority by its gid (truenas-mcp#17)
+
+`group_create` is #187's rule from the group's side. A new group holds no
+authority of its own, and `sudo_commands` is refused so that it cannot be
+given any. What it can still pick up is a privilege: a privilege names a local
+group by gid, one naming a gid no group holds is listed as `UNMAPPED`, and the
+gid is the system's to choose (`gid` is refused, for the scope reason
+`user_create` refuses `uid`). So the plan names every such gid, a supporting read
+whose failure is stated (#154), and the result reads back `roles`, which is
+where what the group holds is established. Whether file ACLs still naming a
+deleted group's gid apply to a new group given it is stated `(unconfirmed)`.
+
+`group.create` answers a bare id, so the group is read back afterwards by name
+and matched on that id (#153, #170). `group`, `group_id` and `read_error` keep
+the three ways the group can go unreported apart (#134). Members are named by
+username and resolved again in `execute` (#181), as `user_create`'s groups are.
+`smb` is false unless asked for and always sent (#180). The tests are in
+`group-create.spec.ts`, since `accounts.spec.ts` would pass the #87 trigger.
+
 ## Conventions
 
 - **A tool description must not promise more than the normalization delivers.**
