@@ -84,7 +84,8 @@ describe('share_set_enabled', () => {
     const description = shareSetEnabled.description;
     expect(description).toContain('DISABLING A SHARE CUTS OFF THE CLIENTS CONNECTED TO IT NOW');
     expect(description).toContain('`nfs_clients`');
-    expect(description).toContain('for SMB this catalog has no session listing');
+    expect(description).toContain('for SMB, `smb_clients` does');
+    expect(description).not.toContain('no session listing');
   });
 
   it('does not let `changed: false` claim the share was already in the requested state', () => {
@@ -231,7 +232,7 @@ describe('share_set_enabled', () => {
         'Disabling it cuts off every client connected to it now.',
       );
       expect(mutation.description).toContain(
-        'This catalog has no listing of SMB sessions, so whether anyone is connected is NOT established here.',
+        'SMB sessions are NOT read here, so whether anyone is connected is NOT established; `smb_clients` lists them.',
       );
     });
 

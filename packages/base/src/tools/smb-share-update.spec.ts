@@ -67,6 +67,12 @@ describe('smb_share_update', () => {
     expect(description).toContain('`changed` must not be read without it');
   });
 
+  it('points at `smb_clients` for who disabling the share cuts off', () => {
+    const description = smbShareUpdate.description;
+    expect(description).toContain('which this tool does not read and `smb_clients` lists');
+    expect(description).not.toContain('no listing of SMB sessions');
+  });
+
   it('normalizes args: keeps the id and the settings passed, drops unknown keys', () => {
     expect(smbShareUpdate.normalizeArgs?.({ ...args, systems: 'all' })).toEqual(args);
   });

@@ -48,6 +48,7 @@ import {
   systemHealthReport,
 } from '@/tools/reporting';
 import { securityConfig } from '@/tools/security';
+import { smbClients } from '@/tools/smb';
 import { serviceControl, servicesStatus } from '@/tools/services';
 import {
   nfsShareCreate,
@@ -111,7 +112,7 @@ import {
   vmStop,
 } from '@/tools/vms';
 
-/** The sketch's catalog: fifty-nine read-only tools plus forty-six mutating tools. */
+/** The sketch's catalog: sixty read-only tools plus forty-six mutating tools. */
 export function createDefaultCatalog(): ToolCatalog {
   const catalog = new ToolCatalog();
   catalog.register(systemInfo);
@@ -153,6 +154,7 @@ export function createDefaultCatalog(): ToolCatalog {
   catalog.register(sharesList);
   catalog.register(shareAccess);
   catalog.register(nfsClients);
+  catalog.register(smbClients);
   catalog.register(iscsiList);
   catalog.register(nvmeofList);
   catalog.register(fcList);
@@ -299,6 +301,7 @@ export {
   shareAccess,
   shareSetEnabled,
   sharesList,
+  smbClients,
   smbShareCreate,
   smbShareUpdate,
   snapshotClone,

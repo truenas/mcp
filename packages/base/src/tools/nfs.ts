@@ -359,8 +359,8 @@ export const nfsClients: ReadOnlyTool = {
     'be taken offline or a service restarted is a reading of these rows and is ' +
     'not a field in them. It does not report NFS export configuration, which ' +
     'is `shares_list`, does not report the NFS service settings, does not ' +
-    'report SMB or iSCSI sessions — those are `iscsi_list` for iSCSI and are ' +
-    'not available for SMB — and does not disconnect anything.',
+    'report SMB or iSCSI sessions — those are `smb_clients` and `iscsi_list` ' +
+    '— and does not disconnect anything.',
   inputSchema: { type: 'object', properties: {} },
   requiredRole: Role.ReadOnly,
   mutating: false,

@@ -927,8 +927,8 @@ export const shareAccess: ReadOnlyTool = {
  *
  * DISABLING CUTS OFF WHOEVER IS CONNECTED NOW, and the plan says so. What it
  * can point at differs by protocol: `nfs_clients` reports who has an NFS export
- * mounted, and nothing in this catalog lists SMB sessions, which the plan states
- * rather than letting the silence read as nobody connected.
+ * mounted and `smb_clients` who is connected over SMB. Neither is read here, which
+ * the plan states rather than letting the silence read as nobody connected.
  *
  * `locked` IS REPORTED BESIDE THE OUTCOME, read off the update's response. A
  * share on a locked encrypted dataset can be switched on and still serve
@@ -981,8 +981,8 @@ function identifySmbShare(row: Record<string, unknown>): string {
  * `enabled: false`.
  */
 const SMB_CONNECTED_CLIENTS =
-  'Disabling it cuts off every client connected to it now. This catalog has no listing of ' +
-  'SMB sessions, so whether anyone is connected is NOT established here.';
+  'Disabling it cuts off every client connected to it now. SMB sessions are NOT read here, so ' +
+  'whether anyone is connected is NOT established; `smb_clients` lists them.';
 
 /**
  * An NFS export's aliases as the plan states them. An empty list is an export
@@ -1096,8 +1096,8 @@ export const shareSetEnabled: MutatingTool = {
     'name and path, an NFS export, which has no name, by its path and aliases — ' +
     'beside the protocol and the id, so that what is approved is recognisable. ' +
     'DISABLING A SHARE CUTS OFF THE CLIENTS CONNECTED TO IT NOW, and the plan ' +
-    'says so: for NFS, `nfs_clients` reports who is connected; for SMB this ' +
-    'catalog has no session listing, and the plan says that rather than ' +
+    'says so: for NFS, `nfs_clients` reports who is connected; for SMB, ' +
+    '`smb_clients` does, and the plan says it did not read them rather than ' +
     'implying nobody is connected. PLANNING AGAINST AN id NO SHARE OF THAT ' +
     'PROTOCOL HAS FAILS, naming the id, the protocol searched and `shares_list` ' +
     '— so an approved plan is always a plan about a share that existed when it ' +
@@ -1803,8 +1803,8 @@ export const smbShareUpdate: MutatingTool = {
     '`path` exposes the new path over SMB to whoever its dataset\'s ACL admits, ' +
     'and this tool does not ask for any change to an ACL; changing `name` means ' +
     'clients connecting by the old name no longer find the share; `enabled: ' +
-    'false` cuts off whoever is connected, and this catalog has no listing of SMB ' +
-    'sessions. SENDING A SHARE A VALUE IT ALREADY HOLDS IS NOT AN ERROR. This ' +
+    'false` cuts off whoever is connected, which this tool does not read and ' +
+    '`smb_clients` lists. SENDING A SHARE A VALUE IT ALREADY HOLDS IS NOT AN ERROR. This ' +
     'tool cannot create or delete a share; `smb_share_create` creates one, and ' +
     '`share_set_enabled` switches one on or off alone. ' +
     SMB_UPDATE_GUIDANCE,

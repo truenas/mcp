@@ -3278,6 +3278,29 @@ finished first is reported rather than refused. A different job that is also
 on the list, under the same id, is not told apart from the planned one, and the
 description says so.
 
+### SMB sessions: two levels, no join, and the service state beside them (truenas-mcp#2)
+
+`smb_clients` (`src/tools/smb.ts`) reads `smb.status` through
+`client.ops.smbStatus`, not `api.call`. The method is missing from
+`DefaultApiDirectory` and present from 27 on. On 25.10 it is private, so a
+read-only credential is refused there, and the section reports the refusal.
+
+It makes two reads, `SESSIONS` and `SHARES`, with no options, because
+`{ count: true }` returns a number and `{ get: true }` returns one row.
+`ALL` is not used because nothing declares what it answers with. Each read is
+its own section. A share connection is linked to its client by `session_id`,
+not joined to it. The two reads are not one snapshot, so a join would drop a
+share connection whose session the other read missed. The row keys are
+Samba's `smbstatus --json` names, which have not been checked against a live
+system, so they get #98's `unreported_fields`.
+
+**Unlike `nfs_clients`, it also reports the service's run state**, which it
+gets from the `services_status` handler (#44). The ticket requires a stopped
+service to be told apart from a running one with nobody connected. Whether
+`smb.status` throws or returns `[]` when `cifs` is stopped has not been
+checked, so the tool cannot rely on either. A later live-session tool facing
+the same requirement should do the same.
+
 ## Conventions
 
 - **A tool description must not promise more than the normalization delivers.**

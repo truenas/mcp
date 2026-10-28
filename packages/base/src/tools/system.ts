@@ -2019,7 +2019,7 @@ function haSentence(licensed: { value: unknown; error: string | null }): string 
  */
 const UNREAD_SESSIONS =
   'THIS IS NOT EVERYTHING THE REBOOT INTERRUPTS: running incus containers (`container_list` lists them), SMB ' +
-  'sessions, iSCSI initiators (`iscsi_list` reports its sessions), NVMe-oF hosts and Fibre Channel clients are ' +
+  'sessions (`smb_clients` lists them), iSCSI initiators (`iscsi_list` reports its sessions), NVMe-oF hosts and Fibre Channel clients are ' +
   'NOT READ here, and every one of them is stopped or loses the server while the system is down.';
 
 /** The step for the boot id read `execute` makes immediately before the call (#119). */

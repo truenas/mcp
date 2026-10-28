@@ -129,6 +129,7 @@ export {
   nfsShareCreate,
   nfsShareUpdate,
   nfsClients,
+  smbClients,
   iscsiList,
   iscsiTargetCreate,
   iscsiTargetUpdate,
