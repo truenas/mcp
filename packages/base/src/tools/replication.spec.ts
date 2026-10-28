@@ -1,6 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { concat, EMPTY, NEVER, Observable, of, throwError } from 'rxjs';
+import { Role } from '@/interfaces';
+import { PlanStep, SystemHandle, ToolContext } from '@/catalog/tool';
 import { fakeSystem, failingSystem } from '@/testing/fake-systems';
-import { replicationStatus, replicationTopology } from '@/tools/index';
+import { replicationRun, replicationStatus, replicationTopology } from '@/tools/index';
 
 describe('replication_status', () => {
   /**
@@ -575,5 +578,417 @@ describe('replication_topology', () => {
       [4, 'LOCAL', null],
       [5, 'CREDENTIAL_NOT_REPORTED', null],
     ]);
+  });
+});
+
+describe('replication_run', () => {
+  /**
+   * A replication task as `replication.query` answers with one, its SSH
+   * credential embedded the way the pinned client declares it. `encryption_key`
+   * is here so a plan that forwarded the row would be caught carrying it.
+   */
+  const task = {
+    id: 3,
+    name: 'nightly-to-backup',
+    direction: 'PUSH',
+    transport: 'SSH',
+    enabled: true,
+    source_datasets: ['tank/media', 'tank/docs'],
+    target_dataset: 'backup/tank',
+    recursive: true,
+    retention_policy: 'SOURCE',
+    lifetime_value: null,
+    lifetime_unit: null,
+    allow_from_scratch: false,
+    encryption_key: 'SECRET-KEY-MATERIAL',
+    ssh_credentials: {
+      id: 2,
+      name: 'backup-box',
+      type: 'SSH_CREDENTIALS',
+      attributes: { host: 'backup.example.net', port: 2222, private_key: 1 },
+    },
+    state: { state: 'FINISHED', datetime: { $date: 1756346400000 } },
+  };
+
+  /** A second task, to catch a filter that did not apply coming back as the table. */
+  const otherTask = { ...task, id: 9, name: 'other-task' };
+
+  /** A job as the client's tracking emits one. */
+  const jobAt = (state: string, extra: Record<string, unknown> = {}) => ({
+    id: 77,
+    method: 'replication.run',
+    state,
+    result: null,
+    error: null,
+    time_finished: { $date: 1_756_000_000_000 },
+    ...extra,
+  });
+
+  /**
+   * A system listing `rows` for `replication.query` and `credentials` for
+   * `keychaincredential.query`, starting a job through `callAndGetJobId` and
+   * following it through `trackJob` — local for the reason
+   * `snapshot-task-run.spec.ts` gives: a job is a stream, not one response.
+   */
+  function jobSystem(
+    options: {
+      rows?: unknown;
+      credentials?: unknown;
+      credentialsFail?: unknown;
+      started?: Observable<number>;
+      job?: Observable<unknown>;
+    } = {},
+  ): {
+    ctx: ToolContext;
+    query: ReturnType<typeof vi.fn>;
+    start: ReturnType<typeof vi.fn>;
+    track: ReturnType<typeof vi.fn>;
+  } {
+    const query = vi.fn((method: string) => {
+      if (method === 'keychaincredential.query') {
+        return 'credentialsFail' in options
+          ? throwError(() => options.credentialsFail)
+          : of(options.credentials ?? []);
+      }
+      return of(options.rows ?? [task]);
+    });
+    const start = vi.fn(() => options.started ?? of(77));
+    const track = vi.fn(() => options.job ?? of(jobAt('SUCCESS')));
+    const system = {
+      name: 'nas',
+      client: { api: { query, callAndGetJobId: start, trackJob: track } },
+    } as unknown as SystemHandle;
+    return { ctx: { system }, query, start, track };
+  }
+
+  const planStep = async (ctx: ToolContext, args: Record<string, unknown>): Promise<PlanStep> => {
+    const steps = await replicationRun.plan(ctx, args);
+    expect(steps).toHaveLength(1);
+    return steps[0];
+  };
+
+  /** The plan's description for one task row. */
+  const planText = async (row: Record<string, unknown> = task): Promise<string> =>
+    (await planStep(jobSystem({ rows: [row] }).ctx, { id: 3 })).description;
+
+  it('is a reversible mutating tool needing the full role, taking the id alone', () => {
+    expect(replicationRun).toMatchObject({
+      name: 'replication_run',
+      mutating: true,
+      destructiveness: 'reversible',
+      requiredRole: Role.Full,
+    });
+    const schema = replicationRun.inputSchema as { properties: object; required: string[] };
+    expect(Object.keys(schema.properties)).toEqual(['id']);
+    expect(schema.required).toEqual(['id']);
+  });
+
+  it('says in its description that a run can destroy snapshots at the destination', () => {
+    expect(replicationRun.description).toContain(
+      'A RUN CAN DESTROY SNAPSHOTS AT THE DESTINATION, AND THE PLAN SAYS SO PLAINLY',
+    );
+    expect(replicationRun.description).toContain('THIS TOOL DOES NOT ENUMERATE WHAT A RUN WILL');
+  });
+
+  it('says in its description how a run still going is followed', () => {
+    expect(replicationRun.description).toContain(
+      'A RUN STILL GOING IS FOLLOWED BY THAT `job_id`, WHICH MATCHES `id` IN `tasks_recent_runs`',
+    );
+    expect(replicationRun.description).toContain('`task_id` in `replication_status`');
+  });
+
+  describe('normalizeArgs', () => {
+    it('keeps the id and drops anything else', () => {
+      expect(replicationRun.normalizeArgs?.({ id: 3, systems: 'all' })).toEqual({ id: 3 });
+    });
+
+    it.each([
+      ['a missing id', {}],
+      ['an id that is not a number', { id: '3' }],
+      ['an id that is not whole', { id: 3.5 }],
+    ])('rejects %s', (_name, args) => {
+      expect(() => replicationRun.normalizeArgs?.(args)).toThrow('"id" is required');
+    });
+  });
+
+  describe('plan', () => {
+    it('names one call: the job, with the params it will run with', async () => {
+      const step = await planStep(jobSystem().ctx, { id: 3 });
+      expect(step.method).toBe('replication.run');
+      expect(step.params).toEqual([3]);
+    });
+
+    it('names the task, what it replicates and where it sends it', async () => {
+      const text = await planText();
+      expect(text).toContain('Run the replication task "nightly-to-backup" (id 3) now.');
+      expect(text).toContain(
+        'It sends "tank/media", "tank/docs" from this system to "backup/tank" on host ' +
+          '"backup.example.net" port 2222, over `SSH`.',
+      );
+    });
+
+    it('states a name and a target the system reported nothing for as exactly that', async () => {
+      const text = await planText({ ...task, name: undefined, target_dataset: null });
+      expect(text).toContain('Run the replication task (the system reported none) (id 3) now.');
+      expect(text).toContain('to (the system reported none) on host');
+    });
+
+    it('names the pulling end the other way round', async () => {
+      expect(await planText({ ...task, direction: 'PULL' })).toContain(
+        'It pulls "tank/media", "tank/docs" from host "backup.example.net" port 2222 into ' +
+          '"backup/tank" on this system, over `SSH`.',
+      );
+    });
+
+    it('does not guess a direction it could not read', async () => {
+      const text = await planText({ ...task, direction: undefined });
+      expect(text).toContain(
+        'Its direction could not be read, so which end holds "tank/media", "tank/docs" and ' +
+          'which holds "backup/tank" is not established here',
+      );
+      expect(text).not.toContain('It sends');
+    });
+
+    it('names a local task as replicating within this system', async () => {
+      expect(await planText({ ...task, transport: 'LOCAL', ssh_credentials: null })).toContain(
+        'It replicates "tank/media", "tank/docs" to "backup/tank", both on this system ' +
+          '(transport `LOCAL`).',
+      );
+    });
+
+    it('states sources and a transport it could not read as exactly that', async () => {
+      const text = await planText({ ...task, source_datasets: ['tank/media', 7], transport: 5 });
+      expect(text).toContain('It sends source datasets this tool could not read from this system');
+      expect(text).toContain('over a transport the system did not report.');
+    });
+
+    it('looks up a credential named by id alone, as replication_topology does', async () => {
+      const { ctx, query } = jobSystem({
+        rows: [{ ...task, ssh_credentials: 2 }],
+        credentials: [{ id: 2, name: 'backup-box', attributes: { host: 'backup.example.net' } }],
+      });
+      expect((await planStep(ctx, { id: 3 })).description).toContain(
+        'to "backup/tank" on host "backup.example.net", over `SSH`.',
+      );
+      expect(query).toHaveBeenCalledWith('keychaincredential.query');
+    });
+
+    it('names the peer status where the credential lookup fails, rather than failing', async () => {
+      const { ctx } = jobSystem({
+        rows: [{ ...task, ssh_credentials: 2 }],
+        credentialsFail: new Error('keychain unavailable'),
+      });
+      expect((await planStep(ctx, { id: 3 })).description).toContain(
+        'on a peer this tool could not name (`peer_status` CREDENTIAL_UNREADABLE, as ' +
+          '`replication_topology` reports it)',
+      );
+    });
+
+    it('reads no credential where the row already carries it', async () => {
+      const { ctx, query } = jobSystem();
+      await planStep(ctx, { id: 3 });
+      expect(query).not.toHaveBeenCalledWith('keychaincredential.query');
+    });
+
+    it.each([
+      [true, 'It replicates those datasets AND THEIR CHILDREN.'],
+      [false, 'It replicates those datasets only, not their children.'],
+      ['yes', "Whether it also replicates those datasets' children could not be read"],
+    ])('states recursion %s', async (recursive, sentence) => {
+      expect(await planText({ ...task, recursive })).toContain(sentence);
+    });
+
+    it('says a SOURCE policy can destroy what the source no longer has', async () => {
+      expect(await planText()).toContain(
+        'Its retention policy is `SOURCE`: snapshots at the destination that no longer exist ' +
+          'at the source CAN BE DESTROYED by this run.',
+      );
+    });
+
+    it('states a CUSTOM lifetime as the task records it', async () => {
+      expect(
+        await planText({
+          ...task,
+          retention_policy: 'CUSTOM',
+          lifetime_value: 2,
+          lifetime_unit: 'WEEK',
+        }),
+      ).toContain(
+        'Its retention policy is `CUSTOM`, 2 WEEK: snapshots at the destination older than ' +
+          'that CAN BE DESTROYED by this run. Any per-schedule lifetimes the task also records ' +
+          'are not read here.',
+      );
+    });
+
+    it('still warns where a CUSTOM lifetime could not be read', async () => {
+      expect(await planText({ ...task, retention_policy: 'CUSTOM' })).toContain(
+        'Its retention policy is `CUSTOM`, with a lifetime this tool could not read: snapshots ' +
+          'at the destination CAN BE DESTROYED by this run',
+      );
+    });
+
+    it('says a NONE policy applies no retention', async () => {
+      expect(await planText({ ...task, retention_policy: 'NONE' })).toContain(
+        'Its retention policy is `NONE`, so this run applies no retention at the destination.',
+      );
+    });
+
+    it.each([
+      ['unreadable', undefined, 'Its retention policy could not be read'],
+      ['unknown', 'KEEP_ODD', 'Its retention policy is `KEEP_ODD`, which this tool does not recognise'],
+    ])('never reads an %s policy as harmless', async (_name, retention_policy, opening) => {
+      expect(await planText({ ...task, retention_policy })).toContain(
+        `${opening}, so whether this run destroys snapshots at the destination is NOT ` +
+          'established — which is not the same as it destroying none.',
+      );
+    });
+
+    it.each([
+      [true, 'It ALLOWS REPLICATION FROM SCRATCH'],
+      [false, "It does not allow replication from scratch, so it does not destroy the destination's"],
+      [undefined, 'could not be read, so that is NOT ruled out.'],
+    ])('states replication from scratch %s', async (allow_from_scratch, sentence) => {
+      expect(await planText({ ...task, allow_from_scratch })).toContain(sentence);
+    });
+
+    it('says where its account of the destruction comes from, and that it enumerates nothing', async () => {
+      const text = await planText();
+      expect(text).toContain('READ FROM THE TRUENAS IMPLEMENTATION');
+      expect(text).toContain('THIS PLAN DOES NOT SAY WHICH SNAPSHOTS WILL BE DESTROYED');
+    });
+
+    it('carries nothing of the row it was not asked to', async () => {
+      const text = await planText();
+      expect(text).not.toContain('SECRET-KEY-MATERIAL');
+    });
+
+    it('says the job is followed for a bounded time and then left running', async () => {
+      const text = await planText();
+      expect(text).toContain('for at most 30 seconds');
+      expect(text).toContain('core.get_jobs');
+      expect(text).toContain('The run continues after that whether or not it has finished.');
+    });
+
+    it('says the task was enabled when the plan was made', async () => {
+      expect(await planText()).toContain('The task was enabled when this plan was made.');
+    });
+
+    it('fails, naming the task and the tool that switches it on, where it is disabled', async () => {
+      const { ctx } = jobSystem({ rows: [{ ...task, enabled: false }] });
+      await expect(replicationRun.plan(ctx, { id: 3 })).rejects.toThrow(
+        'The replication task with id 3 on this system is disabled, and the middleware refuses ' +
+          'to run a disabled task — switch it on with `scheduled_task_set_enabled` with `kind` ' +
+          '`replication` first',
+      );
+    });
+
+    it('does not read an unreadable enabled as a disabled task', async () => {
+      expect(await planText({ ...task, enabled: undefined })).toContain(
+        'Whether the task is enabled could not be read, and the middleware REFUSES to run a ' +
+          'disabled task — so this call may be rejected',
+      );
+    });
+
+    it('filters the read by id and finds the task by id in the response', async () => {
+      const { ctx, query } = jobSystem({ rows: [otherTask, task] });
+      expect((await planStep(ctx, { id: 3 })).description).toContain('"nightly-to-backup"');
+      expect(query).toHaveBeenCalledWith('replication.query', [['id', '=', 3]]);
+    });
+
+    it('fails when the read lists no task with that id, naming the listing tool', async () => {
+      const { ctx } = jobSystem({ rows: [otherTask] });
+      await expect(replicationRun.plan(ctx, { id: 3 })).rejects.toThrow(
+        'No replication task with id 3 on this system — the ids this tool takes come from ' +
+          '`replication_status`',
+      );
+    });
+
+    it('starts nothing', async () => {
+      const { ctx, start } = jobSystem();
+      await planStep(ctx, { id: 3 });
+      expect(start).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('execute', () => {
+    it('starts the job with the params the plan named and follows the correlated id', async () => {
+      const { ctx, start, track, query } = jobSystem();
+      await replicationRun.execute(ctx, { id: 3 });
+      expect(start).toHaveBeenCalledWith('replication.run', [3]);
+      expect(track).toHaveBeenCalledWith(77);
+      expect(query).not.toHaveBeenCalled();
+    });
+
+    it('reports a run that succeeded, with its id and the bound that applied', async () => {
+      const { ctx } = jobSystem({ job: of(jobAt('RUNNING'), jobAt('SUCCESS')) });
+      expect(await replicationRun.execute(ctx, { id: 3 })).toEqual({
+        task_id: 3,
+        job_id: 77,
+        watched_seconds: 30,
+        ended: true,
+        succeeded: true,
+        state: 'SUCCESS',
+        error: null,
+        finished_at: '2025-08-24T01:46:40.000Z',
+      });
+    });
+
+    it('reports a failed job as a failure from its state', async () => {
+      const { ctx } = jobSystem({ job: of(jobAt('FAILED', { error: 'target is busy' })) });
+      expect(await replicationRun.execute(ctx, { id: 3 })).toMatchObject({
+        ended: true,
+        succeeded: false,
+        state: 'FAILED',
+        error: 'target is busy',
+      });
+    });
+
+    it('reports a run still going when the watch runs out, with its job id', async () => {
+      vi.useFakeTimers();
+      try {
+        const { ctx } = jobSystem({ job: concat(of(jobAt('RUNNING')), NEVER) });
+        const pending = replicationRun.execute(ctx, { id: 3 });
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(await pending).toMatchObject({
+          job_id: 77,
+          ended: false,
+          succeeded: null,
+          state: 'RUNNING',
+          finished_at: null,
+        });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('keeps the job id when following the job fails after it was named', async () => {
+      const { ctx } = jobSystem({ job: throwError(() => new Error('connection dropped')) });
+      expect(await replicationRun.execute(ctx, { id: 3 })).toMatchObject({
+        job_id: 77,
+        ended: false,
+        succeeded: null,
+      });
+    });
+
+    it('establishes nothing from a job it never saw', async () => {
+      const { ctx } = jobSystem({ started: EMPTY });
+      expect(await replicationRun.execute(ctx, { id: 3 })).toMatchObject({
+        job_id: null,
+        ended: false,
+        succeeded: null,
+        state: null,
+      });
+    });
+
+    it('lets a rejected call fail, since there is then no run to report on', async () => {
+      const { ctx } = jobSystem({ started: throwError(() => new Error('Task is not enabled')) });
+      await expect(replicationRun.execute(ctx, { id: 3 })).rejects.toThrow('Task is not enabled');
+    });
+
+    it('rejects arguments it cannot read before making any call', async () => {
+      const { ctx, start } = jobSystem();
+      await expect(replicationRun.execute(ctx, { id: 'three' })).rejects.toThrow('"id" is required');
+      expect(start).not.toHaveBeenCalled();
+    });
   });
 });

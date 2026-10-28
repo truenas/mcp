@@ -1,14 +1,19 @@
+import type { JobParams } from '@truenas/api-client';
 import { firstValueFrom } from 'rxjs';
 import { Role } from '@/interfaces';
-import { ReadOnlyTool, SystemHandle } from '@/catalog/tool';
+import { ApiSurface, MutatingTool, PlanStep, ReadOnlyTool, SystemHandle } from '@/catalog/tool';
 import {
   MAX_TIME_MS,
   MiddlewareDate,
+  NONE_REPORTED,
+  booleanOrNull,
   errorText as failureText,
   numberOrNull,
   recordOrNull,
+  rowWithId,
   strictTextList,
   textOrNull,
+  watchJob,
 } from '@/tools/common';
 
 /**
@@ -27,6 +32,10 @@ import {
  * towards, so "is anything still replicating to the decommissioned box" and
  * "which node holds the offsite copy" are questions neither this system's
  * snapshots nor its task states can answer.
+ *
+ * `replication_run` is the family's one mutation: it runs an existing task now,
+ * outside its schedule, so "back this up before I change something" does not
+ * wait for the next window.
  */
 
 /**
@@ -526,6 +535,375 @@ export const replicationTopology: ReadOnlyTool = {
     return {
       credentials_unavailable: lookup.error,
       tasks: sources.map(({ task, peer }) => ({ ...task, ...resolvePeer(peer, lookup) })),
+    };
+  },
+};
+
+/**
+ * How long {@link replicationRun} watches the job it started before reporting
+ * what it has and returning.
+ *
+ * Its own number, as every job-backed tool's is: the bound is a ceiling on one
+ * tool's patience and not an estimate of its job (#122, #154). A replication is
+ * unbounded — seconds for an incremental send, hours for a first one — so this
+ * is the case the bound exists for.
+ */
+const REPLICATION_RUN_WATCH_MS = 30_000;
+
+/** Seconds, for the result, so the bound is reported in the unit it is stated in. */
+const REPLICATION_RUN_WATCH_SECONDS = REPLICATION_RUN_WATCH_MS / 1000;
+
+/**
+ * The job states this family reads as a run that succeeded. A state
+ * vocabulary is a family's own (#86, #161), so it is written here rather than
+ * borrowed from `tasks.ts`; it is the same two words `tasks_recent_runs` uses.
+ */
+const SUCCEEDED_RUN_STATES: ReadonlySet<string> = new Set(['SUCCESS', 'FINISHED']);
+
+/** Where the ids this tool takes come from, in the one wording used throughout. */
+const REPLICATION_TASK_IDS_FROM = 'the ids this tool takes come from `replication_status`';
+
+/** The tool that switches a replication task on, named the one way. */
+const REPLICATION_TASK_SWITCH = '`scheduled_task_set_enabled` with `kind` `replication`';
+
+/**
+ * The one argument this tool takes, or the error naming what is wrong with it.
+ *
+ * Strict: the middleware holds replication tasks under integer primary keys,
+ * and a coerced `"4"` or a `4.5` names no task.
+ */
+function parseReplicationTaskId(args: Record<string, unknown>): number {
+  const id = args['id'];
+  if (typeof id !== 'number' || !Number.isInteger(id)) {
+    throw new Error('"id" is required and must be a whole number');
+  }
+  return id;
+}
+
+/**
+ * The params the job is started with, typed off the job directory — a disjoint
+ * key space from the call directory, so `CallParams` cannot name them.
+ */
+function replicationRunParams(id: number): JobParams<ApiSurface, 'replication.run'> {
+  return [id];
+}
+
+/** A dataset name quoted for the plan, or the stated absence. */
+function quoted(name: string | null): string {
+  return name === null ? NONE_REPORTED : `"${name}"`;
+}
+
+/**
+ * The far end as the plan names it.
+ *
+ * A peer that could not be named is stated under the status
+ * `replication_topology` reports for it, never left out: an approver told
+ * nothing about where the data goes reads the silence as "somewhere known".
+ */
+function peerPhrase(peer: PeerReading): string {
+  if (peer.peer_host !== null) {
+    const port = peer.peer_port === null ? '' : ` port ${peer.peer_port}`;
+    return `host "${peer.peer_host}"${port}`;
+  }
+  return `a peer this tool could not name (\`peer_status\` ${peer.peer_status}, as \`replication_topology\` reports it)`;
+}
+
+/**
+ * What the task replicates and where it sends it, read the way
+ * `replication_topology` reads the same row.
+ *
+ * `direction` decides which end the peer is, so a direction that could not be
+ * read is stated as that rather than defaulted to `PUSH`: guessing would name
+ * this system as the source of data it may be receiving.
+ */
+function endpointsSentence(task: Record<string, unknown>, peer: PeerReading): string {
+  const sources = strictTextList(task['source_datasets']);
+  const from =
+    sources === null
+      ? 'source datasets this tool could not read'
+      : sources.map((name) => `"${name}"`).join(', ');
+  const to = quoted(textOrNull(task['target_dataset']));
+  const transport = textOrNull(task['transport']);
+  if (transport === LOCAL_TRANSPORT) {
+    return `It replicates ${from} to ${to}, both on this system (transport \`LOCAL\`).`;
+  }
+  const over = transport === null ? 'a transport the system did not report' : `\`${transport}\``;
+  const where = peerPhrase(peer);
+  switch (textOrNull(task['direction'])) {
+    case 'PUSH':
+      return `It sends ${from} from this system to ${to} on ${where}, over ${over}.`;
+    case 'PULL':
+      return `It pulls ${from} from ${where} into ${to} on this system, over ${over}.`;
+    default:
+      return (
+        `Its direction could not be read, so which end holds ${from} and which holds ${to} is ` +
+        `not established here; the other end is ${where}, over ${over}.`
+      );
+  }
+}
+
+/** How much of the tree this run sends, or that it could not be read. */
+function replicationRecursionSentence(task: Record<string, unknown>): string {
+  const recursive = booleanOrNull(task['recursive']);
+  if (recursive === null) {
+    return (
+      'Whether it also replicates those datasets\' children could not be read, so how much of ' +
+      'the tree this run sends is not established here.'
+    );
+  }
+  return recursive
+    ? 'It replicates those datasets AND THEIR CHILDREN.'
+    : 'It replicates those datasets only, not their children.';
+}
+
+/**
+ * What the task's retention lets this run destroy at the destination.
+ *
+ * Every arm says "can", not "will": which snapshots go depends on what the
+ * destination holds, which this tool does not read. A policy that could not be
+ * read, or one this tool does not know, is stated as not established — never
+ * as `NONE`, which is the one reading that costs data.
+ */
+function replicationRetentionSentence(task: Record<string, unknown>): string {
+  const policy = textOrNull(task['retention_policy']);
+  switch (policy) {
+    case 'SOURCE':
+      return (
+        'Its retention policy is `SOURCE`: snapshots at the destination that no longer exist ' +
+        'at the source CAN BE DESTROYED by this run.'
+      );
+    case 'CUSTOM': {
+      const value = numberOrNull(task['lifetime_value']);
+      const unit = textOrNull(task['lifetime_unit']);
+      const lifetime =
+        value === null || unit === null
+          ? 'with a lifetime this tool could not read: snapshots at the destination CAN BE ' +
+            'DESTROYED by this run, and how old they must be is not established here.'
+          : `${value} ${unit}: snapshots at the destination older than that CAN BE DESTROYED ` +
+            'by this run.';
+      return (
+        `Its retention policy is \`CUSTOM\`, ${lifetime} Any per-schedule lifetimes the task ` +
+        'also records are not read here.'
+      );
+    }
+    case 'NONE':
+      return 'Its retention policy is `NONE`, so this run applies no retention at the destination.';
+    default:
+      return (
+        `${
+          policy === null
+            ? 'Its retention policy could not be read'
+            : `Its retention policy is \`${policy}\`, which this tool does not recognise`
+        }, so whether this run destroys snapshots at the destination is NOT established — ` +
+        'which is not the same as it destroying none.'
+      );
+  }
+}
+
+/**
+ * The second way a run destroys data at the destination, separate from
+ * retention: starting over where the two ends share no snapshot.
+ */
+function fromScratchSentence(task: Record<string, unknown>): string {
+  const allowed = booleanOrNull(task['allow_from_scratch']);
+  if (allowed === null) {
+    return (
+      'Whether it may replicate from scratch — destroying every snapshot at the destination ' +
+      'where none is in common with the source — could not be read, so that is NOT ruled out.'
+    );
+  }
+  return allowed
+    ? 'It ALLOWS REPLICATION FROM SCRATCH: where the destination holds snapshots but none in ' +
+        'common with the source, the run DESTROYS EVERY SNAPSHOT AT THE DESTINATION and sends ' +
+        'the data again in full.'
+    : 'It does not allow replication from scratch, so it does not destroy the destination\'s ' +
+        'snapshots to start over.';
+}
+
+/**
+ * What the plan says about the switch, given that an explicit `false` has
+ * already failed the plan — `snapshot_task_run`'s two cases.
+ */
+function replicationEnabledSentence(task: Record<string, unknown>): string {
+  return booleanOrNull(task['enabled']) === null
+    ? 'Whether the task is enabled could not be read, and the middleware REFUSES to run a ' +
+        `disabled task — so this call may be rejected; ${REPLICATION_TASK_SWITCH} is what ` +
+        'switches one on.'
+    : 'The task was enabled when this plan was made.';
+}
+
+/**
+ * Where the account above comes from, and what the plan does not do. One text,
+ * so no later edit can keep the warnings and drop the statement of their source.
+ */
+const REPLICATION_EFFECTS_SOURCE =
+  'THAT ACCOUNT OF WHAT A RUN CAN DESTROY IS READ FROM THE TRUENAS IMPLEMENTATION and is not ' +
+  'something this catalog can check. THIS PLAN DOES NOT SAY WHICH SNAPSHOTS WILL BE DESTROYED, ' +
+  'and nothing here reads the destination to work it out.';
+
+/**
+ * How to read the result: delivered with it and appended to the description,
+ * the split `app_start`'s guidance takes (#131).
+ */
+const REPLICATION_RUN_GUIDANCE =
+  'THE WATCH ALSO ENDS IF FOLLOWING THE JOB FAILS — a dropped connection, a failed read of the job ' +
+  'list — and that is reported as what was established rather than as the ' +
+  'run having failed. A failure BEFORE anything was seen of the job fails ' +
+  'this call instead, and even then MAY STILL HAVE STARTED THE RUN: check ' +
+  '`tasks_recent_runs` rather than assuming nothing ran. `ended` is whether ' +
+  'the job was ESTABLISHED to have reached a state it will not move out of. ' +
+  'TRUE MEANS THE RUN IS OVER. FALSE MEANS NOTHING WAS ESTABLISHED AND IS NOT ' +
+  'ONE ANSWER — the run is still going, or the watch was cut short by either ' +
+  'of the failures above, or the job reached a state the system does not ' +
+  'treat as ending a run, or the job reported a state this tool could not ' +
+  'read, or no job was seen at all. `state` and `job_id` narrow that and DO ' +
+  'NOT PARTITION IT. IN NONE OF THEM HAS ANYTHING FAILED. `succeeded` is true ' +
+  'where the run ENDED in a state this catalog reads as success, false where ' +
+  'it ENDED in any other state, and NULL WHERE NOTHING ESTABLISHED IT — every ' +
+  'case where `ended` is false. A null `succeeded` IS NOT A FAILURE AND IS ' +
+  'NOT A SUCCESS, and a `state` of `SUCCESS` beside `ended: false` is not a ' +
+  'success either. `state` is the state the system last reported for the ' +
+  'job, as the system spelled it and null where none was read; `SUCCESS` and ' +
+  '`FINISHED` are the two this tool counts as success, and no state it does ' +
+  "not know is ever read as one. The job's `result` is NOT read: " +
+  '`replication.run` returns nothing, so a finished job carries a null result ' +
+  'whether it worked or failed. `error` is the text the job recorded and is ' +
+  'null where it recorded none. `finished_at` is when the job ended, as an ' +
+  'ISO 8601 UTC timestamp, REPORTED ONLY WHERE `ended` IS TRUE and null ' +
+  'where the job ended and recorded no time this tool could read. `job_id` ' +
+  "is the job's numeric identity, TAKEN FROM THE JOB EVENT THAT NAMED THIS " +
+  'REQUEST, so it is reported even where the watch established nothing else. ' +
+  'A RUN STILL GOING IS FOLLOWED BY THAT `job_id`, WHICH MATCHES `id` IN ' +
+  "`tasks_recent_runs` — that tool reports the job's progress and state — " +
+  'and by `task_id` in `replication_status`, which reports the task\'s own ' +
+  'last-run state under the same `id`. `job_id` is null where no job event ' +
+  'named the job within the watch, or named it with an id this tool could ' +
+  'not read; NEITHER MEANS THE RUN DID NOT START. `task_id` is the `id` that ' +
+  'was asked for and `watched_seconds` the CEILING that applied to the ' +
+  'watch, not how long it lasted.';
+
+export const replicationRun: MutatingTool = {
+  name: 'replication_run',
+  description:
+    'Runs one replication task on this TrueNAS system now, without waiting ' +
+    'for its schedule, and reports how far it got. Two-phase: called without ' +
+    'a confirmation_token it returns a plan for user approval; called with one ' +
+    "it starts the run. `id` is the task's `id` as `replication_status` " +
+    'reports it, on the system being targeted, and PLANNING AGAINST AN id NO ' +
+    'REPLICATION TASK HAS FAILS naming that id. The plan names the task, what ' +
+    'it replicates and where it sends it — the datasets, the direction, the ' +
+    'transport and the peer, read the way `replication_topology` reads them — ' +
+    'and whether it reaches into the datasets\' children. A RUN CAN DESTROY ' +
+    'SNAPSHOTS AT THE DESTINATION, AND THE PLAN SAYS SO PLAINLY: under a ' +
+    '`SOURCE` retention policy, snapshots there that no longer exist at the ' +
+    'source; under `CUSTOM`, snapshots there older than the task\'s lifetime; ' +
+    'and where the task allows replication from scratch and the two ends share ' +
+    'no snapshot, EVERY snapshot at the destination. A policy or setting this ' +
+    'tool could not read is stated as not established, never as harmless. ' +
+    'THAT ACCOUNT IS READ FROM THE TRUENAS IMPLEMENTATION AND IS NOT SOMETHING ' +
+    'THIS CATALOG CAN CHECK, and THIS TOOL DOES NOT ENUMERATE WHAT A RUN WILL ' +
+    'DESTROY: it reads nothing at the destination. A DISABLED TASK IS REFUSED ' +
+    'BY THE MIDDLEWARE, so the plan FAILS AT PLAN TIME where the task is ' +
+    `switched off — ${REPLICATION_TASK_SWITCH} switches one back on. That ` +
+    'check is made when the plan is made and IS NOT REPEATED at execute time, ' +
+    'and a task whose `enabled` could not be read is not a task that is off, ' +
+    'so the plan says so and proceeds. THE RESULT IS ABOUT THE JOB THIS CALL ' +
+    'STARTED, AND "STARTED" IS NOT "SUCCEEDED". This tool WATCHES THE JOB FOR ' +
+    'AT MOST `watched_seconds` AND THEN RETURNS WHATEVER IT HAS, leaving the ' +
+    'run going; it never waits for the run to finish. THIS TOOL CANNOT STOP A ' +
+    "RUNNING JOB — `job_abort`, given this result's `job_id`, is how a run is " +
+    'stopped — it cannot create, change or delete a replication task, and it ' +
+    'CANNOT UNDO WHAT THE RUN DESTROYS AT THE DESTINATION. ' +
+    REPLICATION_RUN_GUIDANCE,
+  resultGuidance: REPLICATION_RUN_GUIDANCE,
+  inputSchema: {
+    type: 'object',
+    properties: {
+      id: {
+        type: 'integer',
+        description:
+          "The replication task's `id` as `replication_status` reports it, on the system being " +
+          'targeted.',
+      },
+    },
+    required: ['id'],
+  },
+  requiredRole: Role.Full,
+  mutating: true,
+  // THIS TOOL TRIGGERS AN OPERATION IT DOES NOT AUTHOR, the reading
+  // `snapshot_task_run` and `cloudsync_run` take. The datasets, the peer, the
+  // retention policy and whether the task may start from scratch were all
+  // decided by whoever configured it, and the system does the same thing at the
+  // next scheduled window; this changes WHEN, not WHAT. What the run can destroy
+  // at the destination is in the description and the plan, where the
+  // declaration of `Destructiveness` says it belongs.
+  destructiveness: 'reversible',
+  normalizeArgs(rawArgs) {
+    return { id: parseReplicationTaskId(rawArgs) };
+  },
+  async plan(ctx, rawArgs): Promise<PlanStep[]> {
+    const id = parseReplicationTaskId(rawArgs);
+    // Checked on the response, not only asked for in the filter: a filter that
+    // did not apply comes back as the whole table (#121).
+    const rows = await firstValueFrom(
+      ctx.system.client.api.query('replication.query', [['id', '=', id]]),
+    );
+    const task = rowWithId(rows, id);
+    if (task === null) {
+      throw new Error(`No replication task with id ${id} on this system — ${REPLICATION_TASK_IDS_FROM}`);
+    }
+    // Only an explicit false; null is "the system reported no value", and the
+    // step states that uncertainty instead (#154).
+    if (booleanOrNull(task['enabled']) === false) {
+      throw new Error(
+        `The replication task with id ${id} on this system is disabled, and the middleware ` +
+          `refuses to run a disabled task — switch it on with ${REPLICATION_TASK_SWITCH} first`,
+      );
+    }
+    // The peer is read as `replication_topology` reads it, including the
+    // credential lookup an id-only `ssh_credentials` needs. A lookup that fails
+    // leaves the peer unnamed under its status rather than failing the plan.
+    const source = peerSource(textOrNull(task['transport']), task['ssh_credentials']);
+    const lookup: CredentialLookup =
+      source.kind === 'lookup' ? await readCredentials(ctx.system) : { peers: new Map(), error: null };
+    const peer = resolvePeer(source, lookup);
+    return [
+      {
+        method: 'replication.run',
+        params: replicationRunParams(id),
+        description:
+          `Run the replication task ${quoted(textOrNull(task['name']))} (id ${id}) now. ` +
+          `${endpointsSentence(task, peer)} ${replicationRecursionSentence(task)} ` +
+          `${replicationRetentionSentence(task)} ${fromScratchSentence(task)} ` +
+          `${REPLICATION_EFFECTS_SOURCE} ${replicationEnabledSentence(task)} ` +
+          'This starts a background job; the job is then followed through the ' +
+          "client's own tracking, which reads `core.get_jobs` and changes " +
+          `nothing, for at most ${REPLICATION_RUN_WATCH_SECONDS} seconds. The run ` +
+          'continues after that whether or not it has finished.',
+      },
+    ];
+  },
+  async execute(ctx, rawArgs) {
+    const id = parseReplicationTaskId(rawArgs);
+    const api = ctx.system.client.api;
+    // `watchJob`'s pipe, as every job-backed tool's is (#166). The states and
+    // the bound stay here, because they are this family's and this tool's.
+    const job = await watchJob(
+      api,
+      api.callAndGetJobId('replication.run', replicationRunParams(id)),
+      { watchMs: REPLICATION_RUN_WATCH_MS, successStates: SUCCEEDED_RUN_STATES },
+    );
+    return {
+      task_id: id,
+      job_id: job.job_id,
+      watched_seconds: REPLICATION_RUN_WATCH_SECONDS,
+      ended: job.ended,
+      // `replication.run` declares `response: null`, so the state is the only
+      // thing there is to read and no `extra` is passed.
+      succeeded: job.succeeded,
+      state: job.job_state,
+      error: job.error,
+      finished_at: job.finished_at,
     };
   },
 };

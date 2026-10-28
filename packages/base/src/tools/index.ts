@@ -40,7 +40,7 @@ import {
   poolTopology,
   scrubHistory,
 } from '@/tools/pools';
-import { replicationStatus, replicationTopology } from '@/tools/replication';
+import { replicationRun, replicationStatus, replicationTopology } from '@/tools/replication';
 import {
   reportingAppVmUsage,
   reportingDiskIo,
@@ -186,6 +186,7 @@ export function createDefaultCatalog(): ToolCatalog {
   catalog.register(automatedTaskSetEnabled);
   catalog.register(snapshotClone);
   catalog.register(snapshotTaskRun);
+  catalog.register(replicationRun);
   catalog.register(snapshotSetHold);
   catalog.register(vmStart);
   catalog.register(vmStop);
@@ -294,6 +295,7 @@ export {
   privilegesList,
   quotaReport,
   rebootInfo,
+  replicationRun,
   replicationStatus,
   replicationTopology,
   reportingAppVmUsage,

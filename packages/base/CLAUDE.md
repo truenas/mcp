@@ -3354,6 +3354,30 @@ is what undoes the change. `soleMarked` lives in `boot.ts` and
 `system_update_apply` imports it, so the two tools read "which environment is
 marked" one way.
 
+### A replication run names two ways it destroys at the destination (truenas-mcp#7)
+
+`replication_run` (`src/tools/replication.ts`) copies `snapshot_task_run`
+whole: `watchJob`, its own 30-second bound, an explicit `enabled: false`
+refused at plan time and a null one stated. It lives in the replication family,
+not `tasks.ts`, because the plan reads the row the way `replication_topology`
+does — `peerSource`, `readCredentials` and `resolvePeer` name the far end, with
+the credential lookup made only for an id-only `ssh_credentials`, and a lookup
+that fails names the peer status instead of failing the plan.
+
+**Retention is not the only deletion, and the plan states both.** The retention
+policy (`SOURCE`, `CUSTOM` with its lifetime, `NONE`) decides which destination
+snapshots a run can destroy; `allow_from_scratch` separately lets a run destroy
+every destination snapshot where the two ends share none. A policy or flag that
+could not be read is stated as not established, never as `NONE` or `false`.
+Per-schedule `lifetimes` are not read, and the plan says so. Both accounts come
+from the TrueNAS implementation, not the API surface, and the plan says that
+too (#120, #154). The plan reads nothing at the destination and enumerates
+nothing.
+
+**Not refused at plan time: a task last recorded `RUNNING` or `HOLD`.** Whether
+the middleware refuses those was not checkable from here, and #161 asks for a
+refusal only where the middleware is known to refuse.
+
 ## Conventions
 
 - **A tool description must not promise more than the normalization delivers.**
