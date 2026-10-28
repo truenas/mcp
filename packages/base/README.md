@@ -46,7 +46,7 @@ confirmation UX, audit sinks) enters through injected interfaces.
   `automated_task_set_enabled`, `snapshot_clone`, `snapshot_task_run`,
   `replication_run`, `snapshot_set_hold`, `vm_start`, `vm_stop`, `vm_restart`, `vm_clone`,
   `service_control`, `container_start`, `container_stop`, `container_restart`,
-  `pool_scrub_task_create`, `pool_scrub_task_update`, `share_set_enabled`,
+  `pool_scrub_task_create`, `pool_scrub_task_update`, `pool_scrub_run`, `share_set_enabled`,
   `smb_share_create`, `smb_share_update`, `nfs_share_create`,
   `nfs_share_update`, `iscsi_target_create`, `iscsi_target_update`,
   `nvmeof_subsystem_create`, `nvmeof_subsystem_update`, `user_create`,
@@ -59,8 +59,8 @@ confirmation UX, audit sinks) enters through injected interfaces.
   `cloudsync_run`, `snapshot_task_run`, `replication_run`, `vm_stop`, `vm_restart`,
   `service_control`, `container_stop`, `container_restart`,
   `certificate_csr_create`, `app_upgrade`, `app_rollback`, `app_start`,
-  `app_stop`, `vm_disk_image_import`, `system_update_apply` and
-  `system_reboot` the sixteen that start a background job,
+  `app_stop`, `vm_disk_image_import`, `system_update_apply`, `pool_scrub_run` and
+  `system_reboot` the seventeen that start a background job,
   which each watches for a bounded time and then reports on rather than waiting
   out — and `container_start` the one whose answer depends on the version it is
   talking to, a job on TrueNAS 25.10 and a synchronous call on 26 and later,
@@ -200,8 +200,12 @@ confirmation UX, audit sinks) enters through injected interfaces.
   their ids come from, and is when a pool's next scrub is arranged where
   `storage_scrub_history` is when its last one ran. Schedules are sent as all
   five cron fields and stated in the plan exactly as sent, and `threshold`
-  carries no unit because none is reported. Nothing here starts a scrub now or
-  deletes a scrub task.
+  carries no unit because none is reported. Nothing here deletes a scrub task.
+  `pool_scrub_run` starts, pauses or stops a scrub on one data pool now, named
+  by the pool's name. It watches the job for a bounded time and then reports
+  the pool's scrub as `storage_scrub_history` reads it, which is also how a
+  scrub is followed afterwards. STOP discards the scrub's progress; PAUSE keeps
+  it for a later START to resume.
   `pool_device_set_online` takes one device in a data pool offline or brings it
   back, named by the pool's name and the `disk` `storage_pool_topology`
   reports. Taking a device offline is refused, at plan time and again when the

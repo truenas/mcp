@@ -87,6 +87,7 @@ describe('createDefaultCatalog', () => {
       'container_restart',
       'pool_scrub_task_create',
       'pool_scrub_task_update',
+      'pool_scrub_run',
       'share_set_enabled',
       'smb_share_create',
       'smb_share_update',
@@ -196,11 +197,12 @@ describe('createDefaultCatalog', () => {
     );
   });
 
-  it('advertises pool_scrub_tasks_list to a read-only credential, and not the two scrub task mutations', () => {
+  it('advertises pool_scrub_tasks_list to a read-only credential, and not the scrub mutations', () => {
     const readOnly = createDefaultCatalog().list(Role.ReadOnly).map((t) => t.name);
     expect(readOnly).toContain('pool_scrub_tasks_list');
     expect(readOnly).not.toContain('pool_scrub_task_create');
     expect(readOnly).not.toContain('pool_scrub_task_update');
+    expect(readOnly).not.toContain('pool_scrub_run');
   });
 
   it('does not advertise the container power tools to a read-only credential', () => {

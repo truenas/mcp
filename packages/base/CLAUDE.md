@@ -3378,6 +3378,29 @@ nothing.
 the middleware refuses those was not checkable from here, and #161 asks for a
 refusal only where the middleware is known to refuse.
 
+### A scrub run reads the pool when its watch ends (truenas-mcp#14)
+
+`pool_scrub_run` (`src/tools/pools.ts`) is one tool over `pool.scrub.scrub(name,
+action)`, a job, with `START`, `PAUSE` and `STOP` — #164's one-method rule. Not
+`pool.scrub.run`, which is the periodic tasks' entry: it takes a `threshold`
+rather than an action and answers `null` with no job. Not `pool.scrub(id,
+action)`, because this catalog names pools by name and the name-keyed method
+needs nothing resolved, so `execute` reads nothing before the call.
+
+**What a START's job ending corresponds to is `(unconfirmed)`** — the scrub
+having been started, or the scrub having stopped running. So `ended` is not the
+answer to "did it start". After the watch the tool reads the pool and reports
+its scrub through `scrubReportOf`, the same function `storage_scrub_history`
+maps every pool through (#44), and that reading is what the result guidance
+tells a caller to go by. The read is a plan step after the mutation (#153) and
+its failure is data, not the call failing (#161).
+
+Nothing is refused at plan time but a pool that is not listed: what the
+middleware does with a START during a scrub or resilver, or a PAUSE or STOP with
+none running, was not checkable here (#161). The tests are in
+`pool-scrub-run.spec.ts`, because `pools.spec.ts` plus this block would pass
+#87's 1,500-line trigger.
+
 ## Conventions
 
 - **A tool description must not promise more than the normalization delivers.**

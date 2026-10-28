@@ -1,6 +1,7 @@
+import type { JobParams } from '@truenas/api-client';
 import { firstValueFrom } from 'rxjs';
 import { Role } from '@/interfaces';
-import { MutatingTool, PlanStep, ReadOnlyTool, ToolContext } from '@/catalog/tool';
+import { ApiSurface, MutatingTool, PlanStep, ReadOnlyTool, ToolContext } from '@/catalog/tool';
 import {
   agreement,
   booleanOrNull,
@@ -9,11 +10,13 @@ import {
   plural,
   recordOrNull,
   textOrNull,
+  watchJob,
 } from '@/tools/common';
 
 /** Pool internals: the vdev tree beneath each pool, the state of every device
  * in it, and the outcome of the last scrub that verified it — and, since #181,
- * the periodic scrub tasks that decide when the next one runs.
+ * the periodic scrub tasks that decide when the next one runs, and since
+ * truenas-mcp#14 a scrub started, paused or stopped now.
  *
  * `storage_pool_status` reports a pool as one unit, so it can say a pool is
  * DEGRADED and not which device made it so. The vdev tree is where that answer
@@ -212,6 +215,43 @@ function scrubDuration(scan: ScanRecord | null): number | null {
   return Math.round((finished - started) / 1000);
 }
 
+/** One pool's last scrub, in `storage_scrub_history`'s fields less the pool's name. */
+interface ScrubReport {
+  state: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  duration_seconds: number | null;
+  errors: number | null;
+}
+
+/**
+ * A pool's last scrub, read off the `topology` and `scan` its row carries.
+ *
+ * ONE NORMALIZATION PER SUBJECT (#44): `storage_scrub_history` reports every
+ * pool through this and `pool_scrub_run` reports the pool it acted on through
+ * it, so the two cannot disagree about what state a scrub is in.
+ */
+function scrubReportOf(topology: unknown, scanValue: unknown): ScrubReport {
+  // `topology` is what says the system is reading this pool at all: it is
+  // null on one that is not imported, whose absent scan record is then an
+  // absence of evidence rather than evidence of no scrub. Whatever such a
+  // pool does carry is dropped here rather than below, so that the state
+  // and the four fields under it cannot tell different stories.
+  const readable = Boolean(topology);
+  const scan = (readable ? (scanValue as ScanRecord | null | undefined) : null) ?? null;
+  // The scan is only this tool's subject when it is a scrub. A resilver's
+  // times and error count are read through `null` rather than reported,
+  // so that no field of a resilver is ever presented as one of a scrub.
+  const scrub = scan?.function === 'SCRUB' ? scan : null;
+  return {
+    state: scrubState(readable, scan, scrub),
+    started_at: orNull(scrub?.start_time),
+    finished_at: orNull(scrub?.end_time),
+    duration_seconds: scrubDuration(scrub),
+    errors: scrub?.errors ?? null,
+  };
+}
+
 export const scrubHistory: ReadOnlyTool = {
   name: 'storage_scrub_history',
   description:
@@ -248,27 +288,7 @@ export const scrubHistory: ReadOnlyTool = {
     // neighbouring verb and not this one: it lists the periodic scrub tasks a
     // pool is scheduled under, and carries no outcome, no time and no errors.
     const pools = await firstValueFrom(system.client.api.query('pool.query'));
-    return pools.map((pool) => {
-      // `topology` is what says the system is reading this pool at all: it is
-      // null on one that is not imported, whose absent scan record is then an
-      // absence of evidence rather than evidence of no scrub. Whatever such a
-      // pool does carry is dropped here rather than below, so that the state
-      // and the four fields under it cannot tell different stories.
-      const readable = Boolean(pool.topology);
-      const scan: ScanRecord | null = (readable ? pool.scan : null) ?? null;
-      // The scan is only this tool's subject when it is a scrub. A resilver's
-      // times and error count are read through `null` rather than reported,
-      // so that no field of a resilver is ever presented as one of a scrub.
-      const scrub = scan?.function === 'SCRUB' ? scan : null;
-      return {
-        pool: pool.name,
-        state: scrubState(readable, scan, scrub),
-        started_at: orNull(scrub?.start_time),
-        finished_at: orNull(scrub?.end_time),
-        duration_seconds: scrubDuration(scrub),
-        errors: scrub?.errors ?? null,
-      };
-    });
+    return pools.map((pool) => ({ pool: pool.name, ...scrubReportOf(pool.topology, pool.scan) }));
   },
 };
 
@@ -644,8 +664,8 @@ export const poolScrubTasksList: ReadOnlyTool = {
     '`pool_scrub_task_create` adds a task. This reads `pool.scrub.query`, which ' +
     'covers the data pools; the boot pool\'s scrub interval is a different ' +
     'setting this catalog does not read. THIS TOOL ONLY READS: it does not start ' +
-    'a scrub now and does not delete a task, and nothing in this catalog does ' +
-    'either. ' +
+    'a scrub now, which `pool_scrub_run` does, and does not delete a task, which ' +
+    'nothing in this catalog does. ' +
     SCRUB_LIST_GUIDANCE,
   resultGuidance: SCRUB_LIST_GUIDANCE,
   inputSchema: { type: 'object', properties: {} },
@@ -1246,6 +1266,254 @@ export const poolScrubTaskUpdate: MutatingTool = {
       resulting,
       changed: same === null ? null : !same,
       confirmed: resulting === null ? null : agreement(wanted, comparableOfRow(resulting)),
+    };
+  },
+};
+
+/**
+ * `pool_scrub_run`: starting, pausing or stopping a scrub on one pool now
+ * (truenas-mcp#14).
+ *
+ * ONE TOOL AND NOT THREE, BECAUSE IT IS ONE METHOD (#164).
+ * `pool.scrub.scrub(name, action)` takes the action as an enum member, so three
+ * tools would be three copies of one `plan`/`execute` pair differing in a
+ * string.
+ *
+ * `pool.scrub.scrub` AND NOT `pool.scrub.run`. The second is the call the
+ * periodic tasks go through: it takes a `threshold` rather than an action,
+ * answers `null` with no job to follow, and can neither pause nor stop. Nor
+ * `pool.scrub(id, action)`, its id-keyed twin: every tool here names a pool by
+ * its name, and this method takes the name, so nothing is resolved and
+ * `execute` reads nothing before the call.
+ *
+ * THE JOB IS WATCHED FOR A BOUNDED TIME, as every job-backed tool's is (#122,
+ * #166), and THE POOL IS READ WHEN THE WATCH ENDS. What a START's job ending
+ * corresponds to — the scrub having been started, or the scrub having stopped
+ * running — was not read off a live system and is `(unconfirmed)`, so the
+ * pool's own scan record is what says where the scrub stands, read through
+ * {@link scrubReportOf} so it is the reading `storage_scrub_history` gives.
+ *
+ * NOTHING IS REFUSED AT PLAN TIME BUT A POOL THAT IS NOT THERE. What the
+ * middleware does with a START while a scrub or resilver is running, or a PAUSE
+ * or STOP with none running, is `(unconfirmed)`, and refusing on a guess would
+ * refuse a plan the middleware might have accepted (#161).
+ */
+
+/** The params `pool.scrub.scrub` takes, typed off the JOB directory. */
+type ScrubRunParams = JobParams<ApiSurface, 'pool.scrub.scrub'>;
+
+/** Every action the method declares, derived from the call rather than named (#91). */
+type ScrubRunAction = NonNullable<ScrubRunParams[1]>;
+
+/**
+ * The actions this tool offers, which are all three the method declares.
+ * `satisfies` so that a client release renaming one fails to compile here.
+ */
+const SCRUB_ACTIONS = ['START', 'PAUSE', 'STOP'] as const satisfies readonly ScrubRunAction[];
+
+/** What `pool_scrub_run` was asked to do. */
+interface ScrubRunArgs {
+  pool: string;
+  action: ScrubRunAction;
+}
+
+function isScrubAction(value: string): value is ScrubRunAction {
+  return (SCRUB_ACTIONS as readonly string[]).includes(value);
+}
+
+/** Strict on the action, as `service_control` is on its verb: no case folding. */
+function parseScrubRunArgs(args: Record<string, unknown>): ScrubRunArgs {
+  const pool = textOrNull(args['pool']);
+  if (pool === null) {
+    throw new Error('"pool" is required and must be a pool name');
+  }
+  const action = args['action'];
+  if (typeof action !== 'string' || !isScrubAction(action)) {
+    throw new Error(`"action" is required and must be one of ${SCRUB_ACTIONS.join(', ')}`);
+  }
+  return { pool, action };
+}
+
+/** How long `pool_scrub_run` watches the job it started: a ceiling on its patience (#122). */
+const SCRUB_RUN_WATCH_MS = 30_000;
+const SCRUB_RUN_WATCH_SECONDS = SCRUB_RUN_WATCH_MS / 1000;
+
+/** The job states this tool reads as a run that worked. Its own (#86, #161). */
+const SCRUB_JOB_SUCCESS_STATES = new Set(['SUCCESS', 'FINISHED']);
+
+/** What each action does to the pool, in the plan's words. */
+const SCRUB_ACTION_EFFECTS: Record<ScrubRunAction, string> = {
+  START:
+    'A scrub reads every block of the pool and checks it against its checksum. It destroys ' +
+    'nothing, and it writes only to repair a block it finds damaged where the pool holds a good ' +
+    'copy. It competes with the pool\'s ordinary I/O for as long as it runs, which on a large ' +
+    'pool is hours or days, so the pool can be slower meanwhile. Where a scrub is paused, ZFS ' +
+    'resumes it from where it paused rather than starting over (unconfirmed through this method).',
+  PAUSE:
+    'Pausing keeps the scrub\'s progress, and a later START resumes it from there. A paused ' +
+    'scrub stays paused until it is started again — it does not resume on its own.',
+  STOP:
+    'STOPPING CANCELS THE SCRUB AND DISCARDS ITS PROGRESS: a later START begins again from the ' +
+    'first block, and nothing resumes the one stopped. To keep the progress, PAUSE instead.',
+};
+
+/** The pool's last scrub when the plan was made, in `storage_scrub_history`'s words. */
+function scrubStateSentence(report: ScrubReport): string {
+  const state = report.state === null ? 'a scrub with no state this tool could read' : `\`${report.state}\``;
+  return (
+    `Its last scrub read as ${state} when this plan was made, as \`storage_scrub_history\` ` +
+    'reports it. THAT READING IS FROM PLAN TIME AND IS NOT RE-CHECKED when the call runs. What ' +
+    'the system does with this action where the scrub is not in a state it applies to — a START ' +
+    'while a scrub or resilver is running, a PAUSE or STOP with none running — is (unconfirmed) ' +
+    'here, and this plan does not refuse it.'
+  );
+}
+
+/** A read of the pool made when the watch ends, or the failure that stopped it. */
+interface ScrubAttempt {
+  lookup: 'FOUND' | 'NOT_FOUND' | 'UNREADABLE';
+  error: string | null;
+  scrub: ScrubReport | null;
+}
+
+/**
+ * The pool's scrub as read when the watch ends. Caught rather than thrown: the
+ * action has already been taken, and a read failing after it is not the call
+ * failing (#161).
+ */
+async function attemptScrubReport(ctx: ToolContext, name: string): Promise<ScrubAttempt> {
+  let rows: unknown;
+  try {
+    rows = await firstValueFrom(ctx.system.client.api.query('pool.query', [['name', '=', name]]));
+  } catch (reason) {
+    return { lookup: 'UNREADABLE', error: errorText(reason), scrub: null };
+  }
+  const row = poolRowNamed(rows, name);
+  if (row === null) return { lookup: 'NOT_FOUND', error: null, scrub: null };
+  return { lookup: 'FOUND', error: null, scrub: scrubReportOf(row['topology'], row['scan']) };
+}
+
+/**
+ * How to read a `pool_scrub_run` result, delivered with it (#131) and kept in
+ * the description until an adapter renders it. It carries the pointers to
+ * `storage_scrub_history` and `tasks_recent_runs`, which are how a scrub is
+ * followed after the watch and belong in the description either way.
+ */
+const SCRUB_RUN_GUIDANCE =
+  '`scrub` is the pool\'s last scrub READ WHEN THE WATCH ENDS, in exactly the fields and states ' +
+  '`storage_scrub_history` reports — so after a START, `SCANNING` is a scrub running on the pool ' +
+  'then; after a PAUSE, `PAUSED`; after a STOP, `CANCELED`. Any other state there means the ' +
+  'action had not shown on the pool by the time it was read, and `FINISHED` after a START can be ' +
+  'the record of an EARLIER scrub — compare `started_at`. `scrub_lookup` is `FOUND` where that ' +
+  'read listed the pool, `NOT_FOUND` where it completed and did not, and `UNREADABLE` where it ' +
+  'failed, with `scrub_read_error` saying why; `scrub` is null under the last two, which is this ' +
+  'tool being unable to say and not the scrub having failed. TO FOLLOW A SCRUB AFTERWARDS, call ' +
+  '`storage_scrub_history` for the pool\'s state, start time and running error count, and ' +
+  '`tasks_recent_runs` with this result\'s `job_id` for the job\'s own state and progress. ' +
+  '`ended` is whether the job was ESTABLISHED to have reached a state it will not move out of; ' +
+  'FALSE MEANS NOTHING WAS ESTABLISHED AND IS NOT ONE ANSWER — the job is still going, or ' +
+  'following it failed, or it reached a state the client does not treat as final, or no job was ' +
+  'seen at all — and IN NONE OF THEM HAS ANYTHING FAILED. Whether a START\'s job ends when the ' +
+  'scrub has been started or only when the scrub stops running is (unconfirmed), so `ended` false ' +
+  'after a START is not evidence the scrub did not start, and `scrub` is the reading to go by. ' +
+  '`succeeded` is true where the job ENDED in `SUCCESS` or `FINISHED`, false where it ENDED in ' +
+  'any other state, and null wherever `ended` is false. `job_state` is the state the system last ' +
+  'reported; `error` the text the job recorded, which is where a refusal says why; `finished_at` ' +
+  'when the job ended, as ISO 8601 UTC, only where `ended` is true. `job_id` comes from the job ' +
+  'event that named this request and is null where none was seen within the watch, WHICH DOES ' +
+  'NOT MEAN NOTHING STARTED. `watched_seconds` is the ceiling that applied, not how long the ' +
+  'watch lasted.';
+
+export const poolScrubRun: MutatingTool = {
+  name: 'pool_scrub_run',
+  description:
+    'Starts, pauses or stops a scrub on one named data pool now, rather than at the next scheduled ' +
+    'scrub. Two-phase: called without a confirmation_token it returns a plan for user approval; ' +
+    'called with one it makes the call. `pool` is the pool\'s NAME, as `storage_pool_status` ' +
+    'reports it; a name no data pool has fails the plan, naming it, and the boot pool is not ' +
+    'covered. `action` is `START`, `PAUSE` or `STOP`. A scrub reads every block and checks it, ' +
+    'destroys nothing, and slows the pool\'s ordinary I/O while it runs. PAUSE keeps the scrub\'s ' +
+    'progress and a later START resumes it; STOP DISCARDS THE PROGRESS, and the next START begins ' +
+    'from the first block. The plan states the pool\'s last scrub as read when it was made. What ' +
+    'the system does with an action that does not apply — a START while a scrub or resilver is ' +
+    'running, a PAUSE or STOP with none running — is (unconfirmed) here and is not refused by the ' +
+    'plan; a refusal by the system arrives as the job\'s `error` or as a failed call. THE RESULT ' +
+    `IS ABOUT THE MOMENT THE WATCH ENDED: this tool follows the job for at most ` +
+    `${SCRUB_RUN_WATCH_SECONDS} seconds, then reads the pool and returns, leaving any scrub ` +
+    'running — it never waits for a scrub to finish. A failure BEFORE anything was seen of the job ' +
+    'fails this call, and even then the action MAY HAVE BEEN TAKEN: read `storage_scrub_history` ' +
+    'rather than assuming nothing happened. This tool does not change the periodic scrub tasks; ' +
+    '`pool_scrub_task_create` and `pool_scrub_task_update` do. `job_abort` does not stop a scrub; ' +
+    'STOP here does. ' +
+    SCRUB_RUN_GUIDANCE,
+  resultGuidance: SCRUB_RUN_GUIDANCE,
+  inputSchema: {
+    type: 'object',
+    properties: {
+      pool: {
+        type: 'string',
+        description: 'The data pool\'s name, as `storage_pool_status` reports it.',
+      },
+      action: {
+        type: 'string',
+        enum: [...SCRUB_ACTIONS],
+        description: '`START` a scrub (or resume a paused one), `PAUSE` it, or `STOP` it.',
+      },
+    },
+    required: ['pool', 'action'],
+  },
+  requiredRole: Role.Full,
+  mutating: true,
+  // The operation destroys no data and each action is undone by another of this
+  // tool's. What STOP discards — the scrub's progress — is not recovered by
+  // anything, and the description and plan carry that account (#122).
+  destructiveness: 'reversible',
+  normalizeArgs(rawArgs) {
+    const { pool, action } = parseScrubRunArgs(rawArgs);
+    return { pool, action };
+  },
+  async plan(ctx, rawArgs): Promise<PlanStep[]> {
+    const args = parseScrubRunArgs(rawArgs);
+    const row = await readPoolNamed(ctx, args.pool);
+    const report = scrubReportOf(row['topology'], row['scan']);
+    const params: ScrubRunParams = [args.pool, args.action];
+    return [
+      {
+        method: 'pool.scrub.scrub',
+        params,
+        description:
+          `${args.action} a scrub on pool "${args.pool}". ${SCRUB_ACTION_EFFECTS[args.action]} ` +
+          `${scrubStateSentence(report)} This starts a background job; the job is then followed ` +
+          "through the client's own tracking, which reads `core.get_jobs` and changes nothing, for " +
+          `at most ${SCRUB_RUN_WATCH_SECONDS} seconds. A scrub continues after that.`,
+      },
+      {
+        method: 'pool.query',
+        params: queryParams([['name', '=', args.pool]]),
+        description:
+          `Read pool "${args.pool}" WHEN THE WATCH ABOVE ENDS — up to ${SCRUB_RUN_WATCH_SECONDS} ` +
+          'seconds after the call, and not when any scrub finishes — to report where its scrub ' +
+          'stands then. Changes nothing.',
+      },
+    ];
+  },
+  async execute(ctx, rawArgs) {
+    const args = parseScrubRunArgs(rawArgs);
+    const api = ctx.system.client.api;
+    const params: ScrubRunParams = [args.pool, args.action];
+    const job = await watchJob(api, api.callAndGetJobId('pool.scrub.scrub', params), {
+      watchMs: SCRUB_RUN_WATCH_MS,
+      successStates: SCRUB_JOB_SUCCESS_STATES,
+    });
+    const read = await attemptScrubReport(ctx, args.pool);
+    return {
+      pool: args.pool,
+      action: args.action,
+      scrub_lookup: read.lookup,
+      scrub_read_error: read.error,
+      scrub: read.scrub,
+      watched_seconds: SCRUB_RUN_WATCH_SECONDS,
+      ...job,
     };
   },
 };

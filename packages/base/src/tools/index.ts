@@ -34,6 +34,7 @@ import { nfsClients } from '@/tools/nfs';
 import {
   poolDeviceSetOnline,
   poolResilverConfig,
+  poolScrubRun,
   poolScrubTaskCreate,
   poolScrubTasksList,
   poolScrubTaskUpdate,
@@ -198,6 +199,7 @@ export function createDefaultCatalog(): ToolCatalog {
   catalog.register(containerRestart);
   catalog.register(poolScrubTaskCreate);
   catalog.register(poolScrubTaskUpdate);
+  catalog.register(poolScrubRun);
   catalog.register(shareSetEnabled);
   catalog.register(smbShareCreate);
   catalog.register(smbShareUpdate);
@@ -287,6 +289,7 @@ export {
   nvmeofSubsystemUpdate,
   poolDeviceSetOnline,
   poolResilverConfig,
+  poolScrubRun,
   poolScrubTaskCreate,
   poolScrubTasksList,
   poolScrubTaskUpdate,

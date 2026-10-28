@@ -190,5 +190,6 @@ export {
   containerRestart,
   poolScrubTaskCreate,
   poolScrubTaskUpdate,
+  poolScrubRun,
   poolDeviceSetOnline,
 } from '@/tools/index';
