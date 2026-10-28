@@ -7,7 +7,16 @@ import {
   usersList,
 } from '@/tools/accounts';
 import { alertClassSet, alertsDismiss, alertSettings, alertsList, alertsRestore } from '@/tools/alerts';
-import { appEngineStatus, appRollback, appsList, appStart, appStop, appsUpdateSummary, appUpgrade } from '@/tools/apps';
+import {
+  appEngineStatus,
+  appLogs,
+  appRollback,
+  appsList,
+  appStart,
+  appStop,
+  appsUpdateSummary,
+  appUpgrade,
+} from '@/tools/apps';
 import {
   fcList,
   iscsiList,
@@ -114,7 +123,7 @@ import {
   vmStop,
 } from '@/tools/vms';
 
-/** The sketch's catalog: sixty-one read-only tools plus forty-seven mutating tools. */
+/** The sketch's catalog: sixty-two read-only tools plus fifty-one mutating tools. */
 export function createDefaultCatalog(): ToolCatalog {
   const catalog = new ToolCatalog();
   catalog.register(systemInfo);
@@ -141,6 +150,7 @@ export function createDefaultCatalog(): ToolCatalog {
   catalog.register(appsList);
   catalog.register(appEngineStatus);
   catalog.register(appsUpdateSummary);
+  catalog.register(appLogs);
   catalog.register(vmsList);
   catalog.register(vmLogs);
   catalog.register(vmDevices);
@@ -239,6 +249,7 @@ export {
   alertsList,
   alertsRestore,
   appEngineStatus,
+  appLogs,
   appRollback,
   appsList,
   appStart,

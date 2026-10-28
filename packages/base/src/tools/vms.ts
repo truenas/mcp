@@ -566,8 +566,8 @@ export const vmLogs: ReadOnlyTool = {
     'could not be listed, or a system that could not be asked where the log ' +
     'lives. This tool reads recorded log output ' +
     'and nothing else. It is NOT console access — a console is a live socket ' +
-    'and is not in this catalog — it does not report application or container ' +
-    'logs, WHICH NOTHING IN THIS CATALOG REPORTS, and it does not start, stop ' +
+    'and is not in this catalog — it does not report an application\'s ' +
+    'container logs, which are `app_logs`, and it does not start, stop ' +
     'or change a VM. NO field beyond those named here is returned.',
   inputSchema: {
     type: 'object',

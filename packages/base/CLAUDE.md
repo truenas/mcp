@@ -62,7 +62,9 @@ will not guess. Unblocking it is an upstream `@truenas/api-client` change plus
 a version bump, **not completable in this repository**, so it was not taken.
 Revisit it if a client release widens `EventName` — the server-side bound is
 better than the one below, and this seam's shape would survive being
-reimplemented on top of it.
+reimplemented on top of it. The 9.x client has: event sources are reachable
+through `api.events(name, params)`, and `app_logs` reads one (truenas-mcp#15,
+below), so this route is now a choice rather than a constraint.
 
 Three consequences of the route that are properties of the design rather than
 of the implementation, and are why the code reads the way it does:
@@ -3400,6 +3402,38 @@ middleware does with a START during a scrub or resilver, or a PAUSE or STOP with
 none running, was not checkable here (#161). The tests are in
 `pool-scrub-run.spec.ts`, because `pools.spec.ts` plus this block would pass
 #87's 1,500-line trigger.
+
+### An event source is read until it goes quiet, and silence is not emptiness (truenas-mcp#15)
+
+`app_logs` (`src/tools/apps.ts`) is the catalog's first read over an EVENT
+SOURCE. #72 found `filesystem.file_tail_follow` unreachable because the client
+mapped every event carrying `subscriptionParams` to `never`; 9.x types them, and
+`api.events(name, params)` subscribes with the arguments. A container's log has
+no other route: Docker keeps it where `filesystem.get` should not reach, and
+`app.container_log_follow` (`{ app_name, container_id, tail_lines }`) is the one
+endpoint naming it. The container ids come from `app.container_ids`, asked with
+`alive_only: false` so that a container that exited is still listed.
+
+**A follow never ends, so the tool decides when it has the tail.** The source
+sends the last `tail_lines` lines and then keeps sending new ones, and nothing
+marks the end of the tail. Each container's stream is read until it completes,
+goes quiet (one second after a line), or reaches a fifteen-second ceiling, and
+is then released. One more line than the bound is requested, so receiving more
+than the bound is how `truncated` is known; a ceiling ending the read also sets
+it, because a stream still sending was not established to have delivered its
+tail.
+
+**No line is `NOTHING_ARRIVED`, never `READ` with nothing in it.** A container
+that sent nothing in five seconds has logged nothing, or sits on a system slower
+than the wait, and the stream does not tell them apart. A stream that COMPLETES
+with no line is reported the same way, because what ends the source is not
+stated on the surface. This is #120's rule: an effect that could not be
+established is stated, not settled.
+
+**Whether the seam's own bound should move to this route is not decided here.**
+#72 named `file_tail_follow` as the better route for `vm_logs` should the client
+widen; it has, and the follow-never-ends cost above is the price that route
+carries. Revisit `vm_logs` deliberately rather than as a side effect of this.
 
 ## Conventions
 

@@ -1,5 +1,5 @@
 import type { CallResponse, JobParams } from '@truenas/api-client';
-import { firstValueFrom } from 'rxjs';
+import { EMPTY, firstValueFrom, lastValueFrom, takeUntil, tap, timeout, timer } from 'rxjs';
 import { Role } from '@/interfaces';
 import type { MutatingTool, PlanStep, ToolContext } from '@/catalog/tool';
 import { ApiSurface, ReadOnlyTool, SystemHandle } from '@/catalog/tool';
@@ -45,6 +45,10 @@ import {
  * and `app_stop` power one application on and off, as a pair for the same
  * reason (truenas-mcp#6). Installing an app exists on the middleware and is not
  * in this catalog.
+ *
+ * `app_logs` reads one application's container output, which is what a caller
+ * reaches for after one of those four did not leave the app running
+ * (truenas-mcp#15).
  */
 
 /** Applications installed on a system: what is deployed, what is running, and
@@ -1383,6 +1387,308 @@ export const appStop: MutatingTool = {
       watched_seconds: APP_STOP_WATCH_SECONDS,
       ...job,
       ...appPowerOutcome('STOPPED', previous, resulting),
+    };
+  },
+};
+
+/*
+ * `app_logs`: the recent output of one application's containers, read-only.
+ *
+ * `app_start`, `app_stop` and `app_upgrade` change an application, and the
+ * question after any of them is why it did not come up; the containers' own
+ * output is what answers it, and `vm_logs` is the same tool for a VM.
+ *
+ * THE CONTENT COMES OVER THE EVENT SOURCE, NOT THE FILE SEAM (#72). Docker keeps
+ * a container's log where `filesystem.get` has no business reaching, and the one
+ * endpoint naming it is `app.container_log_follow`, an event source taking
+ * `{ app_name, container_id, tail_lines }`. #72 found that route unreachable
+ * because the client mapped every event source to `never`; 9.x types them, and
+ * `api.events(name, params)` subscribes. The middleware does the bounding there,
+ * which #72 named as the better route.
+ *
+ * A FOLLOW NEVER ENDS, SO THE READ DECIDES WHEN IT HAS THE TAIL. The source sends
+ * the last `tail_lines` lines and then keeps following, with nothing marking the
+ * end of the tail. So each container's stream is read until it goes quiet
+ * ({@link APP_LOG_QUIET_MS} after a line), until it completes, or until a ceiling
+ * ({@link APP_LOG_CEILING_MS}), and released. One more line than asked for is
+ * requested, so that receiving more than the bound is how `truncated` is known.
+ *
+ * NO LINE AT ALL IS NOT AN EMPTY LOG. A container that sent nothing within
+ * {@link APP_LOG_FIRST_LINE_MS} has logged nothing, or sits on a system slower
+ * than the wait, and nothing here tells the two apart; `NOTHING_ARRIVED` says
+ * so rather than `READ` with no lines, which would be the first answer asserted.
+ *
+ * The audit trail records arguments and not results, so log content does not
+ * reach it. What a container printed is passed through as written, and that is
+ * the application's own text: it can hold anything the application chose to
+ * print, a credential among them, and the description says so.
+ */
+
+/** Lines returned per container when the caller names no bound. */
+const DEFAULT_APP_LOG_LINES = 100;
+
+/** The most lines a caller may ask for, per container. */
+const MAX_APP_LOG_LINES = 1000;
+
+/** Characters kept of one line; a longer one is cut and the container reports `truncated`. */
+const MAX_APP_LOG_LINE_CHARS = 2000;
+
+/** How long a container may send nothing before its log is `NOTHING_ARRIVED`. */
+const APP_LOG_FIRST_LINE_MS = 5_000;
+
+/** How long the stream may go quiet after a line before the tail is taken as delivered. */
+const APP_LOG_QUIET_MS = 1_000;
+
+/** The ceiling on one container's read, whatever the stream is still doing. */
+const APP_LOG_CEILING_MS = 15_000;
+
+/** Why a container listing is refused when it is not one. */
+const NOT_A_CONTAINER_LISTING = 'the system did not answer with a container listing';
+
+/** How far one container's read got; see the block comment above for `NOTHING_ARRIVED`. */
+type AppLogStatus = 'READ' | 'NOTHING_ARRIVED' | 'UNREADABLE' | 'NO_CONTAINER_ID';
+
+/** One line of a container's output, as the event carried it. */
+interface AppLogLine {
+  timestamp: string | null;
+  text: string | null;
+}
+
+/** One container as `app.container_ids` lists it, by named field. */
+interface AppContainer {
+  service_name: string | null;
+  container_id: string | null;
+  image: string | null;
+  state: string | null;
+}
+
+/** One container's log, in the shape this tool reports it. */
+interface AppContainerLog extends AppContainer {
+  log_status: AppLogStatus;
+  log_error: string | null;
+  lines: AppLogLine[];
+  truncated: boolean;
+}
+
+/**
+ * The line bound the caller asked for, or the default where they asked for
+ * none. Strict for `vm_logs`'s reason: a caller quietly given fewer lines than
+ * asked cannot tell that from a log holding only that many.
+ */
+function appLogLines(raw: unknown): number {
+  if (raw == null) return DEFAULT_APP_LOG_LINES;
+  if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 1 || raw > MAX_APP_LOG_LINES) {
+    throw new Error(`"lines" must be a whole number between 1 and ${MAX_APP_LOG_LINES}`);
+  }
+  return raw;
+}
+
+/** The container the caller narrowed to, or null where they named none. */
+function appLogContainer(raw: unknown): string | null {
+  if (raw == null) return null;
+  if (typeof raw !== 'string' || raw === '') {
+    throw new Error('"container" must be a service name or container id as `app_logs` reports them');
+  }
+  return raw;
+}
+
+/**
+ * Every container the system lists for the application, stopped ones included.
+ *
+ * The id is read off each entry's own `id`, never off the key it sits under:
+ * the key's meaning is not stated on the surface, and `id` is what the log
+ * source takes. A failed read throws, because a list that could not be read is
+ * not an application with no containers.
+ */
+async function appContainers(system: SystemHandle, name: string): Promise<AppContainer[]> {
+  let answer: unknown;
+  try {
+    answer = await firstValueFrom(system.client.api.call('app.container_ids', [name, { alive_only: false }]));
+  } catch (reason) {
+    throw new Error(`The containers of the application "${name}" could not be listed: ${errorText(reason)}`, {
+      cause: reason,
+    });
+  }
+  const listing = recordOrNull(answer);
+  if (listing === null) {
+    throw new Error(`The containers of the application "${name}" could not be listed: ${NOT_A_CONTAINER_LISTING}`);
+  }
+  return Object.values(listing).map((value) => {
+    const entry = recordOrNull(value);
+    return {
+      service_name: textOrNull(entry?.['service_name']),
+      container_id: textOrNull(entry?.['id']),
+      image: textOrNull(entry?.['image']),
+      state: textOrNull(entry?.['state']),
+    };
+  });
+}
+
+/** One event's line, with the line end the follow carries removed and the length bounded. */
+function appLogLine(event: unknown): { line: AppLogLine; cut: boolean } {
+  const fields = recordOrNull(recordOrNull(event)?.['fields']);
+  const text = textOrNull(fields?.['data'])?.replace(/\r?\n$/, '') ?? null;
+  const cut = text !== null && text.length > MAX_APP_LOG_LINE_CHARS;
+  return {
+    line: { timestamp: textOrNull(fields?.['timestamp']), text: cut ? text.slice(0, MAX_APP_LOG_LINE_CHARS) : text },
+    cut,
+  };
+}
+
+/**
+ * One container's recent output, read until the stream goes quiet, completes or
+ * reaches the ceiling, and then released.
+ *
+ * A stream that fails is reported rather than raised, as `vm_logs` reports a
+ * log it could not open: the other containers' output is still an answer.
+ */
+async function readContainerLog(
+  system: SystemHandle,
+  appName: string,
+  container: AppContainer,
+  wanted: number,
+): Promise<AppContainerLog> {
+  const id = container.container_id;
+  if (id === null) {
+    return { ...container, log_status: 'NO_CONTAINER_ID', log_error: null, lines: [], truncated: false };
+  }
+  const received: AppLogLine[] = [];
+  let cut = false;
+  // Set where the stream completed or went quiet; false where the ceiling cut it.
+  let ended = false;
+  try {
+    await lastValueFrom(
+      system.client.api
+        .events('app.container_log_follow', { app_name: appName, container_id: id, tail_lines: wanted + 1 })
+        .pipe(
+          tap({
+            next(event) {
+              if (event.msg !== 'added') return;
+              const read = appLogLine(event);
+              received.push(read.line);
+              cut ||= read.cut;
+            },
+            complete() {
+              ended = true;
+            },
+          }),
+          // Going quiet is the tail having been delivered, so it ends the read
+          // as completing does rather than failing it.
+          timeout({
+            first: APP_LOG_FIRST_LINE_MS,
+            each: APP_LOG_QUIET_MS,
+            with: () => {
+              ended = true;
+              return EMPTY;
+            },
+          }),
+          takeUntil(timer(APP_LOG_CEILING_MS)),
+        ),
+      { defaultValue: null },
+    );
+  } catch (reason) {
+    return { ...container, log_status: 'UNREADABLE', log_error: errorText(reason), lines: [], truncated: false };
+  }
+  // Even a stream that completed without a line is reported this way: what ends
+  // the source is not stated on the surface, so completing is not established
+  // to mean the container logged nothing.
+  if (received.length === 0) {
+    return { ...container, log_status: 'NOTHING_ARRIVED', log_error: null, lines: [], truncated: false };
+  }
+  return {
+    ...container,
+    log_status: 'READ',
+    log_error: null,
+    lines: received.slice(-wanted),
+    // More than the bound, a line cut short, or a stream still sending when the
+    // ceiling ended it: each means this is not the whole of the recent log.
+    truncated: received.length > wanted || cut || !ended,
+  };
+}
+
+/**
+ * How to read an `app_logs` result, delivered with it as well as in the
+ * description (#131). The pointer to `app_engine_status` for an empty
+ * `containers` is selection class and stays in the description too.
+ */
+const APP_LOGS_GUIDANCE =
+  'Each entry in `containers` is one container: `service_name` is the application service it runs, ' +
+  "`container_id` the container's id, `image` its image and `state` the state the system reported for it, " +
+  'each null where the system reported none. An EMPTY `containers` is the system listing no containers for ' +
+  'the application, which an application that is not running may well do; `app_engine_status` says whether ' +
+  'the engine is up. `requested_lines` is the bound applied to each container. Each line is ' +
+  '`{ timestamp, text }`, OLDEST FIRST, with `timestamp` as the system wrote it or null, and `text` null where ' +
+  `the line could not be read; a line longer than ${MAX_APP_LOG_LINE_CHARS} characters is cut there. ` +
+  '`truncated` is true whenever what came back is not the whole of the recent log — more lines than the ' +
+  'bound, a line cut short, or a container still writing when the read stopped — and a caller watching a ' +
+  "live problem should read again rather than treat one answer as final. `log_status` says how far each " +
+  "container's read got, and ONLY `READ` CARRIES LINES. `NOTHING_ARRIVED` is no line within " +
+  `${APP_LOG_FIRST_LINE_MS / 1000} seconds: A CONTAINER THAT HAS LOGGED NOTHING AND A SYSTEM SLOWER THAN THE ` +
+  'WAIT LOOK THE SAME, so it is not evidence that the container is silent. `UNREADABLE` is a log the system ' +
+  'would not give up, with `log_error` carrying what it said. `NO_CONTAINER_ID` is a container listed without ' +
+  'an id, whose log cannot be asked for. `log_error` is null under every state but `UNREADABLE`, and `lines` ' +
+  'is empty and `truncated` false under every state but `READ`. NO field beyond those named here is returned.';
+
+export const appLogs: ReadOnlyTool = {
+  name: 'app_logs',
+  description:
+    "The recent log output of one installed application's containers, read-only. `app_name` is the `name` " +
+    '`apps_list` reports. The result has one entry per container the system lists for the application, ' +
+    'stopped ones included where the system still has them, so EVERY LINE IS ATTRIBUTABLE to its container and ' +
+    'service. A name the system does not know, or an app engine that is down, is an error carrying what the ' +
+    'system said; `app_engine_status` says whether the engine is up. `container` narrows the read to the ' +
+    'containers whose service name or container id equals it, and naming one the application does not have is ' +
+    `an error listing the services it does. \`lines\` is the most lines to return PER CONTAINER: ` +
+    `${DEFAULT_APP_LOG_LINES} by default, ${MAX_APP_LOG_LINES} at most, and a value outside that range is an ` +
+    'error rather than a quietly smaller answer. THE LOG IS FOLLOWED AND READ UNTIL IT GOES QUIET: the system ' +
+    'sends the last lines and then keeps sending new ones, so each container is read until ' +
+    `${APP_LOG_QUIET_MS / 1000} second passes with no line, or for ${APP_LOG_CEILING_MS / 1000} seconds at ` +
+    "most, and a call can take that long. THE TEXT IS THE APPLICATION'S OWN OUTPUT, passed through as written, " +
+    'and can contain anything the application printed, a credential among them. This tool reads output and ' +
+    "nothing else: it does not start, stop or change an application, and a virtual machine's log is `vm_logs`. " +
+    APP_LOGS_GUIDANCE,
+  resultGuidance: APP_LOGS_GUIDANCE,
+  inputSchema: {
+    type: 'object',
+    properties: {
+      app_name: { type: 'string', description: "The application's `name` as `apps_list` reports it." },
+      container: {
+        type: 'string',
+        description: 'Read only the containers whose `service_name` or `container_id` is this. Omitted, every one.',
+      },
+      lines: {
+        type: 'integer',
+        minimum: 1,
+        maximum: MAX_APP_LOG_LINES,
+        description: `The most log lines to return per container, newest last. Omitted, ${DEFAULT_APP_LOG_LINES}.`,
+      },
+    },
+    required: ['app_name'],
+  },
+  requiredRole: Role.ReadOnly,
+  mutating: false,
+  async handler({ system }, args) {
+    // Every argument is read before anything is called, so an unreadable one is
+    // an error rather than a question asked and its answer thrown away.
+    const name = parseAppName(args);
+    const wanted = appLogLines(args['lines']);
+    const selector = appLogContainer(args['container']);
+    const listed = await appContainers(system, name);
+    const chosen =
+      selector === null
+        ? listed
+        : listed.filter((entry) => entry.service_name === selector || entry.container_id === selector);
+    if (selector !== null && chosen.length === 0) {
+      const services = listed.map((entry) => entry.service_name ?? 'an unnamed service');
+      throw new Error(
+        `The application "${name}" has no container whose service name or id is "${selector}"; ` +
+          (services.length === 0 ? 'the system lists no containers for it.' : `its services are ${services.join(', ')}.`),
+      );
+    }
+    return {
+      app_name: name,
+      requested_lines: wanted,
+      containers: await Promise.all(chosen.map((entry) => readContainerLog(system, name, entry, wanted))),
     };
   },
 };

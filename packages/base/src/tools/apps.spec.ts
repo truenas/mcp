@@ -1,9 +1,18 @@
-import { describe, expect, it, vi } from 'vitest';
-import { concat, NEVER, Observable, from, of, throwError } from 'rxjs';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { concat, EMPTY, interval, map, NEVER, Observable, from, of, throwError } from 'rxjs';
 import { Role } from '@/interfaces';
 import { SystemHandle, ToolContext } from '@/catalog/tool';
 import { failingSystem, fakeSystem } from '@/testing/fake-systems';
-import { appEngineStatus, appRollback, appsList, appStart, appStop, appsUpdateSummary, appUpgrade } from '@/tools/index';
+import {
+  appEngineStatus,
+  appLogs,
+  appRollback,
+  appsList,
+  appStart,
+  appStop,
+  appsUpdateSummary,
+  appUpgrade,
+} from '@/tools/index';
 
 describe('apps_list', () => {
   // Every property the middleware's app row carries, so the assertions below
@@ -1090,5 +1099,278 @@ describe('app_stop', () => {
     const [, step] = await appStop.plan(ctx, { app_name: 'plex' });
     expect(step.description).toContain('IT IS ALREADY STOPPED. That is not an error and the call is not refused');
     expect(step.description).not.toContain('INTERRUPTS');
+  });
+});
+
+/**
+ * A system answering `app.container_ids` with `listing`, or failing it with
+ * `failure`, and each container's log follow with the stream keyed by its id.
+ * A container with no stream here answers with one that completes at once.
+ */
+function logSystem(
+  listing: unknown,
+  streams: Record<string, Observable<unknown>> = {},
+  failure?: unknown,
+): { ctx: ToolContext; call: ReturnType<typeof vi.fn>; events: ReturnType<typeof vi.fn> } {
+  const call = vi.fn(() => (failure === undefined ? of(listing) : throwError(() => failure)));
+  const events = vi.fn((_name: string, params: { container_id: string }) => streams[params.container_id] ?? EMPTY);
+  const system = { name: 'nas', client: { api: { call, events } } } as unknown as SystemHandle;
+  return { ctx: { system }, call, events };
+}
+
+/** One line of a follow, as the event source sends it. */
+const added = (data: unknown, timestamp: unknown = '2026-10-28T10:00:00.000000000Z') => ({
+  msg: 'added',
+  collection: 'app.container_log_follow',
+  fields: { data, timestamp },
+});
+
+const container = (id: string, service: string, over: Record<string, unknown> = {}) => ({
+  id,
+  service_name: service,
+  image: `ix/${service}:1.0`,
+  state: 'running',
+  ...over,
+});
+
+const LISTING = {
+  'c-web': container('c-web', 'web'),
+  'c-db': container('c-db', 'db', { state: 'exited' }),
+};
+
+const run = async (ctx: ToolContext, args: Record<string, unknown>) =>
+  (await appLogs.handler(ctx, { app_name: 'nextcloud', ...args })) as Record<string, unknown>;
+
+describe('app_logs', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('reads every container the application has, each attributed, oldest line first', async () => {
+    const { ctx, call, events } = logSystem(LISTING, {
+      'c-web': of(added('starting\n'), added('listening on :80\r\n', null)),
+      'c-db': of(added('database system is shut down\n')),
+    });
+    expect(await run(ctx, {})).toEqual({
+      app_name: 'nextcloud',
+      requested_lines: 100,
+      containers: [
+        {
+          service_name: 'web',
+          container_id: 'c-web',
+          image: 'ix/web:1.0',
+          state: 'running',
+          log_status: 'READ',
+          log_error: null,
+          lines: [
+            { timestamp: '2026-10-28T10:00:00.000000000Z', text: 'starting' },
+            { timestamp: null, text: 'listening on :80' },
+          ],
+          truncated: false,
+        },
+        {
+          service_name: 'db',
+          container_id: 'c-db',
+          image: 'ix/db:1.0',
+          state: 'exited',
+          log_status: 'READ',
+          log_error: null,
+          lines: [{ timestamp: '2026-10-28T10:00:00.000000000Z', text: 'database system is shut down' }],
+          truncated: false,
+        },
+      ],
+    });
+    // Stopped containers are asked for, and one more line than the bound, so
+    // that receiving more than the bound is how `truncated` is known.
+    expect(call.mock.calls).toEqual([['app.container_ids', ['nextcloud', { alive_only: false }]]]);
+    expect(events.mock.calls).toEqual([
+      ['app.container_log_follow', { app_name: 'nextcloud', container_id: 'c-web', tail_lines: 101 }],
+      ['app.container_log_follow', { app_name: 'nextcloud', container_id: 'c-db', tail_lines: 101 }],
+    ]);
+  });
+
+  it('reads the id off the entry rather than the key it is listed under', async () => {
+    const { ctx, events } = logSystem({ web: container('c-web', 'web') });
+    await run(ctx, {});
+    expect(events.mock.calls[0][1]).toMatchObject({ container_id: 'c-web' });
+  });
+
+  it('keeps the newest lines and reports truncated where more than the bound arrived', async () => {
+    const { ctx } = logSystem(
+      { a: container('c-web', 'web') },
+      { 'c-web': of(added('one'), added('two'), added('three')) },
+    );
+    const result = await run(ctx, { lines: 2 });
+    expect(result).toMatchObject({
+      requested_lines: 2,
+      containers: [{ log_status: 'READ', truncated: true }],
+    });
+    expect((result['containers'] as { lines: { text: string }[] }[])[0].lines.map((l) => l.text)).toEqual([
+      'two',
+      'three',
+    ]);
+  });
+
+  it('ends the read when the stream goes quiet, as a delivered tail', async () => {
+    vi.useFakeTimers();
+    const { ctx } = logSystem({ a: container('c-web', 'web') }, { 'c-web': concat(of(added('ready')), NEVER) });
+    const pending = run(ctx, {});
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await pending).toMatchObject({
+      containers: [{ log_status: 'READ', lines: [{ text: 'ready' }], truncated: false }],
+    });
+  });
+
+  it('reports truncated where the container was still writing at the ceiling', async () => {
+    vi.useFakeTimers();
+    const chatty = interval(500).pipe(map((n) => added(`tick ${n}`)));
+    const { ctx } = logSystem({ a: container('c-web', 'web') }, { 'c-web': chatty });
+    const pending = run(ctx, { lines: 3 });
+    await vi.advanceTimersByTimeAsync(15_000);
+    const result = await pending;
+    expect(result).toMatchObject({ containers: [{ log_status: 'READ', truncated: true }] });
+    // The newest lines, newest last: 29 ticks at 500 ms fit before 15 s.
+    expect((result['containers'] as { lines: { text: string }[] }[])[0].lines.map((l) => l.text)).toEqual([
+      'tick 26',
+      'tick 27',
+      'tick 28',
+    ]);
+  });
+
+  it('reports a container that sent nothing within the wait as NOTHING_ARRIVED, not an empty log', async () => {
+    vi.useFakeTimers();
+    const { ctx } = logSystem({ a: container('c-web', 'web') }, { 'c-web': NEVER });
+    const pending = run(ctx, {});
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(await pending).toMatchObject({
+      containers: [{ log_status: 'NOTHING_ARRIVED', log_error: null, lines: [], truncated: false }],
+    });
+  });
+
+  it('reports a stream that completed without a line as NOTHING_ARRIVED too', async () => {
+    const { ctx } = logSystem({ a: container('c-web', 'web') }, { 'c-web': EMPTY });
+    expect(await run(ctx, {})).toMatchObject({ containers: [{ log_status: 'NOTHING_ARRIVED', lines: [] }] });
+  });
+
+  it('reports a stream that failed as UNREADABLE, and still reads the other containers', async () => {
+    const { ctx } = logSystem(LISTING, {
+      'c-web': throwError(() => new Error('[ENOENT] container not found')),
+      'c-db': of(added('ok')),
+    });
+    expect(await run(ctx, {})).toMatchObject({
+      containers: [
+        { service_name: 'web', log_status: 'UNREADABLE', log_error: '[ENOENT] container not found', lines: [] },
+        { service_name: 'db', log_status: 'READ', lines: [{ text: 'ok' }] },
+      ],
+    });
+  });
+
+  it('reports a container listed without an id as NO_CONTAINER_ID and does not ask for its log', async () => {
+    const { ctx, events } = logSystem({ a: { service_name: 'web', image: 7, state: null } });
+    expect(await run(ctx, {})).toEqual({
+      app_name: 'nextcloud',
+      requested_lines: 100,
+      containers: [
+        {
+          service_name: 'web',
+          container_id: null,
+          image: null,
+          state: null,
+          log_status: 'NO_CONTAINER_ID',
+          log_error: null,
+          lines: [],
+          truncated: false,
+        },
+      ],
+    });
+    expect(events).not.toHaveBeenCalled();
+  });
+
+  it('cuts a line past the character bound and reports truncated', async () => {
+    const { ctx } = logSystem({ a: container('c-web', 'web') }, { 'c-web': of(added('x'.repeat(2_500))) });
+    const result = await run(ctx, {});
+    const [entry] = result['containers'] as { lines: { text: string }[]; truncated: boolean }[];
+    expect(entry.lines[0].text).toHaveLength(2_000);
+    expect(entry.truncated).toBe(true);
+  });
+
+  it('ignores events that are not lines and keeps a line it cannot read as null text', async () => {
+    const { ctx } = logSystem(
+      { a: container('c-web', 'web') },
+      { 'c-web': of({ msg: 'removed', collection: 'app.container_log_follow' }, added(42, 7)) },
+    );
+    expect(await run(ctx, {})).toMatchObject({
+      containers: [{ log_status: 'READ', lines: [{ timestamp: null, text: null }] }],
+    });
+  });
+
+  it('narrows to the containers whose service name or id is the one named', async () => {
+    const { ctx, events } = logSystem(LISTING);
+    expect(await run(ctx, { container: 'db' })).toMatchObject({ containers: [{ container_id: 'c-db' }] });
+    expect(await run(ctx, { container: 'c-web' })).toMatchObject({ containers: [{ service_name: 'web' }] });
+    expect(events).toHaveBeenCalledTimes(2);
+  });
+
+  it('refuses a container the application does not have, naming its services', async () => {
+    const { ctx, events } = logSystem({ ...LISTING, x: { id: 'c-x' } });
+    await expect(run(ctx, { container: 'redis' })).rejects.toThrow(
+      'The application "nextcloud" has no container whose service name or id is "redis"; ' +
+        'its services are web, db, an unnamed service.',
+    );
+    expect(events).not.toHaveBeenCalled();
+  });
+
+  it('says so where a container is named and the system lists none', async () => {
+    const { ctx } = logSystem({});
+    await expect(run(ctx, { container: 'web' })).rejects.toThrow('the system lists no containers for it.');
+  });
+
+  it('answers with no containers where the system lists none', async () => {
+    const { ctx } = logSystem({});
+    expect(await run(ctx, {})).toEqual({ app_name: 'nextcloud', requested_lines: 100, containers: [] });
+  });
+
+  it('fails where the containers could not be listed, carrying what the system said', async () => {
+    const { ctx } = logSystem(null, {}, new Error('[ENOENT] Application "nextcloud" does not exist'));
+    await expect(run(ctx, {})).rejects.toThrow(
+      'The containers of the application "nextcloud" could not be listed: [ENOENT] Application "nextcloud" does not exist',
+    );
+  });
+
+  it('fails where the listing is not a record', async () => {
+    const { ctx } = logSystem(['c-web']);
+    await expect(run(ctx, {})).rejects.toThrow('the system did not answer with a container listing');
+  });
+
+  it('refuses unreadable arguments before calling anything', async () => {
+    const { ctx, call } = logSystem(LISTING);
+    for (const lines of [0, 1_001, 1.5, '5']) {
+      await expect(run(ctx, { lines })).rejects.toThrow('"lines" must be a whole number between 1 and 1000');
+    }
+    for (const selector of ['', 3]) {
+      await expect(run(ctx, { container: selector })).rejects.toThrow('"container" must be');
+    }
+    await expect(appLogs.handler(ctx, {})).rejects.toThrow('"app_name" is required');
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it('applies the bound asked for and accepts the maximum', async () => {
+    const { ctx, events } = logSystem({ a: container('c-web', 'web') });
+    expect(await run(ctx, { lines: 1_000 })).toMatchObject({ requested_lines: 1_000 });
+    expect(events.mock.calls[0][1]).toMatchObject({ tail_lines: 1_001 });
+  });
+
+  it('delivers the account of its fields with the result as well as in the description', () => {
+    expect(appLogs.resultGuidance).toContain('NOTHING_ARRIVED');
+    expect(appLogs.description.endsWith(appLogs.resultGuidance ?? '')).toBe(true);
+  });
+
+  it('is read-only and requires only the application name', () => {
+    expect(appLogs.mutating).toBe(false);
+    expect(appLogs.requiredRole).toBe(Role.ReadOnly);
+    expect(appLogs.inputSchema).toMatchObject({
+      required: ['app_name'],
+      properties: { lines: { minimum: 1, maximum: 1000 } },
+    });
   });
 });

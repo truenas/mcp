@@ -23,7 +23,7 @@ confirmation UX, audit sinks) enters through injected interfaces.
   `storage_list_datasets`, `datasets_quota_report`, `dataset_permissions`,
   `system_dataset_config`,
   `disks_list`, `disks_temperature`, `apps_list`,
-  `app_engine_status`, `apps_update_summary`,
+  `app_engine_status`, `apps_update_summary`, `app_logs`,
   `vms_list`, `vm_logs`, `vm_devices`, `container_list`,
   `alerts_list`, `snapshots_list`,
   `replication_status`, `replication_topology`,
@@ -356,6 +356,14 @@ confirmation UX, audit sinks) enters through injected interfaces.
   starting a running app is not a no-op: the middleware recreates its
   containers, which the plan says. The result reads the app's state before the
   call and when the watch ends. Nothing here installs an app.
+  `app_logs` reads the recent output of one application's containers, one
+  entry per container with its service name, id, image and state. It is the
+  catalog's first read over an event source: `app.container_log_follow` sends
+  the last lines and then keeps following, so each container is read until it
+  goes quiet or a ceiling passes, and a container that sent nothing in time is
+  reported as that rather than as an empty log. Lines are bounded per container
+  and per line, and `truncated` says when either bound or the ceiling cut the
+  answer short.
   `container_list` and the three container power tools are the first family
   written against the client's `ops` layer rather than `api.call`, because every
   one of these operations changes SHAPE between TrueNAS versions and not just

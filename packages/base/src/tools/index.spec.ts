@@ -3,7 +3,7 @@ import { Role } from '@/interfaces';
 import { createDefaultCatalog } from '@/tools/index';
 
 describe('createDefaultCatalog', () => {
-  it('registers the one hundred and seven sketch tools', () => {
+  it('registers the one hundred and thirteen sketch tools', () => {
     expect(createDefaultCatalog().list(Role.Full).map((t) => t.name)).toEqual([
       'system_info',
       'system_update_status',
@@ -29,6 +29,7 @@ describe('createDefaultCatalog', () => {
       'apps_list',
       'app_engine_status',
       'apps_update_summary',
+      'app_logs',
       'vms_list',
       'vm_logs',
       'vm_devices',
@@ -396,6 +397,10 @@ describe('createDefaultCatalog', () => {
 
   it('advertises vm_logs to a read-only credential', () => {
     expect(createDefaultCatalog().list(Role.ReadOnly).map((t) => t.name)).toContain('vm_logs');
+  });
+
+  it('advertises app_logs to a read-only credential', () => {
+    expect(createDefaultCatalog().list(Role.ReadOnly).map((t) => t.name)).toContain('app_logs');
   });
 
   it('advertises apps_list to a read-only credential', () => {
