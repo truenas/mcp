@@ -25,6 +25,7 @@ import {
   containerStart,
   containerStop,
 } from '@/tools/containers';
+import { systemsConnectionStatus } from '@/tools/connection';
 import { cloudCredentialsList } from '@/tools/credentials';
 import { diskIdentify, disksList, disksTemperature } from '@/tools/disks';
 import { fleetComplianceReport, fleetHealthRollup, haStatus } from '@/tools/fleet';
@@ -112,7 +113,7 @@ import {
   vmStop,
 } from '@/tools/vms';
 
-/** The sketch's catalog: sixty read-only tools plus forty-seven mutating tools. */
+/** The sketch's catalog: sixty-one read-only tools plus forty-seven mutating tools. */
 export function createDefaultCatalog(): ToolCatalog {
   const catalog = new ToolCatalog();
   catalog.register(systemInfo);
@@ -175,6 +176,7 @@ export function createDefaultCatalog(): ToolCatalog {
   catalog.register(systemHealthReport);
   catalog.register(fleetComplianceReport);
   catalog.register(fleetHealthRollup);
+  catalog.register(systemsConnectionStatus);
   catalog.register(createSnapshot);
   catalog.register(alertsDismiss);
   catalog.register(alertsRestore);
@@ -317,6 +319,7 @@ export {
   systemInfo,
   systemNtpStatus,
   systemReboot,
+  systemsConnectionStatus,
   systemUpdateApply,
   tasksRecentRuns,
   updateStatus,

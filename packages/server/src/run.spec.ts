@@ -1,5 +1,6 @@
 import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import type { TrueNasApiClient } from '@truenas/api-client';
+import type { ClientFactory } from '@truenas/mcp-base';
 import { describe, expect, it, vi } from 'vitest';
 import type { ServerConfig } from '@/config';
 import { runServer } from '@/run';
@@ -32,18 +33,24 @@ function config(requireElicitation?: boolean): ServerConfig {
   };
 }
 
+const healthyFactory: ClientFactory = () =>
+  Promise.resolve({ close: vi.fn() } as unknown as TrueNasApiClient);
+
 /** Runs runServer with a fake factory, restoring the signal handlers it adds. */
-async function run(cfg: ServerConfig): Promise<ServerDeps> {
+async function run(
+  cfg: ServerConfig,
+  clientFactory: ClientFactory = healthyFactory,
+  stderr: string[] = [],
+): Promise<ServerDeps> {
   const before = {
     SIGINT: process.listeners('SIGINT'),
     SIGTERM: process.listeners('SIGTERM'),
   };
-  const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  const errorSpy = vi.spyOn(console, 'error').mockImplementation((...parts: unknown[]) => {
+    stderr.push(parts.map(String).join(' '));
+  });
   try {
-    await runServer(cfg, {
-      configPath: '/dev/null/config.json',
-      clientFactory: () => Promise.resolve({ close: vi.fn() } as unknown as TrueNasApiClient),
-    });
+    await runServer(cfg, { configPath: '/dev/null/config.json', clientFactory });
   } finally {
     errorSpy.mockRestore();
     for (const signal of ['SIGINT', 'SIGTERM'] as const) {
@@ -75,5 +82,48 @@ describe('runServer — config to createServer wire', () => {
     // Absent, not `undefined`: createServer must see no key at all so its own
     // default (refuse) governs.
     expect('requireElicitation' in deps).toBe(false);
+  });
+});
+
+describe('runServer — a system that cannot connect', () => {
+  const twoSystems: ServerConfig = {
+    systems: [
+      { name: 'good', hostnames: ['192.0.2.1'], username: 'u', apiKey: 'k-good' },
+      { name: 'bad', hostnames: ['192.0.2.2'], username: 'u', apiKey: 'k-bad' },
+    ],
+  };
+  const badRefuses: ClientFactory = (spec) =>
+    spec.name === 'bad'
+      ? Promise.reject(new Error(`connect ECONNREFUSED 192.0.2.2:443 (key ${spec.apiKey})`))
+      : healthyFactory(spec);
+
+  it('still starts, and answers calls aimed at it with why it is not connected', async () => {
+    const stderr: string[] = [];
+    const deps = await run(twoSystems, badRefuses, stderr);
+
+    const outcome = await deps.executor.execute('systems_connection_status', { systems: 'all' });
+    expect(outcome).toMatchObject({
+      type: 'RESULTS',
+      results: [
+        { system: 'good', status: 'SUCCESS', value: { connected: true } },
+        { system: 'bad', status: 'ERROR' },
+      ],
+    });
+    const [, bad] = outcome.type === 'RESULTS' ? outcome.results : [];
+    const message = bad?.status === 'ERROR' ? bad.error.message : '';
+    expect(message).toMatch(/ECONNREFUSED/);
+    // The credential never reaches a tool result, nor the startup log.
+    expect(message).not.toMatch(/k-bad/);
+    expect(stderr.join('\n')).not.toMatch(/k-bad/);
+    expect(stderr.join('\n')).toMatch(/bad.*ECONNREFUSED/);
+  });
+
+  it('still starts when no system connects', async () => {
+    const deps = await run(twoSystems, () => Promise.reject(new Error('Authentication failed (AUTH_ERR)')));
+    const outcome = await deps.executor.execute('systems_connection_status', { systems: 'all' });
+    expect(outcome.type === 'RESULTS' && outcome.results.map((r) => r.status)).toEqual([
+      'ERROR',
+      'ERROR',
+    ]);
   });
 });

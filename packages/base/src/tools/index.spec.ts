@@ -65,6 +65,7 @@ describe('createDefaultCatalog', () => {
       'system_health_report',
       'fleet_compliance_report',
       'fleet_health_rollup',
+      'systems_connection_status',
       'snapshots_create',
       'alerts_dismiss',
       'alerts_restore',
@@ -567,6 +568,12 @@ describe('createDefaultCatalog', () => {
   it('advertises system_dataset_config to a read-only credential', () => {
     expect(createDefaultCatalog().list(Role.ReadOnly).map((t) => t.name)).toContain(
       'system_dataset_config',
+    );
+  });
+
+  it('advertises systems_connection_status to a read-only credential', () => {
+    expect(createDefaultCatalog().list(Role.ReadOnly).map((t) => t.name)).toContain(
+      'systems_connection_status',
     );
   });
 });

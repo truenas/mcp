@@ -1,8 +1,8 @@
-import { PlanStep, SystemHandle, Tool } from '@/catalog/tool';
+import { PlanStep, Tool } from '@/catalog/tool';
 import { ToolCatalog } from '@/catalog/catalog';
 import { ConfirmationService, planKey } from '@/execution/confirmation';
 import { fanOut, SystemResult } from '@/execution/fanout';
-import { SystemRegistry } from '@/registry/system-registry';
+import { ResolvedSystem, SystemRegistry } from '@/registry/system-registry';
 import {
   AuditEvent,
   AuditSink,
@@ -284,8 +284,8 @@ export class ToolExecutor {
   /** Splits targets into role-satisfying systems and structured denials. */
   private async partitionByRole(
     tool: Tool,
-    targets: SystemHandle[],
-  ): Promise<{ allowed: SystemHandle[]; denied: (SystemResult<never> & { status: 'ERROR' })[] }> {
+    targets: ResolvedSystem[],
+  ): Promise<{ allowed: ResolvedSystem[]; denied: (SystemResult<never> & { status: 'ERROR' })[] }> {
     // A failed role lookup denies that one system (fail-closed) instead of
     // rejecting the whole batch — partial failure stays data (V5.5).
     const checks = await Promise.all(
@@ -298,7 +298,7 @@ export class ToolExecutor {
         }
       }),
     );
-    const allowed: SystemHandle[] = [];
+    const allowed: ResolvedSystem[] = [];
     const denied: (SystemResult<never> & { status: 'ERROR' })[] = [];
     for (const check of checks) {
       if (check.lookupError === undefined && roleSatisfies(check.role, tool.requiredRole)) {

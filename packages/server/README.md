@@ -156,6 +156,13 @@ watch that conversation.
 Startup failures print a curated message; set `TRUENAS_MCP_DEBUG=1` to get
 full stack traces.
 
+A system that cannot be reached or authenticated at startup is not a startup
+failure. The server starts with the systems that connected, prints a warning
+naming each one that did not and why, and answers any tool call aimed at it with
+that reason. `systems_connection_status` reports every system's state, so the
+model can see which are down and help find the cause. A failed system is not
+retried: fix the cause and restart the server.
+
 ## Development
 
 From the repository root:

@@ -37,7 +37,8 @@ confirmation UX, audit sinks) enters through injected interfaces.
   `certificates_list`, `cloud_credentials_list`, `alert_settings`,
   `reporting_utilisation`, `reporting_disk_io`, `reporting_space_trends`,
   `reporting_app_vm_usage`, `services_status`, `ha_status`,
-  `system_health_report`, `fleet_compliance_report`, `fleet_health_rollup`.
+  `system_health_report`, `fleet_compliance_report`, `fleet_health_rollup`,
+  `systems_connection_status`.
   Mutating family, all of them two-phase plan/confirm and all
   `destructiveness: 'reversible'`: `snapshots_create`, `alerts_dismiss`,
   `alerts_restore`, `scheduled_task_set_enabled`,
@@ -357,6 +358,10 @@ confirmation UX, audit sinks) enters through injected interfaces.
 - **System registry** — 1..N named systems, each owning its own
   `@truenas/api-client` instance and credentials; `systems` selector
   (name / list / `all`, defaulting when one system is registered).
+  `connectSystems` fails if any system fails to connect;
+  `connectAvailableSystems` registers each one that fails as unavailable
+  instead, with the reason (API key cut out), and a call aimed at it answers
+  with that reason as its per-system error.
 - **Multi-system fan-out** — concurrent per-system execution with structured
   per-system results; partial failure is data, not an exception.
 - **Plan/confirm** — mutating tools are two-phase: phase one returns a plan

@@ -4,6 +4,7 @@ import { createTrueNasClient, TrueNasApiClient } from '@truenas/api-client';
 import { SystemHandle } from '@/catalog/tool';
 import { SystemSpec } from '@/interfaces';
 import {
+  connectAvailableSystems,
   connectSystems,
   defaultClientFactory,
   SystemRegistry,
@@ -107,6 +108,34 @@ describe('SystemRegistry', () => {
     registry.closeAll();
     expect(a.client.close).toHaveBeenCalled();
     expect(b.client.close).toHaveBeenCalled();
+    expect(registry.names()).toEqual([]);
+  });
+
+  it('keeps an unavailable system addressable, and resolves it like any other', () => {
+    const registry = new SystemRegistry();
+    registry.add(handle('a'));
+    registry.addUnavailable({ name: 'b', reason: 'connect ETIMEDOUT' });
+    expect(registry.names()).toEqual(['a', 'b']);
+    expect(registry.unavailable()).toEqual([{ name: 'b', reason: 'connect ETIMEDOUT' }]);
+    expect(registry.resolve('all').map((s) => s.name)).toEqual(['a', 'b']);
+    expect(registry.resolve('b')).toEqual([{ name: 'b', reason: 'connect ETIMEDOUT' }]);
+    expect(() => registry.get('b')).toThrow(/"b" is not connected: connect ETIMEDOUT/);
+  });
+
+  it('reserves names for unavailable systems too', () => {
+    const registry = new SystemRegistry();
+    registry.add(handle('a'));
+    expect(() => registry.addUnavailable({ name: 'a', reason: 'x' })).toThrow(/already registered/);
+    expect(() => registry.addUnavailable({ name: 'all', reason: 'x' })).toThrow(/reserved/);
+  });
+
+  it('skips unavailable systems on closeAll, which hold no client', () => {
+    const registry = new SystemRegistry();
+    const a = handle('a');
+    registry.add(a);
+    registry.addUnavailable({ name: 'b', reason: 'x' });
+    registry.closeAll();
+    expect(a.client.close).toHaveBeenCalled();
     expect(registry.names()).toEqual([]);
   });
 
@@ -305,6 +334,85 @@ describe('connectSystems', () => {
     ).rejects.toThrow(/a: no base URL for this system/);
     expect(connected.close).toHaveBeenCalled();
     expect(registry.names()).toEqual([]);
+  });
+
+  it('cuts the API key out of a failure that quotes it', async () => {
+    await expect(
+      connectSystems(new SystemRegistry(), { getSystems: async () => [spec('a')] }, async () => {
+        throw new Error('rejected key key for admin');
+      }),
+    ).rejects.toThrow('a: rejected [redacted] [redacted] for admin');
+  });
+});
+
+describe('connectAvailableSystems', () => {
+  const failOn =
+    (failing: Record<string, unknown>) =>
+    async (s: SystemSpec): Promise<TrueNasApiClient> => {
+      if (s.name in failing) {
+        throw failing[s.name];
+      }
+      return { close: vi.fn() } as unknown as TrueNasApiClient;
+    };
+
+  it('registers the systems that connect and keeps the rest as unavailable, in order', async () => {
+    const registry = new SystemRegistry();
+    const unavailable = await connectAvailableSystems(
+      registry,
+      { getSystems: async () => [spec('a'), spec('b'), spec('c')] },
+      failOn({ b: new Error('connect ECONNREFUSED'), c: 'timed out' }),
+    );
+    expect(registry.names()).toEqual(['a', 'b', 'c']);
+    expect(unavailable).toEqual([
+      { name: 'b', reason: 'connect ECONNREFUSED' },
+      { name: 'c', reason: 'timed out' },
+    ]);
+    expect(registry.get('a').client).toBeDefined();
+  });
+
+  it('closes nothing that connected when another system fails', async () => {
+    const connected = { close: vi.fn() } as unknown as TrueNasApiClient;
+    await connectAvailableSystems(
+      new SystemRegistry(),
+      { getSystems: async () => [spec('good'), spec('bad')] },
+      async (s) => {
+        if (s.name === 'bad') {
+          throw new Error('auth failed');
+        }
+        return connected;
+      },
+    );
+    expect(connected.close).not.toHaveBeenCalled();
+  });
+
+  it('cuts the API key out of the reason', async () => {
+    const unavailable = await connectAvailableSystems(
+      new SystemRegistry(),
+      { getSystems: async () => [{ ...spec('a'), apiKey: 's3cret' }] },
+      failOn({ a: new Error('bad key s3cret') }),
+    );
+    expect(unavailable).toEqual([{ name: 'a', reason: 'bad key [redacted]' }]);
+  });
+
+  it('leaves a reason alone when the API key is empty', async () => {
+    const unavailable = await connectAvailableSystems(
+      new SystemRegistry(),
+      { getSystems: async () => [{ ...spec('a'), apiKey: '' }] },
+      failOn({ a: new Error('no key') }),
+    );
+    expect(unavailable).toEqual([{ name: 'a', reason: 'no key' }]);
+  });
+
+  it('still rejects an invalid config before connecting anything', async () => {
+    const factory = vi.fn();
+    await expect(
+      connectAvailableSystems(
+        new SystemRegistry(),
+        { getSystems: async () => [spec('a'), spec('a')] },
+        factory as unknown as Parameters<typeof connectAvailableSystems>[2],
+      ),
+    ).rejects.toThrow(/duplicated/);
+    expect(factory).not.toHaveBeenCalled();
   });
 });
 

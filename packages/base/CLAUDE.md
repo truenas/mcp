@@ -3301,6 +3301,22 @@ service to be told apart from a running one with nobody connected. Whether
 checked, so the tool cannot rely on either. A later live-session tool facing
 the same requirement should do the same.
 
+### A system that failed to connect stays in the registry (truenas-mcp#4)
+
+`connectAvailableSystems` registers a system that could not connect or
+authenticate as an `UnavailableSystem` (name and reason) instead of failing the
+whole startup. `connectSystems` still fails closed, for `init` and for callers
+that want all or nothing. The reason has the system's API key cut out, because
+it reaches tool results, the audit trail and stderr.
+
+An unavailable system resolves like any other: `"all"` includes it, and
+`fanOut` answers for it with an `ERROR` saying why, without calling the
+handler. So a fan-out never silently leaves a configured system out, and a
+handler always gets a connected `SystemHandle`. On the mutating path it is a
+system that failed to plan, so the token never covers it. Nothing retries a
+failed system. `systems_connection_status` is the tool that reports these
+states, and its handler only answers for connected systems.
+
 ### Activating a boot environment refuses on `can_activate`, and only on false (truenas-mcp#5)
 
 `boot_environment_activate` (`src/tools/boot.ts`) takes the `name`

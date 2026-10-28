@@ -21,29 +21,72 @@ export function assertValidSystemName(name: string): void {
   }
 }
 
+/**
+ * A configured system the registry knows but holds no client for, because it
+ * could not be connected or authenticated. `reason` never carries the system's
+ * credential.
+ */
+export interface UnavailableSystem {
+  name: string;
+  reason: string;
+}
+
+/** What a selector resolves to: a connected system, or one that is not. */
+export type ResolvedSystem = SystemHandle | UnavailableSystem;
+
+export function isUnavailable(system: ResolvedSystem): system is UnavailableSystem {
+  return 'reason' in system;
+}
+
+/** The error a call aimed at an unavailable system answers with. */
+export function unavailableMessage(system: UnavailableSystem): string {
+  return (
+    `System "${system.name}" is not connected: ${system.reason}. ` +
+    'It is not retried; fix the cause and restart the server.'
+  );
+}
+
 export class SystemRegistry {
-  private systems = new Map<string, SystemHandle>();
+  private systems = new Map<string, ResolvedSystem>();
 
   add(handle: SystemHandle): void {
-    assertValidSystemName(handle.name);
-    if (this.systems.has(handle.name)) {
-      throw new Error(`System "${handle.name}" is already registered`);
-    }
-    this.systems.set(handle.name, handle);
+    this.register(handle);
   }
 
+  /** Keeps a system that failed to connect addressable, so calls to it say why. */
+  addUnavailable(system: UnavailableSystem): void {
+    this.register({ name: system.name, reason: system.reason });
+  }
+
+  private register(entry: ResolvedSystem): void {
+    assertValidSystemName(entry.name);
+    if (this.systems.has(entry.name)) {
+      throw new Error(`System "${entry.name}" is already registered`);
+    }
+    this.systems.set(entry.name, entry);
+  }
+
+  /** A connected system's handle; throws for an unknown or unavailable one. */
   get(name: string): SystemHandle {
-    const handle = this.systems.get(name);
-    if (!handle) {
+    const entry = this.systems.get(name);
+    if (!entry) {
       throw new Error(
         `Unknown system "${name}" — registered systems: ${this.names().join(', ') || '(none)'}`,
       );
     }
-    return handle;
+    if (isUnavailable(entry)) {
+      throw new Error(unavailableMessage(entry));
+    }
+    return entry;
   }
 
+  /** Every registered system, connected or not. */
   names(): string[] {
     return [...this.systems.keys()];
+  }
+
+  unavailable(): UnavailableSystem[] {
+    return [...this.systems.values()].filter(isUnavailable);
   }
 
   /**
@@ -53,9 +96,10 @@ export class SystemRegistry {
    * schemas entirely. Accepts `unknown` because the value arrives
    * straight from the LLM; anything that is not a name, a list of names, or
    * `all` is rejected with a message the LLM can act on. Never resolves to
-   * zero systems.
+   * zero systems. An unavailable system resolves like any other, so a fan-out
+   * reports it rather than silently leaving it out.
    */
-  resolve(selector: unknown): SystemHandle[] {
+  resolve(selector: unknown): ResolvedSystem[] {
     if (
       selector !== undefined &&
       typeof selector !== 'string' &&
@@ -90,15 +134,19 @@ export class SystemRegistry {
     if (names.length === 0) {
       throw new Error('"systems" must name at least one system');
     }
-    return names.map((name) => this.get(name));
+    // get() is only reached to throw its unknown-system error.
+    return names.map((name) => this.systems.get(name) ?? this.get(name));
   }
 
   /** Closes every client. One throwing close() never prevents closing the rest. */
   closeAll(): void {
     const errors: unknown[] = [];
-    for (const { client } of this.systems.values()) {
+    for (const entry of this.systems.values()) {
+      if (isUnavailable(entry)) {
+        continue;
+      }
       try {
-        client.close();
+        entry.client.close();
       } catch (error) {
         errors.push(error);
       }
@@ -155,10 +203,10 @@ export type ContentReaderFactory = (
 ) => FileContentReader | undefined;
 
 /**
- * Populates a registry from a {@link CredentialProvider} — the standalone
- * server calls this at startup, the Connect adapter at session start.
- * Systems connect concurrently; one failure aborts the whole startup and
- * closes the clients that did connect.
+ * Populates a registry from a {@link CredentialProvider} — the Connect adapter
+ * calls this at session start, and `init` to verify a config. Systems connect
+ * concurrently; one failure aborts the whole call and closes the clients that
+ * did connect.
  */
 export async function connectSystems(
   registry: SystemRegistry,
@@ -167,36 +215,8 @@ export async function connectSystems(
   contentReaderFactory?: ContentReaderFactory,
 ): Promise<void> {
   const specs = await provider.getSystems();
-  // Both checks run before anything connects, so the add loop below cannot
-  // throw and leave connected-but-unregistered clients leaking.
-  const seen = new Set<string>(registry.names());
-  for (const spec of specs) {
-    assertValidSystemName(spec.name);
-    if (seen.has(spec.name)) {
-      throw new Error(`System name "${spec.name}" is duplicated or already registered`);
-    }
-    seen.add(spec.name);
-  }
-  const results = await Promise.allSettled(
-    specs.map(async (spec) => {
-      const client = await clientFactory(spec);
-      try {
-        // Built here rather than in the add loop below, so that a factory
-        // which throws becomes an ordinary connect failure and takes the
-        // rollback path — the add loop still cannot throw part-way through
-        // and strand the clients it has not reached yet.
-        const files = contentReaderFactory?.({ name: spec.name, hostnames: spec.hostnames }, client);
-        return { spec, client, files };
-      } catch (error) {
-        try {
-          client.close();
-        } catch {
-          // Best-effort: a throwing close must not replace the real reason.
-        }
-        throw error;
-      }
-    }),
-  );
+  validateSpecs(registry, specs);
+  const results = await connectEach(specs, clientFactory, contentReaderFactory);
 
   const failures = results.filter((r) => r.status === 'rejected');
   if (failures.length > 0) {
@@ -211,9 +231,7 @@ export async function connectSystems(
     }
     const reasons = results
       .map((result, i) =>
-        result.status === 'rejected'
-          ? `${specs[i].name}: ${result.reason instanceof Error ? result.reason.message : String(result.reason)}`
-          : undefined,
+        result.status === 'rejected' ? `${specs[i].name}: ${failureReason(specs[i], result.reason)}` : undefined,
       )
       .filter(Boolean);
     throw new Error(`Failed to connect: ${reasons.join('; ')}`);
@@ -225,4 +243,85 @@ export async function connectSystems(
       registry.add({ name: spec.name, client, files });
     }
   }
+}
+
+/**
+ * Like {@link connectSystems}, but a system that fails to connect is
+ * registered as unavailable instead of aborting the rest: the standalone
+ * server calls this at startup so one unreachable system does not take the
+ * others down with it. A failed system is not retried. Answers the systems
+ * that failed, in provider order.
+ */
+export async function connectAvailableSystems(
+  registry: SystemRegistry,
+  provider: CredentialProvider,
+  clientFactory: ClientFactory = defaultClientFactory,
+  contentReaderFactory?: ContentReaderFactory,
+): Promise<UnavailableSystem[]> {
+  const specs = await provider.getSystems();
+  validateSpecs(registry, specs);
+  const results = await connectEach(specs, clientFactory, contentReaderFactory);
+  const unavailable: UnavailableSystem[] = [];
+  results.forEach((result, i) => {
+    if (result.status === 'fulfilled') {
+      const { spec, client, files } = result.value;
+      registry.add({ name: spec.name, client, files });
+    } else {
+      const system = { name: specs[i].name, reason: failureReason(specs[i], result.reason) };
+      registry.addUnavailable(system);
+      unavailable.push(system);
+    }
+  });
+  return unavailable;
+}
+
+/**
+ * Both checks run before anything connects, so registering the results
+ * cannot throw and leave connected-but-unregistered clients leaking.
+ */
+function validateSpecs(registry: SystemRegistry, specs: SystemSpec[]): void {
+  const seen = new Set<string>(registry.names());
+  for (const spec of specs) {
+    assertValidSystemName(spec.name);
+    if (seen.has(spec.name)) {
+      throw new Error(`System name "${spec.name}" is duplicated or already registered`);
+    }
+    seen.add(spec.name);
+  }
+}
+
+/**
+ * A connect failure's message, with the system's API key cut out wherever it
+ * appears: the reason reaches tool results, the audit trail and stderr.
+ */
+function failureReason(spec: SystemSpec, error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error);
+  return spec.apiKey === '' ? message : message.split(spec.apiKey).join('[redacted]');
+}
+
+async function connectEach(
+  specs: SystemSpec[],
+  clientFactory: ClientFactory,
+  contentReaderFactory: ContentReaderFactory | undefined,
+) {
+  return Promise.allSettled(
+    specs.map(async (spec) => {
+      const client = await clientFactory(spec);
+      try {
+        // Built here rather than in the callers' add loops, so that a factory
+        // which throws becomes an ordinary connect failure — the add loop
+        // still cannot throw part-way through and strand the clients it has
+        // not reached yet.
+        const files = contentReaderFactory?.({ name: spec.name, hostnames: spec.hostnames }, client);
+        return { spec, client, files };
+      } catch (error) {
+        try {
+          client.close();
+        } catch {
+          // Best-effort: a throwing close must not replace the real reason.
+        }
+        throw error;
+      }
+    }),
+  );
 }

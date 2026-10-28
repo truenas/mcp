@@ -113,6 +113,7 @@ describe('the public barrel', () => {
         'ToolCatalog',
         'ToolExecutor',
         'assertValidSystemName',
+        'connectAvailableSystems',
         'connectSystems',
         'consoleAuditSink',
         'createDefaultCatalog',

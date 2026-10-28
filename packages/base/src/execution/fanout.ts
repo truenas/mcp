@@ -1,4 +1,5 @@
 import { SystemHandle } from '@/catalog/tool';
+import { isUnavailable, ResolvedSystem, unavailableMessage } from '@/registry/system-registry';
 
 /** Structured failure for one system's slice of an operation (V5.3). */
 export interface SystemError {
@@ -44,13 +45,23 @@ export function toSystemError(error: unknown): SystemError {
   };
 }
 
-/** Runs `fn` once per system, concurrently, capturing per-system failures. */
+/**
+ * Runs `fn` once per system, concurrently, capturing per-system failures. An
+ * unavailable system is an ERROR entry saying why, and `fn` is not called.
+ */
 export async function fanOut<T>(
-  systems: SystemHandle[],
+  systems: ResolvedSystem[],
   fn: (system: SystemHandle) => Promise<T>,
 ): Promise<SystemResult<T>[]> {
   return Promise.all(
     systems.map(async (system): Promise<SystemResult<T>> => {
+      if (isUnavailable(system)) {
+        return {
+          system: system.name,
+          status: 'ERROR',
+          error: { message: unavailableMessage(system), errname: null, errno: null },
+        };
+      }
       try {
         return { system: system.name, status: 'SUCCESS', value: await fn(system) };
       } catch (error) {

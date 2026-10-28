@@ -7,10 +7,20 @@ import { ToolExecutor } from '@/execution/executor';
 import { AuditEvent, Role } from '@/interfaces';
 import { SystemRegistry } from '@/registry/system-registry';
 
-function setup(options: { systems?: string[]; role?: Role; roleFor?: (system: string) => Role } = {}) {
+function setup(
+  options: {
+    systems?: string[];
+    unavailable?: string[];
+    role?: Role;
+    roleFor?: (system: string) => Role;
+  } = {},
+) {
   const registry = new SystemRegistry();
   for (const name of options.systems ?? ['a', 'b']) {
     registry.add({ name, client: {} as TrueNasApiClient } as SystemHandle);
+  }
+  for (const name of options.unavailable ?? []) {
+    registry.addUnavailable({ name, reason: 'connect ECONNREFUSED' });
   }
 
   const executeSpy = vi.fn(async ({ system }: { system: SystemHandle }) => ({
@@ -495,6 +505,63 @@ describe('ToolExecutor — plan/confirm', () => {
     await executor.execute('snap_create', args);
     await expect(executor.execute('snap_create', args)).rejects.toThrow(ConfirmationError);
     expect(executeSpy).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('ToolExecutor — unavailable systems', () => {
+  const notConnected = {
+    status: 'ERROR',
+    error: {
+      message:
+        'System "c" is not connected: connect ECONNREFUSED. ' +
+        'It is not retried; fix the cause and restart the server.',
+      errname: null,
+      errno: null,
+    },
+  };
+
+  it('reports an unavailable system in a fan-out without calling the handler for it', async () => {
+    const { executor } = setup({ unavailable: ['c'] });
+    const outcome = await executor.execute('pool_status', { systems: 'all' });
+    expect(outcome).toEqual({
+      type: 'RESULTS',
+      tool: 'pool_status',
+      results: [
+        { system: 'a', status: 'SUCCESS', value: 'a-healthy' },
+        { system: 'b', status: 'SUCCESS', value: 'b-healthy' },
+        { system: 'c', ...notConnected },
+      ],
+    });
+  });
+
+  it('plans only on the connected systems, and the token does not cover the unavailable one', async () => {
+    const { executor, confirmations, executeSpy } = setup({ unavailable: ['c'] });
+    const plan = await executor.execute('snap_create', { systems: ['a', 'c'], dataset: 'tank' });
+    if (plan.type !== 'PLAN') {
+      throw new Error('expected a plan');
+    }
+    expect(plan.plan.steps[1]).toEqual({ system: 'c', ...notConnected });
+    expect(plan.message).toMatch(/Planning failed on c/);
+
+    const token = confirmations.mint(plan.key);
+    await expect(
+      executor.execute('snap_create', {
+        systems: ['a', 'c'],
+        dataset: 'tank',
+        confirmation_token: token,
+      }),
+    ).rejects.toThrow(ConfirmationError);
+    expect(executeSpy).not.toHaveBeenCalled();
+  });
+
+  it('answers a call aimed only at an unavailable system with why, and no plan', async () => {
+    const { executor } = setup({ systems: [], unavailable: ['c'] });
+    const outcome = await executor.execute('snap_create', { dataset: 'tank' });
+    expect(outcome).toEqual({
+      type: 'RESULTS',
+      tool: 'snap_create',
+      results: [{ system: 'c', ...notConnected }],
+    });
   });
 });
 

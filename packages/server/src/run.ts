@@ -11,7 +11,7 @@ import {
   ConfirmationService,
   SystemRegistry,
   ToolExecutor,
-  connectSystems,
+  connectAvailableSystems,
   createDefaultCatalog,
   defaultClientFactory,
   type ClientFactory,
@@ -37,7 +37,8 @@ export interface RunServerOptions {
  * settles at the end of *startup*: it resolves once the transport is connected
  * and the banner printed (the process then stays alive via the open stdio
  * handles and signal handlers), and rejects on startup failure after closing
- * any clients that already connected.
+ * any clients that already connected. A system that cannot connect is not a
+ * startup failure.
  */
 export async function runServer(config: ServerConfig, options: RunServerOptions): Promise<void> {
   // TLS policy must be applied before connecting: clients read the
@@ -61,12 +62,16 @@ export async function runServer(config: ServerConfig, options: RunServerOptions)
   }
 
   const registry = new SystemRegistry();
-  // Closes its own clients when any system fails to connect.
-  await connectSystems(
+  // A system that fails to connect stays registered as unavailable, so the
+  // rest still serve and a call aimed at it says why (#4).
+  const unavailable = await connectAvailableSystems(
     registry,
     fileCredentialProvider(config),
     options.clientFactory ?? defaultClientFactory,
   );
+  for (const system of unavailable) {
+    console.error(`Warning: "${system.name}" is not connected: ${system.reason}`);
+  }
   try {
     await serve(registry, config, options);
   } catch (error) {
@@ -126,8 +131,11 @@ async function serve(
     enableTracing(transport, options.tracePath);
     console.error(`Tracing MCP frames to ${options.tracePath}`);
   }
+  const down = new Set(registry.unavailable().map((system) => system.name));
+  const serving = registry.names().filter((name) => !down.has(name));
   console.error(
-    `truenas-mcp ${VERSION}: serving ${registry.names().join(', ')} ` +
+    `truenas-mcp ${VERSION}: serving ${serving.join(', ') || 'no systems'} ` +
+      (down.size > 0 ? `(not connected: ${[...down].join(', ')}) ` : '') +
       `over stdio (config: ${options.configPath})`,
   );
 }

@@ -45,6 +45,7 @@ export {
   SystemRegistry,
   assertValidSystemName,
   connectSystems,
+  connectAvailableSystems,
   defaultClientFactory,
 } from '@/registry/system-registry';
 export type {
@@ -52,6 +53,8 @@ export type {
   ClientFactory,
   ContentReaderFactory,
   SystemTarget,
+  UnavailableSystem,
+  ResolvedSystem,
 } from '@/registry/system-registry';
 
 // ── Bounded file content ─────────────────────────────────────────────────────
@@ -156,6 +159,7 @@ export {
   systemHealthReport,
   fleetComplianceReport,
   fleetHealthRollup,
+  systemsConnectionStatus,
   createSnapshot,
   alertsDismiss,
   alertsRestore,
