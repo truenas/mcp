@@ -1204,6 +1204,80 @@ function progressPercent(progress: unknown): number | null {
 }
 
 /**
+ * Whether the caller asked for jobs still running alone. Strict for the reason
+ * {@link failedOnly} is.
+ */
+function runningOnly(raw: unknown): boolean {
+  if (raw == null) return false;
+  if (typeof raw !== 'boolean') throw new Error('"running_only" must be a boolean');
+  return raw;
+}
+
+/**
+ * Whether `running_only` keeps this job: one not in a state that ends a run.
+ *
+ * Written as what it excludes, as {@link notSucceeded} is, and for the
+ * mirrored reason: a shorter list here says less is running, so a state this
+ * tool does not recognise or could not read is kept rather than dropped (#93).
+ */
+function notEnded(state: string | null): boolean {
+  return state === null || !ENDED_JOB_STATES.has(state);
+}
+
+/**
+ * The one job the caller named, or null where none was named.
+ *
+ * Strict as `job_abort`'s `id` is: a coerced `"4"` or a `4.5` names no job.
+ * It answers about that job wherever it stands, so the arguments that narrow a
+ * listing are refused beside it rather than applied: the default window alone
+ * would hide the long job a caller most needs to follow. A flag sent as
+ * `false`, its advertised default, narrows nothing and is accepted.
+ */
+function namedJob(args: Record<string, unknown>): number | null {
+  const raw = args['job_id'];
+  if (raw == null) return null;
+  if (typeof raw !== 'number' || !Number.isInteger(raw)) {
+    throw new Error('"job_id" must be a whole number');
+  }
+  if (args['since'] != null) {
+    throw new Error('"job_id" names one job; "since" cannot be given with it');
+  }
+  for (const flag of ['failed_only', 'running_only']) {
+    if (args[flag] === true) {
+      throw new Error(`"job_id" names one job; "${flag}" cannot be given with it`);
+    }
+  }
+  return raw;
+}
+
+/**
+ * The filter `core.get_jobs` is sent: the named job, or every job.
+ *
+ * Bandwidth only. An unrecognised query parameter is dropped rather than
+ * refused, so the handler matches the id on the response as well (#121).
+ */
+function jobFilter(id: number | null): [['id', '=', number]] | [] {
+  return id === null ? [] : [['id', '=', id]];
+}
+
+/**
+ * The instant the listing is bounded at, or null for no bound.
+ *
+ * A named job and `running_only` without a `since` take no bound: a job still
+ * running is still running however long ago it started, and the default day
+ * would drop exactly the long one worth following (#201).
+ */
+function listingStart(
+  args: Record<string, unknown>,
+  id: number | null,
+  running: boolean,
+): number | null {
+  if (id !== null) return null;
+  if (running && args['since'] == null) return null;
+  return windowStart(args['since'], Date.now());
+}
+
+/**
  * What the system has been doing, and what went wrong doing it.
  *
  * Every long-running operation on TrueNAS is a job, so one call reaches across
@@ -1220,6 +1294,11 @@ function progressPercent(progress: unknown): number | null {
  * unbounded and per-job. The query asks for the named fields alone, so on a
  * middleware that honours `select` none of them is even fetched; the mapping
  * below is what guarantees it either way.
+ *
+ * It is also how a job-backed tool's `job_id` is followed after its watch ends:
+ * `job_id` reads that one job, and `running_only` what is still going. Both are
+ * arguments here rather than a second tool so that one mapping, and one
+ * account of what is withheld, covers every way a job is read.
  */
 export const tasksRecentRuns: ReadOnlyTool = {
   name: 'tasks_recent_runs',
@@ -1249,12 +1328,22 @@ export const tasksRecentRuns: ReadOnlyTool = {
     'succeeded. `failed_only` restricts the result to jobs that have not ' +
     'succeeded and are not still under way — the failure states above, plus ' +
     'any state this tool does not recognise or could not read, so a failure ' +
-    'is never hidden by being unfamiliar. `since` bounds the result to jobs ' +
-    'started at or after an ISO 8601 instant; omitted, THE LAST 24 HOURS, so ' +
-    'an empty result means nothing matched within that window rather than ' +
-    'that the system has never run the job in question. Pass `since` to look ' +
-    'further back. A job whose start time could not be read is returned under ' +
-    'any window, because nothing places it outside one. The arguments a job ' +
+    'is never hidden by being unfamiliar. `running_only` restricts the result ' +
+    'to jobs that have not ended — the under-way states above, plus any state ' +
+    'this tool does not recognise or could not read, so a running job is ' +
+    'never hidden by being unfamiliar either; the two cannot both be set. ' +
+    '`since` bounds the result to jobs started at or after an ISO 8601 ' +
+    'instant; omitted, THE LAST 24 HOURS, except under `running_only`, where ' +
+    'omitting it reports every job still running however long ago it ' +
+    'started. Otherwise an empty result means nothing matched within that ' +
+    'window rather than that the system has never run the job in question. ' +
+    'Pass `since` to look further back. A job whose start time could not be ' +
+    'read is returned under any window, because nothing places it outside ' +
+    'one. `job_id` asks about ONE job: the `job_id` a job-backed tool such as ' +
+    '`cloudsync_run` returns, which is `id` here. It is reported whenever it ' +
+    'started, as a list of at most one row, and cannot be combined with ' +
+    '`since` or with either flag set true. An empty list means the system lists no job with that ' +
+    'id, not that the job succeeded. The arguments a job ' +
     'was called with, its result, its credentials and its logs are NOT ' +
     'returned: arguments and credentials can hold passwords and keys, and no ' +
     'secret passes through this tool. This lists jobs, which are operations ' +
@@ -1274,23 +1363,42 @@ export const tasksRecentRuns: ReadOnlyTool = {
           'Only report jobs that did not succeed and are not still running. ' +
           'Default false, which reports every job in the window.',
       },
+      running_only: {
+        type: 'boolean',
+        default: false,
+        description:
+          'Only report jobs that have not ended. Default false. Without ' +
+          '`since`, no time bound applies.',
+      },
       since: {
         type: 'string',
         description:
           'Only report jobs started at or after this instant, as an ISO 8601 ' +
           'timestamp carrying a timezone — "2026-08-28T09:00:00Z" — or a ' +
           'date, "2026-08-28", which is midnight UTC. Omitted, the last 24 ' +
-          'hours.',
+          'hours, or no bound under `running_only`.',
+      },
+      job_id: {
+        type: 'integer',
+        description:
+          'Report only this job, whenever it started: the `job_id` a ' +
+          'job-backed tool returned. Not combinable with `since`, or with ' +
+          '`failed_only` or `running_only` set true.',
       },
     },
   },
   requiredRole: Role.ReadOnly,
   mutating: false,
   async handler({ system }, args) {
-    // Both arguments are read before the call, so an unreadable one is an
+    // Every argument is read before the call, so an unreadable one is an
     // error rather than a query the system answers and this tool then discards.
+    const id = namedJob(args);
     const failed = failedOnly(args['failed_only']);
-    const since = windowStart(args['since'], Date.now());
+    const running = runningOnly(args['running_only']);
+    if (failed && running) {
+      throw new Error('"failed_only" and "running_only" cannot both be set');
+    }
+    const since = listingStart(args, id, running);
     const jobs = await firstValueFrom(
       // Options are inlined so the call's own parameter types apply, as in
       // `storage.ts`. `select` names the fields this tool reports and no
@@ -1299,20 +1407,22 @@ export const tasksRecentRuns: ReadOnlyTool = {
       // depth rather than the control: an unrecognised query option is dropped
       // rather than refused, so the mapping below is what actually decides
       // what a caller sees.
-      system.client.api.query('core.get_jobs', [], {
+      system.client.api.query('core.get_jobs', jobFilter(id), {
         select: ['id', 'method', 'state', 'progress', 'time_started', 'time_finished', 'error'],
       }),
     );
     const rows = [];
     for (const job of jobs) {
+      if (id !== null && job.id !== id) continue;
       const state = fieldOrNull(job.state);
       if (failed && !notSucceeded(state)) continue;
+      if (running && !notEnded(state)) continue;
       const startedMillis = jobMillis(job.time_started);
       // Only a job whose start time reads as older than the bound is dropped.
       // One with no readable start time is kept: it cannot be shown to fall
       // outside the window, and a failure that disappears because its
       // timestamp was unreadable is the failure mode worth avoiding here.
-      if (startedMillis !== null && startedMillis < since) continue;
+      if (since !== null && startedMillis !== null && startedMillis < since) continue;
       rows.push({
         id: job.id,
         method: job.method,

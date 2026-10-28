@@ -818,6 +818,80 @@ describe('tasks_recent_runs', () => {
       expect((await one({ state: 'FAILED', error: unreadable }))['error']).toBeNull();
     }
   });
+
+  it('keeps only what has not ended when `running_only` is set, under no default window', async () => {
+    for (const state of [...UNDER_WAY, 'A_LATER_RELEASE_STATE', '']) {
+      // Started a week ago: a job still running is still running.
+      const started = { $date: NOW - 7 * 24 * 60 * 60 * 1000 };
+      expect(
+        await listed([job({ state, time_started: started })], { running_only: true }),
+      ).toHaveLength(1);
+    }
+    for (const state of [...SUCCEEDED, ...FAILED]) {
+      expect(await listed([job({ state })], { running_only: true })).toEqual([]);
+    }
+    // A `since` the caller names still applies.
+    const old = job({ state: 'RUNNING', time_started: { $date: WINDOW_START - 1 } });
+    expect(
+      await listed([old], { running_only: true, since: '2023-11-14T00:00:00Z' }),
+    ).toEqual([]);
+  });
+
+  it('refuses a `running_only` that is not a boolean, or one set beside `failed_only`', async () => {
+    for (const running_only of ['true', 0, 1]) {
+      await expect(listed([job()], { running_only })).rejects.toThrow(
+        '"running_only" must be a boolean',
+      );
+    }
+    await expect(listed([job()], { running_only: true, failed_only: true })).rejects.toThrow(
+      'cannot both be set',
+    );
+  });
+
+  it('reports one job by `job_id`, whenever it started, matched on the response', async () => {
+    const { ctx, query } = fakeSystem({
+      // The filter dropped, as an unrecognised parameter is: every job comes back.
+      ['core.get_jobs']: [
+        job({ id: 7 }),
+        job({ id: 412, state: 'RUNNING', time_started: { $date: WINDOW_START - 1 } }),
+      ],
+    });
+    const rows = (await tasksRecentRuns.handler(ctx, { job_id: 412 })) as Record<
+      string,
+      unknown
+    >[];
+    expect(rows.map((row) => [row['id'], row['state']])).toEqual([[412, 'RUNNING']]);
+    expect(query).toHaveBeenCalledWith('core.get_jobs', [['id', '=', 412]], expect.anything());
+    expect(JSON.stringify(rows)).not.toContain('SECRET');
+    expect(await listed([job({ id: 7 })], { job_id: 412 })).toEqual([]);
+  });
+
+  it('refuses a `job_id` that is not a whole number, or one beside a narrowing argument', async () => {
+    for (const job_id of ['412', 4.5, true]) {
+      await expect(listed([job()], { job_id })).rejects.toThrow('"job_id" must be a whole number');
+    }
+    for (const other of [
+      { since: '2023-11-14' },
+      { failed_only: true },
+      { running_only: true },
+    ]) {
+      await expect(listed([job()], { job_id: 412, ...other })).rejects.toThrow(
+        '"job_id" names one job',
+      );
+    }
+  });
+
+  it('accepts a `job_id` beside both flags sent as their `false` default', async () => {
+    const rows = await listed([job({ id: 412, state: 'RUNNING' })], {
+      job_id: 412,
+      failed_only: false,
+      running_only: false,
+    });
+    expect(rows.map((row) => row['id'])).toEqual([412]);
+    await expect(listed([job()], { job_id: 412, failed_only: 'no' })).rejects.toThrow(
+      '"failed_only"',
+    );
+  });
 });
 
 describe('automated_tasks_list', () => {
