@@ -13,7 +13,8 @@ confirmation UX, audit sinks) enters through injected interfaces.
 ## What the sketch implements
 
 - **Tool catalog** — curated tools with role metadata; a tool that composes an
-  irreversibly destructive operation is rejected at registration by policy.
+  irreversibly destructive operation is rejected at registration by policy,
+  save the one the policy admits by its own decision, `pool_create`.
   Read-only family:
   `system_info`, `system_update_status`, `system_reboot_info`,
   `audit_log_query`, `audit_config`, `security_config`, `system_general_config`,
@@ -55,12 +56,16 @@ confirmation UX, audit sinks) enters through injected interfaces.
   `certificate_csr_create`, `alert_class_set`, `app_upgrade`, `app_rollback`,
   `app_start`, `app_stop`, `vm_create`, `vm_disk_image_import`, `vm_update`,
   `system_update_apply`, `boot_environment_activate`, `system_reboot`,
-  `job_abort` —
-  `cloudsync_run`, `snapshot_task_run`, `replication_run`, `vm_stop`, `vm_restart`,
+  `job_abort` — and `pool_create`, the one mutating tool registered
+  `destructiveness: 'irreversible'`: it creates a data pool from disks that
+  belong to no pool and ERASES them, refusing any disk the system lists in a
+  pool, as a boot-pool disk, as not unused or as carrying an exported pool, at
+  plan time and again before the call, and its plan names every disk it erases, the estimated usable capacity
+  and how many disks can fail. Of all these, `cloudsync_run`, `snapshot_task_run`, `replication_run`, `vm_stop`, `vm_restart`,
   `service_control`, `container_stop`, `container_restart`,
   `certificate_csr_create`, `app_upgrade`, `app_rollback`, `app_start`,
-  `app_stop`, `vm_disk_image_import`, `system_update_apply`, `pool_scrub_run` and
-  `system_reboot` the seventeen that start a background job,
+  `app_stop`, `vm_disk_image_import`, `system_update_apply`, `pool_scrub_run`,
+  `system_reboot` and `pool_create` the eighteen that start a background job,
   which each watches for a bounded time and then reports on rather than waiting
   out — and `container_start` the one whose answer depends on the version it is
   talking to, a job on TrueNAS 25.10 and a synchronous call on 26 and later,

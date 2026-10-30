@@ -3557,6 +3557,56 @@ The two `validate` refusals are made at plan time where their values were read
 (#161): a `memory` below `min_memory`, and a pinned machine whose `cpuset` would
 not count the new total. The tests are in `vm-update.spec.ts`.
 
+### The destructive-action policy admits one tool, by identity (truenas-mcp#30)
+
+`pool_create` (`src/tools/pools.ts`) erases every disk it is given, and the
+caller chooses the disks, so it COMPOSES the destruction: #122's test puts it on
+the rejected side, and it is registered `irreversible` because it is. The ticket
+decided on an exception for this tool alone, not a general rule for when erasure
+is acceptable. `ADMITTED_IRREVERSIBLE` in `src/catalog/catalog.ts` holds the
+tool object itself, so another tool registered under the same name is still
+rejected, and the rejection message is unchanged. **A second exception is a
+second decision on its own ticket**, added to that set; it is not licensed by
+this one. `Destructiveness`, `AdvertisedTool.destructiveness` and `README.md`
+each now say that the field is `irreversible` on this one tool, which is what an
+adapter deciding how loudly to warn reads.
+
+What the exception rests on, and what a change to the tool must keep:
+
+- **Every disk is checked three ways, at plan time and again in `execute`**
+  (#193): `disk.query` lists it in no pool (an absent `pool` refuses, as
+  `disks_list` reads it); `boot.get_disks` does not name it; and `disk.details`
+  with `UNUSED` lists it with a null `exported_zpool`. Every read that fails, or
+  answers with something other than a list, refuses every disk. The re-check is
+  a refusal before anything is sent, since the token binds the disk names and
+  not what the plan read (#181).
+- **Listed as unused is not free.** `disk.details`' unused list still offers a
+  disk carrying an exported pool, which `disk.query` reports in no pool and
+  which erasing destroys; `exported_zpool` on its row is the only thing here
+  that sees one. The rows are undeclared, so `name` and `exported_zpool` are
+  the only fields read and both names are `(unconfirmed)`. A row without
+  `exported_zpool` refuses, so a wrong guess about either refuses every disk
+  and cannot admit one. Whatever the middleware's own `pool.create` refuses is
+  not what this tool relies on.
+- **The plan names every disk it erases, the estimated usable capacity and how
+  many disks can fail.** The capacity counts each vdev from its smallest disk
+  (all of a stripe, one copy of a mirror, all but the parity of a RAIDZ) and
+  subtracts none of ZFS's overhead, which the plan says. A disk with no readable
+  size makes the plan say the capacity could not be estimated rather than refuse.
+
+`layout` is one type for every data vdev, a `Record` over the create's declared
+union less dRAID (#190). The per-layout minimums (2, 3, 4, 5) were read from the
+middleware's pool validation (`pool_/pool.py`, on `master`) and are refused at
+plan time (#161), as are a name `pool.validate_name` rejects and one a pool
+already has. dRAID, encryption (a key would be an argument, recorded in the
+audit trail) and every non-data vdev are left out. The job is watched for thirty
+seconds (#122), and the pool is then read by name and reported in
+`storage_pool_status`' fields beside `storage_pool_topology`'s `vdevs`, through
+`vdevsOf`, which that tool now maps through too (#44). `readPoolAfterWatch` is
+the read after the watch that `pool_scrub_run` also makes. The tests are in
+`pool-create.spec.ts`, because `pools.spec.ts` plus this block would pass #87's
+1,500-line trigger.
+
 ## Conventions
 
 - **A tool description must not promise more than the normalization delivers.**

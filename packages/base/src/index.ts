@@ -198,4 +198,5 @@ export {
   poolScrubTaskUpdate,
   poolScrubRun,
   poolDeviceSetOnline,
+  poolCreate,
 } from '@/tools/index';

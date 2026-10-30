@@ -43,6 +43,7 @@ import { fleetComplianceReport, fleetHealthRollup, haStatus } from '@/tools/flee
 import { networkConfig, networkInterfaces } from '@/tools/network';
 import { nfsClients } from '@/tools/nfs';
 import {
+  poolCreate,
   poolDeviceSetOnline,
   poolResilverConfig,
   poolScrubRun,
@@ -127,7 +128,7 @@ import {
   vmUpdate,
 } from '@/tools/vms';
 
-/** The sketch's catalog: sixty-two read-only tools plus fifty-four mutating tools. */
+/** The sketch's catalog: sixty-two read-only tools plus fifty-five mutating tools. */
 export function createDefaultCatalog(): ToolCatalog {
   const catalog = new ToolCatalog();
   catalog.register(systemInfo);
@@ -248,6 +249,7 @@ export function createDefaultCatalog(): ToolCatalog {
   catalog.register(bootEnvironmentActivate);
   catalog.register(systemReboot);
   catalog.register(jobAbort);
+  catalog.register(poolCreate);
   return catalog;
 }
 
@@ -308,6 +310,7 @@ export {
   nvmeofList,
   nvmeofSubsystemCreate,
   nvmeofSubsystemUpdate,
+  poolCreate,
   poolDeviceSetOnline,
   poolResilverConfig,
   poolScrubRun,

@@ -5,18 +5,21 @@ import { ApiSurface, MutatingTool, PlanStep, ReadOnlyTool, ToolContext } from '@
 import {
   agreement,
   booleanOrNull,
+  bytesText,
   errorText,
   numberOrNull,
   plural,
   recordOrNull,
+  strictTextList,
   textOrNull,
   watchJob,
 } from '@/tools/common';
 
 /** Pool internals: the vdev tree beneath each pool, the state of every device
  * in it, and the outcome of the last scrub that verified it — and, since #181,
- * the periodic scrub tasks that decide when the next one runs, and since
- * truenas-mcp#14 a scrub started, paused or stopped now.
+ * the periodic scrub tasks that decide when the next one runs, since
+ * truenas-mcp#14 a scrub started, paused or stopped now, and since
+ * truenas-mcp#30 a data pool created from unused disks.
  *
  * `storage_pool_status` reports a pool as one unit, so it can say a pool is
  * DEGRADED and not which device made it so. The vdev tree is where that answer
@@ -99,6 +102,23 @@ function mapNode(node: TopologyNode): TopologyDevice {
   };
 }
 
+/**
+ * A pool's vdevs, each tagged with its category, as `storage_pool_topology`
+ * reports them. `pool_create` reports the pool it made through this too, so the
+ * two cannot describe one layout differently (#44).
+ */
+function vdevsOf(topology: unknown) {
+  const categories = recordOrNull(topology);
+  return VDEV_CATEGORIES.flatMap((category) =>
+    // A pool that has never been imported reports `topology: null`, and an
+    // older middleware may not carry every category.
+    ((categories?.[category] ?? []) as TopologyNode[]).map((vdev) => ({
+      category,
+      ...mapNode(vdev),
+    })),
+  );
+}
+
 export const poolTopology: ReadOnlyTool = {
   name: 'storage_pool_topology',
   description:
@@ -135,14 +155,7 @@ export const poolTopology: ReadOnlyTool = {
       // caller reaching for the tree does not have to make a second call to
       // learn whether the tree is worth reading.
       status: pool.status,
-      vdevs: VDEV_CATEGORIES.flatMap((category) =>
-        // A pool that has never been imported reports `topology: null`, and an
-        // older middleware may not carry every category.
-        ((pool.topology?.[category] ?? []) as TopologyNode[]).map((vdev) => ({
-          category,
-          ...mapNode(vdev),
-        })),
-      ),
+      vdevs: vdevsOf(pool.topology),
     }));
   },
 };
@@ -1369,28 +1382,40 @@ function scrubStateSentence(report: ScrubReport): string {
   );
 }
 
-/** A read of the pool made when the watch ends, or the failure that stopped it. */
-interface ScrubAttempt {
+/** A read of one pool made after a job's watch ends, or the failure that stopped it. */
+interface PoolAfterWatch {
   lookup: 'FOUND' | 'NOT_FOUND' | 'UNREADABLE';
   error: string | null;
-  scrub: ScrubReport | null;
+  row: Record<string, unknown> | null;
 }
 
 /**
- * The pool's scrub as read when the watch ends. Caught rather than thrown: the
- * action has already been taken, and a read failing after it is not the call
- * failing (#161).
+ * The pool named `name` as read when a watch ends. Caught rather than thrown:
+ * the mutation has already been sent, and a read failing after it is not the
+ * call failing (#161).
  */
-async function attemptScrubReport(ctx: ToolContext, name: string): Promise<ScrubAttempt> {
+async function readPoolAfterWatch(ctx: ToolContext, name: string): Promise<PoolAfterWatch> {
   let rows: unknown;
   try {
     rows = await firstValueFrom(ctx.system.client.api.query('pool.query', [['name', '=', name]]));
   } catch (reason) {
-    return { lookup: 'UNREADABLE', error: errorText(reason), scrub: null };
+    return { lookup: 'UNREADABLE', error: errorText(reason), row: null };
   }
   const row = poolRowNamed(rows, name);
-  if (row === null) return { lookup: 'NOT_FOUND', error: null, scrub: null };
-  return { lookup: 'FOUND', error: null, scrub: scrubReportOf(row['topology'], row['scan']) };
+  return { lookup: row === null ? 'NOT_FOUND' : 'FOUND', error: null, row };
+}
+
+/** A read of the pool made when the watch ends, or the failure that stopped it. */
+interface ScrubAttempt {
+  lookup: PoolAfterWatch['lookup'];
+  error: string | null;
+  scrub: ScrubReport | null;
+}
+
+/** The pool's scrub as read when the watch ends. */
+async function attemptScrubReport(ctx: ToolContext, name: string): Promise<ScrubAttempt> {
+  const { lookup, error, row } = await readPoolAfterWatch(ctx, name);
+  return { lookup, error, scrub: row === null ? null : scrubReportOf(row['topology'], row['scan']) };
 }
 
 /**
@@ -2037,6 +2062,503 @@ export const poolDeviceSetOnline: MutatingTool = {
       resulting_status: resultingStatus,
       changed:
         previousStatus === null || resultingStatus === null ? null : previousStatus !== resultingStatus,
+    };
+  },
+};
+
+/**
+ * `pool_create`: one data pool made from disks that belong to no pool
+ * (truenas-mcp#30).
+ *
+ * THE ONE TOOL REGISTERED `irreversible`. Creating a pool erases every disk it
+ * is made from, and which disks is the caller's choice, so this tool COMPOSES
+ * the destruction rather than triggering one an operator authored (#122). The
+ * destructive-action policy keeps such a tool out of the catalog; the ticket
+ * decided on an exception for this tool alone rather than a general rule, and
+ * `catalog/catalog.ts` admits it by identity. What the exception rests on is
+ * below, and a change weakening any of it is a change to the policy.
+ *
+ * EVERY DISK IS CHECKED THREE WAYS, AT PLAN TIME AND AGAIN IN `execute`, and
+ * each check refuses wherever it cannot read (#193):
+ *
+ * - `disk.query` must list the disk, report its pool membership, and report it
+ *   in no pool. An absent `pool` is membership not reported, as `disks_list`
+ *   reads it, and not a free disk.
+ * - `boot.get_disks` must read as a list of names and not name it. The boot
+ *   pool is not a `pool.query` pool (#95), and whether `disk.query`'s `pool`
+ *   names it is (unconfirmed).
+ * - `disk.details` with `UNUSED` must list it, with an `exported_zpool` that is
+ *   null. That list still offers a disk carrying an exported pool, which
+ *   `disk.query` reports in no pool, and erasing it destroys the pool. The
+ *   client types the answer `unknown[] | Record<string, unknown>`, so `name`
+ *   and `exported_zpool` are the only fields read and both names are
+ *   (unconfirmed); a row without `exported_zpool` refuses, so a wrong guess
+ *   about the shape refuses every disk and cannot admit one.
+ *
+ * They are made again in `execute` because the token binds the disk names and
+ * not what the plan read about them (#181): a disk taken into another pool
+ * between plan and approval is refused before anything is sent.
+ *
+ * ONE TYPE FOR EVERY DATA VDEV, AND NO dRAID. dRAID takes data and spare
+ * counts whose effect on capacity and fault tolerance the plan would have to
+ * compute and state, for a layout meant for far more disks than a first pool.
+ * Encryption is not offered: a key or passphrase would be an argument, and
+ * arguments are recorded verbatim in the audit trail. Nor are cache, log,
+ * special, dedup or spare vdevs.
+ */
+
+/** The params `pool.create` takes, typed off the JOB directory. */
+type PoolCreateParams = JobParams<ApiSurface, 'pool.create'>;
+
+/** One data vdev as the create declares it. */
+type CreateDataVdev = PoolCreateParams[0]['topology']['data'][number];
+
+/** The data-vdev types this tool offers: every one the create declares but dRAID's. */
+type PoolLayout = Exclude<CreateDataVdev['type'], `DRAID${string}`>;
+
+/** What one vdev of a layout needs, and what it gives. */
+interface LayoutRule {
+  /** The fewest disks the middleware accepts in one vdev of this type. */
+  minDisks: number;
+  /** How many of a vdev's disks can fail without losing its data, from its width. */
+  tolerates: (width: number) => number;
+  /** The bytes a vdev stores data in, from its disks' sizes, before ZFS's own overhead. */
+  usable: (sizes: number[]) => number;
+  /** How {@link LayoutRule.usable} counts, in the plan's words. */
+  counts: string;
+}
+
+function raidz(parity: number): LayoutRule {
+  return {
+    minDisks: parity + 2,
+    tolerates: () => parity,
+    usable: (sizes) => (sizes.length - parity) * Math.min(...sizes),
+    counts: `a RAIDZ${parity} vdev stores data on all but ${parity} of its disks, each counted as its smallest`,
+  };
+}
+
+/**
+ * Every layout offered, as a `Record` over the declared union so that a type
+ * the client adds or drops fails to compile here (#190). The minimums are read
+ * from the middleware's pool validation (`pool_/pool.py`, on `master`) rather
+ * than from this surface, so a vdev below one is refused at plan time where
+ * the middleware would refuse it (#161).
+ */
+const LAYOUTS: Record<PoolLayout, LayoutRule> = {
+  MIRROR: {
+    minDisks: 2,
+    tolerates: (width) => width - 1,
+    usable: (sizes) => Math.min(...sizes),
+    counts: 'a mirror stores one copy, the size of its smallest disk',
+  },
+  RAIDZ1: raidz(1),
+  RAIDZ2: raidz(2),
+  RAIDZ3: raidz(3),
+  STRIPE: {
+    minDisks: 1,
+    tolerates: () => 0,
+    usable: (sizes) => sizes.reduce((total, size) => total + size, 0),
+    counts: 'a stripe stores data on all of every disk',
+  },
+};
+
+function isPoolLayout(value: string): value is PoolLayout {
+  return Object.hasOwn(LAYOUTS, value);
+}
+
+/** What `pool_create` was asked to do. */
+interface PoolCreateArgs {
+  name: string;
+  layout: PoolLayout;
+  vdevs: string[][];
+}
+
+function parseDiskList(value: unknown, position: number): string[] {
+  if (!Array.isArray(value)) {
+    throw new Error(`"vdevs" entry ${position} must be a list of disk names`);
+  }
+  return value.map((entry) => {
+    const disk = textOrNull(entry);
+    if (disk === null) throw new Error(`"vdevs" entry ${position} must hold non-empty disk names`);
+    return disk;
+  });
+}
+
+/**
+ * Strict on the layout, as `pool_scrub_run` is on its action. A vdev too narrow
+ * for its layout and a disk named twice are refused here, before any read.
+ */
+function parsePoolCreateArgs(args: Record<string, unknown>): PoolCreateArgs {
+  const name = textOrNull(args['name']);
+  if (name === null) throw new Error('"name" is required and must be the new pool\'s name');
+  const layout = args['layout'];
+  if (typeof layout !== 'string' || !isPoolLayout(layout)) {
+    throw new Error(`"layout" is required and must be one of ${Object.keys(LAYOUTS).join(', ')}`);
+  }
+  const raw = args['vdevs'];
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw new Error('"vdevs" is required and must be a non-empty list of vdevs, each a list of disk names');
+  }
+  const vdevs = raw.map((value, index) => parseDiskList(value, index + 1));
+  const { minDisks } = LAYOUTS[layout];
+  vdevs.forEach((disks, index) => {
+    if (disks.length < minDisks) {
+      throw new Error(
+        `"vdevs" entry ${index + 1} has ${plural(disks.length, 'disk')}, and a ${layout} vdev needs at least ${minDisks}`,
+      );
+    }
+  });
+  const seen = new Set<string>();
+  for (const disk of vdevs.flat()) {
+    if (seen.has(disk)) throw new Error(`Disk "${disk}" is named more than once in "vdevs"`);
+    seen.add(disk);
+  }
+  return { name, layout, vdevs };
+}
+
+/** The `pool.create` params for these arguments: data vdevs only, unencrypted. */
+function poolCreateParams(args: PoolCreateArgs): PoolCreateParams {
+  const data = args.vdevs.map((disks) => ({ type: args.layout, disks }));
+  return [
+    {
+      name: args.name,
+      encryption: false,
+      // `parsePoolCreateArgs` refuses an empty list, which is what the
+      // declared non-empty tuple requires.
+      topology: { data: data as PoolCreateParams[0]['topology']['data'] },
+    },
+  ];
+}
+
+/** The three reads every disk is checked against, as plan steps name them. */
+const DISK_CHECK_READS = [
+  { method: 'disk.query', params: [[], { extra: { pools: true } }], reads: 'every disk and the pool each belongs to' },
+  { method: 'boot.get_disks', params: [], reads: "the boot pool's disks" },
+  {
+    method: 'disk.details',
+    params: [{ type: 'UNUSED' }],
+    reads: 'the disks the system lists as unused, and any exported pool on each',
+  },
+] as const;
+
+/** A disk listing's rows by `name`; a row with no readable name is not one any disk can match. */
+function rowsByName(rows: unknown[]): Map<string, Record<string, unknown>> {
+  const byName = new Map<string, Record<string, unknown>>();
+  for (const value of rows) {
+    const row = recordOrNull(value);
+    const name = textOrNull(row?.['name']);
+    if (row !== null && name !== null) byName.set(name, row);
+  }
+  return byName;
+}
+
+/**
+ * Why `disk.details` does not clear `disk`, or null where it does. Listed as
+ * unused is not enough: the list still offers a disk carrying an exported pool,
+ * flagged in `exported_zpool` (unconfirmed), and erasing it destroys that pool.
+ * A row without the field refuses, so a guess wrong about its name cannot admit
+ * one.
+ */
+function detailsRefusal(details: Record<string, unknown> | undefined): string | null {
+  if (details === undefined) return 'is not listed as unused by `disk.details`';
+  if (!Object.hasOwn(details, 'exported_zpool')) {
+    return 'has no `exported_zpool` reported by `disk.details`, so whether it carries an exported pool could not be read';
+  }
+  const exported = details['exported_zpool'];
+  if (exported === null) return null;
+  const named = textOrNull(exported);
+  return named === null
+    ? 'reports an exported pool this tool could not read'
+    : `carries exported pool "${named}", which erasing it destroys`;
+}
+
+/** Why `disk` may not be erased, or null where every check passed. */
+function diskRefusal(
+  disk: string,
+  row: Record<string, unknown> | undefined,
+  bootDisks: readonly string[],
+  unused: ReadonlyMap<string, Record<string, unknown>>,
+): string | null {
+  if (row === undefined) return 'is not a disk this system lists; `disks_list` names each disk by `name`';
+  if (bootDisks.includes(disk)) return 'is a disk of the boot pool';
+  if (!Object.hasOwn(row, 'pool')) {
+    return 'has no pool membership reported, which is not the same as belonging to no pool';
+  }
+  const pool = row['pool'];
+  if (pool !== null) {
+    const named = textOrNull(pool);
+    return named === null ? 'reports a pool membership this tool could not read' : `belongs to pool "${named}"`;
+  }
+  return detailsRefusal(unused.get(disk));
+}
+
+/**
+ * Every disk checked against the three reads, answering each one's size (null
+ * where it reported none), or the error naming every disk refused and why.
+ * Made at plan time and again by `execute`; a read that fails or answers in a
+ * shape this cannot read refuses, because a check that defaults to "free"
+ * erases the one disk that mattered (#193).
+ */
+async function checkDisksFree(ctx: ToolContext, disks: string[]): Promise<Map<string, number | null>> {
+  const api = ctx.system.client.api;
+  let answers: [unknown, unknown, unknown];
+  try {
+    answers = await Promise.all([
+      firstValueFrom(api.query('disk.query', [], { extra: { pools: true } })),
+      firstValueFrom(api.call('boot.get_disks', [])),
+      firstValueFrom(api.call('disk.details', [{ type: 'UNUSED' }])),
+    ]);
+  } catch (reason) {
+    throw new Error(`Refusing to erase any disk: whether they are free could not be read (${errorText(reason)})`);
+  }
+  const [rows, boot, details] = answers;
+  const bootDisks = strictTextList(boot);
+  if (!Array.isArray(rows) || bootDisks === null || !Array.isArray(details)) {
+    const unreadable = [
+      Array.isArray(rows) ? null : '`disk.query`',
+      bootDisks === null ? '`boot.get_disks`' : null,
+      Array.isArray(details) ? null : '`disk.details`',
+    ].filter((method) => method !== null);
+    throw new Error(
+      `Refusing to erase any disk: ${unreadable.join(' and ')} answered with something other than a list, ` +
+        'so whether the disks are free could not be read',
+    );
+  }
+  const listed = rowsByName(rows);
+  const unused = rowsByName(details);
+  const refusals: string[] = [];
+  const sizes = new Map<string, number | null>();
+  for (const disk of disks) {
+    const row = listed.get(disk);
+    const refusal = diskRefusal(disk, row, bootDisks, unused);
+    if (refusal !== null) refusals.push(`"${disk}" ${refusal}`);
+    else sizes.set(disk, numberOrNull(row?.['size']));
+  }
+  if (refusals.length > 0) {
+    throw new Error(`Refusing to erase any disk, so nothing is created: ${refusals.join('; ')}`);
+  }
+  return sizes;
+}
+
+/**
+ * The name the middleware would refuse, refused at plan time (#161): one it
+ * does not accept as a pool name, and one a pool already has.
+ */
+async function checkPoolName(ctx: ToolContext, name: string): Promise<void> {
+  let accepted: unknown;
+  try {
+    accepted = await firstValueFrom(ctx.system.client.api.call('pool.validate_name', [name]));
+  } catch (reason) {
+    throw new Error(`"${name}" is not a pool name the system accepts: ${errorText(reason)}`);
+  }
+  if (accepted !== true) throw new Error(`The system did not confirm "${name}" as a pool name it accepts`);
+  const rows: unknown = await firstValueFrom(
+    ctx.system.client.api.query('pool.query', [['name', '=', name]]),
+  );
+  if (poolRowNamed(rows, name) !== null) throw new Error(`A pool named "${name}" already exists on this system`);
+}
+
+/** The disks named in a sentence, quoted. */
+function diskNames(disks: readonly string[]): string {
+  return disks.map((disk) => `"${disk}"`).join(', ');
+}
+
+/** The estimated usable capacity, or the disks whose size is why there is none. */
+function capacitySentence(args: PoolCreateArgs, sizes: Map<string, number | null>): string {
+  const unsized = args.vdevs.flat().filter((disk) => sizes.get(disk) == null);
+  if (unsized.length > 0) {
+    return `USABLE CAPACITY COULD NOT BE ESTIMATED: ${diskNames(unsized)} reported no size this tool could read.`;
+  }
+  const rule = LAYOUTS[args.layout];
+  const total = args.vdevs.reduce(
+    (sum, disks) => sum + rule.usable(disks.map((disk) => sizes.get(disk) ?? 0)),
+    0,
+  );
+  return (
+    `USABLE CAPACITY, ESTIMATED: ${bytesText(total)}. That counts each vdev from its disks' raw sizes ` +
+    `— ${rule.counts} — and subtracts none of ZFS's own overhead (metadata, the space it reserves, ` +
+    'RAIDZ padding), so the pool will report less, by an amount not computed here.'
+  );
+}
+
+/** How many disks can fail without losing data, and what the next failure costs. */
+function toleranceSentence(args: PoolCreateArgs): string {
+  const rule = LAYOUTS[args.layout];
+  const each = args.vdevs.map((disks) => rule.tolerates(disks.length));
+  const least = Math.min(...each);
+  if (least === 0) {
+    return 'NO DISK CAN FAIL WITHOUT LOSING DATA: losing any one of them loses the WHOLE POOL and everything on it.';
+  }
+  if (each.length === 1) {
+    return `DISKS THAT CAN FAIL WITHOUT LOSING DATA: any ${least}. One more loses the WHOLE POOL.`;
+  }
+  const perVdev = each.every((count) => count === least)
+    ? `${least} in each vdev`
+    : each.map((count, index) => `${count} in vdev ${index + 1}`).join(', ');
+  return (
+    `DISKS THAT CAN FAIL WITHOUT LOSING DATA: any ${least}. More are survived only where they fail in ` +
+    `different vdevs, up to ${perVdev}; one more than that in any one vdev loses the WHOLE POOL.`
+  );
+}
+
+/** How long `pool_create` watches the job it started: a ceiling on its patience (#122). */
+const POOL_CREATE_WATCH_MS = 30_000;
+const POOL_CREATE_WATCH_SECONDS = POOL_CREATE_WATCH_MS / 1000;
+
+/** The job states this tool reads as a creation that worked. Its own (#86, #161). */
+const POOL_CREATE_SUCCESS_STATES = new Set(['SUCCESS']);
+
+/** The plan's account of the creation step. */
+function createSentence(args: PoolCreateArgs, sizes: Map<string, number | null>): string {
+  const disks = args.vdevs.flat();
+  const layout = args.vdevs.map((vdev, index) => `vdev ${index + 1}: ${vdev.join(', ')}`).join('; ');
+  return (
+    `Create data pool "${args.name}". THIS ERASES EVERYTHING ON ${plural(disks.length, 'DISK').toUpperCase()}: ` +
+    `${diskNames(disks)}. Whatever they hold now is destroyed, and nothing in this catalog or on the ` +
+    'system brings it back. Each was read as belonging to no pool, not a boot disk, and listed as ' +
+    'unused with no exported pool on it when this plan was made, and the same three reads are made again immediately before this ' +
+    `call. Layout: ${plural(args.vdevs.length, `${args.layout} vdev`)} (${layout}). ` +
+    `${capacitySentence(args, sizes)} ${toleranceSentence(args)} The pool is created unencrypted, ` +
+    'with data vdevs only (no cache, log, special, dedup or spare devices), and with the system\'s ' +
+    'own defaults for everything else, which this plan does not state. This starts a background job, ' +
+    "followed through the client's own tracking, which reads `core.get_jobs` and changes nothing, for " +
+    `at most ${POOL_CREATE_WATCH_SECONDS} seconds. The creation continues if it takes longer.`
+  );
+}
+
+/** The new pool in `storage_pool_status`'s fields and `storage_pool_topology`'s `vdevs`. */
+function createdPool(row: Record<string, unknown>) {
+  return {
+    name: textOrNull(row['name']),
+    status: textOrNull(row['status']),
+    healthy: booleanOrNull(row['healthy']),
+    size_bytes: numberOrNull(row['size']),
+    allocated_bytes: numberOrNull(row['allocated']),
+    free_bytes: numberOrNull(row['free']),
+    vdevs: vdevsOf(row['topology']),
+  };
+}
+
+/**
+ * How to read a `pool_create` result, delivered with it (#131) and kept in the
+ * description until an adapter renders it.
+ */
+const POOL_CREATE_GUIDANCE =
+  '`pool` is the pool READ WHEN THE WATCH ENDS, as the system created it: `storage_pool_status`\'s ' +
+  'name, status, healthy and byte fields, and `vdevs` exactly as `storage_pool_topology` reports ' +
+  'them; whether its feature flags are current is `storage_pool_status`\'s to read. `pool_lookup` is ' +
+  '`FOUND` where that read listed the pool, `NOT_FOUND` where it completed and did not, and ' +
+  '`UNREADABLE` where it failed, with `pool_read_error` saying why; `pool` is null under the last ' +
+  'two, which is this tool being unable to say and not the creation having failed — a creation ' +
+  'still running is not listed yet, and its disks may already have been erased. `ended` is whether ' +
+  'the job was ESTABLISHED to have reached a state it will not move out of; FALSE MEANS NOTHING WAS ' +
+  'ESTABLISHED AND IS NOT ONE ANSWER — the job is still going, or following it failed, or it ' +
+  'reached a state the client does not treat as final, or no job was seen at all. `succeeded` is ' +
+  'true where the job ENDED in `SUCCESS`, false where it ENDED in any other state, and null wherever ' +
+  '`ended` is false. `job_state` is the state the system last reported; `error` the text the job ' +
+  'recorded, which is where a refusal says why; `finished_at` when the job ended, as ISO 8601 UTC, ' +
+  'only where `ended` is true. `job_id` comes from the job event that named this request and is ' +
+  'null where none was seen within the watch, WHICH DOES NOT MEAN NOTHING STARTED; ' +
+  '`tasks_recent_runs` with it follows the job afterwards. `watched_seconds` is the ceiling that ' +
+  'applied, not how long the watch lasted.';
+
+export const poolCreate: MutatingTool = {
+  name: 'pool_create',
+  description:
+    'Creates one ZFS data pool on this TrueNAS system from disks that belong to no pool. IT ERASES ' +
+    'EVERYTHING ON EVERY DISK IT IS GIVEN, and nothing undoes that. Two-phase: called without a ' +
+    'confirmation_token it returns a plan for user approval; called with one it creates the pool. ' +
+    '`name` is the new pool\'s name; one the system does not accept or a pool already has fails the ' +
+    'plan. `layout` is the type of every data vdev — `MIRROR`, `RAIDZ1`, `RAIDZ2`, `RAIDZ3` or ' +
+    '`STRIPE` (no redundancy: losing any disk loses the pool) — and `vdevs` lists each vdev\'s disks ' +
+    'by `name` as `disks_list` reports them, e.g. [["sdb","sdc"],["sdd","sde"]] for two mirrors. A ' +
+    'vdev with fewer disks than its layout needs (2 for a mirror, 3, 4 and 5 for RAIDZ1-3) and a ' +
+    'disk named twice are refused. EVERY DISK IS CHECKED AT PLAN TIME AND AGAIN IMMEDIATELY BEFORE ' +
+    'THE CALL, and refused where the system does not list it, reports it in a pool or reports no ' +
+    'membership, lists it as a boot-pool disk, or does not list it as unused with no EXPORTED pool on ' +
+    'it; a read that fails refuses every disk. The field naming an exported pool is (unconfirmed), and ' +
+    'a disk the system reports without that field is refused. The plan names every disk it will erase and states the ' +
+    'estimated usable capacity and how many disks can fail without losing data. dRAID, encryption ' +
+    'and cache, log, special, dedup or spare vdevs are not offered; the pool takes the system\'s ' +
+    'defaults otherwise. `destructiveness` is `irreversible`, the only tool in the catalog that is: ' +
+    'the destructive-action policy admits this one tool as its exception. THE RESULT IS ABOUT THE MOMENT THE ' +
+    `WATCH ENDED: this tool follows the job for at most ${POOL_CREATE_WATCH_SECONDS} seconds, then ` +
+    'reads the pool and returns. A failure BEFORE anything was seen of the job fails this call, and ' +
+    'even then the disks MAY HAVE BEEN ERASED: read `storage_pool_status` and `disks_list` rather ' +
+    'than assuming nothing happened. ' +
+    POOL_CREATE_GUIDANCE,
+  resultGuidance: POOL_CREATE_GUIDANCE,
+  inputSchema: {
+    type: 'object',
+    properties: {
+      name: { type: 'string', description: 'The new pool\'s name.' },
+      layout: {
+        type: 'string',
+        enum: Object.keys(LAYOUTS),
+        description: 'The type of every data vdev. `STRIPE` has no redundancy at all.',
+      },
+      vdevs: {
+        type: 'array',
+        minItems: 1,
+        items: { type: 'array', minItems: 1, items: { type: 'string' } },
+        description:
+          'Each data vdev\'s disks, by `name` as `disks_list` reports them. EVERY DISK NAMED IS ERASED.',
+      },
+    },
+    required: ['name', 'layout', 'vdevs'],
+  },
+  requiredRole: Role.Full,
+  mutating: true,
+  // The one tool the catalog admits with this value: it chooses what is erased,
+  // and `catalog/catalog.ts` names it as the policy's exception.
+  destructiveness: 'irreversible',
+  normalizeArgs(rawArgs) {
+    const { name, layout, vdevs } = parsePoolCreateArgs(rawArgs);
+    return { name, layout, vdevs };
+  },
+  async plan(ctx, rawArgs): Promise<PlanStep[]> {
+    const args = parsePoolCreateArgs(rawArgs);
+    await checkPoolName(ctx, args.name);
+    const sizes = await checkDisksFree(ctx, args.vdevs.flat());
+    const reads: PlanStep[] = DISK_CHECK_READS.map(({ method, params, reads }) => ({
+      method,
+      params,
+      description:
+        `Read ${reads}, immediately before the call, to check every disk again. Changes nothing. A disk that no ` +
+        'longer passes, or a read that fails, refuses the call and nothing is sent.',
+    }));
+    return [
+      ...reads,
+      { method: 'pool.create', params: poolCreateParams(args), description: createSentence(args, sizes) },
+      {
+        method: 'pool.query',
+        params: queryParams([['name', '=', args.name]]),
+        description:
+          `Read pool "${args.name}" WHEN THE WATCH ABOVE ENDS — up to ${POOL_CREATE_WATCH_SECONDS} ` +
+          'seconds after the call — to report the pool as the system created it. Changes nothing.',
+      },
+    ];
+  },
+  async execute(ctx, rawArgs) {
+    const args = parsePoolCreateArgs(rawArgs);
+    // Not caught: a disk that no longer passes is refused before anything is
+    // sent — a refusal, not a branch to another call (#193).
+    await checkDisksFree(ctx, args.vdevs.flat());
+    const api = ctx.system.client.api;
+    const job = await watchJob(api, api.callAndGetJobId('pool.create', poolCreateParams(args)), {
+      watchMs: POOL_CREATE_WATCH_MS,
+      successStates: POOL_CREATE_SUCCESS_STATES,
+    });
+    const read = await readPoolAfterWatch(ctx, args.name);
+    return {
+      name: args.name,
+      layout: args.layout,
+      vdevs: args.vdevs,
+      pool_lookup: read.lookup,
+      pool_read_error: read.error,
+      pool: read.row === null ? null : createdPool(read.row),
+      watched_seconds: POOL_CREATE_WATCH_SECONDS,
+      ...job,
     };
   },
 };

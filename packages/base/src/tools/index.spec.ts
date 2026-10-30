@@ -3,7 +3,7 @@ import { Role } from '@/interfaces';
 import { createDefaultCatalog } from '@/tools/index';
 
 describe('createDefaultCatalog', () => {
-  it('registers the one hundred and fifteen sketch tools', () => {
+  it('registers the one hundred and sixteen sketch tools', () => {
     expect(createDefaultCatalog().list(Role.Full).map((t) => t.name)).toEqual([
       'system_info',
       'system_update_status',
@@ -123,6 +123,7 @@ describe('createDefaultCatalog', () => {
       'boot_environment_activate',
       'system_reboot',
       'job_abort',
+      'pool_create',
     ]);
   });
 
@@ -132,6 +133,12 @@ describe('createDefaultCatalog', () => {
       expect(createDefaultCatalog().list(Role.Sharing).map((t) => t.name)).not.toContain(name);
       expect(createDefaultCatalog().list(Role.ReadOnly).map((t) => t.name)).not.toContain(name);
     }
+  });
+
+  it('advertises pool_create to a full-access credential only', () => {
+    expect(createDefaultCatalog().list(Role.Full).map((t) => t.name)).toContain('pool_create');
+    expect(createDefaultCatalog().list(Role.Sharing).map((t) => t.name)).not.toContain('pool_create');
+    expect(createDefaultCatalog().list(Role.ReadOnly).map((t) => t.name)).not.toContain('pool_create');
   });
 
   it('advertises vm_create, vm_disk_image_import and vm_update to a full-access credential only', () => {

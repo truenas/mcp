@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { ToolCatalog } from '@/catalog/catalog';
 import { MutatingTool, ReadOnlyTool } from '@/catalog/tool';
 import { Role } from '@/interfaces';
+import { poolCreate } from '@/tools/pools';
 
 const readOnly = (name: string, overrides: Partial<ReadOnlyTool> = {}): ReadOnlyTool => ({
   name,
@@ -43,6 +44,23 @@ describe('ToolCatalog', () => {
     // message widened back to "keeps such operations out of the catalog" — a
     // guarantee this check cannot make — would have passed.
     expect(register).toThrow(/composes an irreversibly destructive operation/);
+  });
+
+  it('admits pool_create as irreversible, and advertises the value it carries', () => {
+    // The policy's one exception (truenas-mcp#30): the tool chooses which disks
+    // are erased, so it composes the destruction and says so.
+    const catalog = new ToolCatalog();
+    catalog.register(poolCreate);
+    expect(catalog.get('pool_create')).toBe(poolCreate);
+    expect(catalog.list(Role.Full)).toEqual([
+      expect.objectContaining({ name: 'pool_create', destructiveness: 'irreversible' }),
+    ]);
+  });
+
+  it('admits the exception by identity, so another tool under its name is rejected', () => {
+    const catalog = new ToolCatalog();
+    const impostor = mutating('pool_create', { destructiveness: 'irreversible' });
+    expect(() => catalog.register(impostor)).toThrow(/composes an irreversibly destructive operation/);
   });
 
   it('registers the reversible value, and advertises it', () => {
