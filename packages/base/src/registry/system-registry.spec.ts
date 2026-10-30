@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { of } from 'rxjs';
+import { NEVER, of } from 'rxjs';
 import { createTrueNasClient, TrueNasApiClient } from '@truenas/api-client';
 import { SystemHandle } from '@/catalog/tool';
 import { SystemSpec } from '@/interfaces';
@@ -421,6 +421,7 @@ describe('defaultClientFactory', () => {
     authenticator: {
       loginWithApiKey: vi.fn(() => of({ response_type: responseType })),
     },
+    connection: { opened$: NEVER, closeConnection: NEVER },
     close: vi.fn(),
   });
 

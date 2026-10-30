@@ -3337,6 +3337,24 @@ system that failed to plan, so the token never covers it. Nothing retries a
 failed system. `systems_connection_status` is the tool that reports these
 states, and its handler only answers for connected systems.
 
+### A connected system logs in again until it is authenticated (truenas-mcp#28)
+
+The api-client reconnects a dropped socket and relogs once when it reopens,
+and it swallows a rejection of that login. A system refusing it while it is
+still starting after a reboot would then answer every call
+`ENOTAUTHENTICATED` for the rest of the session. So `defaultClientFactory`
+also watches each client it connects. While the socket is open and the
+session is not authenticated, it logs in with the system's API key five
+seconds after the socket opened, then every thirty seconds. It stops when a
+login succeeds, the socket closes, or the client is closed. The five seconds
+leave the client's own relogin to answer first.
+
+A call queued while the socket was down is sent as soon as it reopens, before
+any login has answered, so it can still be refused. The watcher fixes the
+calls made after a login succeeds, not that one. Why the system refused the
+relogin in the report was not observed. The specs drive the client's own
+relogin through `@truenas/api-client/testing`, in `reauthentication.spec.ts`.
+
 ### Activating a boot environment refuses on `can_activate`, and only on false (truenas-mcp#5)
 
 `boot_environment_activate` (`src/tools/boot.ts`) takes the `name`

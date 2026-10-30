@@ -1,5 +1,15 @@
 import { createTrueNasClient, type TrueNasApiClient } from '@truenas/api-client';
-import { firstValueFrom } from 'rxjs';
+import {
+  catchError,
+  distinctUntilChanged,
+  EMPTY,
+  exhaustMap,
+  firstValueFrom,
+  of,
+  switchMap,
+  takeUntil,
+  timer,
+} from 'rxjs';
 import { ApiSurface, SystemHandle } from '@/catalog/tool';
 import { CredentialProvider, FileContentReader, SystemSpec } from '@/interfaces';
 
@@ -181,8 +191,44 @@ export const defaultClientFactory: ClientFactory = async (spec) => {
     client.close();
     throw error;
   }
+  keepAuthenticated(client, spec);
   return client;
 };
+
+/** How long a reopened socket is left to the client's own relogin. */
+const RELOGIN_GRACE_MS = 5_000;
+/** How often a session still unauthenticated on an open socket logs in again. */
+const RELOGIN_INTERVAL_MS = 30_000;
+
+/**
+ * Logs in again while the socket is open and the session is not authenticated,
+ * until it is, or the socket closes, or the client is closed.
+ *
+ * The client relogs once when a socket reopens and swallows a rejection, so a
+ * system that refuses that one login while it is still starting after a reboot
+ * would answer every later call `ENOTAUTHENTICATED` (truenas-mcp#28).
+ */
+function keepAuthenticated(client: TrueNasApiClient<ApiSurface>, spec: SystemSpec): void {
+  const { connection, authenticator } = client;
+  connection.opened$
+    .pipe(
+      switchMap((open) => (open ? authenticator.authenticated$ : of(true))),
+      distinctUntilChanged(),
+      switchMap((authenticated) =>
+        authenticated
+          ? EMPTY
+          : timer(RELOGIN_GRACE_MS, RELOGIN_INTERVAL_MS).pipe(
+              exhaustMap(() =>
+                authenticator
+                  .loginWithApiKey({ username: spec.username, key: spec.apiKey })
+                  .pipe(catchError(() => EMPTY)),
+              ),
+            ),
+      ),
+      takeUntil(connection.closeConnection),
+    )
+    .subscribe();
+}
 
 /** How a system is addressed, without the credential it is reached with. */
 export type SystemTarget = Pick<SystemSpec, 'name' | 'hostnames'>;
