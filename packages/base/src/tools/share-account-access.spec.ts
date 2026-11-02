@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { of, throwError } from 'rxjs';
 import { SystemHandle, ToolContext } from '@/catalog/tool';
 import { shareAccess } from '@/tools/index';
+import { smbAccessStep, webUiSentence } from '@/tools/web-ui';
 
 /**
  * `share_access` with an `account` named (#32): one account's read and write,
@@ -290,7 +291,12 @@ describe('share_access — one account', () => {
     it('refuses an account SMB will not authenticate, whatever the ACLs grant', async () => {
       const off = await accountOf({ ['user.query']: [user({ smb: false, groups: [42] })] });
       expect(off.access).toBe('NONE');
-      expect(off.read.reasons).toEqual(['account "alice" is not allowed to use SMB (its smb flag is false)']);
+      expect(off.read.reasons).toEqual([
+        'account "alice" is not allowed to use SMB (its smb flag is false). ' +
+          webUiSentence(smbAccessStep('alice')),
+      ]);
+      // Where a person turns it on, with no password asked for (truenas-mcp#38).
+      expect(off.read.reasons[0]).toContain('(/ui/credentials/users?username=alice)');
       const locked = await accountOf({ ['user.query']: [user({ locked: true, groups: [42] })] });
       expect(locked.read.reasons).toEqual(['account "alice" is locked']);
       const unread = await accountOf({ ['user.query']: [user({ smb: undefined, locked: undefined, groups: [42] })] });

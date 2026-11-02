@@ -24,6 +24,7 @@ import {
   plannedSmbAccess,
   readAccount,
 } from '@/tools/share-account-access';
+import { smbAccessStep, webUiSentence } from '@/tools/web-ui';
 
 /**
  * Shares family: what the system offers to the network, and where from.
@@ -1681,7 +1682,7 @@ async function nameClashSentence(ctx: ToolContext, name: string, exceptId: numbe
  *
  * Plan-time only and not a step: `execute` does not call it (#119).
  */
-async function precheckSentence(ctx: ToolContext, name: string): Promise<string> {
+async function precheckSentence(ctx: ToolContext, name: string, accounts: string[] | null): Promise<string> {
   try {
     await firstValueFrom(ctx.system.client.api.call('sharing.smb.share_precheck', [{ name }]));
   } catch (reason) {
@@ -1691,7 +1692,7 @@ async function precheckSentence(ctx: ToolContext, name: string): Promise<string>
         'called — this system has no such method — so it was not run.'
       );
     }
-    const plain = await noSmbUserText(ctx, reason);
+    const plain = await noSmbUserText(ctx, reason, accounts);
     throw new Error(
       plain === null
         ? `The system's SMB share pre-check refused this share: ${errorText(reason)}`
@@ -1717,9 +1718,14 @@ async function precheckSentence(ctx: ToolContext, name: string): Promise<string>
  * second is read here, and the filter is bandwidth: every row answered must be
  * a record that is definitely not a local SMB account, or nothing is claimed.
  * The way out is the web UI because no tool here sets a password and none turns
- * SMB on.
+ * SMB on; the step names each account the share is meant for, where `accounts`
+ * named any, and otherwise leaves the account to the person.
  */
-async function noSmbUserText(ctx: ToolContext, reason: unknown): Promise<string | null> {
+async function noSmbUserText(
+  ctx: ToolContext,
+  reason: unknown,
+  accounts: string[] | null,
+): Promise<string | null> {
   if (!/\bSMB users?\b/i.test(errorText(reason))) return null;
   let rows: unknown;
   try {
@@ -1738,12 +1744,13 @@ async function noSmbUserText(ctx: ToolContext, reason: unknown): Promise<string 
     return held !== null && (held['smb'] === false || held['local'] === false);
   };
   if (!(rows as unknown[]).every(notSmbUser)) return null;
+  const steps = (accounts ?? [null]).map((account) => webUiSentence(smbAccessStep(account)));
   return (
     'The refusal names an SMB user, and this system lists no local account with SMB access yet: ' +
     'TrueNAS is understood to refuse an SMB share until one exists, unless the system is joined ' +
-    "to a directory service (unconfirmed). Set an account's password and turn on its SMB access in the TrueNAS web UI " +
+    "to a directory service (unconfirmed). A person sets an account's password and turns on its SMB access " +
     'first — no tool in this catalog sets a password, and `user_create` and `user_update` cannot ' +
-    `turn SMB access on — then plan the share again. The system said: ${errorText(reason)}`
+    `turn SMB access on — and then the share is planned again. ${steps.join(' ')} The system said: ${errorText(reason)}`
   );
 }
 
@@ -1871,7 +1878,9 @@ export const smbShareCreate: MutatingTool = {
     '`sharing.smb.share_precheck`, whose refusal fails the plan with its reason. ' +
     'Where the system refuses the share for want of an SMB user and lists no local ' +
     "account with SMB access, the error says so in plain words and that an account's " +
-    'password and SMB access have to be set in the web UI first. NAME THE ACCOUNTS THE SHARE IS ' +
+    'password and SMB access have to be set in the web UI first, naming the page and each account ' +
+    'in `accounts`, and the plan names the same page for any of those accounts whose SMB access is ' +
+    'off. NAME THE ACCOUNTS THE SHARE IS ' +
     'FOR in `accounts` and the plan says, for each, whether the share will admit ' +
     "it and, where it will not, why: the account's own SMB access and lock and " +
     'the filesystem ACL on the path are weighed, and the share-level ACL, which ' +
@@ -1937,7 +1946,7 @@ export const smbShareCreate: MutatingTool = {
     const { fields, accounts } = parseSmbCreateArgs(rawArgs);
     const owner = await datasetOfPath(ctx, fields.path);
     const clash = await nameClashSentence(ctx, fields.name, null);
-    const precheck = await precheckSentence(ctx, fields.name);
+    const precheck = await precheckSentence(ctx, fields.name, accounts);
     const intended = await intendedAccountsSentence(ctx, fields, accounts);
     return [
       {
@@ -1953,7 +1962,7 @@ export const smbShareCreate: MutatingTool = {
     ];
   },
   async execute(ctx, rawArgs) {
-    const { fields } = parseSmbCreateArgs(rawArgs);
+    const { fields, accounts } = parseSmbCreateArgs(rawArgs);
     // The path check is the plan's and is not made again here, as
     // `snapshots_create`'s dataset check is not: `execute` stays a function of
     // the arguments, and a dataset gone since the plan is the middleware's to
@@ -1965,7 +1974,7 @@ export const smbShareCreate: MutatingTool = {
     } catch (reason) {
       // A system with no pre-check method refuses here instead, and the caller
       // is owed the same plain account the plan would have given.
-      const plain = await noSmbUserText(ctx, reason);
+      const plain = await noSmbUserText(ctx, reason, accounts);
       if (plain === null) throw reason;
       throw new Error(`The system refused to create the SMB share. ${plain}`);
     }

@@ -36,6 +36,7 @@ src/content/          bounded file content (see the decision below)
 src/tools/            one file per family; all registered by createDefaultCatalog()
 src/tools/common.ts   the guards and the job watch; not a family, not exported
 src/tools/share-account-access.ts  per-account weighing for share_access and smb_share_create; not a family
+src/tools/web-ui.ts   the web UI step a tool names where it stops at a password; not a family
 src/testing/          fixtures the specs import; not the library, not covered
 src/index.ts          the public barrel — an export here is a contract
 ```
@@ -3734,6 +3735,31 @@ engine by composing `appEngineStatus.handler` (#44), under `engine`, so
 "ready to install" has one reading, and the job's `DockerEntry` answer is read
 for `pool` and `dataset` only. Its tests are in `apps-pool-set.spec.ts`, since
 `apps.spec.ts` would cross #87's 1,500 lines.
+
+### A tool that stops at a password names the web UI page and the account (truenas-mcp#38)
+
+No tool takes, asks for or returns a password, and that stays. Where a step
+needs one, the plan, result or error names where a person does it, through
+`src/tools/web-ui.ts`: a `WebUiStep` of `page` (as the menu names it), `path`
+(the path on the system, selecting the account with `?username=`), `item` and
+`action`, and `webUiSentence` for text. An assistant that can hand a person an
+authenticated link needs the page and the item, and "outside this catalog"
+gave it neither. The page, the query parameter and the field labels were read
+from the web UI's source on `master` (`credentials.routes.ts`,
+`all-users.component.ts`, the user form's sections), not from a live system,
+and every sentence says an earlier release may differ (`WEB_UI_SOURCE`).
+**A path carries the `/ui/` prefix**: the web UI's own routes start at `/`, and
+the middleware's nginx (`nginx.conf.mako`) serves it under `/ui/`, so a route
+copied from the web UI source alone misses the page.
+
+**Name the account the way the page selects it, and say so where you cannot.**
+`user_update` refuses `password` and `smb: true` before it reads the account,
+so those refusals name it by `{ id }` and say how to select it; its plan has
+read the account and names it by username. Where no account is known — the
+SMB share refusal with no `accounts` — the page opens unselected. A new step
+for another page (a dataset's encryption, an app's secret) goes in that module
+beside these, with its source named. `dataset_create`'s refusal of an
+encryption passphrase does not name a page yet.
 
 ## Conventions
 

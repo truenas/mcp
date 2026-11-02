@@ -25,6 +25,7 @@ import {
   switchOutcome,
   textOrNull,
 } from '@/tools/common';
+import { AccountRef, passwordStep, smbAccessStep, webUiSentence } from '@/tools/web-ui';
 
 /**
  * Accounts family: who has an account on this system, what each belongs to,
@@ -672,11 +673,18 @@ export const privilegesList: ReadOnlyTool = {
   },
 };
 
-/** Why every password route is refused, worded once. */
-const PASSWORD_REFUSED =
-  'the account is always created with password login disabled and no password. A password ' +
-  'is a secret, tool arguments are recorded verbatim in the audit trail, and setting one is ' +
-  'not something this catalog does';
+/**
+ * Why every password route is refused, worded once, and where a person sets one
+ * once the account exists. `username` is the argument where it is text.
+ */
+function passwordRefused(username: string | null): string {
+  return (
+    'the account is always created with password login disabled and no password. A password ' +
+    'is a secret, tool arguments are recorded verbatim in the audit trail, and setting one is ' +
+    'not something this catalog does. Create the account without a password; then a person sets one. ' +
+    webUiSentence(passwordStep(username))
+  );
+}
 
 /** Why the remaining `user.create` and `group.create` arguments are refused. */
 const SCOPE_REFUSED = "out of this tool's scope";
@@ -726,10 +734,11 @@ function uniqueNames(value: unknown, key: string, what: string): string[] {
 }
 
 function parseUserCreate(args: Record<string, unknown>): UserCreateArgs {
+  const named = textOrNull(args['username']);
   refuseArgs(
     args,
     ['password', 'random_password', 'password_disabled', 'ssh_password_enabled'],
-    PASSWORD_REFUSED,
+    passwordRefused(named),
   );
   refuseArgs(
     args,
@@ -750,7 +759,8 @@ function parseUserCreate(args: Record<string, unknown>): UserCreateArgs {
     if (smb) {
       throw new Error(
         '"smb" may only be false: SMB authenticates with a password hash, and this tool ' +
-          'creates the account with password login disabled and no password',
+          'creates the account with password login disabled and no password. Create the account ' +
+          `without it; then a person turns SMB access on. ${webUiSentence(smbAccessStep(named))}`,
       );
     }
   }
@@ -1028,9 +1038,9 @@ function usernameSentence(ctx: ToolContext, username: string): Promise<string> {
 }
 
 /** How the account can be logged in to, which is the question a password-less account raises. */
-function loginSentence(sshpubkey: string | undefined): string {
+function loginSentence(parsed: UserCreateArgs): string {
   const unset = 'Setting a password is not something this catalog does.';
-  if (sshpubkey !== undefined) {
+  if (parsed.sshpubkey !== undefined) {
     return (
       ' The account has NO PASSWORD and cannot log in with one. It can log in over SSH with ' +
       'the public key given, where the SSH service is running and admits it — which is not ' +
@@ -1038,8 +1048,9 @@ function loginSentence(sshpubkey: string | undefined): string {
     );
   }
   return (
-    ' The account has NO PASSWORD AND NO SSH KEY, so NOBODY CAN LOG IN TO IT until one is set ' +
-    `outside this catalog. That is the ordinary outcome of this tool, not a failure. ${unset}`
+    ' The account has NO PASSWORD AND NO SSH KEY, so NOBODY CAN LOG IN TO IT until a person sets ' +
+    `one. That is the ordinary outcome of this tool, not a failure. ${unset} ` +
+    webUiSentence(passwordStep(parsed.username))
   );
 }
 
@@ -1048,10 +1059,13 @@ function loginSentence(sshpubkey: string | undefined): string {
  * Worded once, from what `user.create` is always sent, so the plan and the
  * result say the same thing (#33).
  */
-const SHARE_CONNECTION =
-  'THE ACCOUNT CANNOT CONNECT TO SMB SHARES YET: its create is sent with no password and with ' +
-  'SMB access off (smb false), and a person has to set a password and turn SMB access on for it in ' +
-  'the TrueNAS web UI. This catalog does neither.';
+function shareConnection(username: string): string {
+  return (
+    'THE ACCOUNT CANNOT CONNECT TO SMB SHARES YET: its create is sent with no password and with ' +
+    'SMB access off (smb false), and a person has to set a password and turn SMB access on for it. ' +
+    `This catalog does neither. ${webUiSentence(smbAccessStep(username))}`
+  );
+}
 
 /** What the plan says about the home directory. */
 function homeSentence(parsed: UserCreateArgs): string {
@@ -1184,7 +1198,13 @@ const USER_CREATE_GUIDANCE =
   'not evidence that none was — `users_list` shows what the system now holds. ' +
   '`share_connection` says, on every result, that the account cannot connect to ' +
   'SMB shares yet and that a password and SMB access are set for it in the ' +
-  'TrueNAS web UI; it states what was sent, not something read back.';
+  'TrueNAS web UI; it states what was sent, not something read back. `web_ui` is ' +
+  'that step on its own, on every result: `page`, the web UI page as its menu ' +
+  'names it; `path`, the path on the system that opens it with this account ' +
+  'selected, for a link to the host the web UI is reached on; `item`, the account by the username sent; and `action`, what the ' +
+  "person does there. The page and path are read from TrueNAS's current " +
+  'source and not from the system, and an earlier release may lay them out ' +
+  'differently. NO PASSWORD IS ASKED FOR OR TAKEN: the person sets it there.';
 
 export const userCreate: MutatingTool = {
   name: 'user_create',
@@ -1200,7 +1220,8 @@ export const userCreate: MutatingTool = {
     'PASSWORD LOGIN DISABLED: `password` and `random_password` are refused, because ' +
     'a password is a secret and tool arguments and results are recorded verbatim ' +
     'in the audit trail. With no `sshpubkey` NOBODY CAN LOG IN TO THE ACCOUNT ' +
-    'until a password or key is set outside this catalog, and the plan says so. ' +
+    'until a person sets a password or key in the TrueNAS web UI, and the plan ' +
+    'says so and names the page. ' +
     '`smb` accepts only false and false is always sent, since SMB authenticates ' +
     'with a password hash. A GROUP THAT HOLDS A PRIVILEGE IS REFUSED, naming the ' +
     'group and the privilege, as is a group granting sudo commands: membership in ' +
@@ -1223,7 +1244,8 @@ export const userCreate: MutatingTool = {
     'tool, which sends smb false, adds nothing. ' +
     'THE NEW ACCOUNT CANNOT CONNECT TO SMB SHARES until a person sets a password ' +
     'and turns SMB access on for it in the TrueNAS web UI; the plan and the ' +
-    'result both say so. ' +
+    'result both say so and name the page and the account, and so does a ' +
+    'refused `password` or `smb` true. ' +
     '`destructiveness` is `reversible`, but NO TOOL IN THIS CATALOG DELETES A ' +
     'USER: undoing this means deleting the account outside this catalog, and ' +
     'the most this catalog can do is lock it with `user_set_locked`. ' +
@@ -1311,10 +1333,10 @@ export const userCreate: MutatingTool = {
           `${parsed.email === undefined ? '' : `, email ${JSON.stringify(parsed.email)}`}, with ` +
           `primary group ${groupText(primary)} ${memberships}. Password login is disabled ` +
           '(password_disabled true) and SMB access is off (smb false); no group is created ' +
-          `(group_create false).${loginSentence(parsed.sshpubkey)}${homeSentence(parsed)}` +
+          `(group_create false).${loginSentence(parsed)}${homeSentence(parsed)}` +
           `${parsed.shell === undefined ? '' : ` Login shell ${JSON.stringify(parsed.shell)}.`}` +
           `${userDefaultsSentence(parsed)} No group named holds a privilege or grants sudo ` +
-          `commands.${clash} ${SHARE_CONNECTION}`,
+          `commands.${clash} ${shareConnection(parsed.username)}`,
       },
     ];
   },
@@ -1355,7 +1377,8 @@ export const userCreate: MutatingTool = {
                 smb: user.smb,
               },
             ),
-      share_connection: SHARE_CONNECTION,
+      share_connection: shareConnection(parsed.username),
+      web_ui: smbAccessStep(parsed.username),
     };
   },
 };
@@ -2091,15 +2114,30 @@ export const groupCreate: MutatingTool = {
   },
 };
 
-/** Why `user_update` refuses every credential argument, worded once. */
-const CREDENTIAL_REFUSED =
-  'passwords, SSH keys and other credentials are never set or changed by this tool. A credential ' +
-  'is a secret, and tool arguments are recorded verbatim in the audit trail';
+/**
+ * The account a `user_update` refusal names, by the id argument where it is
+ * one; the refusals are made before the account is read, so no username.
+ */
+function refusedAccount(args: Record<string, unknown>): AccountRef {
+  const id = args['id'];
+  return typeof id === 'number' && Number.isInteger(id) ? { id } : null;
+}
 
-/** Why `user_update` takes `smb` only as false. */
-const SMB_ON_REFUSED =
-  '"smb" may only be false: TrueNAS turns SMB access on for an account only together with a new ' +
-  'password, and this tool sets none — turning it on is done outside this catalog';
+/** Why `user_update` refuses every credential argument, and where a person sets one. */
+function credentialRefused(account: AccountRef): string {
+  return (
+    'passwords, SSH keys and other credentials are never set or changed by this tool. A credential ' +
+    `is a secret, and tool arguments are recorded verbatim in the audit trail. ${webUiSentence(passwordStep(account))}`
+  );
+}
+
+/** Why `user_update` takes `smb` only as false, and where a person turns it on. */
+function smbOnRefused(account: AccountRef): string {
+  return (
+    '"smb" may only be false: TrueNAS turns SMB access on for an account only together with a new ' +
+    `password, and this tool sets none. ${webUiSentence(smbAccessStep(account))}`
+  );
+}
 
 /** What a refusal in `user_update` says is not done. */
 const UPDATE_REFUSED = 'the account is not changed';
@@ -2109,7 +2147,7 @@ const UPDATE_REFUSED = 'the account is not changed';
  * fixed key order and only from what was passed, so it is what `normalizeArgs`
  * returns and what the confirmation token binds. `groups` is the complete new
  * set of auxiliary groups, so an empty list removes the account from all of
- * them. `smb` is only ever false (`SMB_ON_REFUSED`).
+ * them. `smb` is only ever false (`smbOnRefused`).
  */
 interface UserUpdateArgs {
   id: number;
@@ -2128,7 +2166,7 @@ function parseUserUpdate(args: Record<string, unknown>): UserUpdateArgs {
   refuseArgs(
     args,
     ['password', 'random_password', 'password_disabled', 'ssh_password_enabled', 'sshpubkey'],
-    CREDENTIAL_REFUSED,
+    credentialRefused(refusedAccount(args)),
   );
   refuseArgs(args, ['locked'], '`user_set_locked` locks and unlocks an account');
   refuseArgs(
@@ -2144,7 +2182,7 @@ function parseUserUpdate(args: Record<string, unknown>): UserUpdateArgs {
   const smb = args['smb'];
   if (smb !== undefined) {
     if (typeof smb !== 'boolean') throw new Error('"smb" must be a boolean');
-    if (smb) throw new Error(SMB_ON_REFUSED);
+    if (smb) throw new Error(smbOnRefused(refusedAccount(args)));
     parsed.smb = false;
   }
   if (UPDATE_FIELDS.every((key) => parsed[key] === undefined)) {
@@ -2285,14 +2323,14 @@ function groupsChange(held: number[] | null, next: MemberGroup[], names: Map<num
 }
 
 /** The SMB line in the plan; `smb` is only ever sent as false. */
-function smbChange(now: boolean | null): string {
+function smbChange(now: boolean | null, account: AccountRef): string {
   if (now === false) return ' SMB access: already off, so unchanged.';
   const lead =
     now === null ? ' SMB access: whether it is on now could not be read; it is turned OFF.' : ' SMB access: on → OFF.';
   return (
     `${lead} The account can no longer authenticate to SMB shares, and TrueNAS removes its SMB ` +
     'password entry (read from the TrueNAS implementation). TURNING IT BACK ON NEEDS A NEW ' +
-    'PASSWORD, which no tool in this catalog sets.'
+    `PASSWORD, which no tool in this catalog sets; a person does it. ${webUiSentence(smbAccessStep(account))}`
   );
 }
 
@@ -2362,13 +2400,16 @@ export const userUpdate: MutatingTool = {
     'home, TrueNAS copies it to the new one in a background job. `smb` ' +
     'accepts only false: TURNING SMB ACCESS ON NEEDS A NEW PASSWORD, and ' +
     'PASSWORDS, SSH KEYS AND EVERY OTHER CREDENTIAL ARE REFUSED as arguments, ' +
-    'as are the username, uid, primary group, email and sudo commands. Locking ' +
+    'as are the username, uid, primary group, email and sudo commands. A ' +
+    'refused credential or `smb` true names the TrueNAS web UI page where a ' +
+    'person sets it. Locking ' +
     'is `user_set_locked`. THE PLAN FAILS — naming why — for an id ' +
     '`users_list` does not report, and for an account that is not local, or ' +
     'is `builtin` or `immutable`, or where either could not be read. ' +
     '`destructiveness` is `reversible`: the same call with the earlier values ' +
     'puts them back, EXCEPT SMB access, which turned off cannot be turned on ' +
-    'again from this catalog; a home directory already copied, which is not ' +
+    'again from this catalog, and the plan names the web UI page where a ' +
+    'person turns it on; a home directory already copied, which is not ' +
     'uncopied; and a group removed that holds a privilege or grants sudo ' +
     'commands, which cannot be added back, since adding one is refused here ' +
     'and by `user_create`. ' +
@@ -2474,7 +2515,7 @@ export const userUpdate: MutatingTool = {
         (parsed.shell === undefined ? '' : fieldChange('Login shell', row['shell'], parsed.shell)) +
         homeChange(parsed, row['home']) +
         groupLine +
-        (parsed.smb === undefined ? '' : smbChange(booleanOrNull(row['smb']))),
+        (parsed.smb === undefined ? '' : smbChange(booleanOrNull(row['smb']), textOrNull(row['username']) ?? { id })),
     });
     return steps;
   },

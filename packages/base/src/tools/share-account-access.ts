@@ -9,6 +9,7 @@ import {
   textOrNull,
 } from '@/tools/common';
 import type { AccessEntry, Acl, NfsExport, ShareAclEntry } from '@/tools/shares';
+import { smbAccessStep, webUiSentence } from '@/tools/web-ui';
 
 /**
  * `share_access`'s answer for one named account: whether it can read and write
@@ -249,7 +250,9 @@ function smbAccountGates(account: Account): Finding[] {
   const found: Finding[] = [];
   const name = `account "${account.username}"`;
   if (account.smb === false) {
-    found.push(refuse(`${name} is not allowed to use SMB (its smb flag is false)`));
+    // No tool turns SMB on, so the refusal names where a person does (truenas-mcp#38).
+    const step = webUiSentence(smbAccessStep(account.username));
+    found.push(refuse(`${name} is not allowed to use SMB (its smb flag is false). ${step}`));
   }
   if (account.smb === null) found.push(unreported(`whether ${name} may use SMB`));
   if (account.locked === true) found.push(refuse(`${name} is locked`));

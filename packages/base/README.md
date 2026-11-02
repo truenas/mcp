@@ -299,6 +299,12 @@ confirmation UX, audit sinks) enters through injected interfaces.
   in the TrueNAS web UI, and its description says which groups give share
   access and which give administrative rights; no group is added unasked.
   Nothing here deletes a user.
+  Wherever a tool stops at a password — `user_create`, `user_update`,
+  `smb_share_create` and `share_access` — its plan, result or error names the
+  web UI page where a person does that step (Credentials > Users), a path that
+  opens it with the account selected, and what to set there. `user_create`'s
+  result also carries that step as `web_ui`, so an assistant can link to it.
+  No password is ever asked for, taken or returned.
   `user_set_locked` locks or unlocks one local account, named by the `id`
   `users_list` reports, and sends nothing but `locked`. Whether a lock revokes
   the account's API keys or ends its open sessions is not established, and its

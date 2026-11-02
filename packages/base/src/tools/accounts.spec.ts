@@ -960,6 +960,18 @@ describe('user_create', () => {
       }
     });
 
+    it('names the web UI page and the account where a refused password or SMB is set (truenas-mcp#38)', () => {
+      const page =
+        'In the TrueNAS web UI, open Credentials > Users (/ui/credentials/users?username=contractor) and, for the ' +
+        'account "contractor",';
+      const refused = (bad: Record<string, unknown>, text: string) =>
+        expect(() => userCreate.normalizeArgs?.(bad)).toThrow(text);
+      refused({ ...args, password: 'hunter2' }, `then a person sets one. ${page} edit it and set a password`);
+      refused({ ...args, smb: true }, `then a person turns SMB access on. ${page} edit it, set a password`);
+      // With no username to select, the page is named without one.
+      refused({ ...args, username: 3, password: 'hunter2' }, '(/ui/credentials/users) and, for the account, selected in the list,');
+    });
+
     it('refuses sudo, uid, idmap, group creation, home mode and lock by name', () => {
       for (const key of ['sudo_commands', 'sudo_commands_nopasswd', 'uid', 'userns_idmap', 'group_create', 'home_mode', 'locked']) {
         reject({ ...args, [key]: 1 }, new RegExp(`"${key}" is not accepted by this tool: out of this tool's scope`));
@@ -1130,6 +1142,10 @@ describe('user_create', () => {
       const [, , bare] = await userCreate.plan(system().ctx, args);
       expect(bare.description).toContain('NO PASSWORD AND NO SSH KEY, so NOBODY CAN LOG IN TO IT');
       expect(bare.description).toContain('That is the ordinary outcome of this tool, not a failure.');
+      expect(bare.description).toContain(
+        'In the TrueNAS web UI, open Credentials > Users (/ui/credentials/users?username=contractor) and, for the ' +
+          'account "contractor", edit it and set a password under Authentication',
+      );
       const [, , keyed] = await userCreate.plan(system().ctx, { ...args, sshpubkey: 'ssh-ed25519 AAAA key' });
       expect(keyed.description).toContain('It can log in over SSH with the public key given');
       expect((keyed.params as Array<Record<string, unknown>>)[0]['sshpubkey']).toBe('ssh-ed25519 AAAA key');
@@ -1139,7 +1155,11 @@ describe('user_create', () => {
       for (const extra of [{}, { sshpubkey: 'ssh-ed25519 AAAA key' }]) {
         const [, , step] = await userCreate.plan(system().ctx, { ...args, ...extra });
         expect(step.description).toContain('THE ACCOUNT CANNOT CONNECT TO SMB SHARES YET');
-        expect(step.description).toContain('turn SMB access on for it in the TrueNAS web UI');
+        expect(step.description).toContain(
+          'This catalog does neither. In the TrueNAS web UI, open Credentials > Users ' +
+            '(/ui/credentials/users?username=contractor) and, for the account "contractor", edit it, set a password',
+        );
+        expect(step.description).toContain('tick "SMB Access" under Allow Access');
       }
     });
 
@@ -1217,6 +1237,14 @@ describe('user_create', () => {
       });
       expect(result['confirmed']).toBe(true);
       expect(result['share_connection']).toContain('THE ACCOUNT CANNOT CONNECT TO SMB SHARES YET');
+      expect(result['web_ui']).toEqual({
+        page: 'Credentials > Users',
+        path: '/ui/credentials/users?username=contractor',
+        item: 'the account "contractor"',
+        action:
+          'edit it, set a password under Authentication ("Password", or "Change Password" on an existing ' +
+          'account) and tick "SMB Access" under Allow Access, then save',
+      });
       const text = JSON.stringify(result);
       for (const secret of ['$6$salt$hash', 'ABCDEF0123456789', 'generated-secret', 'ssh-ed25519', 'old']) {
         expect(text).not.toContain(secret);
@@ -1257,6 +1285,7 @@ describe('user_create', () => {
         const result = await userCreate.execute(system({ 'user.create': response }).ctx, args);
         expect(result).toMatchObject({ user: null, confirmed: null });
         expect((result as Record<string, unknown>)['share_connection']).toContain('web UI');
+        expect((result as Record<string, unknown>)['web_ui']).toMatchObject({ item: 'the account "contractor"' });
       }
     });
   });

@@ -385,7 +385,8 @@ describe('smb_share_create', () => {
           'but NOT to write: the share will be served read-only',
       );
       expect(step.description).toContain(
-        '"bob" WILL NOT BE ADMITTED: account "bob" is not allowed to use SMB (its smb flag is false)',
+        '"bob" WILL NOT BE ADMITTED: account "bob" is not allowed to use SMB (its smb flag is false). ' +
+          'In the TrueNAS web UI, open Credentials > Users (/ui/credentials/users?username=bob) and, for the account "bob",',
       );
       // An unlisted account may be a directory-service one, so it is not called refused.
       expect(step.description).toContain(
@@ -497,7 +498,18 @@ describe('smb_share_create', () => {
           'system lists no local account with SMB access yet',
       );
       await expect(smbShareCreate.plan(failing.ctx, args)).rejects.toThrow(
-        /password and turn on its SMB access in the TrueNAS web UI first .* The system said: TrueNAS server must be joined/,
+        /password and turns on its SMB access first .* open Credentials > Users \(\/ui\/credentials\/users\) and, for the account, selected in the list, .* The system said: TrueNAS server must be joined/,
+      );
+    });
+
+    it('names the web UI page for each account the share is meant for (truenas-mcp#38)', async () => {
+      const none = failingSystem({ 'user.query': [admin] }, { 'sharing.smb.create': refusal });
+      const refused = smbShareCreate.execute(none.ctx, { ...args, accounts: ['alice', 'bob smith'] });
+      await expect(refused).rejects.toThrow(
+        /\(\/ui\/credentials\/users\?username=alice\) and, for the account "alice", edit it, set a password .*tick "SMB Access"/,
+      );
+      await expect(smbShareCreate.execute(none.ctx, { ...args, accounts: ['alice', 'bob smith'] })).rejects.toThrow(
+        '(/ui/credentials/users?username=bob%20smith) and, for the account "bob smith"',
       );
     });
 

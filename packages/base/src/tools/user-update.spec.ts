@@ -106,6 +106,17 @@ describe('user_update', () => {
       reject({ id: 41, smb: 'false' }, /"smb" must be a boolean/);
     });
 
+    it('names the web UI page and the account by id where a refused credential or SMB is set (truenas-mcp#38)', () => {
+      const refused = (bad: Record<string, unknown>, text: string) =>
+        expect(() => userUpdate.normalizeArgs?.(bad)).toThrow(text);
+      const page =
+        'In the TrueNAS web UI, open Credentials > Users (/ui/credentials/users) and, for the account with id 41 ' +
+        '(adding "?username=" and the username `users_list` reports for it to the path selects it),';
+      refused({ id: 41, password: 'x' }, `${page} edit it and set a password`);
+      refused({ id: 41, smb: true }, `${page} edit it, set a password`);
+      refused({ id: 'x', password: 'x' }, 'for the account, selected in the list,');
+    });
+
     it('checks the text fields, the home and the groups', () => {
       reject({ id: 41, full_name: '' }, /"full_name" must be a non-empty string/);
       reject({ id: 41, shell: 3 }, /"shell" must be a non-empty string/);
@@ -252,6 +263,16 @@ describe('user_update', () => {
       expect(already[1].description).toContain('SMB access: already off, so unchanged.');
       const unread = await userUpdate.plan(system({ 'user.query': [{ ...sam, smb: 'yes' }] }).ctx, { id: 41, smb: false });
       expect(unread[1].description).toContain('SMB access: whether it is on now could not be read; it is turned OFF.');
+    });
+
+    it('names the web UI page where a person turns SMB back on, by username or else by id (truenas-mcp#38)', async () => {
+      const off = await userUpdate.plan(system().ctx, { id: 41, smb: false });
+      expect(off[1].description).toContain(
+        `a person does it. In the TrueNAS web UI, open Credentials > Users (/ui/credentials/users?username=${sam.username}) ` +
+          `and, for the account "${sam.username}", edit it, set a password`,
+      );
+      const nameless = await userUpdate.plan(system({ 'user.query': [{ ...sam, username: null }] }).ctx, { id: 41, smb: false });
+      expect(nameless[1].description).toContain('(/ui/credentials/users) and, for the account with id 41 (adding "?username="');
     });
 
     it('fails on an id no listed account has, and on a read that failed', async () => {
