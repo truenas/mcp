@@ -18,6 +18,7 @@ import {
   switchSentence,
   textOrNull,
 } from '@/tools/common';
+import { accountAccess, readAccount } from '@/tools/share-account-access';
 
 /**
  * Shares family: what the system offers to the network, and where from.
@@ -89,7 +90,7 @@ interface Attempt {
  * and the map fields replace the id that arrives before the ACL is ever
  * consulted.
  */
-interface NfsExport {
+export interface NfsExport {
   hosts: string[] | null;
   networks: string[] | null;
   mapall_user: string | null;
@@ -351,10 +352,12 @@ export const sharesList: ReadOnlyTool = {
 interface Selector {
   share: string;
   protocol: Protocol | null;
+  /** The account to weigh every layer for, or null where none was named. */
+  account: string | null;
 }
 
 /** One entry of the ACL on a share's path: a principal, and what it grants. */
-interface AccessEntry {
+export interface AccessEntry {
   tag: string | null;
   name: string | null;
   id: number | null;
@@ -364,7 +367,7 @@ interface AccessEntry {
 }
 
 /** The ACL on a share's path, as this tool presents it. */
-interface Acl {
+export interface Acl {
   type: string | null;
   trivial: boolean | null;
   owner_user: string | null;
@@ -564,7 +567,7 @@ async function readAcl(
  * resolved to none of them is still an entry, and is reported empty rather than
  * dropped.
  */
-interface ShareAclEntry {
+export interface ShareAclEntry {
   name: string | null;
   id: number | null;
   kind: 'USER' | 'GROUP' | null;
@@ -640,12 +643,17 @@ function parseSelector(args: Record<string, unknown>): Selector {
       'share is required: the name of an SMB share, or the exported path of an NFS export',
     );
   }
+  const rawAccount = args['account'];
+  const account = textOrNull(rawAccount);
+  if (rawAccount !== undefined && rawAccount !== null && account === null) {
+    throw new Error('account must be the username of an account on the system');
+  }
   const protocol = args['protocol'];
-  if (protocol === undefined || protocol === null) return { share, protocol: null };
+  if (protocol === undefined || protocol === null) return { share, protocol: null, account };
   if (protocol !== 'SMB' && protocol !== 'NFS') {
     throw new Error(`protocol must be "SMB" or "NFS", not ${JSON.stringify(protocol)}`);
   }
-  return { share, protocol };
+  return { share, protocol, account };
 }
 
 /**
@@ -807,13 +815,43 @@ const SHARE_ACCESS_RESULT_GUIDANCE =
   '`children_only` true means the ' +
   'entry GRANTS NOTHING ON THIS PATH and exists to be inherited by what is ' +
   'created inside it, so its principal does not have the access it appears to ' +
-  'have; null is an entry whose inheritance could not be read. This tool ' +
-  'reads access and changes none of it. It does not report Unix mode bits, ' +
-  'the SMB service\'s own bind addresses, which users are members of a group ' +
-  'named here, or whether a dataset is locked by encryption — so a principal ' +
-  'this reports as having access can still be stopped by something outside ' +
-  'these fields, and this is an upper bound on access rather than a proof of ' +
-  'it.';
+  'have; null is an entry whose inheritance could not be read. `account` is ' +
+  'null unless an account was named. Where one was, it is that account\'s ' +
+  'answer, weighed through every layer above: `username`; `uid`; `groups`, ' +
+  'every group it is in as `name` and `gid`, its primary group first, or null ' +
+  'where its memberships could not be read; `access`, which is `NONE`, ' +
+  '`READ`, `READ_WRITE`, `WRITE_ONLY`, or `UNKNOWN` WHERE EITHER RIGHT COULD ' +
+  'NOT BE ESTABLISHED. `read` and `write` each carry `allowed` (true, false, ' +
+  'or null for not established) and `reasons`. FALSE IS A FINDING: `reasons` ' +
+  'names the ONE layer or entry that refuses it — a disabled share, an ' +
+  'account whose `smb` flag is off or that is locked, a read-only share, or ' +
+  'the share-level or filesystem ACL entry, by its position and principal — ' +
+  'and that refusal stands whatever else could not be read. TRUE IS THE ' +
+  'WEAKER CLAIM that no layer this tool reads refuses it; `reasons` then ' +
+  'names the ACL entries that grant it, which may name a GROUP the account ' +
+  'is in, and the things listed as not read at the end of this text can ' +
+  'still refuse it. Where it is null, `reasons` names everything that could ' +
+  'not be settled. ' +
+  'The share-level ACL is weighed in order as Samba weighs it, the first ' +
+  'entry naming the account and the right deciding; an NFS4 ACL in order, the first entry naming the account and the ' +
+  'right deciding; a POSIX ACL by owner, then a named user, then every group ' +
+  'entry the account matches, capped by `MASK`, then `OTHER`; an entry whose ' +
+  'tag is not one of those makes the answer null. Reading means reading file ' +
+  'data and writing means writing it, each weighed on its own; permission to ' +
+  'traverse or list the directory is not weighed. The machine-level rules ' +
+  'under `smb` and `nfs` are NOT weighed, since an account says nothing about ' +
+  'which machine it connects from. Over NFS the answer is for a request ' +
+  'arriving with this account\'s uid and the groups TrueNAS lists for it; a ' +
+  'mapping that replaces them makes it null, naming the account to ask about ' +
+  'instead, and so does root, whose requests root squashing decides. This ' +
+  'tool reads access and changes none of it. It does not report Unix mode ' +
+  'bits, the SMB service\'s own bind addresses, which users are members of a ' +
+  'group named here (except the one `account` names), whether a dataset is ' +
+  'locked by encryption or set read-only as a ZFS property, whether the SMB ' +
+  'or NFS service is running, or how the NFS server resolves the groups a ' +
+  'client sends — so a principal this reports as having access can still be ' +
+  'stopped by something outside these fields, and this is an upper bound on ' +
+  'access rather than a proof of it.';
 
 export const shareAccess: ReadOnlyTool = {
   name: 'share_access',
@@ -826,7 +864,11 @@ export const shareAccess: ReadOnlyTool = {
     'share nobody can reach are opposite answers. A string matching MORE THAN ' +
     'one share is also an error, listing what it matched — one path can be ' +
     'shared over both protocols at once and the two grant access differently, ' +
-    'so there is no single answer to give. ' +
+    'so there is no single answer to give. Name an `account` to also be told ' +
+    'whether THAT ACCOUNT can read and write the share, with its group ' +
+    'memberships taken into account and the entry that decided named; an ' +
+    'account the system does not list is an error. Only accounts the system ' +
+    'itself holds are searched, not directory-service ones. ' +
     SHARE_ACCESS_RESULT_GUIDANCE,
   resultGuidance: SHARE_ACCESS_RESULT_GUIDANCE,
   inputSchema: {
@@ -844,6 +886,13 @@ export const shareAccess: ReadOnlyTool = {
         description:
           'Only consider shares of this protocol. Omitted, both are searched, ' +
           'and a string matching one of each is an error rather than a guess.',
+      },
+      account: {
+        type: 'string',
+        description:
+          'The username of one account on the system, e.g. "alice". Given, the ' +
+          'result carries an `account` section saying whether that account can ' +
+          'read and write this share, and why.',
       },
     },
     required: ['share'],
@@ -881,10 +930,27 @@ export const shareAccess: ReadOnlyTool = {
     const target = matches[0];
     // Neither read waits on the other: they are separate gates in front of the
     // same share and one failing must not cost the other.
-    const [{ acl, error }, shareAcl] = await Promise.all([
+    const [{ acl, error }, shareAcl, accountRead] = await Promise.all([
       readAcl(system, target.share),
       readShareAcl(system, target.share),
+      selector.account === null ? null : readAccount(system, selector.account),
     ]);
+    const account =
+      accountRead === null
+        ? null
+        : accountAccess(
+            {
+              protocol: target.share.protocol,
+              enabled: target.share.enabled,
+              readOnly: target.readOnly,
+              nfs: target.nfs,
+              shareAcl: shareAcl.entries,
+              shareAclError: shareAcl.error,
+              acl,
+              aclError: error,
+            },
+            accountRead,
+          );
     return {
       protocol: target.share.protocol,
       id: target.share.id,
@@ -898,6 +964,7 @@ export const shareAccess: ReadOnlyTool = {
       share_acl_error: shareAcl.error,
       acl,
       acl_error: error,
+      account,
       // A protocol that could not be listed is reported even though one share
       // was found, because the check for a second match ran over a list that
       // was never read: the ambiguity this tool raises rather than guesses at

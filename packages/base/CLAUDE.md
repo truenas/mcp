@@ -35,6 +35,7 @@ src/execution/        the executor, fan-out, and plan/confirm
 src/content/          bounded file content (see the decision below)
 src/tools/            one file per family; all registered by createDefaultCatalog()
 src/tools/common.ts   the guards and the job watch; not a family, not exported
+src/tools/share-account-access.ts  share_access's per-account weighing; not a family
 src/testing/          fixtures the specs import; not the library, not covered
 src/index.ts          the public barrel — an export here is a contract
 ```
@@ -3605,6 +3606,58 @@ seconds (#122), and the pool is then read by name and reported in
 `vdevsOf`, which that tool now maps through too (#44). `readPoolAfterWatch` is
 the read after the watch that `pool_scrub_run` also makes. The tests are in
 `pool-create.spec.ts`, because `pools.spec.ts` plus this block would pass #87's
+1,500-line trigger.
+
+### One account's access is weighed from the layers `share_access` already reads (truenas-mcp#32)
+
+`share_access` takes an optional `account` and returns an `account` section
+saying whether that account can read and write the share. It is an argument on
+the existing tool rather than a second tool, because the answer is computed from
+exactly the layers `share_access` reads and a caller holding one should be able
+to check it against the other. The weighing lives in
+`src/tools/share-account-access.ts`, which is internal like `common.ts`: it
+reads the account (`user.query`) and its groups (`group.query`, by record id,
+since an ACL names a gid) and folds the layers `shares.ts` mapped. It does not
+read a layer a second time.
+
+- **Every right is three-valued, and a refusal outranks an unknown.** Access is
+  the narrowest of the layers, so one layer that definitely refuses settles the
+  answer whatever another could not read; `UNKNOWN` is only for a right no layer
+  refused and some layer could not settle. An entry that cannot be placed (a SID
+  this code cannot resolve, an unread permission, a tag it does not know) counts
+  only where it could have changed the answer: an unplaced allow beside an entry
+  that grants it outright changes nothing.
+- **Memberships are read whole or not at all** (#93). A group one short answers
+  "not a member" for the group that decides, so a group the read did not list,
+  or one whose gid did not read, nulls `groups` and every group entry becomes
+  unplaceable.
+- **The kernel's and Samba's own rules are followed, not simplified.** NFS4
+  entries are walked in order and the first that names the account and the
+  right decides; POSIX goes owner, named user, group class (a matching group
+  that grants nothing refuses, it does not fall through to `OTHER`), then
+  `OTHER`, with `MASK` capping all but the owner and `OTHER`; the SMB
+  share-level ACL is walked in order too, as Samba's access check walks it,
+  so a `DENIED` after an allow that already granted the right changes
+  nothing. Whether the middleware stores those entries deny-first is not
+  read here; walking in order gives the right answer either way.
+- **What it does not weigh is stated, not approximated.** Host and network
+  rules decide machines, not accounts. An NFS mapping replaces the identity the
+  ACL sees, so the filesystem ACL is not weighed for the named account at all
+  there, and the answer names the mapped account instead; root is not weighed
+  over NFS whatever the maproot fields say, because root squashing, not a field
+  this reads, decides what its requests arrive as. A POSIX entry whose tag is
+  not one of the six this weighs might be the `MASK` or the account's own
+  entry, so it makes the answer UNKNOWN rather than being skipped. A
+  `DISABLED` ACL leaves the mode bits, which are not read. Traverse rights are
+  not weighed. Directory-service accounts are not searched; one the system
+  does not list is an error, as a share that does not exist is.
+- **True is the weaker answer.** It means no layer this reads refuses the
+  right; the dataset's ZFS `readonly`, an encryption lock and the service being
+  stopped can still refuse it, and the guidance says so. False names the one
+  layer that refuses.
+
+The tests are in `share-account-access.spec.ts`, driven through the
+`share_access` handler, since `shares.spec.ts` plus them would pass #87's
 1,500-line trigger.
 
 ## Conventions

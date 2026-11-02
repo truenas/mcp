@@ -405,6 +405,8 @@ describe('share_access', () => {
       share_acl_error: null,
       acl,
       acl_error: null,
+      // No account was named, so there is no account's answer to give.
+      account: null,
       failures: [],
     });
   });
@@ -427,6 +429,7 @@ describe('share_access', () => {
       share_acl_error: null,
       acl,
       acl_error: null,
+      account: null,
       failures: [],
     });
   });
@@ -597,6 +600,7 @@ describe('share_access', () => {
       'share_acl_error',
       'acl',
       'acl_error',
+      'account',
       'failures',
     ]);
     expect(Object.keys(result['smb'] as object)).toEqual(['hosts_allow', 'hosts_deny']);
