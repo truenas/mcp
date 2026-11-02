@@ -9,6 +9,7 @@ import {
   userUpdate,
 } from '@/tools/accounts';
 import { alertClassSet, alertsDismiss, alertSettings, alertsList, alertsRestore } from '@/tools/alerts';
+import { appCatalogDetails } from '@/tools/app-catalog';
 import {
   appEngineStatus,
   appInstall,
@@ -130,7 +131,7 @@ import {
   vmUpdate,
 } from '@/tools/vms';
 
-/** The sketch's catalog: sixty-two read-only tools plus fifty-five mutating tools. */
+/** The sketch's catalog: sixty-three read-only tools plus fifty-nine mutating tools. */
 export function createDefaultCatalog(): ToolCatalog {
   const catalog = new ToolCatalog();
   catalog.register(systemInfo);
@@ -158,6 +159,7 @@ export function createDefaultCatalog(): ToolCatalog {
   catalog.register(appEngineStatus);
   catalog.register(appsUpdateSummary);
   catalog.register(appLogs);
+  catalog.register(appCatalogDetails);
   catalog.register(vmsList);
   catalog.register(vmLogs);
   catalog.register(vmDevices);
@@ -263,6 +265,7 @@ export {
   alertSettings,
   alertsList,
   alertsRestore,
+  appCatalogDetails,
   appEngineStatus,
   appInstall,
   appLogs,

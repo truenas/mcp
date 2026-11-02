@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  additionalStorageKinds,
   defaultRunAs,
   defaultWebPort,
   folderEntryShape,
@@ -132,13 +133,35 @@ describe('defaultRunAs', () => {
 });
 
 describe('ownStorage', () => {
-  it("names each of the app's own storage entries and its default kind, not the additional list", () => {
+  it("names each of the app's own storage entries, its default kind and the kinds it offers, not the additional list", () => {
+    const kinds = ['host_path', 'ix_volume', 'temporary'];
     expect(ownStorage(jellyfinForm())).toEqual([
-      { label: 'Jellyfin Config Storage', type: 'ix_volume' },
-      { label: 'Jellyfin Cache Storage', type: 'ix_volume' },
-      { label: 'Jellyfin Transcode Storage', type: 'temporary' },
+      { label: 'Jellyfin Config Storage', type: 'ix_volume', kinds },
+      { label: 'Jellyfin Cache Storage', type: 'ix_volume', kinds },
+      { label: 'Jellyfin Transcode Storage', type: 'temporary', kinds },
     ]);
     expect(ownStorage([])).toEqual([]);
+  });
+
+  it('answers null kinds where the type field states no choices or is missing', () => {
+    const entry = (attrs: unknown[]): unknown[] => [group('storage', '', [group('data', 'Data', attrs)])];
+    expect(ownStorage(entry([{ variable: 'type', label: 'Type', schema: { type: 'string', default: 'x' } }]))).toEqual([
+      { label: 'Data', type: 'x', kinds: null },
+    ]);
+    expect(ownStorage(entry([]))).toEqual([{ label: 'Data', type: null, kinds: null }]);
+  });
+});
+
+describe('additionalStorageKinds', () => {
+  it('reads the kinds an additional storage entry can be', () => {
+    expect(additionalStorageKinds(jellyfinForm())).toEqual(['host_path', 'ix_volume', 'cifs']);
+  });
+
+  it('answers null where the form has no additional storage list, or its entry states no kinds', () => {
+    expect(additionalStorageKinds([storageQuestion([])])).toBeNull();
+    expect(additionalStorageKinds([])).toBeNull();
+    const untyped = { ...additionalStorage, schema: { ...additionalStorage.schema, items: [group('entry', 'Entry', [])] } };
+    expect(additionalStorageKinds([storageQuestion([untyped])])).toBeNull();
   });
 });
 

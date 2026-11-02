@@ -36,7 +36,7 @@ src/content/          bounded file content (see the decision below)
 src/tools/            one file per family; all registered by createDefaultCatalog()
 src/tools/common.ts   the guards and the job watch; not a family, not exported
 src/tools/share-account-access.ts  per-account weighing for share_access and smb_share_create; not a family
-src/tools/app-form.ts  reading a catalog app's install form, for app_install; not a family
+src/tools/app-form.ts  reading a catalog app's install form, for app_install and app_catalog_details; not a family
 src/tools/web-ui.ts   the web UI step a tool names where it stops at a password; not a family
 src/testing/          fixtures the specs import; not the library, not covered
 src/index.ts          the public barrel — an export here is a contract
@@ -3774,8 +3774,8 @@ with the form's default, read from `plugins/apps/schema_construction_utils.py`
 (on `master`) and not checked against a live system.
 
 The form is read through `src/tools/app-form.ts`, which is internal like
-`common.ts`. A tool that reports what an app's form asks for (#41) should read
-through it too, so the two cannot disagree. It walks the questions the way the
+`common.ts`. `app_catalog_details` (#41), which reports what an app's form asks
+for, reads through it too, so the two cannot disagree. It walks the questions the way the
 middleware validates them: a field takes the value sent or its default, a
 `show_if` is evaluated over its siblings, and a hidden field is skipped. A
 `show_if` it cannot read counts as holding, which can only find more to ask
@@ -3796,6 +3796,33 @@ with the same refusals, because the token binds the arguments and not the
 catalog (#187). The folder `stat` and the install name check are plan-time only.
 The tests are in `app-install.spec.ts` and `app-form.spec.ts`, and the install
 forms they use are in `src/testing/app-forms.ts`.
+
+### Reading the catalog is its own family, and reads the form with nothing sent (truenas-mcp#41)
+
+`app_catalog_details` is in `src/tools/app-catalog.ts` and not in `apps.ts`:
+its row is a catalog entry, which shares no field with an installed
+application, and #98 makes the row shape decide the file. It has two modes,
+exactly one per call. `search` reads `catalog.apps` once and reports the
+listing's fields for each match. `apps` adds one `catalog.get_app_details` per
+app and train, which carries every version's form, so it is capped at ten
+names rather than run over every match.
+
+**The form is read through `app-form.ts` with no values sent**, which is what
+`app_install` sends for an app given no folders. So `secrets_required` and
+`required_without_default` are exactly `app_install`'s refusals, and the
+description says a non-empty one means `app_install` refuses. The storage
+kinds come from each `type` field's `enum`, through `ownStorage` and
+`additionalStorageKinds`; a `type` with no `enum` reports null kinds, since it
+states no choices rather than offering none. Fields hidden by a `show_if`
+under the defaults are not counted, so a choice that shows more fields (an SMB
+share as storage) can ask for more, and the description says so.
+
+The listing's fields (title, description, latest version) come from
+`catalog.apps` alone, so an entry whose details read failed still carries them
+and one fact has one source. The form reported is that of the listing's
+`latest_version`. Versions are sorted newest first by a numeric collation
+and capped at twenty, with `versions_total`. The readme and changelog are
+unbounded prose and are not reported (#101).
 
 ## Conventions
 

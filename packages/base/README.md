@@ -24,7 +24,7 @@ confirmation UX, audit sinks) enters through injected interfaces.
   `storage_list_datasets`, `datasets_quota_report`, `dataset_permissions`,
   `system_dataset_config`,
   `disks_list`, `disks_temperature`, `apps_list`,
-  `app_engine_status`, `apps_update_summary`, `app_logs`,
+  `app_engine_status`, `apps_update_summary`, `app_logs`, `app_catalog_details`,
   `vms_list`, `vm_logs`, `vm_devices`, `container_list`,
   `alerts_list`, `snapshots_list`,
   `replication_status`, `replication_topology`,
@@ -427,6 +427,14 @@ confirmation UX, audit sinks) enters through injected interfaces.
   is published on. The catalog and the form are read again just before the
   call. The result says whether the app is running when the watch ends.
   Nothing here deletes an app.
+  `app_catalog_details` reads what the catalog offers rather than what is
+  installed. A `search` reports what the catalog's listing says about each
+  match. Naming up to ten apps also reports each one's versions and what the
+  latest version's install form asks for: the storage kinds each entry can use,
+  the secrets the person has to choose, and any other required setting with no
+  default. The form is read the way `app_install` reads it, so an app reported
+  as needing a secret is one `app_install` refuses. The readme and changelog
+  are not reported.
   `app_logs` reads the recent output of one application's containers, one
   entry per container with its service name, id, image and state. It is the
   catalog's first read over an event source: `app.container_log_follow` sends

@@ -3,9 +3,9 @@ import { recordOrNull, textOrNull } from '@/tools/common';
 /**
  * Reading a catalog application's install form, the questions the web UI's
  * install page is drawn from. Internal, as `common.ts` is: not a family, not
- * registered, not exported from `src/index.ts`. `app_install` reads through it,
- * and a tool reporting what the form asks for should too, so the two cannot
- * disagree about what a form needs (truenas-mcp#40, #41).
+ * registered, not exported from `src/index.ts`. `app_install` and
+ * `app_catalog_details` both read through it, so the two cannot disagree about
+ * what a form needs (truenas-mcp#40, #41).
  *
  * The form is `versions[<version>].schema.questions` on `catalog.get_app_details`,
  * which the client types as an open record. Its shape was read from the apps
@@ -162,10 +162,26 @@ export function defaultRunAs(questions: unknown): { user: number | null; group: 
   return { user: numberValue(field(runAs, 'user')?.value), group: numberValue(field(runAs, 'group')?.value) };
 }
 
-/** One of the app's own storage entries and the kind its form defaults it to. */
+function enumValues(schema: Record<string, unknown>): unknown[] {
+  const choices = schema['enum'];
+  return (Array.isArray(choices) ? choices : []).map((choice) => recordOrNull(choice)?.['value']);
+}
+
+/**
+ * The storage kinds a `type` field offers, as the form names them, or null
+ * where the field states no choices: a field with no `enum` is not one that
+ * offers nothing.
+ */
+function storageKinds(type: Question | undefined): string[] | null {
+  if (type === undefined || !Array.isArray(type.schema['enum'])) return null;
+  return enumValues(type.schema).filter((value): value is string => typeof value === 'string');
+}
+
+/** One of the app's own storage entries, the kind its form defaults it to, and the kinds it offers. */
 export interface OwnStorage {
   label: string;
   type: string | null;
+  kinds: string[] | null;
 }
 
 /** The app's own storage entries under `storage`, every one but the additional list. */
@@ -174,18 +190,34 @@ export function ownStorage(questions: unknown): OwnStorage[] {
   if (storage === undefined) return [];
   return applying(storage.schema['attrs'], null)
     .filter(({ q }) => q.schema['type'] === 'dict')
-    .map(({ q }) => ({ label: q.label, type: textOrNull(field(q, 'type')?.value) }));
+    .map(({ q }) => {
+      const type = field(q, 'type');
+      return { label: q.label, type: textOrNull(type?.value), kinds: storageKinds(type?.q) };
+    });
+}
+
+/** The question an entry of the form's `storage.additional_storage` list is drawn from, or undefined. */
+function additionalEntry(questions: unknown): Question | undefined {
+  const list = questionsIn(topLevel(questions, 'storage')?.schema['attrs']).find(
+    (q) => q.variable === 'additional_storage' && q.schema['type'] === 'list',
+  );
+  return questionsIn(list?.schema['items'])[0];
+}
+
+/**
+ * The kinds an `additional_storage` entry can be, or null where the form has
+ * no such list or its entry states no choices.
+ */
+export function additionalStorageKinds(questions: unknown): string[] | null {
+  const entry = additionalEntry(questions);
+  if (entry === undefined) return null;
+  return storageKinds(questionsIn(entry.schema['attrs']).find((q) => q.variable === 'type'));
 }
 
 /** Which optional fields an `additional_storage` entry offers beside the ones a folder needs. */
 export interface FolderEntryShape {
   readOnly: boolean;
   aclEnable: boolean;
-}
-
-function enumValues(schema: Record<string, unknown>): unknown[] {
-  const choices = schema['enum'];
-  return (Array.isArray(choices) ? choices : []).map((choice) => recordOrNull(choice)?.['value']);
 }
 
 /**
@@ -195,10 +227,7 @@ function enumValues(schema: Record<string, unknown>): unknown[] {
  * cannot be given one of the person's folders from here is told apart.
  */
 export function folderEntryShape(questions: unknown): FolderEntryShape | null {
-  const list = questionsIn(topLevel(questions, 'storage')?.schema['attrs']).find(
-    (q) => q.variable === 'additional_storage' && q.schema['type'] === 'list',
-  );
-  const entry = questionsIn(list?.schema['items'])[0];
+  const entry = additionalEntry(questions);
   if (entry === undefined) return null;
   const fields = questionsIn(entry.schema['attrs']);
   const named = (variable: string): Question | undefined => fields.find((q) => q.variable === variable);

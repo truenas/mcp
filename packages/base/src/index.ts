@@ -110,6 +110,7 @@ export {
   appEngineStatus,
   appsUpdateSummary,
   appLogs,
+  appCatalogDetails,
   appUpgrade,
   appRollback,
   appStart,
