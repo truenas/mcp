@@ -44,7 +44,8 @@ import {
  * tool rather than a call a reader has to go elsewhere for (#197); `app_start`
  * and `app_stop` power one application on and off, as a pair for the same
  * reason (truenas-mcp#6). Installing an app exists on the middleware and is not
- * in this catalog.
+ * in this catalog. `apps_pool_set` chooses the pool applications run on, and
+ * only where none has been chosen (truenas-mcp#39).
  *
  * `app_logs` reads one application's container output, which is what a caller
  * reaches for after one of those four did not leave the app running
@@ -350,7 +351,7 @@ export const appEngineStatus: ReadOnlyTool = {
     'PENDING, INITIALIZING and STOPPING are transient, and UNCONFIGURED means ' +
     'the applications feature has never been set up on this system — commonly ' +
     'because no pool has been chosen to hold it, which is a configuration ' +
-    'answer rather than a fault. THE SET IS NOT CLOSED and any other value is ' +
+    'answer rather than a fault and one `apps_pool_set` settles. THE SET IS NOT CLOSED and any other value is ' +
     'to be read as itself. `description` is the prose the system offered about ' +
     'that status, written for a person, and is null where it offered none. ' +
     '`unavailable` is null where the engine was read, and otherwise what the ' +
@@ -1771,6 +1772,212 @@ export const appLogs: ReadOnlyTool = {
       app_name: name,
       requested_lines: wanted,
       containers: await Promise.all(chosen.map((entry) => readContainerLog(system, name, entry, wanted))),
+    };
+  },
+};
+
+/*
+ * `apps_pool_set`: choosing the pool applications run on, where none has been
+ * chosen yet (truenas-mcp#39).
+ *
+ * `docker.update` takes the pool beside every other app engine setting, and on a
+ * system that already has one it MOVES the applications: read from the
+ * middleware's `plugins/docker/config.py` (`do_update`, on `master`), a changed
+ * pool stops every running application and the engine before the new one is
+ * written, and `migrate_applications` copies their data across. Moving is out of
+ * this tool's scope, so a pool already chosen refuses, and so does a setting
+ * that could not be read: a check that defaults to "nothing chosen" lets the move
+ * reach approval unchecked (#193). `migrate_applications` is refused as an
+ * argument and SENT as false (#197).
+ *
+ * THE CHECK IS A STEP AND IS MADE AGAIN IN `execute`, as `user_create`'s is
+ * (#187). The token binds the pool name and not the setting the plan read, so a
+ * pool chosen elsewhere between plan and approval would turn this call into the
+ * move; it is refused before anything is sent. That is a refusal, not a branch.
+ *
+ * The result reads the engine through `app_engine_status`'s handler when the
+ * watch ends, so readiness has one reading (#44).
+ */
+
+/** How long `apps_pool_set` watches its job: a ceiling on its patience, not an estimate (#122). */
+const APPS_POOL_WATCH_MS = 30_000;
+const APPS_POOL_WATCH_SECONDS = APPS_POOL_WATCH_MS / 1000;
+
+function parseAppsPool(args: Record<string, unknown>): string {
+  refuseArgs(
+    args,
+    ['migrate_applications'],
+    'moving applications to another pool is not in this catalog; this tool always sends migrate_applications false',
+  );
+  const pool = args['pool'];
+  if (typeof pool !== 'string' || pool === '') {
+    throw new Error('"pool" is required and must be a data pool\'s name as `storage_pool_status` reports it');
+  }
+  return pool;
+}
+
+/** The update's params, in one place so the plan names exactly the call `execute` makes. */
+function appsPoolParams(pool: string): JobParams<ApiSurface, 'docker.update'> {
+  return [{ pool, migrate_applications: false }];
+}
+
+/**
+ * Refuses unless the system reports that no pool has been chosen for
+ * applications. Only an explicit null is "none": a pool named, a value of
+ * another type, a field missing and a failed read all refuse.
+ */
+async function assertNoAppsPool(ctx: ToolContext): Promise<void> {
+  let held: Record<string, unknown> | null;
+  try {
+    held = recordOrNull(await firstValueFrom(ctx.system.client.api.call('docker.config')));
+  } catch (reason) {
+    throw new Error(
+      `Which pool applications use could not be read (docker.config failed: ${errorText(reason)}), so ` +
+        'no pool is set',
+    );
+  }
+  const current = held?.['pool'];
+  if (current === null) return;
+  const named = textOrNull(current);
+  if (named !== null && named !== '') {
+    throw new Error(
+      `Applications on this system already use the pool "${named}". This tool only chooses a pool where none ` +
+        'has been chosen; moving applications to another pool is not in this catalog',
+    );
+  }
+  throw new Error('The system did not report which pool applications use, so no pool is set');
+}
+
+/** Refuses a pool `pool.query` does not list by that name, matched on the response (#121, #153). */
+async function assertPoolListed(ctx: ToolContext, pool: string): Promise<void> {
+  let rows: unknown;
+  try {
+    rows = await firstValueFrom(ctx.system.client.api.query('pool.query', [['name', '=', pool]]));
+  } catch (reason) {
+    throw new Error(`Whether a pool named "${pool}" exists could not be read (pool.query failed: ${errorText(reason)})`);
+  }
+  const listed = (Array.isArray(rows) ? rows : []).some((row) => textOrNull(recordOrNull(row)?.['name']) === pool);
+  if (!listed) {
+    throw new Error(
+      `No pool named "${pool}" on this system — \`storage_pool_status\` lists the data pools by name, and the ` +
+        'boot pool is not one of them',
+    );
+  }
+}
+
+/** The job's answer, through the allowlist, read only where the job ended (#195). */
+interface AppsPoolAnswer {
+  answered: { pool: string | null; dataset: string | null } | null;
+}
+
+function appsPoolAnswer(record: Record<string, unknown> | null, ended: boolean): AppsPoolAnswer {
+  if (!ended) return { answered: null };
+  const entry = recordOrNull(record?.['result']);
+  if (entry === null) return { answered: null };
+  return { answered: { pool: textOrNull(entry['pool']), dataset: textOrNull(entry['dataset']) } };
+}
+
+/** `app_engine_status`'s answer, re-read field by field as a composite owes it (#44). */
+async function engineAfter(system: SystemHandle): Promise<Record<string, unknown>> {
+  const held = recordOrNull(await appEngineStatus.handler({ system }, {}));
+  return {
+    unavailable: textOrNull(held?.['unavailable']),
+    running: booleanOrNull(held?.['running']),
+    status: textOrNull(held?.['status']),
+    description: textOrNull(held?.['description']),
+  };
+}
+
+const APPS_POOL_SET_GUIDANCE =
+  '`requested_pool` is the pool named. ' +
+  APP_WATCH_GUIDANCE +
+  "`answered` is the app engine's settings as the job's own answer gives them — `pool`, and `dataset`, the " +
+  'dataset the system keeps applications in — read only where `ended` is true and null everywhere else, and ' +
+  'also null where the job ended without answering with settings. `engine` is `app_engine_status` read WHEN THE ' +
+  'WATCH ENDS, with its fields and their meanings: `engine.running` true is applications being ready to ' +
+  'install, and a PENDING or INITIALIZING `status` there is an engine still coming up, not a failed call.';
+
+export const appsPoolSet: MutatingTool = {
+  name: 'apps_pool_set',
+  description:
+    'Chooses the pool TrueNAS applications run on, on a system where NONE HAS BEEN CHOSEN YET — the case ' +
+    '`app_engine_status` reports as UNCONFIGURED, and until which no application can be installed. Two-phase: ' +
+    'called without a confirmation_token it returns a plan for user approval; called with one it starts the ' +
+    'change. `pool` is a data pool\'s name as `storage_pool_status` reports it; A POOL THE SYSTEM DOES NOT LIST ' +
+    'FAILS THE PLAN. WHERE APPLICATIONS ALREADY USE A POOL THE PLAN FAILS, NAMING IT, and so does a setting that ' +
+    'could not be read; the same check is made again immediately before the call, and refuses it there. ' +
+    'MOVING APPLICATIONS TO ANOTHER POOL IS NOT IN THIS CATALOG: `migrate_applications` is refused and sent as ' +
+    'false, and no other app engine setting is taken. The system keeps its applications\' data in a dataset it ' +
+    'makes on the chosen pool. `destructiveness` is `reversible`, but NO TOOL HERE UNDOES IT: clearing the ' +
+    'pool again stops the app engine and every application on it. THE RESULT IS ABOUT THE JOB THIS CALL ' +
+    'STARTED: the tool watches it for at most `watched_seconds`, leaving it going, and then reads the app ' +
+    'engine as `app_engine_status` does, which says whether applications are ready to install. ' +
+    APPS_POOL_SET_GUIDANCE,
+  resultGuidance: APPS_POOL_SET_GUIDANCE,
+  inputSchema: {
+    type: 'object',
+    properties: {
+      pool: {
+        type: 'string',
+        description: "The data pool to hold applications, by its name as `storage_pool_status` reports it.",
+      },
+    },
+    required: ['pool'],
+  },
+  requiredRole: Role.Full,
+  mutating: true,
+  // A pool can be cleared again, by a call no tool here makes; the description
+  // says so and what clearing it stops (#153).
+  destructiveness: 'reversible',
+  normalizeArgs(rawArgs) {
+    return { pool: parseAppsPool(rawArgs) };
+  },
+  async plan(ctx, rawArgs): Promise<PlanStep[]> {
+    const pool = parseAppsPool(rawArgs);
+    await assertNoAppsPool(ctx);
+    await assertPoolListed(ctx, pool);
+    return [
+      {
+        method: 'docker.config',
+        params: [],
+        description:
+          'Read which pool applications use AGAIN, immediately before the call. If one has been chosen since ' +
+          'this plan was made, the call is refused and nothing is sent. Changes nothing.',
+      },
+      {
+        method: 'docker.update',
+        params: appsPoolParams(pool),
+        description:
+          `Choose the pool "${pool}" to hold applications. The system reports no pool chosen today, so no ` +
+          'application is installed for this to move or stop. The system makes the dataset it keeps ' +
+          'applications in on that pool and starts the app engine there. `migrate_applications` is sent as ' +
+          'false. A system not licensed for applications rejects the call. ' +
+          `${appWatchSentence(APPS_POOL_WATCH_SECONDS)}`,
+      },
+      {
+        method: 'docker.status',
+        params: [],
+        description:
+          `Read the app engine's status WHEN THE WATCH ENDS — UP TO ${APPS_POOL_WATCH_SECONDS} SECONDS AFTER ` +
+          'THE CALL IS MADE — as `app_engine_status` reports it, to say whether applications are ready to ' +
+          'install. An engine still INITIALIZING there is not a failed call. Changes nothing.',
+      },
+    ];
+  },
+  async execute(ctx, rawArgs) {
+    const pool = parseAppsPool(rawArgs);
+    await assertNoAppsPool(ctx);
+    const api = ctx.system.client.api;
+    const job: WatchedJob & AppsPoolAnswer = await watchJob(api, api.callAndGetJobId('docker.update', appsPoolParams(pool)), {
+      watchMs: APPS_POOL_WATCH_MS,
+      successStates: APP_JOB_SUCCESS_STATES,
+      extra: appsPoolAnswer,
+    });
+    return {
+      requested_pool: pool,
+      watched_seconds: APPS_POOL_WATCH_SECONDS,
+      ...job,
+      engine: await engineAfter(ctx.system),
     };
   },
 };

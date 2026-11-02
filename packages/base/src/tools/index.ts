@@ -14,6 +14,7 @@ import {
   appLogs,
   appRollback,
   appsList,
+  appsPoolSet,
   appStart,
   appStop,
   appsUpdateSummary,
@@ -242,6 +243,7 @@ export function createDefaultCatalog(): ToolCatalog {
   catalog.register(appRollback);
   catalog.register(appStart);
   catalog.register(appStop);
+  catalog.register(appsPoolSet);
   catalog.register(vmCreate);
   catalog.register(vmDiskImageImport);
   catalog.register(vmUpdate);
@@ -263,6 +265,7 @@ export {
   appLogs,
   appRollback,
   appsList,
+  appsPoolSet,
   appStart,
   appStop,
   appsUpdateSummary,

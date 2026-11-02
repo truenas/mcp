@@ -3714,6 +3714,27 @@ stated as "no web interface", because a custom app need not declare one (#93).
 `connectedHost` catches everything: the spec fakes carry no `connection`, and
 a closed client completes the observable rather than answering.
 
+### Choosing the apps pool refuses a pool already chosen, twice (truenas-mcp#39)
+
+`apps_pool_set` sends `docker.update` with `pool` and `migrate_applications:
+false`, and nothing else. Read from the middleware's `plugins/docker/config.py`
+(`do_update`, on `master`): a changed pool stops every running application and
+the engine before writing the new one, so on a system that already has a pool
+this call would MOVE the applications. That is out of scope, so the tool
+refuses wherever `docker.config` reports a pool, and also wherever it cannot be
+read. Only an explicit null `pool` counts as "none chosen" (#193's direction).
+The check is a plan step and is made again in `execute` before the call, as
+`user_create`'s privilege check is (#187). The token binds the pool name and not
+the setting, so a pool chosen in between is refused rather than moved.
+
+The named pool must be listed by `pool.query`, matched on the response; that
+read is plan-time only and not a step (#119). The licence refusal the
+middleware makes is stated in the plan and not read. The result reads the
+engine by composing `appEngineStatus.handler` (#44), under `engine`, so
+"ready to install" has one reading, and the job's `DockerEntry` answer is read
+for `pool` and `dataset` only. Its tests are in `apps-pool-set.spec.ts`, since
+`apps.spec.ts` would cross #87's 1,500 lines.
+
 ## Conventions
 
 - **A tool description must not promise more than the normalization delivers.**
