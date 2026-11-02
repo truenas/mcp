@@ -18,7 +18,12 @@ import {
   switchSentence,
   textOrNull,
 } from '@/tools/common';
-import { accountAccess, readAccount } from '@/tools/share-account-access';
+import {
+  type AccountAccess,
+  accountAccess,
+  plannedSmbAccess,
+  readAccount,
+} from '@/tools/share-account-access';
 
 /**
  * Shares family: what the system offers to the network, and where from.
@@ -529,12 +534,12 @@ function mapAcl(row: {
  */
 async function readAcl(
   system: SystemHandle,
-  share: Share,
+  path: string | null,
 ): Promise<{ acl: Acl | null; error: string | null }> {
-  if (share.path === null) {
+  if (path === null) {
     return { acl: null, error: 'the system reported no path for this share, so it has no ACL' };
   }
-  if (share.path === 'EXTERNAL') {
+  if (path === 'EXTERNAL') {
     return {
       acl: null,
       error:
@@ -549,7 +554,7 @@ async function readAcl(
     // result reports, and an id it cannot resolve is left for this tool to
     // report raw rather than being dropped.
     const acl = await firstValueFrom(
-      system.client.api.call('filesystem.getacl', [share.path, true, true]),
+      system.client.api.call('filesystem.getacl', [path, true, true]),
     );
     return { acl: mapAcl(acl), error: null };
   } catch (reason) {
@@ -931,7 +936,7 @@ export const shareAccess: ReadOnlyTool = {
     // Neither read waits on the other: they are separate gates in front of the
     // same share and one failing must not cost the other.
     const [{ acl, error }, shareAcl, accountRead] = await Promise.all([
-      readAcl(system, target.share),
+      readAcl(system, target.share.path),
       readShareAcl(system, target.share),
       selector.account === null ? null : readAccount(system, selector.account),
     ]);
@@ -1402,8 +1407,34 @@ function parseSmbFields(args: Record<string, unknown>): SmbShareFields {
   return fields;
 }
 
-/** What `smb_share_create` was asked to do. */
+/** What `smb_share_create` sends. */
 type SmbCreate = SmbShareFields & { name: string; path: string };
+
+/** The most accounts one plan weighs, since each is two reads. */
+const MAX_INTENDED_ACCOUNTS = 20;
+
+/**
+ * The accounts the share is meant for, or null where none were named. Never
+ * sent: the plan weighs them and the create does not take them. A name given
+ * twice is refused rather than weighed twice.
+ */
+function parseIntendedAccounts(value: unknown): string[] | null {
+  if (value === undefined) return null;
+  const message = `"accounts" must be a list of 1 to ${MAX_INTENDED_ACCOUNTS} distinct usernames`;
+  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_INTENDED_ACCOUNTS) {
+    throw new Error(message);
+  }
+  if (!value.every((name) => textOrNull(name) !== null) || new Set(value).size !== value.length) {
+    throw new Error(message);
+  }
+  return value as string[];
+}
+
+/** What `smb_share_create` was asked: what it sends, and whom the plan weighs. */
+function parseSmbCreateArgs(args: Record<string, unknown>): { fields: SmbCreate; accounts: string[] | null } {
+  const fields = parseSmbCreate(args);
+  return { fields, accounts: parseIntendedAccounts(args['accounts']) };
+}
 
 function parseSmbCreate(args: Record<string, unknown>): SmbCreate {
   refuseArgs(args, ['options', 'audit'], OPTIONS_REFUSED);
@@ -1660,11 +1691,122 @@ async function precheckSentence(ctx: ToolContext, name: string): Promise<string>
         'called — this system has no such method — so it was not run.'
       );
     }
-    throw new Error(`The system's SMB share pre-check refused this share: ${errorText(reason)}`);
+    const plain = await noSmbUserText(ctx, reason);
+    throw new Error(
+      plain === null
+        ? `The system's SMB share pre-check refused this share: ${errorText(reason)}`
+        : `The system's SMB share pre-check refused this share. ${plain}`,
+    );
   }
   return (
     " The system's own SMB share pre-check (sharing.smb.share_precheck) accepted it; what that " +
     'check covers is (unconfirmed).'
+  );
+}
+
+/**
+ * What to tell a caller whose share was refused for want of an SMB user, or
+ * null where that is not what happened — the refusal then reaches the caller as
+ * the system worded it.
+ *
+ * Both halves must hold: the refusal itself names an SMB user, and this system
+ * lists no local account with SMB access. The first keeps an unrelated refusal
+ * (a taken name, a bad path) on a system joined to a directory service, which
+ * needs no local SMB user, from being reworded; the middleware's wording is
+ * (unconfirmed), and a wording it does not match passes through unchanged. The
+ * second is read here, and the filter is bandwidth: every row answered must be
+ * a record that is definitely not a local SMB account, or nothing is claimed.
+ * The way out is the web UI because no tool here sets a password and none turns
+ * SMB on.
+ */
+async function noSmbUserText(ctx: ToolContext, reason: unknown): Promise<string | null> {
+  if (!/\bSMB users?\b/i.test(errorText(reason))) return null;
+  let rows: unknown;
+  try {
+    rows = await firstValueFrom(
+      ctx.system.client.api.query('user.query', [
+        ['smb', '=', true],
+        ['local', '=', true],
+      ]),
+    );
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(rows)) return null;
+  const notSmbUser = (row: unknown) => {
+    const held = recordOrNull(row);
+    return held !== null && (held['smb'] === false || held['local'] === false);
+  };
+  if (!(rows as unknown[]).every(notSmbUser)) return null;
+  return (
+    'The refusal names an SMB user, and this system lists no local account with SMB access yet: ' +
+    'TrueNAS is understood to refuse an SMB share until one exists, unless the system is joined ' +
+    "to a directory service (unconfirmed). Set an account's password and turn on its SMB access in the TrueNAS web UI " +
+    'first — no tool in this catalog sets a password, and `user_create` and `user_update` cannot ' +
+    `turn SMB access on — then plan the share again. The system said: ${errorText(reason)}`
+  );
+}
+
+/** The plan's account of one intended account: an answer, or why there is none. */
+function admissionPhrase(username: string, access: AccountAccess): string {
+  const { read, write } = access;
+  const why = (reasons: string[]) => reasons.join('; ');
+  if (read.allowed === false) return `"${username}" WILL NOT BE ADMITTED: ${why(read.reasons)}`;
+  if (read.allowed === null) {
+    return `"${username}": whether the share admits it could not be established (${why(read.reasons)})`;
+  }
+  const writing =
+    write.allowed === true
+      ? 'and to write'
+      : write.allowed === false
+        ? `but NOT to write: ${why(write.reasons)}`
+        : `and whether it may write could not be established (${why(write.reasons)})`;
+  return `"${username}" is admitted to read (${why(read.reasons)}), ${writing}`;
+}
+
+/**
+ * What the plan says about the accounts the share is meant for (truenas-mcp#35).
+ *
+ * Plan-time only and not a step, since `execute` makes none of these reads
+ * (#119), and a read that fails leaves that account's answer unestablished
+ * rather than failing the plan (#154). An account the system does not list is
+ * stated as not weighed rather than refused or failing the plan: it may be a
+ * directory-service account, which `readAccount` does not search.
+ */
+async function intendedAccountsSentence(
+  ctx: ToolContext,
+  fields: SmbCreate,
+  accounts: string[] | null,
+): Promise<string> {
+  if (accounts === null) return '';
+  const [{ acl, error }, reads] = await Promise.all([
+    readAcl(ctx.system, fields.path),
+    Promise.all(
+      accounts.map((name) =>
+        readAccount(ctx.system, name).catch((reason: unknown) => ({
+          username: name,
+          error: `${errorText(reason)}, so it was not weighed`,
+        })),
+      ),
+    ),
+  ]);
+  const share = { enabled: fields.enabled ?? null, readOnly: fields.readonly ?? null, acl, aclError: error };
+  const answers = reads.map((read) => plannedSmbAccess(share, read));
+  const refused = answers.filter((answer) => answer.read.allowed === false);
+  const switchedOn =
+    fields.enabled === undefined
+      ? ' They are for the share switched on: `enabled` was not sent, and whether the system ' +
+        'creates it switched on is its default, which is not read here.'
+      : '';
+  return (
+    ` Of the ${plural(accounts.length, 'account')} this share is meant for, ` +
+    `${refused.length === 0 ? 'none is' : `${refused.length} ${refused.length === 1 ? 'is' : 'are'}`} ` +
+    `known to be refused: ${accounts.map((name, index) => admissionPhrase(name, answers[index])).join('; ')}.` +
+    `${switchedOn} ` +
+    "Each is weighed through the account's own SMB access and lock and the filesystem ACL on the " +
+    'path, as `share_access` weighs them. The share-level ACL is NOT weighed, because the share ' +
+    "does not exist yet; a new share's is understood to allow everyone (unconfirmed), and " +
+    '`share_access` with `account` weighs it once the share exists.'
   );
 }
 
@@ -1727,6 +1869,14 @@ export const smbShareCreate: MutatingTool = {
     'made and not again. THE PLAN NAMES EVERY SMB SHARE ALREADY ANSWERING TO THE ' +
     'NAME IN ANY LETTER CASE, and runs the system\'s own pre-check, ' +
     '`sharing.smb.share_precheck`, whose refusal fails the plan with its reason. ' +
+    'Where the system refuses the share for want of an SMB user and lists no local ' +
+    "account with SMB access, the error says so in plain words and that an account's " +
+    'password and SMB access have to be set in the web UI first. NAME THE ACCOUNTS THE SHARE IS ' +
+    'FOR in `accounts` and the plan says, for each, whether the share will admit ' +
+    "it and, where it will not, why: the account's own SMB access and lock and " +
+    'the filesystem ACL on the path are weighed, and the share-level ACL, which ' +
+    'does not exist until the share does, is not. An account the system does not ' +
+    'list, which may be a directory-service account, is named as not weighed. ' +
     'A SHARE IS AN EXPOSURE: the path becomes reachable over SMB by whoever the ' +
     "dataset's ACL admits, and `share_access` reports who that is. This tool does " +
     "not ask for any change to the dataset's ACL or permissions, and whether the " +
@@ -1762,6 +1912,15 @@ export const smbShareCreate: MutatingTool = {
         enum: [DEFAULT_SHARE],
         description: `Optional, and only "${DEFAULT_SHARE}", which is what is sent either way.`,
       },
+      accounts: {
+        type: 'array',
+        items: { type: 'string' },
+        minItems: 1,
+        maxItems: MAX_INTENDED_ACCOUNTS,
+        description:
+          'Optional; the usernames of the accounts this share is meant for, e.g. ["alice"]. ' +
+          'Not sent: the plan says which of them the share will not admit, and why.',
+      },
     },
     required: ['name', 'path'],
   },
@@ -1771,13 +1930,15 @@ export const smbShareCreate: MutatingTool = {
   // exposes is stated in the plan rather than recorded here.
   destructiveness: 'reversible',
   normalizeArgs(rawArgs) {
-    return parseSmbCreate(rawArgs);
+    const { fields, accounts } = parseSmbCreateArgs(rawArgs);
+    return accounts === null ? fields : { ...fields, accounts };
   },
   async plan(ctx, rawArgs): Promise<PlanStep[]> {
-    const fields = parseSmbCreate(rawArgs);
+    const { fields, accounts } = parseSmbCreateArgs(rawArgs);
     const owner = await datasetOfPath(ctx, fields.path);
     const clash = await nameClashSentence(ctx, fields.name, null);
     const precheck = await precheckSentence(ctx, fields.name);
+    const intended = await intendedAccountsSentence(ctx, fields, accounts);
     return [
       {
         method: 'sharing.smb.create',
@@ -1787,20 +1948,27 @@ export const smbShareCreate: MutatingTool = {
           `${Object.entries(fields)
             .map(([key, value]) => `${key} ${sentValue(value as string | boolean)}`)
             .join(', ')}. ${pathSentence(fields.path, owner)}${exposureSentence(fields.path)}` +
-          `${defaultsSentence(fields)}${clash}${precheck}`,
+          `${defaultsSentence(fields)}${clash}${precheck}${intended}`,
       },
     ];
   },
   async execute(ctx, rawArgs) {
-    const fields = parseSmbCreate(rawArgs);
+    const { fields } = parseSmbCreateArgs(rawArgs);
     // The path check is the plan's and is not made again here, as
     // `snapshots_create`'s dataset check is not: `execute` stays a function of
     // the arguments, and a dataset gone since the plan is the middleware's to
-    // refuse.
+    // refuse. The intended accounts are the plan's alone too.
     const requested = { purpose: DEFAULT_SHARE, ...fields };
-    const created: unknown = await firstValueFrom(
-      ctx.system.client.api.call('sharing.smb.create', [requested]),
-    );
+    let created: unknown;
+    try {
+      created = await firstValueFrom(ctx.system.client.api.call('sharing.smb.create', [requested]));
+    } catch (reason) {
+      // A system with no pre-check method refuses here instead, and the caller
+      // is owed the same plain account the plan would have given.
+      const plain = await noSmbUserText(ctx, reason);
+      if (plain === null) throw reason;
+      throw new Error(`The system refused to create the SMB share. ${plain}`);
+    }
     const held = recordOrNull(created);
     const share = held === null ? null : smbShareRow(held);
     return {

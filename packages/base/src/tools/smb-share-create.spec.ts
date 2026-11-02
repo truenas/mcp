@@ -338,6 +338,217 @@ describe('smb_share_create', () => {
     });
   });
 
+  describe('the accounts the share is meant for (truenas-mcp#35)', () => {
+    /** Every account on the system; the fake answers with all of them whatever the filter. */
+    const users = [
+      { id: 5, uid: 1001, username: 'alice', smb: true, locked: false, group: { id: 40 }, groups: [42] },
+      { id: 6, uid: 1002, username: 'bob', smb: false, locked: false, group: { id: 41 }, groups: [] },
+    ];
+    const groups = [
+      { id: 40, gid: 1001, name: 'alice' },
+      { id: 41, gid: 1002, name: 'bob' },
+      { id: 42, gid: 3000, name: 'staff' },
+    ];
+    const acl = {
+      acltype: 'NFS4',
+      trivial: false,
+      uid: 0,
+      gid: 0,
+      user: 'root',
+      group: 'wheel',
+      acl: [{ tag: 'GROUP', id: 3000, who: 'staff', type: 'ALLOW', perms: { BASIC: 'MODIFY' }, flags: { BASIC: 'INHERIT' } }],
+    };
+    const withAccounts = (overrides: Partial<Record<string, unknown>> = {}) =>
+      system({ 'user.query': users, 'group.query': groups, 'filesystem.getacl': acl, ...overrides });
+
+    it('keeps the accounts through normalization, and refuses a list it cannot weigh', () => {
+      expect(smbShareCreate.normalizeArgs?.({ ...args, accounts: ['alice'] })).toEqual({
+        ...args,
+        accounts: ['alice'],
+      });
+      const many = Array.from({ length: 21 }, (_, index) => `user${index}`);
+      for (const accounts of [[], 'alice', ['alice', ''], ['alice', 3], ['alice', 'alice'], many]) {
+        expect(() => smbShareCreate.normalizeArgs?.({ ...args, accounts })).toThrow(
+          /"accounts" must be a list of 1 to 20 distinct usernames/,
+        );
+      }
+    });
+
+    it('names which accounts the share will not admit, and why', async () => {
+      const [step] = await smbShareCreate.plan(withAccounts().ctx, {
+        ...args,
+        accounts: ['alice', 'bob', 'carol'],
+      });
+      expect(step.description).toContain('Of the 3 accounts this share is meant for, 1 is known to be refused:');
+      expect(step.description).toContain(
+        '"alice" is admitted to read (filesystem ACL entry 1 (GROUP staff: ALLOW MODIFY) allows it), ' +
+          'but NOT to write: the share will be served read-only',
+      );
+      expect(step.description).toContain(
+        '"bob" WILL NOT BE ADMITTED: account "bob" is not allowed to use SMB (its smb flag is false)',
+      );
+      // An unlisted account may be a directory-service one, so it is not called refused.
+      expect(step.description).toContain(
+        '"carol": whether the share admits it could not be established (the system lists no account named ' +
+          '"carol" (accounts from a directory service are not searched), so it was not weighed)',
+      );
+      expect(step.description).toContain('The share-level ACL is NOT weighed');
+      expect(step.description).toContain('They are for the share switched on: `enabled` was not sent');
+      // The accounts are the plan's alone and are not sent.
+      expect(step.params).toEqual([
+        { purpose: 'DEFAULT_SHARE', name: 'projects', path: '/mnt/tank/projects', readonly: true },
+      ]);
+    });
+
+    it('refuses every account where the share is created switched off', async () => {
+      const [step] = await smbShareCreate.plan(withAccounts().ctx, {
+        ...args,
+        enabled: false,
+        accounts: ['alice', 'carol'],
+      });
+      expect(step.description).toContain('2 are known to be refused');
+      expect(step.description).toContain(
+        '"alice" WILL NOT BE ADMITTED: the share will be created switched off (enabled false)',
+      );
+      expect(step.description).toContain(
+        '"carol" WILL NOT BE ADMITTED: the share will be created switched off (enabled false)',
+      );
+      const [on] = await smbShareCreate.plan(withAccounts().ctx, { ...args, enabled: true, accounts: ['alice'] });
+      expect(on.description).not.toContain('They are for the share switched on');
+    });
+
+    it('names a locked account as refused', async () => {
+      const locked = users.map((row) => (row.username === 'alice' ? { ...row, locked: true } : row));
+      const [step] = await smbShareCreate.plan(withAccounts({ 'user.query': locked }).ctx, {
+        ...args,
+        accounts: ['alice'],
+      });
+      expect(step.description).toContain('"alice" WILL NOT BE ADMITTED: account "alice" is locked');
+    });
+
+    it('reads the ACL on the path being shared', async () => {
+      const { ctx, call } = withAccounts();
+      await smbShareCreate.plan(ctx, { ...args, accounts: ['alice'] });
+      expect(call).toHaveBeenCalledWith('filesystem.getacl', ['/mnt/tank/projects', true, true]);
+    });
+
+    it('leaves writing unestablished where readonly is not sent, since the default is not read', async () => {
+      const [step] = await smbShareCreate.plan(withAccounts().ctx, {
+        name: 'projects',
+        path: '/mnt/tank/projects',
+        accounts: ['alice'],
+      });
+      expect(step.description).toContain('none is known to be refused');
+      expect(step.description).toContain(
+        "and whether it may write could not be established (whether the share will be read-only is the system's default, which is not read here)",
+      );
+      const [writable] = await smbShareCreate.plan(withAccounts().ctx, { ...args, readonly: false, accounts: ['alice'] });
+      expect(writable.description).toContain('allows it), and to write.');
+    });
+
+    it('states rather than fails when the ACL could not be read', async () => {
+      const failing = failingSystem(
+        {
+          'pool.dataset.query': datasets,
+          'sharing.smb.query': [],
+          'sharing.smb.share_precheck': null,
+          'user.query': users,
+          'group.query': groups,
+        },
+        { 'filesystem.getacl': { reason: 'No such file or directory' } },
+      );
+      const [step] = await smbShareCreate.plan(failing.ctx, { ...args, accounts: ['alice'] });
+      expect(step.description).toContain(
+        '"alice": whether the share admits it could not be established (the filesystem ACL could not be read: No such file or directory)',
+      );
+    });
+
+    it('states an account that could not be read as unestablished, not as refused', async () => {
+      const failing = failingSystem(
+        { 'pool.dataset.query': datasets, 'sharing.smb.query': [], 'sharing.smb.share_precheck': null, 'filesystem.getacl': acl },
+        { 'user.query': { reason: 'Not authorized' } },
+      );
+      const [step] = await smbShareCreate.plan(failing.ctx, { ...args, accounts: ['alice'] });
+      expect(step.description).toContain('none is known to be refused');
+      expect(step.description).toContain('"alice": whether the share admits it could not be established (the account could not be read: Not authorized)');
+    });
+
+    it('reads no account and no ACL where none is named', async () => {
+      const { ctx, query, call } = withAccounts();
+      const [step] = await smbShareCreate.plan(ctx, args);
+      expect(query).not.toHaveBeenCalledWith('user.query', expect.anything());
+      expect(call).not.toHaveBeenCalledWith('filesystem.getacl', expect.anything());
+      expect(step.description).not.toContain('meant for');
+    });
+  });
+
+  describe('a refusal while the system has no SMB user yet (truenas-mcp#35)', () => {
+    const refusal = { reason: 'TrueNAS server must be joined to a directory service or have at least one local SMB user' };
+    const admin = { username: 'admin', smb: false, local: true };
+
+    it('says so plainly in the plan, and where to go next', async () => {
+      const failing = failingSystem(
+        { 'pool.dataset.query': datasets, 'sharing.smb.query': [], 'user.query': [admin] },
+        { 'sharing.smb.share_precheck': refusal },
+      );
+      const plan = smbShareCreate.plan(failing.ctx, args);
+      await expect(plan).rejects.toThrow(
+        "The system's SMB share pre-check refused this share. The refusal names an SMB user, and this " +
+          'system lists no local account with SMB access yet',
+      );
+      await expect(smbShareCreate.plan(failing.ctx, args)).rejects.toThrow(
+        /password and turn on its SMB access in the TrueNAS web UI first .* The system said: TrueNAS server must be joined/,
+      );
+    });
+
+    it('passes the refusal through as worded where an SMB user exists or the users could not all be read', async () => {
+      for (const rows of [[{ username: 'alice', smb: true, local: true }], [admin, 'junk'], [{ username: 'x' }], { rows: [] }]) {
+        const failing = failingSystem(
+          { 'pool.dataset.query': datasets, 'sharing.smb.query': [], 'user.query': rows },
+          { 'sharing.smb.share_precheck': refusal },
+        );
+        await expect(smbShareCreate.plan(failing.ctx, args)).rejects.toThrow(
+          `The system's SMB share pre-check refused this share: ${refusal.reason}`,
+        );
+      }
+      const unread = failingSystem(
+        { 'pool.dataset.query': datasets, 'sharing.smb.query': [] },
+        { 'sharing.smb.share_precheck': refusal, 'user.query': new Error('Not authorized') },
+      );
+      await expect(smbShareCreate.plan(unread.ctx, args)).rejects.toThrow(
+        `The system's SMB share pre-check refused this share: ${refusal.reason}`,
+      );
+    });
+
+    it('does not reword a refusal for another reason, even where the system has no SMB user', async () => {
+      // A system joined to a directory service needs no local SMB user, and its
+      // refusals for other reasons must reach the caller as worded.
+      const taken = { reason: 'Share with this name already exists' };
+      const { ctx, query } = failingSystem(
+        { 'pool.dataset.query': datasets, 'sharing.smb.query': [], 'user.query': [admin] },
+        { 'sharing.smb.share_precheck': taken },
+      );
+      await expect(smbShareCreate.plan(ctx, args)).rejects.toThrow(
+        `The system's SMB share pre-check refused this share: ${taken.reason}`,
+      );
+      expect(query).not.toHaveBeenCalledWith('user.query', expect.anything());
+      const create = failingSystem({ 'user.query': [admin] }, { 'sharing.smb.create': taken });
+      await expect(smbShareCreate.execute(create.ctx, args)).rejects.toBe(taken);
+    });
+
+    it('says so plainly when the create itself refuses, and rethrows any other refusal as it was', async () => {
+      const none = failingSystem({ 'user.query': [admin] }, { 'sharing.smb.create': refusal });
+      await expect(smbShareCreate.execute(none.ctx, args)).rejects.toThrow(
+        'The system refused to create the SMB share. The refusal names an SMB user',
+      );
+      const some = failingSystem(
+        { 'user.query': [{ username: 'alice', smb: true, local: true }] },
+        { 'sharing.smb.create': refusal },
+      );
+      await expect(smbShareCreate.execute(some.ctx, args)).rejects.toBe(refusal);
+    });
+  });
+
   describe('what it reports', () => {
     it('creates with exactly what the plan named, and makes no other call', async () => {
       const { ctx, call, query } = system();

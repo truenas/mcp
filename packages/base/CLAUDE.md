@@ -35,7 +35,7 @@ src/execution/        the executor, fan-out, and plan/confirm
 src/content/          bounded file content (see the decision below)
 src/tools/            one file per family; all registered by createDefaultCatalog()
 src/tools/common.ts   the guards and the job watch; not a family, not exported
-src/tools/share-account-access.ts  share_access's per-account weighing; not a family
+src/tools/share-account-access.ts  per-account weighing for share_access and smb_share_create; not a family
 src/testing/          fixtures the specs import; not the library, not covered
 src/index.ts          the public barrel — an export here is a contract
 ```
@@ -3669,6 +3669,31 @@ read a layer a second time.
 The tests are in `share-account-access.spec.ts`, driven through the
 `share_access` handler, since `shares.spec.ts` plus them would pass #87's
 1,500-line trigger.
+
+### A share's intended accounts are weighed before it exists (truenas-mcp#35)
+
+`smb_share_create` takes an optional `accounts`, which is never sent, and its
+plan says for each whether the share will admit it. The weighing is
+`plannedSmbAccess` in `share-account-access.ts`, over the layers that exist
+before the share does: the account's `smb` and `locked`, and the filesystem
+ACL on the path, read and weighed exactly as `share_access` does. The
+share-level ACL is NOT weighed, since there is none to read yet, and the plan
+says so. A `readonly` not sent leaves writing unestablished rather than
+allowed, because the system's default is not read; an `enabled: false` refuses
+every account, and an `enabled` not sent makes the plan say its answers are
+for the share switched on. An account the system does not list is stated as
+not weighed, not as refused: it may be a directory-service account, which
+`readAccount` does not search. Every read is plan-time only and its failure is
+stated (#119, #154).
+
+**A refusal for want of an SMB user is put in plain words.** Both halves must
+hold: the pre-check's refusal (or the create's, where no pre-check exists)
+names an SMB user, and one `user.query` finds every row definitely not a local
+SMB account. Then the error says so and points at the web UI, since no tool
+here sets a password or turns SMB on. Otherwise the system's wording passes
+through unchanged — a system joined to a directory service needs no local SMB
+user, and its refusals for other reasons must not be reworded as this one. The
+middleware's wording and the rule behind it are `(unconfirmed)`.
 
 ## Conventions
 

@@ -254,8 +254,11 @@ confirmation UX, audit sinks) enters through injected interfaces.
   audit settings, and neither asks for any change to the dataset's ACL. The
   create plan names the dataset the path belongs to, every share already
   answering to the name in any letter case, and what the system's own pre-check
-  said; the update plan states each value beside the one it replaces. Nothing
-  here deletes an SMB share.
+  said; the update plan states each value beside the one it replaces. Given the
+  `accounts` a new share is meant for, the create plan also says which of them
+  it will not admit and why, from each account's SMB access and the path's
+  ACL. A share refused because the system has no SMB user yet is reported in
+  plain words, pointing at the web UI. Nothing here deletes an SMB share.
   `nfs_share_create` exports a dataset's mountpoint or a directory inside one
   over NFS, and `nfs_share_update` changes an existing export's path, comment,
   networks, hosts, read-only, identity mapping, security or enabled setting.

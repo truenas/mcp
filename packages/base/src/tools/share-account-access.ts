@@ -17,7 +17,9 @@ import type { AccessEntry, Acl, NfsExport, ShareAclEntry } from '@/tools/shares'
  * Not a family and not a tool. `share_access` reads every layer in front of a
  * share; this module reads the account and its groups and then weighs those
  * layers for that account alone, so the reading of each layer stays in
- * `shares.ts` and is not repeated here.
+ * `shares.ts` and is not repeated here. `smb_share_create`'s plan weighs the
+ * accounts a share is meant for through the same functions, over the layers
+ * that exist before the share does (`plannedSmbAccess`).
  *
  * EVERY ANSWER IS THREE-VALUED. A right is allowed, refused, or not
  * established, and the third is never collapsed into either of the others: a
@@ -534,7 +536,11 @@ function posixGroupClass(posix: PosixAcl, acl: Acl, account: Account): Finding |
 }
 
 /** The filesystem ACL on the path, for one right. */
-function aclFinding(layers: ShareLayers, account: Account, right: Right): Finding {
+function aclFinding(
+  layers: Pick<ShareLayers, 'acl' | 'aclError'>,
+  account: Account,
+  right: Right,
+): Finding {
   const acl = layers.acl;
   if (acl === null) {
     return unknown(`the filesystem ACL could not be read: ${layers.aclError ?? NO_REASON}`);
@@ -586,22 +592,82 @@ function level(read: boolean | null, write: boolean | null): AccountAccess['acce
   return write ? 'WRITE_ONLY' : 'NONE';
 }
 
+/** The answer for an account that could not be read, beside the gates that refuse everyone. */
+function unreadAccount(read: { username: string; error: string }, both: Finding[], writeOnly: Finding[]): AccountAccess {
+  const unread = unknown(read.error);
+  const readAnswer = combine([...both, unread]);
+  const writeAnswer = combine([...both, ...writeOnly, unread]);
+  return {
+    username: read.username,
+    uid: null,
+    groups: null,
+    access: level(readAnswer.allowed, writeAnswer.allowed),
+    read: readAnswer,
+    write: writeAnswer,
+  };
+}
+
+/** The `account` section's shape, from an account and its two answers. */
+function answered(account: Account, answers: Record<Right, RightAnswer>): AccountAccess {
+  return {
+    username: account.username,
+    uid: account.uid,
+    groups: account.groups === null ? null : account.groups.map(({ name, gid }) => ({ name, gid })),
+    access: level(answers.read.allowed, answers.write.allowed),
+    read: answers.read,
+    write: answers.write,
+  };
+}
+
+/** What `smb_share_create` weighs an account through before the share exists. */
+export interface PlannedSmbShare {
+  /** What the create sends as `enabled`, or null where it sends none. */
+  enabled: boolean | null;
+  /** What the create sends as `readonly`, or null where it sends none. */
+  readOnly: boolean | null;
+  acl: Acl | null;
+  aclError: string | null;
+}
+
+/**
+ * An account's access to an SMB share that `smb_share_create` is about to make
+ * (truenas-mcp#35): the account's own SMB gates and the filesystem ACL on the
+ * path, which exist before the share does.
+ *
+ * The share-level ACL is NOT weighed, because a share that does not exist yet
+ * has none to read; the plan says so beside the answer. A `readonly` the create
+ * does not send is the system's default, which is not read, so it leaves the
+ * write answer unknown rather than allowed. An `enabled: false` refuses both
+ * rights, as a disabled share does in `share_access`; an `enabled` not sent is
+ * not weighed, and the plan says its answers are for the share switched on.
+ */
+export function plannedSmbAccess(share: PlannedSmbShare, read: AccountRead): AccountAccess {
+  const both: Finding[] = [];
+  if (share.enabled === false) both.push(refuse('the share will be created switched off (enabled false)'));
+  const writeOnly: Finding[] = [];
+  if (share.readOnly === true) writeOnly.push(refuse('the share will be served read-only'));
+  if (share.readOnly === null) {
+    writeOnly.push(unknown("whether the share will be read-only is the system's default, which is not read here"));
+  }
+  if (!('account' in read)) return unreadAccount(read, both, writeOnly);
+  const account = read.account;
+  const gated = [...both, ...smbAccountGates(account)];
+  const answers = Object.fromEntries(
+    RIGHTS.map((right) => {
+      const findings = right === 'write' ? [...gated, ...writeOnly] : [...gated];
+      findings.push(aclFinding(share, account, right));
+      return [right, combine(findings)];
+    }),
+  ) as Record<Right, RightAnswer>;
+  return answered(account, answers);
+}
+
 /** The account's access to the share, weighed through every layer. */
 export function accountAccess(layers: ShareLayers, read: AccountRead): AccountAccess {
   if (!('account' in read)) {
     // A share that refuses everyone refuses this account too, read or not.
     const share = shareGates(layers);
-    const unread = unknown(read.error);
-    const readAnswer = combine([...share.both, unread]);
-    const writeAnswer = combine([...share.both, ...share.writeOnly, unread]);
-    return {
-      username: read.username,
-      uid: null,
-      groups: null,
-      access: level(readAnswer.allowed, writeAnswer.allowed),
-      read: readAnswer,
-      write: writeAnswer,
-    };
+    return unreadAccount(read, share.both, share.writeOnly);
   }
   const account = read.account;
   const gated = gates(layers, account);
@@ -617,12 +683,5 @@ export function accountAccess(layers: ShareLayers, read: AccountRead): AccountAc
       return [right, combine(findings)];
     }),
   ) as Record<Right, RightAnswer>;
-  return {
-    username: account.username,
-    uid: account.uid,
-    groups: account.groups === null ? null : account.groups.map(({ name, gid }) => ({ name, gid })),
-    access: level(answers.read.allowed, answers.write.allowed),
-    read: answers.read,
-    write: answers.write,
-  };
+  return answered(account, answers);
 }
