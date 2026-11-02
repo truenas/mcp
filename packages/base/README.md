@@ -54,7 +54,7 @@ confirmation UX, audit sinks) enters through injected interfaces.
   `user_set_locked`, `group_create`, `user_update`, `dataset_set_quota`, `pool_device_set_online`,
   `dataset_set_property`, `dataset_create`, `dataset_rename`, `disk_identify`,
   `certificate_csr_create`, `alert_class_set`, `app_upgrade`, `app_rollback`,
-  `app_start`, `app_stop`, `apps_pool_set`, `vm_create`, `vm_disk_image_import`, `vm_update`,
+  `app_start`, `app_stop`, `apps_pool_set`, `app_install`, `vm_create`, `vm_disk_image_import`, `vm_update`,
   `system_update_apply`, `boot_environment_activate`, `system_reboot`,
   `job_abort` — and `pool_create`, the one mutating tool registered
   `destructiveness: 'irreversible'`: it creates a data pool from disks that
@@ -64,8 +64,8 @@ confirmation UX, audit sinks) enters through injected interfaces.
   and how many disks can fail. Of all these, `cloudsync_run`, `snapshot_task_run`, `replication_run`, `vm_stop`, `vm_restart`,
   `service_control`, `container_stop`, `container_restart`,
   `certificate_csr_create`, `app_upgrade`, `app_rollback`, `app_start`,
-  `app_stop`, `apps_pool_set`, `vm_disk_image_import`, `system_update_apply`, `pool_scrub_run`,
-  `system_reboot` and `pool_create` the nineteen that start a background job,
+  `app_stop`, `apps_pool_set`, `app_install`, `vm_disk_image_import`, `system_update_apply`, `pool_scrub_run`,
+  `system_reboot` and `pool_create` the twenty that start a background job,
   which each watches for a bounded time and then reports on rather than waiting
   out — and `container_start` the one whose answer depends on the version it is
   talking to, a job on TrueNAS 25.10 and a synchronous call on 26 and later,
@@ -410,13 +410,23 @@ confirmation UX, audit sinks) enters through injected interfaces.
   already in the requested state is not refused, and the result says so, but
   starting a running app is not a no-op: the middleware recreates its
   containers, which the plan says. The result reads the app's state before the
-  call and when the watch ends. Nothing here installs an app.
+  call and when the watch ends.
   `apps_pool_set` chooses the pool apps run on, only where none has been
   chosen. A pool already in use, or a setting that could not be read, fails
   the plan, and the same check is made again just before the call. It never
   moves apps to another pool, and nothing here clears the pool again. The
   result reads the app engine when the watch ends, as `app_engine_status`
   does, which says whether apps are ready to install.
+  `app_install` installs one app from the TrueNAS app catalog with its install
+  form's defaults, and can attach folders the person already has. It takes no
+  `values`, since an app's settings routinely hold passwords. Where the form
+  requires a password or other secret, or any other setting with no default,
+  the plan fails, naming each one and the web UI page holding that app's
+  install form, where the person installs it instead. The plan says what is
+  installed, which folders the app can reach and the port its web interface
+  is published on. The catalog and the form are read again just before the
+  call. The result says whether the app is running when the watch ends.
+  Nothing here deletes an app.
   `app_logs` reads the recent output of one application's containers, one
   entry per container with its service name, id, image and state. It is the
   catalog's first read over an event source: `app.container_log_follow` sends

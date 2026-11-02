@@ -117,6 +117,7 @@ describe('createDefaultCatalog', () => {
       'app_start',
       'app_stop',
       'apps_pool_set',
+      'app_install',
       'vm_create',
       'vm_disk_image_import',
       'vm_update',
@@ -158,8 +159,8 @@ describe('createDefaultCatalog', () => {
     }
   });
 
-  it('advertises app_upgrade, app_rollback, app_start, app_stop and apps_pool_set to a full-access credential only', () => {
-    for (const name of ['app_upgrade', 'app_rollback', 'app_start', 'app_stop', 'apps_pool_set']) {
+  it('advertises app_upgrade, app_rollback, app_start, app_stop, apps_pool_set and app_install to a full-access credential only', () => {
+    for (const name of ['app_upgrade', 'app_rollback', 'app_start', 'app_stop', 'apps_pool_set', 'app_install']) {
       expect(createDefaultCatalog().list(Role.Full).map((t) => t.name)).toContain(name);
       expect(createDefaultCatalog().list(Role.Sharing).map((t) => t.name)).not.toContain(name);
       expect(createDefaultCatalog().list(Role.ReadOnly).map((t) => t.name)).not.toContain(name);

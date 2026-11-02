@@ -11,6 +11,7 @@ import {
 import { alertClassSet, alertsDismiss, alertSettings, alertsList, alertsRestore } from '@/tools/alerts';
 import {
   appEngineStatus,
+  appInstall,
   appLogs,
   appRollback,
   appsList,
@@ -244,6 +245,7 @@ export function createDefaultCatalog(): ToolCatalog {
   catalog.register(appStart);
   catalog.register(appStop);
   catalog.register(appsPoolSet);
+  catalog.register(appInstall);
   catalog.register(vmCreate);
   catalog.register(vmDiskImageImport);
   catalog.register(vmUpdate);
@@ -262,6 +264,7 @@ export {
   alertsList,
   alertsRestore,
   appEngineStatus,
+  appInstall,
   appLogs,
   appRollback,
   appsList,

@@ -36,6 +36,7 @@ src/content/          bounded file content (see the decision below)
 src/tools/            one file per family; all registered by createDefaultCatalog()
 src/tools/common.ts   the guards and the job watch; not a family, not exported
 src/tools/share-account-access.ts  per-account weighing for share_access and smb_share_create; not a family
+src/tools/app-form.ts  reading a catalog app's install form, for app_install; not a family
 src/tools/web-ui.ts   the web UI step a tool names where it stops at a password; not a family
 src/testing/          fixtures the specs import; not the library, not covered
 src/index.ts          the public barrel — an export here is a contract
@@ -3757,9 +3758,44 @@ copied from the web UI source alone misses the page.
 so those refusals name it by `{ id }` and say how to select it; its plan has
 read the account and names it by username. Where no account is known — the
 SMB share refusal with no `accounts` — the page opens unselected. A new step
-for another page (a dataset's encryption, an app's secret) goes in that module
-beside these, with its source named. `dataset_create`'s refusal of an
-encryption passphrase does not name a page yet.
+for another page (a dataset's encryption) goes in that module beside these,
+with its source named, as `app_install`'s `appInstallStep` does (#40).
+`dataset_create`'s refusal of an encryption passphrase does not name a page
+yet.
+
+### Installing an app sends the form's defaults and sends the person to the form for a secret (truenas-mcp#40)
+
+`app_install` sends `app.create` with the catalog app, train, version and a
+`values` holding nothing but the person's folders, as
+`storage.additional_storage` host-path entries. **No `values` are taken**: an
+install form's values routinely hold passwords, and arguments are recorded
+verbatim in the audit trail (S3.3). The middleware fills every field not sent
+with the form's default, read from `plugins/apps/schema_construction_utils.py`
+(on `master`) and not checked against a live system.
+
+The form is read through `src/tools/app-form.ts`, which is internal like
+`common.ts`. A tool that reports what an app's form asks for (#41) should read
+through it too, so the two cannot disagree. It walks the questions the way the
+middleware validates them: a field takes the value sent or its default, a
+`show_if` is evaluated over its siblings, and a hidden field is skipped. A
+`show_if` it cannot read counts as holding, which can only find more to ask
+for. **A required `private` field with no value refuses, and so does any other
+required field with no default.** The refusal names each field by its labels
+and the web UI page holding the install form, `/ui/apps/available/<train>/<app>/install`,
+read from the web UI's `apps.routes.ts` (on `master`), as `appInstallStep` in
+`web-ui.ts` (#38) with the fields to fill in as its action.
+
+Both folder paths must be plain, through `isPlainPath` in `common.ts`, which
+`plainPath` in `shares.ts` now uses too: `/mnt//` is `/mnt` itself and `//`
+the container's root, and a trailing slash would let `/media/` beside `/media`
+pass the duplicate check.
+
+The train comes from `catalog.apps`, since `app.available` is not on the
+oldest surface (#91). The catalog and the form are read again in `execute`,
+with the same refusals, because the token binds the arguments and not the
+catalog (#187). The folder `stat` and the install name check are plan-time only.
+The tests are in `app-install.spec.ts` and `app-form.spec.ts`, and the install
+forms they use are in `src/testing/app-forms.ts`.
 
 ## Conventions
 

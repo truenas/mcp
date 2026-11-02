@@ -322,6 +322,17 @@ export function bytesText(bytes: number): string {
 export const DATASET_NAME_CHARS = /^[A-Za-z0-9_.: -]+$/;
 
 /**
+ * Whether a path is absolute and written one way only: no empty, `.` or `..`
+ * segment and no trailing slash, so `/` itself is not plain. A path compared
+ * as a string needs this, since `/mnt//` is `/mnt` and `/mnt/tank/../x` is not
+ * inside `tank`. Here since truenas-mcp#40, when `app_install` became the
+ * second family to check one after the share mutations (#184).
+ */
+export function isPlainPath(path: string): boolean {
+  return path.startsWith('/') && !path.slice(1).split('/').some((s) => s === '' || s === '.' || s === '..');
+}
+
+/**
  * The largest instant `Date` accepts, in milliseconds since the epoch.
  *
  * A time beyond it makes `new Date(...).toISOString()` throw rather than

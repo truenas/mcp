@@ -1,11 +1,21 @@
-import type { CallResponse, JobParams } from '@truenas/api-client';
+import type { CallParams, CallResponse, JobParams } from '@truenas/api-client';
 import { EMPTY, firstValueFrom, lastValueFrom, takeUntil, tap, timeout, timer } from 'rxjs';
 import { Role } from '@/interfaces';
 import type { MutatingTool, PlanStep, ToolContext } from '@/catalog/tool';
 import { ApiSurface, ReadOnlyTool, SystemHandle } from '@/catalog/tool';
 import {
+  defaultRunAs,
+  defaultWebPort,
+  folderEntryShape,
+  formGaps,
+  ownStorage,
+  type FolderEntryShape,
+} from '@/tools/app-form';
+import {
   booleanOrNull,
   errorText,
+  isPlainPath,
+  NO_REASON,
   recordOrNull,
   refuseArgs,
   strictTextList,
@@ -13,6 +23,7 @@ import {
   watchJob,
   type WatchedJob,
 } from '@/tools/common';
+import { appInstallStep, webUiSentence } from '@/tools/web-ui';
 
 /**
  * The applications family. Three tools, and they are three rather than one
@@ -39,16 +50,17 @@ import {
  * misreading this family is most likely to produce, and it is only avoidable if
  * a caller reading one tool knows the other exists.
  *
- * Four tools here mutate: `app_upgrade` and `app_rollback` move one application
+ * Six tools here mutate. `app_upgrade` and `app_rollback` move one application
  * between catalog versions, and ship together so the upgrade's reversal is a
  * tool rather than a call a reader has to go elsewhere for (#197); `app_start`
  * and `app_stop` power one application on and off, as a pair for the same
- * reason (truenas-mcp#6). Installing an app exists on the middleware and is not
- * in this catalog. `apps_pool_set` chooses the pool applications run on, and
- * only where none has been chosen (truenas-mcp#39).
+ * reason (truenas-mcp#6). `app_install` installs one from the TrueNAS app
+ * catalog with its install form's defaults (truenas-mcp#40); nothing here
+ * deletes one. `apps_pool_set` chooses the pool applications run on, and only
+ * where none has been chosen (truenas-mcp#39).
  *
  * `app_logs` reads one application's container output, which is what a caller
- * reaches for after one of those four did not leave the app running
+ * reaches for after one of those tools did not leave the app running
  * (truenas-mcp#15).
  */
 
@@ -757,6 +769,27 @@ async function planPreconditions(
   name: string,
   verb = 'deployed',
 ): Promise<{ app: AppReading; engine: string }> {
+  const engine = await engineSentence(ctx, verb);
+  let app: AppReading | null;
+  try {
+    app = await readApp(ctx, name);
+  } catch (reason) {
+    throw new Error(
+      `Whether an application named "${name}" is installed could not be read (app.query failed: ` +
+        `${errorText(reason)}), so nothing is planned`,
+    );
+  }
+  if (app === null) {
+    throw new Error(`No application named "${name}" is installed on this system; \`apps_list\` reports every name`);
+  }
+  return { app, engine };
+}
+
+/**
+ * The engine half of {@link planPreconditions}: refuses an engine read as not
+ * running, and otherwise answers the plan's sentence about it.
+ */
+async function engineSentence(ctx: ToolContext, verb: string): Promise<string> {
   let status: string | null = null;
   let failure: string | null = null;
   try {
@@ -771,27 +804,13 @@ async function planPreconditions(
         '`app_engine_status` reports it',
     );
   }
-  const engine =
-    running === true
-      ? 'The app engine reads as RUNNING.'
-      : failure !== null
-        ? `Whether the app engine is running could not be read (${failure}), so the call may be rejected; ` +
-          '`app_engine_status` reports it.'
-        : `The app engine reported ${status === null ? 'no status this tool could read' : `the status ${status}, which this catalog does not know`}, ` +
-          'so the call may be rejected; `app_engine_status` reports it.';
-  let app: AppReading | null;
-  try {
-    app = await readApp(ctx, name);
-  } catch (reason) {
-    throw new Error(
-      `Whether an application named "${name}" is installed could not be read (app.query failed: ` +
-        `${errorText(reason)}), so nothing is planned`,
-    );
-  }
-  if (app === null) {
-    throw new Error(`No application named "${name}" is installed on this system; \`apps_list\` reports every name`);
-  }
-  return { app, engine };
+  return running === true
+    ? 'The app engine reads as RUNNING.'
+    : failure !== null
+      ? `Whether the app engine is running could not be read (${failure}), so the call may be rejected; ` +
+        '`app_engine_status` reports it.'
+      : `The app engine reported ${status === null ? 'no status this tool could read' : `the status ${status}, which this catalog does not know`}, ` +
+        'so the call may be rejected; `app_engine_status` reports it.';
 }
 
 /** A version as a plan states it, naming an absence rather than dropping it. */
@@ -1978,6 +1997,529 @@ export const appsPoolSet: MutatingTool = {
       watched_seconds: APPS_POOL_WATCH_SECONDS,
       ...job,
       engine: await engineAfter(ctx.system),
+    };
+  },
+};
+
+/*
+ * `app_install`: installing one application from the TrueNAS app catalog
+ * (truenas-mcp#40).
+ *
+ * NO `values` ARE TAKEN. An install form's values routinely hold passwords and
+ * tokens, and tool arguments are recorded verbatim in the audit trail (S3.3).
+ * What is sent is nothing but the person's folders, as
+ * `storage.additional_storage` entries, and the middleware fills every other
+ * field with the form's default (`app-form.ts` says where that was read). A
+ * form that requires a secret, or any other field with no default, refuses
+ * and names the web UI page holding the install form, so the person is sent
+ * to the page rather than told it is done "outside this catalog".
+ *
+ * THE CATALOG AND THE FORM ARE READ AGAIN IN `execute`, and the same refusals
+ * made before anything is sent, as `apps_pool_set` checks again (#187). The
+ * token binds the arguments and not the catalog, and a catalog refreshed in
+ * between could have changed the form. Where no version is named, the one sent
+ * is the latest the catalog lists at the call; the plan names the one it read.
+ */
+
+/** How long `app_install` watches its job: a ceiling on its patience, not an estimate (#122). */
+const APP_INSTALL_WATCH_MS = 30_000;
+const APP_INSTALL_WATCH_SECONDS = APP_INSTALL_WATCH_MS / 1000;
+
+/** The names the middleware accepts for an installed app, read from its `AppCreateArgs` model. */
+const INSTALL_NAME = /^[a-z]([-a-z0-9]*[a-z0-9])?$/;
+const INSTALL_NAME_MAX = 40;
+
+/** One of the person's folders, attached to the app. */
+interface InstallFolder {
+  path: string;
+  mountPath: string;
+  readOnly: boolean;
+}
+
+/** `app_install`'s arguments. */
+interface AppInstallArgs {
+  catalogApp: string;
+  name: string;
+  train: string | null;
+  version: string | null;
+  folders: InstallFolder[];
+}
+
+function optionalText(args: Record<string, unknown>, key: string, what: string): string | null {
+  const value = args[key];
+  if (value == null) return null;
+  if (typeof value !== 'string' || value === '') throw new Error(`"${key}" must be ${what}`);
+  return value;
+}
+
+/**
+ * Both paths must be plain (`isPlainPath`): `/mnt//` is `/mnt` itself, `//` is
+ * the container's root, and `/media/` beside `/media` would pass the duplicate
+ * check below while naming one directory.
+ */
+function parseFolder(raw: unknown, index: number): InstallFolder {
+  const where = `"folders" entry ${index + 1}`;
+  const plainly = 'written plainly, with no empty, "." or ".." part and no trailing slash';
+  const entry = recordOrNull(raw);
+  const path = entry?.['path'];
+  if (typeof path !== 'string' || !path.startsWith('/mnt/') || !isPlainPath(path)) {
+    throw new Error(
+      `${where}: "path" must be an existing folder's full path under /mnt, ${plainly}, such as "/mnt/tank/media"`,
+    );
+  }
+  const mountPath = entry?.['mount_path'];
+  if (typeof mountPath !== 'string' || !isPlainPath(mountPath)) {
+    throw new Error(
+      `${where}: "mount_path" must be the absolute path the app sees the folder at, other than "/" and ` +
+        `${plainly}, such as "/media"`,
+    );
+  }
+  const readOnly = entry?.['read_only'];
+  if (readOnly != null && typeof readOnly !== 'boolean') throw new Error(`${where}: "read_only" must be a boolean`);
+  return { path, mountPath, readOnly: readOnly === true };
+}
+
+function parseAppInstallArgs(args: Record<string, unknown>): AppInstallArgs {
+  refuseArgs(
+    args,
+    ['values'],
+    "an application's install values routinely hold passwords and tokens, which this catalog does not take as " +
+      "arguments; the install form's defaults are used, with the folders named",
+  );
+  refuseArgs(
+    args,
+    ['custom_app', 'custom_compose_config', 'custom_compose_config_string'],
+    'this tool installs an app from the TrueNAS app catalog only',
+  );
+  const catalogApp = args['catalog_app'];
+  if (typeof catalogApp !== 'string' || catalogApp === '') {
+    throw new Error('"catalog_app" is required and must be the app\'s name in the TrueNAS app catalog, such as "jellyfin"');
+  }
+  const name = optionalText(args, 'app_name', 'the name to install the app under') ?? catalogApp;
+  if (!INSTALL_NAME.test(name) || name.length > INSTALL_NAME_MAX) {
+    throw new Error(
+      `"${name}" cannot name an installed app: it must be 1 to ${INSTALL_NAME_MAX} lowercase letters, digits ` +
+        'and "-", starting with a letter and not ending with "-"; pass "app_name" to choose one',
+    );
+  }
+  const rawFolders = args['folders'] ?? [];
+  if (!Array.isArray(rawFolders)) throw new Error('"folders" must be a list of folders to attach');
+  const folders = rawFolders.map(parseFolder);
+  const mountPaths = folders.map((folder) => folder.mountPath);
+  const repeated = mountPaths.find((path, index) => mountPaths.indexOf(path) !== index);
+  if (repeated !== undefined) throw new Error(`Two folders are attached at "${repeated}"; each needs its own mount_path`);
+  return {
+    catalogApp,
+    name,
+    train: optionalText(args, 'train', 'a catalog train, such as "stable"'),
+    version: optionalText(args, 'version', 'a catalog version of the app'),
+    folders,
+  };
+}
+
+/** The catalog entry an install is made from, as read for it. */
+interface CatalogChoice {
+  title: string;
+  train: string;
+  version: string;
+  humanVersion: string | null;
+  questions: unknown[];
+}
+
+/** The params of the catalog read that finds an app's train: every train, not only the preferred ones. */
+const CATALOG_APPS_PARAMS: CallParams<ApiSurface, 'catalog.apps'> = [{ retrieve_all_trains: true }];
+
+/**
+ * The train the catalog lists the app in. `catalog.apps` answers apps keyed by
+ * train and then by name; `app.available`, which filters, is not on the oldest
+ * surface (#91). An app listed in more than one train refuses: which one is the
+ * caller's choice.
+ */
+async function catalogTrain(ctx: ToolContext, app: string): Promise<string> {
+  let answer: Record<string, unknown> | null;
+  try {
+    answer = recordOrNull(await firstValueFrom(ctx.system.client.api.call('catalog.apps', CATALOG_APPS_PARAMS)));
+  } catch (reason) {
+    throw new Error(
+      `Whether the catalog offers an app named "${app}" could not be read (catalog.apps failed: ` +
+        `${errorText(reason)}), so nothing is installed`,
+    );
+  }
+  if (answer === null) {
+    throw new Error(`The system did not answer with the app catalog, so whether it offers "${app}" is not known`);
+  }
+  const trains = Object.keys(answer).filter((train) => {
+    const apps = recordOrNull(answer[train]);
+    return apps !== null && Object.hasOwn(apps, app);
+  });
+  if (trains.length === 0) {
+    throw new Error(`The TrueNAS app catalog lists no app named "${app}"; "catalog_app" is the catalog's name for it`);
+  }
+  if (trains.length > 1) {
+    throw new Error(`The catalog lists "${app}" in more than one train (${trains.join(', ')}); name one as "train"`);
+  }
+  return trains[0] as string;
+}
+
+/** The catalog entry and install form for the train and version asked for, or the refusal saying why not. */
+async function readCatalogChoice(ctx: ToolContext, args: AppInstallArgs): Promise<CatalogChoice> {
+  const app = args.catalogApp;
+  const train = args.train ?? (await catalogTrain(ctx, app));
+  let details: Record<string, unknown> | null;
+  try {
+    details = recordOrNull(await firstValueFrom(ctx.system.client.api.call('catalog.get_app_details', [app, { train }])));
+  } catch (reason) {
+    throw new Error(
+      `The catalog entry for "${app}" in the ${train} train could not be read (catalog.get_app_details failed: ` +
+        `${errorText(reason)}), so nothing is installed`,
+    );
+  }
+  const versions = recordOrNull(details?.['versions']);
+  const version = args.version ?? textOrNull(details?.['latest_version']);
+  if (versions === null || version === null) {
+    throw new Error(`The catalog entry for "${app}" did not state its versions, so nothing is installed`);
+  }
+  const entry = Object.hasOwn(versions, version) ? recordOrNull(versions[version]) : null;
+  if (entry === null) {
+    const listed = Object.keys(versions);
+    throw new Error(
+      `The catalog lists no version ${version} of "${app}"; it lists ${listed.length === 0 ? 'none' : listed.join(', ')}`,
+    );
+  }
+  if (entry['healthy'] === false) {
+    throw new Error(
+      `Version ${version} of "${app}" is marked unhealthy in the catalog ` +
+        `(${textOrNull(entry['healthy_error']) ?? NO_REASON}), so nothing is installed`,
+    );
+  }
+  if (entry['supported'] === false) {
+    throw new Error(`Version ${version} of "${app}" needs features this system does not support, so nothing is installed`);
+  }
+  const questions = recordOrNull(entry['schema'])?.['questions'];
+  if (!Array.isArray(questions)) {
+    throw new Error(`The install form of "${app}" version ${version} could not be read, so nothing is installed`);
+  }
+  return {
+    title: textOrNull(details?.['title']) ?? app,
+    train,
+    version,
+    humanVersion: textOrNull(entry['human_version']),
+    questions,
+  };
+}
+
+/** Where the person goes instead, in one wording for every refusal that sends them there (#38). */
+function installPageSentence(args: AppInstallArgs, choice: CatalogChoice, action: string): string {
+  return ` ${webUiSentence(appInstallStep(choice.train, args.catalogApp, choice.title, `${action}, then install it`))}`;
+}
+
+/** The values sent: the folders as additional storage entries, and nothing else. */
+function installValues(folders: InstallFolder[], shape: FolderEntryShape | null): Record<string, unknown> {
+  if (folders.length === 0 || shape === null) return {};
+  return {
+    storage: {
+      additional_storage: folders.map((folder) => ({
+        type: 'host_path',
+        ...(shape.readOnly ? { read_only: folder.readOnly } : {}),
+        mount_path: folder.mountPath,
+        host_path_config: { ...(shape.aclEnable ? { acl_enable: false } : {}), path: folder.path },
+      })),
+    },
+  };
+}
+
+/**
+ * The values an install sends, or the refusal naming the install page: a form
+ * that cannot take the folders, or requires a secret or another field with no
+ * default. Made at plan time and again in `execute`.
+ */
+function checkedValues(args: AppInstallArgs, choice: CatalogChoice): { values: Record<string, unknown>; optionalSecrets: string[] } {
+  const shape = args.folders.length === 0 ? null : folderEntryShape(choice.questions);
+  const folderStep = args.folders.length === 0 ? '' : ' and add each folder as additional storage';
+  if (args.folders.length > 0 && shape === null) {
+    throw new Error(
+      `The install form of "${choice.title}" offers no list of additional storage this tool can add a folder to.` +
+        installPageSentence(args, choice, 'add each folder in its storage section'),
+    );
+  }
+  if (shape !== null && !shape.readOnly && args.folders.some((folder) => folder.readOnly)) {
+    throw new Error(
+      `The install form of "${choice.title}" offers no read-only choice for additional storage.` +
+        installPageSentence(args, choice, 'add each folder in its storage section'),
+    );
+  }
+  const values = installValues(args.folders, shape);
+  const gaps = formGaps(choice.questions, values);
+  if (gaps.secrets.length > 0) {
+    throw new Error(
+      `The install form of "${choice.title}" asks for a password or other secret the person has to choose: ` +
+        `${gaps.secrets.join('; ')}. This catalog never takes a secret, so it does not install this app.` +
+        installPageSentence(args, choice, `choose ${gaps.secrets.join('; ')}${folderStep}`),
+    );
+  }
+  if (gaps.required.length > 0) {
+    throw new Error(
+      `The install form of "${choice.title}" requires ${gaps.required.join('; ')}, with no default, and this ` +
+        'tool fills in nothing but the folders.' +
+        installPageSentence(args, choice, `fill in ${gaps.required.join('; ')}${folderStep}`),
+    );
+  }
+  return { values, optionalSecrets: gaps.optionalSecrets };
+}
+
+/** Refuses a folder `filesystem.stat` does not read as a directory. A plan-time read only. */
+async function checkFolder(ctx: ToolContext, folder: InstallFolder): Promise<void> {
+  let answer: unknown;
+  try {
+    answer = await firstValueFrom(ctx.system.client.api.call('filesystem.stat', [folder.path]));
+  } catch (reason) {
+    throw new Error(
+      `The folder "${folder.path}" could not be read (filesystem.stat failed: ${errorText(reason)}), so nothing is ` +
+        'planned',
+    );
+  }
+  const type = textOrNull(recordOrNull(answer)?.['type']);
+  if (type !== 'DIRECTORY') {
+    throw new Error(
+      `"${folder.path}" is not a folder: the system reports it as ${type ?? 'something it named no type for'}`,
+    );
+  }
+}
+
+/** Refuses an install name the system already lists an application under. A plan-time read only. */
+async function assertNameFree(ctx: ToolContext, name: string): Promise<void> {
+  let held: AppReading | null;
+  try {
+    held = await readApp(ctx, name);
+  } catch (reason) {
+    throw new Error(
+      `Whether an application named "${name}" is already installed could not be read (app.query failed: ` +
+        `${errorText(reason)}), so nothing is planned`,
+    );
+  }
+  if (held !== null) {
+    throw new Error(`An application named "${name}" is already installed; pass "app_name" to install under another name`);
+  }
+}
+
+/** The install's params, in one place so the plan names exactly the call `execute` makes. */
+function appInstallParams(
+  args: AppInstallArgs,
+  choice: CatalogChoice,
+  values: Record<string, unknown>,
+): JobParams<ApiSurface, 'app.create'> {
+  return [{ app_name: args.name, catalog_app: args.catalogApp, train: choice.train, version: choice.version, values }];
+}
+
+/** A storage kind from the form, in the plan's words. */
+function storageKind(type: string | null): string {
+  switch (type) {
+    case 'ix_volume':
+      return 'a dataset the system creates for the app';
+    case 'host_path':
+      return 'a folder on the system';
+    case 'temporary':
+      return 'temporary storage';
+    case 'tmpfs':
+      return 'temporary storage in memory';
+    case null:
+      return 'a kind the form states no default for';
+    default:
+      return `the kind "${type}"`;
+  }
+}
+
+/** Which folders the app will reach, in the plan's words. */
+function reachSentence(args: AppInstallArgs, questions: unknown[]): string {
+  const own = ownStorage(questions);
+  const ownText =
+    own.length === 0
+      ? 'The form names no storage of the app\'s own.'
+      : `Its own storage takes the form's defaults: ${own.map((s) => `${s.label}, ${storageKind(s.type)}`).join('; ')}.`;
+  if (args.folders.length === 0) return `${ownText} NO FOLDER OF THE PERSON'S IS ATTACHED.`;
+  const attached = args.folders
+    .map(
+      (f) =>
+        `"${f.path}", seen inside the app at "${f.mountPath}", ${f.readOnly ? 'READ ONLY' : 'TO READ AND WRITE'}`,
+    )
+    .join('; ');
+  const runAs = defaultRunAs(questions);
+  const who =
+    runAs === null || runAs.user === null
+      ? 'the account the app runs as, which the form states no default for'
+      : `the account the app runs as, user ID ${runAs.user}${runAs.group === null ? '' : ` and group ID ${runAs.group}`} by ` +
+        `the form's default${runAs.user === 568 ? ', understood to be the built-in `apps` user (unconfirmed)' : ''}`;
+  return (
+    `${ownText} The person's folders it can reach: ${attached}. No permissions are changed: the app reaches a ` +
+    `folder only where that folder's permissions admit ${who}.`
+  );
+}
+
+/** How the app will be reached once running, in the plan's words. */
+function reachableSentence(questions: unknown[]): string {
+  const port = defaultWebPort(questions);
+  if (port === null) {
+    return (
+      'The form states no default web port this tool reads; `apps_list` reports the app\'s web address once it ' +
+      'is installed, where it declares one.'
+    );
+  }
+  return (
+    `Once running, its web interface is published on port ${port} of this system, the form's default, so it is ` +
+    `reached at the system's address on port ${port}. Whether that port is free is not read here, and the ` +
+    'install is rejected where another app holds it. `apps_list` reports the exact address once it is installed.'
+  );
+}
+
+/** Whether the read after the watch found the app running; null where it found no state. */
+function runningAfter(after: Record<string, unknown>): boolean | null {
+  const state = after['resulting_state'];
+  return typeof state === 'string' ? state === 'RUNNING' : null;
+}
+
+const APP_INSTALL_GUIDANCE =
+  '`catalog_app`, `app_name`, `train` and `version` are what was sent, the train and version as read from the ' +
+  'catalog immediately before the call; `folders` are the folders attached, each with `path`, `mount_path` and ' +
+  '`read_only`. `running` is true where the read made when the watch ends found the app RUNNING, false where it ' +
+  'found any other state — `DEPLOYING` is an app still coming up, not a failed install — and null where that ' +
+  'read found no state. ' +
+  APP_JOB_GUIDANCE;
+
+export const appInstall: MutatingTool = {
+  name: 'app_install',
+  description:
+    'Installs one application from the TrueNAS app catalog, such as Jellyfin, with its install form\'s default ' +
+    'settings, and can attach folders the person already has so the app can reach their files. Two-phase: ' +
+    'called without a confirmation_token it returns a plan for user approval; called with one it starts the ' +
+    'install. `catalog_app` is the app\'s name in the catalog. `app_name` is the name it is installed under, ' +
+    'the catalog name where omitted; A NAME ALREADY INSTALLED FAILS THE PLAN. `train` is needed only where the ' +
+    'catalog lists the app in more than one; `version` defaults to the latest the catalog lists. `folders` ' +
+    'attaches existing folders, each a `path` under /mnt, the `mount_path` the app sees it at, and `read_only` ' +
+    '(default false: the app can change the files); each must be a folder the system lists, and the app\'s ' +
+    'install form must offer additional storage. No permissions are changed, so the app reaches a folder only ' +
+    "where the folder's permissions admit the account it runs as, which the plan names. NO `values` ARE TAKEN: " +
+    "an app's settings routinely hold passwords, and this catalog never takes a secret. WHERE THE INSTALL FORM " +
+    'REQUIRES A PASSWORD OR OTHER SECRET, OR ANY OTHER SETTING WITH NO DEFAULT, THE PLAN FAILS, naming each ' +
+    'one and the web UI page holding that app\'s install form, where the person installs it instead. The plan ' +
+    'says what is installed, which folders the app can reach, and the port its web interface is published on. ' +
+    'An app engine reported as not running fails the plan, naming `app_engine_status`. The catalog and the ' +
+    'form are read again immediately before the call, with the same refusals. `destructiveness` is ' +
+    '`reversible`, BUT NO TOOL IN THIS CATALOG DELETES AN APP, so undoing this is a deletion a person makes in ' +
+    'the web UI. THE RESULT IS ABOUT THE JOB THIS CALL STARTED: the tool watches it for at most ' +
+    '`watched_seconds`, leaving the install going, and then reads the app to say whether it is running. ' +
+    APP_INSTALL_GUIDANCE,
+  resultGuidance: APP_INSTALL_GUIDANCE,
+  inputSchema: {
+    type: 'object',
+    properties: {
+      catalog_app: { type: 'string', description: 'The app\'s name in the TrueNAS app catalog, such as "jellyfin".' },
+      app_name: {
+        type: 'string',
+        description:
+          'The name to install it under: lowercase letters, digits and "-", at most 40. Omitted, the catalog name.',
+      },
+      train: { type: 'string', description: 'The catalog train. Omitted, the one the catalog lists the app in.' },
+      version: { type: 'string', description: 'The catalog version. Omitted, the latest the catalog lists.' },
+      folders: {
+        type: 'array',
+        description: 'Existing folders to attach, so the app can reach the files in them.',
+        items: {
+          type: 'object',
+          properties: {
+            path: { type: 'string', description: 'The folder\'s full path, under /mnt, such as "/mnt/tank/media".' },
+            mount_path: { type: 'string', description: 'Where the app sees it, an absolute path such as "/media".' },
+            read_only: { type: 'boolean', default: false, description: 'Keep the app from changing the files.' },
+          },
+          required: ['path', 'mount_path'],
+        },
+      },
+    },
+    required: ['catalog_app'],
+  },
+  requiredRole: Role.Full,
+  mutating: true,
+  // An installed app can be deleted, by a call no tool here makes; the
+  // description says so (#153).
+  destructiveness: 'reversible',
+  normalizeArgs(rawArgs) {
+    const args = parseAppInstallArgs(rawArgs);
+    return {
+      catalog_app: args.catalogApp,
+      app_name: args.name,
+      train: args.train,
+      version: args.version,
+      folders: args.folders.map((f) => ({ path: f.path, mount_path: f.mountPath, read_only: f.readOnly })),
+    };
+  },
+  async plan(ctx, rawArgs): Promise<PlanStep[]> {
+    const args = parseAppInstallArgs(rawArgs);
+    const engine = await engineSentence(ctx, 'installed');
+    await assertNameFree(ctx, args.name);
+    const choice = await readCatalogChoice(ctx, args);
+    const { values, optionalSecrets } = checkedValues(args, choice);
+    for (const folder of args.folders) await checkFolder(ctx, folder);
+    const optional =
+      optionalSecrets.length === 0
+        ? ''
+        : ` The form also offers ${optionalSecrets.join('; ')}, a secret it does not require, which is left empty.`;
+    const reads: PlanStep[] = [
+      ...(args.train === null
+        ? [
+            {
+              method: 'catalog.apps',
+              params: CATALOG_APPS_PARAMS,
+              description: `Read which train the catalog lists "${args.catalogApp}" in AGAIN, immediately before the call. Changes nothing.`,
+            },
+          ]
+        : []),
+      {
+        method: 'catalog.get_app_details',
+        params: [args.catalogApp, { train: choice.train }],
+        description:
+          'Read the catalog entry and its install form AGAIN, immediately before the call. Where the form then ' +
+          'needs a secret or another setting this tool does not fill in, the call is refused and nothing is ' +
+          'sent. Changes nothing.',
+      },
+    ];
+    return [
+      ...reads,
+      {
+        method: 'app.create',
+        params: appInstallParams(args, choice, values),
+        description:
+          `Install "${choice.title}" from the TrueNAS app catalog (${choice.train} train), ` +
+          `${versionPhrase(choice.version, choice.humanVersion)}, as the application "${args.name}". Every ` +
+          "setting takes the install form's default, which the system fills in; no `values` are taken beyond " +
+          `the folders. ${reachSentence(args, choice.questions)} ${reachableSentence(choice.questions)}${optional} ` +
+          `${engine} ${appWatchSentence(APP_INSTALL_WATCH_SECONDS)}` +
+          (args.version === null
+            ? ' Where the catalog lists a newer version by the time of the call, that one is installed.'
+            : ''),
+      },
+      appReadStep(args.name, APP_INSTALL_WATCH_SECONDS),
+    ];
+  },
+  async execute(ctx, rawArgs) {
+    const args = parseAppInstallArgs(rawArgs);
+    const choice = await readCatalogChoice(ctx, args);
+    const { values } = checkedValues(args, choice);
+    const api = ctx.system.client.api;
+    const job: WatchedJob & AppJobAnswer = await watchJob(
+      api,
+      api.callAndGetJobId('app.create', appInstallParams(args, choice, values)),
+      { watchMs: APP_INSTALL_WATCH_MS, successStates: APP_JOB_SUCCESS_STATES, extra: appJobAnswer },
+    );
+    const after = await resultingApp(ctx, args.name);
+    return {
+      catalog_app: args.catalogApp,
+      app_name: args.name,
+      train: choice.train,
+      version: choice.version,
+      folders: args.folders.map((f) => ({ path: f.path, mount_path: f.mountPath, read_only: f.readOnly })),
+      watched_seconds: APP_INSTALL_WATCH_SECONDS,
+      ...job,
+      ...after,
+      running: runningAfter(after),
     };
   },
 };

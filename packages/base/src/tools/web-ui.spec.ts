@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { passwordStep, smbAccessStep, WEB_UI_SOURCE, webUiSentence } from '@/tools/web-ui';
+import { appInstallStep, passwordStep, smbAccessStep, WEB_UI_SOURCE, webUiSentence } from '@/tools/web-ui';
 
 /**
  * The web UI steps a tool names where it stops at a password (truenas-mcp#38):
@@ -27,6 +27,16 @@ describe('web UI steps', () => {
     expect(smbAccessStep('alice').action).toContain('tick "SMB Access" under Allow Access');
     expect(passwordStep('alice').action).not.toContain('SMB');
     expect(passwordStep('alice').action).toContain('"SSH Public Keys"');
+  });
+
+  it("opens an app's install form by train and app, escaping both for the path", () => {
+    expect(appInstallStep('community', 'jellyfin', 'Jellyfin', 'choose X')).toEqual({
+      page: 'the install form under Apps > Discover Apps',
+      path: '/ui/apps/available/community/jellyfin/install',
+      item: 'the app "Jellyfin"',
+      action: 'choose X',
+    });
+    expect(appInstallStep('a b', 'c/d', 'T', 'x').path).toBe('/ui/apps/available/a%20b/c%2Fd/install');
   });
 
   it('reads as one sentence carrying the page, the path, the item and where the layout came from', () => {

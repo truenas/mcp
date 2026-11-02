@@ -6,6 +6,7 @@ import {
   booleanOrNull,
   errorText,
   isMissingMethod,
+  isPlainPath,
   NONE_REPORTED,
   numberOrNull,
   plural,
@@ -1362,7 +1363,7 @@ function plainPath(path: unknown): string {
   if (typeof path !== 'string' || !path.startsWith('/')) {
     throw new Error('"path" must be an absolute path, such as "/mnt/tank/projects"');
   }
-  if (path.slice(1).split('/').some((segment) => segment === '' || segment === '.' || segment === '..')) {
+  if (!isPlainPath(path)) {
     throw new Error(
       '"path" must be written plainly: no empty, "." or ".." segment and no trailing slash',
     );

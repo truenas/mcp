@@ -72,6 +72,21 @@ export function smbAccessStep(account: AccountRef): WebUiStep {
   };
 }
 
+/**
+ * Installing a catalog app through the web UI's install form, the step where
+ * the form needs a secret or a field `app_install` does not fill
+ * (truenas-mcp#40). The route was read from the web UI's `apps.routes.ts` on
+ * `master`; `title` is the catalog's name for the app.
+ */
+export function appInstallStep(train: string, app: string, title: string, action: string): WebUiStep {
+  return {
+    page: 'the install form under Apps > Discover Apps',
+    path: `/ui/apps/available/${encodeURIComponent(train)}/${encodeURIComponent(app)}/install`,
+    item: `the app "${title}"`,
+    action,
+  };
+}
+
 /** A step as one sentence, for a plan or an error. */
 export function webUiSentence(step: WebUiStep): string {
   return `In the TrueNAS web UI, open ${step.page} (${step.path}) and, for ${step.item}, ${step.action} ${WEB_UI_SOURCE}.`;

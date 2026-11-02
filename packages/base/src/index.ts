@@ -115,6 +115,7 @@ export {
   appStart,
   appStop,
   appsPoolSet,
+  appInstall,
   vmsList,
   vmLogs,
   vmDevices,
