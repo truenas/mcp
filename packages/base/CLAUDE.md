@@ -699,7 +699,7 @@ that matches the pinned one exactly.**
 ### `select` narrows the read; only the allowlist bounds the result (#115)
 
 Every `app.query` call in `src/tools/` now passes a `select` naming the fields
-its mapping reads — six for `apps_list`, four for `apps_update_summary`, three
+its mapping reads — seven for `apps_list`, four for `apps_update_summary`, three
 for `reporting_app_vm_usage`. Three different lists on one method, because the
 list belongs to the CALL SITE's mapping rather than to the method: a shared one
 would ask each path for fields it has no mapping for, which is the cost this is
@@ -3694,6 +3694,25 @@ here sets a password or turns SMB on. Otherwise the system's wording passes
 through unchanged — a system joined to a directory service needs no local SMB
 user, and its refusals for other reasons must not be reworded as this one. The
 middleware's wording and the rule behind it are `(unconfirmed)`.
+
+### An app's web address is its portal, opened the way the web UI opens it (truenas-mcp#37)
+
+`apps_list` reports `web_interfaces`, one entry per key of the row's `portals`
+record. Read from the middleware's `plugins/apps/ix_apps/portals.py` (on
+`master`): each value is `scheme://host[:port][path]` built from the app's own
+portal config, keyed by the portal's name, and the record is `{}` where that
+config does not validate. A catalog app commonly names `0.0.0.0` as the host,
+and the web UI's `openPortalLink` (`app-info-card.component.ts`) swaps that
+host for the one the browser reached the system on. So `url` is the value as
+the system spelled it, and `address` is the same swap made with the host the
+client is connected over (`client.connection.hostname$`, port dropped). That
+host is how this catalog reaches the system, not necessarily how a person
+does, and the guidance says so. Only `0.0.0.0` is swapped, as in the web UI.
+
+An entry whose value is not text is kept with nulls, and an empty list is not
+stated as "no web interface", because a custom app need not declare one (#93).
+`connectedHost` catches everything: the spec fakes carry no `connection`, and
+a closed client completes the observable rather than answering.
 
 ## Conventions
 

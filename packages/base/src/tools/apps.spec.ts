@@ -57,11 +57,12 @@ describe('apps_list', () => {
         state: 'RUNNING',
         upgrade_available: false,
         image_updates_available: false,
+        web_interfaces: [{ name: 'Web UI', url: 'http://nas:32400', address: 'http://nas:32400' }],
       },
     ]);
     // The tool reads the app list and nothing else. No filters — every
     // installed app is the subject — and the only option is the projection
-    // below, which names exactly the six fields the mapping above reads.
+    // below, which names exactly the seven fields the mapping above reads.
     expect(query.mock.calls).toEqual([
       [
         'app.query',
@@ -74,6 +75,7 @@ describe('apps_list', () => {
             'state',
             'upgrade_available',
             'image_updates_available',
+            'portals',
           ],
         },
       ],
@@ -85,10 +87,12 @@ describe('apps_list', () => {
     // each other rather than against a list restated in this test: a `select`
     // that grew a field the mapping drops is bytes bought for nothing, and one
     // that lost a field the mapping reads is a null the caller cannot explain.
+    // `portals` is the one field reported under another name.
     const { ctx, query } = fakeSystem({ ['app.query']: [app({})] });
     const [result] = (await appsList.handler(ctx, {})) as Record<string, unknown>[];
     const [, , options] = query.mock.calls[0] as [string, unknown[], { select: string[] }];
-    expect([...options.select].sort()).toEqual(Object.keys(result).sort());
+    const reported = options.select.map((field) => (field === 'portals' ? 'web_interfaces' : field));
+    expect(reported.sort()).toEqual(Object.keys(result).sort());
   });
 
   it('reads a field the projection asked for and the row does not carry as null', async () => {
@@ -107,6 +111,7 @@ describe('apps_list', () => {
         state: null,
         upgrade_available: null,
         image_updates_available: null,
+        web_interfaces: null,
       },
     ]);
   });
@@ -123,6 +128,7 @@ describe('apps_list', () => {
       'state',
       'upgrade_available',
       'image_updates_available',
+      'web_interfaces',
     ]);
   });
 
@@ -173,6 +179,7 @@ describe('apps_list', () => {
         state: 'RUNNING',
         upgrade_available: true,
         image_updates_available: false,
+        web_interfaces: [{ name: 'Web UI', url: 'http://nas:32400', address: 'http://nas:32400' }],
       },
       {
         name: 'my-own-thing',
@@ -181,6 +188,7 @@ describe('apps_list', () => {
         state: 'RUNNING',
         upgrade_available: false,
         image_updates_available: true,
+        web_interfaces: [{ name: 'Web UI', url: 'http://nas:32400', address: 'http://nas:32400' }],
       },
     ]);
   });
@@ -188,6 +196,68 @@ describe('apps_list', () => {
   it('returns [] for a system with no apps installed', async () => {
     const { ctx } = fakeSystem({ ['app.query']: [] });
     expect(await appsList.handler(ctx, {})).toEqual([]);
+  });
+
+  describe('web_interfaces', () => {
+    // The fakes carry no `connection`, so these add one: the host the client
+    // is connected over, as the client's `hostname$` reports it.
+    const connected = (portals: unknown, hostname$: Observable<string | null>) => {
+      const { ctx } = fakeSystem({ ['app.query']: [app({ portals })] });
+      const client = ctx.system.client as unknown as Record<string, unknown>;
+      client['connection'] = { hostname$ };
+      return ctx;
+    };
+    const webOf = async (ctx: ToolContext) =>
+      ((await appsList.handler(ctx, {})) as { web_interfaces: unknown }[])[0].web_interfaces;
+
+    it('opens a 0.0.0.0 portal on the connected host, dropping its port, as the web UI does', async () => {
+      const ctx = connected({ 'Web UI': 'http://0.0.0.0:30013/web' }, of('nas.local:8443'));
+      expect(await webOf(ctx)).toEqual([
+        { name: 'Web UI', url: 'http://0.0.0.0:30013/web', address: 'http://nas.local:30013/web' },
+      ]);
+    });
+
+    it('brackets an IPv6 connected host in the address', async () => {
+      const ctx = connected({ 'Web UI': 'https://0.0.0.0:30001' }, of('[fd00::5]'));
+      expect(await webOf(ctx)).toEqual([
+        { name: 'Web UI', url: 'https://0.0.0.0:30001', address: 'https://[fd00::5]:30001/' },
+      ]);
+    });
+
+    it('keeps any other host as the system spelled it, and reports every portal', async () => {
+      const ctx = connected(
+        { 'Web UI': 'http://10.0.0.9:8096', Admin: 'https://media.example.com/admin' },
+        of('nas.local'),
+      );
+      expect(await webOf(ctx)).toEqual([
+        { name: 'Web UI', url: 'http://10.0.0.9:8096', address: 'http://10.0.0.9:8096' },
+        { name: 'Admin', url: 'https://media.example.com/admin', address: 'https://media.example.com/admin' },
+      ]);
+    });
+
+    it.each([
+      ['answers no host because it is not connected', of(null)],
+      ['completes without a host because it was closed', EMPTY],
+    ])('leaves a 0.0.0.0 address null where the client %s', async (_, hostname$) => {
+      const ctx = connected({ 'Web UI': 'http://0.0.0.0:30013' }, hostname$);
+      expect(await webOf(ctx)).toEqual([{ name: 'Web UI', url: 'http://0.0.0.0:30013', address: null }]);
+    });
+
+    it('leaves the address null for a URL it cannot parse, and keeps a portal with no URL', async () => {
+      // A portal dropped for carrying no URL would move the list towards
+      // empty, which reads as "no web interface".
+      const ctx = connected({ 'Web UI': 'not a url', Other: 42 }, of('nas.local'));
+      expect(await webOf(ctx)).toEqual([
+        { name: 'Web UI', url: 'not a url', address: null },
+        { name: 'Other', url: null, address: null },
+      ]);
+    });
+
+    it('reports [] where the system lists no portal, and null where portals is not a record', async () => {
+      expect(await webOf(connected({}, of('nas.local')))).toEqual([]);
+      expect(await webOf(connected(['http://nas:1'], of('nas.local')))).toBeNull();
+      expect(await webOf(connected(null, of('nas.local')))).toBeNull();
+    });
   });
 });
 

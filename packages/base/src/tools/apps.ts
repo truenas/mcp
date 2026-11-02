@@ -61,8 +61,8 @@ import {
  *
  * The mapping is an allowlist rather than a trim, and it is doing two jobs at
  * once. Size is the loud one: an `app.query` row carries the app's full chart
- * metadata, its rendered portals and `active_workloads` — every container, port
- * and volume — so passing it through would make this the most expensive
+ * metadata and `active_workloads` — every container, port and volume — so
+ * passing it through would make this the most expensive
  * response in the catalog. Secrecy is the quiet one: `config` holds the values
  * the user filled in at install time, which routinely include an API key or a
  * claim token, so naming the output fields is what keeps them out of the tool
@@ -79,11 +79,88 @@ import {
  * the mapping bounds what a caller sees.
  */
 
+/**
+ * The host the client is connected over, without any port, or null where it
+ * could not be read. The connection is a `shareReplay` starting with a closed
+ * state, so it answers at once with the current host or null; a closed client
+ * completes it instead, which `firstValueFrom` raises and the catch reads as
+ * not known.
+ */
+async function connectedHost(system: SystemHandle): Promise<string | null> {
+  try {
+    const host = await firstValueFrom(system.client.connection.hostname$);
+    return host === null ? null : new URL(`https://${host}`).hostname;
+  } catch {
+    return null;
+  }
+}
+
+/** One web interface of an application, as `apps_list` reports it. */
+interface WebInterface {
+  name: string;
+  url: string | null;
+  address: string | null;
+}
+
+/**
+ * An application's `portals` record, as one entry per portal.
+ *
+ * The middleware builds each value as `scheme://host[:port][path]` from the
+ * app's own portal config, and a catalog app commonly names `0.0.0.0` as the
+ * host. The web UI opens such a portal on the host the browser reached the
+ * system on, and `address` does the same with the host this catalog connected
+ * over. Every other URL is its own address, kept as the system spelled it.
+ *
+ * An entry whose value is not text is KEPT with nulls (#93): dropping it moves
+ * the list towards empty, which reads as "no web interface".
+ */
+function webInterfaces(portals: unknown, host: string | null): WebInterface[] | null {
+  const record = recordOrNull(portals);
+  if (record === null) return null;
+  return Object.entries(record).map(([name, value]) => {
+    const url = textOrNull(value);
+    return { name, url, address: url === null ? null : portalAddress(url, host) };
+  });
+}
+
+/** Where a portal URL can be opened, or null where that could not be worked out. */
+function portalAddress(url: string, host: string | null): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  if (parsed.hostname !== '0.0.0.0') return url;
+  if (host === null) return null;
+  parsed.hostname = host;
+  return parsed.href;
+}
+
+/**
+ * How to read the `web_interfaces` of an `apps_list` result, delivered with it
+ * as well as in the description (#131).
+ */
+const APPS_LIST_WEB_GUIDANCE =
+  '`web_interfaces` lists the web interfaces the system reports for each app, one entry per portal: `name` is ' +
+  'the portal\'s label (often "Web UI"), `url` the address exactly as the system reported it, and `address` the ' +
+  'one to open. Where the system gives the host as 0.0.0.0, which means the system itself, `address` puts in the ' +
+  'host this catalog is connected to, as the TrueNAS web UI does with the host the browser used; that host is ' +
+  'how THIS catalog reaches the system, and a person on another network may need a different one. Any other ' +
+  '`url` is its own `address`. `address` is null where the URL could not be parsed or where it names 0.0.0.0 and ' +
+  'the connected host could not be read, and both are null where the system sent no URL text for that portal. ' +
+  'AN EMPTY `web_interfaces` IS THE SYSTEM REPORTING NO WEB INTERFACE FOR THE APP. That is not proof the app ' +
+  'has none: a custom app need not declare its web interface to the system, and the system reports none for an ' +
+  'app whose portal settings it could not validate. A ' +
+  'null `web_interfaces` is the system having sent nothing this tool could read as a list of portals. Neither is ' +
+  'a statement that the app is running: `state` says that, and an address of a stopped app opens nothing.';
+
 export const appsList: ReadOnlyTool = {
   name: 'apps_list',
   description:
     'Applications installed on a TrueNAS system: name, installed version, ' +
-    'running state, and whether an update is waiting. Apps that are not ' +
+    'running state, whether an update is waiting, and the addresses its web ' +
+    'interface can be reached on. Apps that are not ' +
     'running are included — `state` distinguishes STOPPED from CRASHED, and ' +
     'from the transient DEPLOYING and STOPPING. `upgrade_available` means a ' +
     'newer catalog version exists (`latest_version` names it); ' +
@@ -101,7 +178,9 @@ export const appsList: ReadOnlyTool = {
     'of the list for carrying one, so a null never shortens this list. THERE ' +
     'IS NO PARTIAL ANSWER HERE: the listing either succeeds or this tool ' +
     'fails, so a null is always about one field of one app rather than about ' +
-    'a read that did not happen.',
+    'a read that did not happen. ' +
+    APPS_LIST_WEB_GUIDANCE,
+  resultGuidance: APPS_LIST_WEB_GUIDANCE,
   inputSchema: { type: 'object', properties: {} },
   requiredRole: Role.ReadOnly,
   mutating: false,
@@ -121,9 +200,11 @@ export const appsList: ReadOnlyTool = {
           'state',
           'upgrade_available',
           'image_updates_available',
+          'portals',
         ],
       }),
     );
+    const host = await connectedHost(system);
     return apps.map((app) => ({
       // `?? null` on every field, because a projection is the one read where a
       // field this tool names can be absent from the row rather than null on
@@ -153,6 +234,7 @@ export const appsList: ReadOnlyTool = {
       state: app.state ?? null,
       upgrade_available: app.upgrade_available ?? null,
       image_updates_available: app.image_updates_available ?? null,
+      web_interfaces: webInterfaces(app.portals, host),
     }));
   },
 };
@@ -511,7 +593,7 @@ export const appsUpdateSummary: ReadOnlyTool = {
   async handler({ system }) {
     let candidates: Candidate[];
     try {
-      // Four fields, and NOT the six `apps_list` asks for. The lists overlap
+      // Four fields, and NOT the seven `apps_list` asks for. The lists overlap
       // without either containing the other: `candidateOf` never reads
       // `latest_version` or `image_updates_available` — the newest catalog
       // version this tool reports comes from `app.upgrade_summary` rather than
