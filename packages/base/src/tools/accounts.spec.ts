@@ -911,6 +911,16 @@ describe('user_create', () => {
     expect(userCreate.description).toContain('`user_set_locked`');
   });
 
+  it('says which groups give share access, which give admin rights, and that none is added unasked', () => {
+    expect(userCreate.description).toContain('A GROUP MADE FOR THE PERSON IS ADMITTED BY NO EXISTING SHARE');
+    expect(userCreate.description).toContain('`builtin_users`');
+    expect(userCreate.description).toContain('`share_access` with `account`');
+    expect(userCreate.description).toContain('ADMINISTRATIVE RIGHTS AND NO ACCESS TO FILES');
+    expect(userCreate.description).toContain('NO GROUP IS ADDED THAT IS NOT NAMED');
+    expect(userCreate.description).toContain('THE NEW ACCOUNT CANNOT CONNECT TO SMB SHARES');
+    expect(userCreate.resultGuidance).toContain('`share_connection`');
+  });
+
   describe('argument validation', () => {
     const reject = (bad: Record<string, unknown>, message: RegExp) =>
       expect(() => userCreate.normalizeArgs?.(bad)).toThrow(message);
@@ -1096,6 +1106,19 @@ describe('user_create', () => {
       expect((keyed.params as Array<Record<string, unknown>>)[0]['sshpubkey']).toBe('ssh-ed25519 AAAA key');
     });
 
+    it('says the account cannot connect to SMB shares until the web UI sets a password and SMB access', async () => {
+      for (const extra of [{}, { sshpubkey: 'ssh-ed25519 AAAA key' }]) {
+        const [, , step] = await userCreate.plan(system().ctx, { ...args, ...extra });
+        expect(step.description).toContain('THE ACCOUNT CANNOT CONNECT TO SMB SHARES YET');
+        expect(step.description).toContain('turn SMB access on for it in the TrueNAS web UI');
+      }
+    });
+
+    it('adds no group beyond the ones named', async () => {
+      const [, , step] = await userCreate.plan(system().ctx, { ...args, groups: [] });
+      expect((step.params as Array<{ groups: number[] }>)[0].groups).toEqual([]);
+    });
+
     it('names the home directory it creates, and what it leaves to the system', async () => {
       const [, , step] = await userCreate.plan(system().ctx, args);
       expect(step.description).toContain("left to the system's defaults, which are not read here: email, home, shell.");
@@ -1164,6 +1187,7 @@ describe('user_create', () => {
         locked: false,
       });
       expect(result['confirmed']).toBe(true);
+      expect(result['share_connection']).toContain('THE ACCOUNT CANNOT CONNECT TO SMB SHARES YET');
       const text = JSON.stringify(result);
       for (const secret of ['$6$salt$hash', 'ABCDEF0123456789', 'generated-secret', 'ssh-ed25519', 'old']) {
         expect(text).not.toContain(secret);
@@ -1203,6 +1227,7 @@ describe('user_create', () => {
       for (const response of [null, true, [created]]) {
         const result = await userCreate.execute(system({ 'user.create': response }).ctx, args);
         expect(result).toMatchObject({ user: null, confirmed: null });
+        expect((result as Record<string, unknown>)['share_connection']).toContain('web UI');
       }
     });
   });

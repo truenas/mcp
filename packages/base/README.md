@@ -291,7 +291,11 @@ confirmation UX, audit sinks) enters through injected interfaces.
   `privileges_list`'s source — or that grants sudo commands is refused, at plan
   time and again when the account is created, because membership in either is
   administrative authority. Without an SSH key nobody can log in to the new
-  account, which its plan says. Nothing here deletes a user.
+  account, which its plan says. Its plan and result also say the account
+  cannot connect to SMB shares until a person sets a password and SMB access
+  in the TrueNAS web UI, and its description says which groups give share
+  access and which give administrative rights; no group is added unasked.
+  Nothing here deletes a user.
   `user_set_locked` locks or unlocks one local account, named by the `id`
   `users_list` reports, and sends nothing but `locked`. Whether a lock revokes
   the account's API keys or ends its open sessions is not established, and its

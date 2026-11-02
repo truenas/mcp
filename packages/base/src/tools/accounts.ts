@@ -1031,6 +1031,16 @@ function loginSentence(sshpubkey: string | undefined): string {
   );
 }
 
+/**
+ * Why the new account cannot reach a share yet, and where that is changed.
+ * Worded once, from what `user.create` is always sent, so the plan and the
+ * result say the same thing (#33).
+ */
+const SHARE_CONNECTION =
+  'THE ACCOUNT CANNOT CONNECT TO SMB SHARES YET: its create is sent with no password and with ' +
+  'SMB access off (smb false), and a person has to set a password and turn SMB access on for it in ' +
+  'the TrueNAS web UI. This catalog does neither.';
+
 /** What the plan says about the home directory. */
 function homeSentence(parsed: UserCreateArgs): string {
   if (parsed.home === undefined) return '';
@@ -1159,7 +1169,10 @@ const USER_CREATE_GUIDANCE =
   'at least one of those was stored as something else; and null is a response in ' +
   'which one could not be read back and none read back as different. A null ' +
   '`user` means nothing here establishes that an account was created, and is ' +
-  'not evidence that none was — `users_list` shows what the system now holds.';
+  'not evidence that none was — `users_list` shows what the system now holds. ' +
+  '`share_connection` says, on every result, that the account cannot connect to ' +
+  'SMB shares yet and that a password and SMB access are set for it in the ' +
+  'TrueNAS web UI; it states what was sent, not something read back.';
 
 export const userCreate: MutatingTool = {
   name: 'user_create',
@@ -1184,6 +1197,21 @@ export const userCreate: MutatingTool = {
     'and again when the account is created, and nothing is created if either ' +
     'fails then. `sudo_commands`, `uid` and `group_create` are refused. A username ' +
     'an existing account already has fails the plan, naming it. ' +
+    'WHICH GROUPS GIVE ACCESS TO SHARED FOLDERS: a share admits the accounts and ' +
+    'groups its dataset ACL and its share ACL name, and no others, so A GROUP MADE ' +
+    'FOR THE PERSON IS ADMITTED BY NO EXISTING SHARE until an ACL names it. Shares ' +
+    "and datasets made with TrueNAS's SMB presets are understood to admit the local " +
+    'group `builtin_users` (unconfirmed), so an account meant to reach one is ' +
+    'usually given `builtin_users` in `groups`; `share_access` with `account` ' +
+    'says whether one share admits a named account. An administrative group — ' +
+    'one holding a privilege, such as `builtin_administrators` — gives ' +
+    'ADMINISTRATIVE RIGHTS AND NO ACCESS TO FILES by itself, and is refused here ' +
+    'anyway. NO GROUP IS ADDED THAT IS NOT NAMED: TrueNAS is understood to put an ' +
+    'account with SMB access in `builtin_users` on its own (unconfirmed), and this ' +
+    'tool, which sends smb false, adds nothing. ' +
+    'THE NEW ACCOUNT CANNOT CONNECT TO SMB SHARES until a person sets a password ' +
+    'and turns SMB access on for it in the TrueNAS web UI; the plan and the ' +
+    'result both say so. ' +
     '`destructiveness` is `reversible`, but NO TOOL IN THIS CATALOG DELETES A ' +
     'USER: undoing this means deleting the account outside this catalog, and ' +
     'the most this catalog can do is lock it with `user_set_locked`. ' +
@@ -1274,7 +1302,7 @@ export const userCreate: MutatingTool = {
           `(group_create false).${loginSentence(parsed.sshpubkey)}${homeSentence(parsed)}` +
           `${parsed.shell === undefined ? '' : ` Login shell ${JSON.stringify(parsed.shell)}.`}` +
           `${userDefaultsSentence(parsed)} No group named holds a privilege or grants sudo ` +
-          `commands.${clash}`,
+          `commands.${clash} ${SHARE_CONNECTION}`,
       },
     ];
   },
@@ -1315,6 +1343,7 @@ export const userCreate: MutatingTool = {
                 smb: user.smb,
               },
             ),
+      share_connection: SHARE_CONNECTION,
     };
   },
 };

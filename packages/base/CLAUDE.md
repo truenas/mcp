@@ -2872,6 +2872,16 @@ refuses SMB beside a disabled password (also read from the implementation).
 Neither is left to be discovered as a rejection at `execute`. Neither has been
 checked against a live system.
 
+**Which group reaches a share is guidance, never a default (#33).** An LLM
+onboarding someone put the account in a new group no share admitted. The fix is
+in the description, not in the request: it says a share admits only what its
+ACLs name, that TrueNAS's SMB presets are understood to admit `builtin_users`
+(unconfirmed), and that an administrative group gives roles, not files. Nothing
+is added to `groups` that was not named, because some accounts are not for file
+sharing. The plan and the result (`share_connection`) both say the account
+cannot connect to SMB shares until a password and SMB access are set in the web
+UI; the result's sentence states what was sent rather than reading it back.
+
 ### Locking an account refuses the catalog's own, and promises nothing past the password (#188)
 
 `user_set_locked` is a switching tool over `locked` rather than `enabled`, so
