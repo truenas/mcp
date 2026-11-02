@@ -241,7 +241,15 @@ export const usersList: ReadOnlyTool = {
     'bar logging in with a password (unconfirmed) — `user_set_locked` says what ' +
     'a lock has not been shown to stop — and ' +
     'is null where the system reported no value, WHICH IS NOT THE SAME AS ' +
-    'UNLOCKED. `primary_group` is the group the account owns new files as, and ' +
+    'UNLOCKED. `smb` is whether the account has SMB access turned on, which is ' +
+    'what lets it connect to SMB shares with its password; it is the setting ' +
+    'the TrueNAS web UI calls SMB User, and a share still admits only the ' +
+    'accounts its ACLs name — `share_access` with `account` weighs one share. ' +
+    '`password_disabled` is whether password login is disabled for the ' +
+    'account: TRUE MEANS NO PASSWORD SIGNS IN TO IT, by SMB or otherwise, ' +
+    'though an SSH key may still. Each of the two is null where the system ' +
+    'reported no value, WHICH IS NOT THE SAME AS FALSE. ' +
+    '`primary_group` is the group the account owns new files as, and ' +
     '`auxiliary_groups` the other groups it is a member of. Each is reported ' +
     'as `id`, `gid` and `name`, where `id` is the group record the account ' +
     'named. For an auxiliary group the other two come from `groups`, and are ' +
@@ -326,6 +334,10 @@ export const usersList: ReadOnlyTool = {
         // Not defaulted to false: an account whose lock state was not reported
         // must not read as one that is definitely able to log in.
         locked: user.locked ?? null,
+        // Both optional on the entry, and null where unreported for the reason
+        // `locked` is: an absent value is not the setting being off.
+        smb: booleanOrNull(user.smb),
+        password_disabled: booleanOrNull(user.password_disabled),
         primary_group: primaryGroup(user.group, listing),
         // The record names auxiliary groups by record id, and the field is
         // absent altogether on a system that reported no membership — which is

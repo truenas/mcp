@@ -25,6 +25,7 @@ describe('users_list', () => {
     sshpubkey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI jo@laptop',
     password_history: [{ changed: '2026-01-04' }],
     password_disabled: false,
+    smb: true,
     twofactor_auth_configured: true,
     sid: 'S-1-5-21-1004336348-1177238915-682003330-1013',
     email: 'jo@example.com',
@@ -93,6 +94,8 @@ describe('users_list', () => {
           local: true,
           shell: '/usr/bin/bash',
           locked: false,
+          smb: true,
+          password_disabled: false,
           primary_group: { id: 101, gid: 3001, name: 'jbarnes' },
           auxiliary_groups: [{ id: 102, gid: 4001, name: 'engineering' }],
         },
@@ -129,6 +132,8 @@ describe('users_list', () => {
       'local',
       'shell',
       'locked',
+      'smb',
+      'password_disabled',
       'primary_group',
       'auxiliary_groups',
     ]);
@@ -171,6 +176,30 @@ describe('users_list', () => {
       shell: null,
       locked: null,
     });
+  });
+
+  it('reports SMB access and a disabled password login as the system stated them', async () => {
+    const listing = await listed({
+      ['user.query']: [
+        user(),
+        user({ id: 42, username: 'svc', smb: false, password_disabled: true }),
+      ],
+    });
+    expect(listing.users.map((one) => [one['username'], one['smb'], one['password_disabled']])).toEqual([
+      ['jbarnes', true, false],
+      ['svc', false, true],
+    ]);
+  });
+
+  it('reports SMB access or password login the system did not state as null, never false', async () => {
+    // Absent on a version that does not send them, and unreadable where the
+    // value is not a boolean: neither is the setting being off.
+    expect(
+      await onlyUser({ ['user.query']: [user({ smb: undefined, password_disabled: undefined })] }),
+    ).toMatchObject({ smb: null, password_disabled: null });
+    expect(
+      await onlyUser({ ['user.query']: [user({ smb: 'yes', password_disabled: 1 })] }),
+    ).toMatchObject({ smb: null, password_disabled: null });
   });
 
   it('reports an account in no group beyond its primary one as an empty list', async () => {
