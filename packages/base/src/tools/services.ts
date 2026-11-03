@@ -295,7 +295,7 @@ interface ServiceReading {
  * step naming fewer would show an approver a call shorter than the one that runs
  * — #119's defect in the one artefact a person reads before approving.
  */
-function serviceReadParams(): unknown {
+export function serviceReadParams(): unknown {
   return [[], {}];
 }
 
@@ -328,7 +328,7 @@ async function readService(ctx: ToolContext, name: string): Promise<ServiceReadi
 }
 
 /** A service read that completed, or the failure that stopped it. */
-interface ServiceAttempt {
+export interface ServiceAttempt {
   reading: ServiceReading | null;
   error: string | null;
 }
@@ -339,9 +339,11 @@ interface ServiceAttempt {
  * Caught rather than thrown, as the VM power tools' two reads are (#161):
  * letting the first fail the call would lose an approval already given for a
  * mutation that is still safe to make, and letting the second fail it would
- * report a mutation that HAS ALREADY LANDED as having failed.
+ * report a mutation that HAS ALREADY LANDED as having failed. `smb_share_create`
+ * reads the SMB service through it too (truenas-mcp#55), so a service has one
+ * reading.
  */
-async function attemptService(ctx: ToolContext, name: string): Promise<ServiceAttempt> {
+export async function attemptService(ctx: ToolContext, name: string): Promise<ServiceAttempt> {
   try {
     return { reading: await readService(ctx, name), error: null };
   } catch (reason) {
@@ -350,9 +352,9 @@ async function attemptService(ctx: ToolContext, name: string): Promise<ServiceAt
 }
 
 /** What one of `execute`'s two reads did, where the reading alone cannot say. */
-type ServiceLookup = 'FOUND' | 'NOT_FOUND' | 'UNREADABLE';
+export type ServiceLookup = 'FOUND' | 'NOT_FOUND' | 'UNREADABLE';
 
-function serviceLookupOf(attempt: ServiceAttempt): ServiceLookup {
+export function serviceLookupOf(attempt: ServiceAttempt): ServiceLookup {
   if (attempt.error !== null) return 'UNREADABLE';
   return attempt.reading !== null && attempt.reading.listed ? 'FOUND' : 'NOT_FOUND';
 }
@@ -533,7 +535,7 @@ function serviceWatchSentence(seconds: number): string {
  * A terminal state this catalog does not recognise is NOT read as a success: a
  * run that cannot be shown to have worked has not been shown to have worked.
  */
-const SERVICE_JOB_SUCCESS_STATES = new Set(['SUCCESS', 'FINISHED']);
+export const SERVICE_JOB_SUCCESS_STATES = new Set(['SUCCESS', 'FINISHED']);
 
 /**
  * What a bounded watch of one control job established: the fields every

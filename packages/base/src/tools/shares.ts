@@ -25,6 +25,7 @@ import {
   plannedSmbAccess,
   readAccount,
 } from '@/tools/share-account-access';
+import { SMB_SERVICE_GUIDANCE, smbServiceAfterCreate, smbServicePlan } from '@/tools/smb-share-service';
 import { smbAccessStep, webUiSentence } from '@/tools/web-ui';
 
 /**
@@ -1322,7 +1323,14 @@ export const shareSetEnabled: MutatingTool = {
  * THE ROLE IS `Role.Sharing`, with `share_set_enabled`'s caveat: that the
  * sharing-admin role grants `sharing.smb.create` and `sharing.smb.update` is
  * read from the middleware's role definitions and is (unconfirmed) against a
- * live system's `privilege.roles`.
+ * live system's `privilege.roles`. Whether it also grants the create's two
+ * service calls is (unconfirmed) too, and a refusal of either is data in the
+ * result rather than a failed create.
+ *
+ * A CREATED SHARE IS NOT A REACHABLE ONE while the SMB service is stopped, so
+ * the create starts it and sets it to start at boot unless told not to, and
+ * reports the service as read afterwards (truenas-mcp#55). That half is in
+ * `smb-share-service.ts`.
  */
 
 /**
@@ -1432,10 +1440,28 @@ function parseIntendedAccounts(value: unknown): string[] | null {
   return value as string[];
 }
 
-/** What `smb_share_create` was asked: what it sends, and whom the plan weighs. */
-function parseSmbCreateArgs(args: Record<string, unknown>): { fields: SmbCreate; accounts: string[] | null } {
+/**
+ * Whether the SMB service is started and set to start at boot after the create:
+ * true unless passed false (truenas-mcp#55). Never sent to the create.
+ */
+function parseStartService(value: unknown): boolean {
+  if (value === undefined) return true;
+  if (typeof value !== 'boolean') throw new Error('"start_service" must be a boolean');
+  return value;
+}
+
+/** What `smb_share_create` was asked: what it sends, whom the plan weighs, and the service. */
+function parseSmbCreateArgs(args: Record<string, unknown>): {
+  fields: SmbCreate;
+  accounts: string[] | null;
+  startService: boolean;
+} {
   const fields = parseSmbCreate(args);
-  return { fields, accounts: parseIntendedAccounts(args['accounts']) };
+  return {
+    fields,
+    accounts: parseIntendedAccounts(args['accounts']),
+    startService: parseStartService(args['start_service']),
+  };
 }
 
 function parseSmbCreate(args: Record<string, unknown>): SmbCreate {
@@ -1859,7 +1885,8 @@ const SMB_CREATE_GUIDANCE =
   'something else, compared exactly as spelled; and null is a response in which ' +
   'some value sent could not be read back and none read back as different. A ' +
   'null `share` means nothing here establishes that a share was created, and is ' +
-  'not evidence that none was — `shares_list` shows what the system now holds.';
+  'not evidence that none was — `shares_list` shows what the system now holds. ' +
+  SMB_SERVICE_GUIDANCE;
 
 export const smbShareCreate: MutatingTool = {
   name: 'smb_share_create',
@@ -1890,8 +1917,17 @@ export const smbShareCreate: MutatingTool = {
     'A SHARE IS AN EXPOSURE: the path becomes reachable over SMB by whoever the ' +
     "dataset's ACL admits, and `share_access` reports who that is. This tool does " +
     "not ask for any change to the dataset's ACL or permissions, and whether the " +
-    'system changes them on its own when a share is created is (unconfirmed). It ' +
-    'does not start the SMB service, which `service_control` does. ' +
+    'system changes them on its own when a share is created is (unconfirmed). ' +
+    'A SHARE IS ONLY REACHABLE WHILE THE SMB SERVICE (`cifs`) RUNS. The plan ' +
+    'reads whether it is running and set to start at boot and states both, ' +
+    'unknown where they could not be read. By default the create is followed by ' +
+    'two more steps approved with it: starting the service and setting it to ' +
+    'start at every boot, the calls `service_control` and ' +
+    '`service_set_start_on_boot` make. They are sent whatever the service read ' +
+    'as, and their failure does not undo the share. `start_service: false` ' +
+    'leaves the service alone, and the plan then says whether anyone can ' +
+    'connect. Whether a `Sharing` credential may start a service is ' +
+    '(unconfirmed); a refusal is reported in the result. ' +
     '`destructiveness` is `reversible`, but NO TOOL IN THIS CATALOG DELETES AN SMB ' +
     'SHARE: undoing this means switching it off with `share_set_enabled`, or ' +
     'deleting it outside this catalog. ' +
@@ -1931,6 +1967,13 @@ export const smbShareCreate: MutatingTool = {
           'Optional; the usernames of the accounts this share is meant for, e.g. ["alice"]. ' +
           'Not sent: the plan says which of them the share will not admit, and why.',
       },
+      start_service: {
+        type: 'boolean',
+        description:
+          'Optional, default true: start the SMB service and set it to start at boot after ' +
+          'creating the share. false leaves the service as it is, for shares staged before ' +
+          'SMB is turned on.',
+      },
     },
     required: ['name', 'path'],
   },
@@ -1940,15 +1983,21 @@ export const smbShareCreate: MutatingTool = {
   // exposes is stated in the plan rather than recorded here.
   destructiveness: 'reversible',
   normalizeArgs(rawArgs) {
-    const { fields, accounts } = parseSmbCreateArgs(rawArgs);
-    return accounts === null ? fields : { ...fields, accounts };
+    const { fields, accounts, startService } = parseSmbCreateArgs(rawArgs);
+    // Omitted and true are one request, so both normalize to the same args.
+    return {
+      ...fields,
+      ...(accounts === null ? {} : { accounts }),
+      ...(startService ? {} : { start_service: false }),
+    };
   },
   async plan(ctx, rawArgs): Promise<PlanStep[]> {
-    const { fields, accounts } = parseSmbCreateArgs(rawArgs);
+    const { fields, accounts, startService } = parseSmbCreateArgs(rawArgs);
     const owner = await datasetOfPath(ctx, fields.path);
     const clash = await nameClashSentence(ctx, fields.name, null);
     const precheck = await precheckSentence(ctx, fields.name, accounts);
     const intended = await intendedAccountsSentence(ctx, fields, accounts);
+    const service = await smbServicePlan(ctx, startService);
     return [
       {
         method: 'sharing.smb.create',
@@ -1958,12 +2007,13 @@ export const smbShareCreate: MutatingTool = {
           `${Object.entries(fields)
             .map(([key, value]) => `${key} ${sentValue(value as string | boolean)}`)
             .join(', ')}. ${pathSentence(fields.path, owner)}${exposureSentence(fields.path)}` +
-          `${defaultsSentence(fields)}${clash}${precheck}${intended}`,
+          `${defaultsSentence(fields)}${clash}${precheck}${intended}${service.sentence}`,
       },
+      ...service.steps,
     ];
   },
   async execute(ctx, rawArgs) {
-    const { fields, accounts } = parseSmbCreateArgs(rawArgs);
+    const { fields, accounts, startService } = parseSmbCreateArgs(rawArgs);
     // The path check is the plan's and is not made again here, as
     // `snapshots_create`'s dataset check is not: `execute` stays a function of
     // the arguments, and a dataset gone since the plan is the middleware's to
@@ -1988,6 +2038,7 @@ export const smbShareCreate: MutatingTool = {
         share === null
           ? null
           : agreement(requested, { purpose: share.purpose, ...comparableOf(share, fields) }),
+      smb_service: await smbServiceAfterCreate(ctx, startService),
     };
   },
 };

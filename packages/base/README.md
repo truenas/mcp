@@ -258,7 +258,13 @@ confirmation UX, audit sinks) enters through injected interfaces.
   `accounts` a new share is meant for, the create plan also says which of them
   it will not admit and why, from each account's SMB access and the path's
   ACL. A share refused because the system has no SMB user yet is reported in
-  plain words, pointing at the web UI. Nothing here deletes an SMB share.
+  plain words, pointing at the web UI. The create plan also states whether the
+  SMB service is running and set to start at boot, and by default starts it and
+  sets it to start at boot as two more steps approved with the share, so one
+  approval leaves a share people can connect to after a reboot too;
+  `start_service: false` leaves the service alone and the plan says whether
+  anyone can connect. The result reports the service as read after the call.
+  Nothing here deletes an SMB share.
   `nfs_share_create` exports a dataset's mountpoint or a directory inside one
   over NFS, and `nfs_share_update` changes an existing export's path, comment,
   networks, hosts, read-only, identity mapping, security or enabled setting.

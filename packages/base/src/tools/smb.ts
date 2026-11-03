@@ -54,7 +54,7 @@ const NOT_A_LIST = 'the system answered with something other than a list of rows
 const NO_SMB_SERVICE = 'the system listed no `cifs` service';
 
 /** The middleware's own name for the SMB service, as `services_status` reports it. */
-const SMB_SERVICE = 'cifs';
+export const SMB_SERVICE = 'cifs';
 
 /**
  * The keys of a `SESSIONS` row this tool reads.

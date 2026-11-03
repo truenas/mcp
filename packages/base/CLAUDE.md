@@ -36,6 +36,7 @@ src/content/          bounded file content (see the decision below)
 src/tools/            one file per family; all registered by createDefaultCatalog()
 src/tools/common.ts   the guards and the job watch; not a family, not exported
 src/tools/share-account-access.ts  per-account weighing for share_access and smb_share_create; not a family
+src/tools/smb-share-service.ts  the SMB service steps and read in smb_share_create; not a family
 src/tools/app-form.ts  reading a catalog app's install form, for app_install and app_catalog_details; not a family
 src/tools/web-ui.ts   the web UI step a tool names where it stops at a password; not a family
 src/testing/          fixtures the specs import; not the library, not covered
@@ -3696,6 +3697,38 @@ here sets a password or turns SMB on. Otherwise the system's wording passes
 through unchanged — a system joined to a directory service needs no local SMB
 user, and its refusals for other reasons must not be reworded as this one. The
 middleware's wording and the rule behind it are `(unconfirmed)`.
+
+### A share is created reachable: the create starts its service, whatever it read (truenas-mcp#55)
+
+`smb_share_create` follows the create with `service.control` START and
+`service.update` `{ enable: true }` on `cifs`, each its own plan step, and
+then a `service.query` read that the result reports as `smb_service`.
+`start_service: false` leaves the service alone and sends neither call. The
+code is in `src/tools/smb-share-service.ts`, and it reads the service through
+`services.ts`'s `attemptService`, so a service has one reading (#44).
+
+**The two calls are sent whatever the plan-time read said.** The ticket asks
+for them where the service is stopped or off at boot. But the token binds the
+arguments and not the plan, so `execute` cannot know what the plan read, and
+skipping a call on a fresh read would be `execute` branching on state the
+token cannot bind (#119). So whether they are sent depends on `start_service`
+alone. Where the plan read the service as already running or already set to
+start at boot, the step says the call is still sent. Whether the middleware
+treats a START of a running service as a no-op is `(unconfirmed)`, as it is on
+`service_control` (#164).
+
+**Their failures are data, not a failed create** (#198): the share exists by
+the time they are made. A start rejected before any job was seen is
+`call_error`, and a start watched is `service_control`'s job fields under its
+own 30-second bound (#154). Whether `Role.Sharing` grants the two service calls
+is `(unconfirmed)`, and a refusal arrives the same way.
+
+**`running` is YES only for `RUNNING` and NO only for `STOPPED`.** Any other
+word, and a state not read, is UNKNOWN (#101). The plan uses the same reading
+when the service is left alone: it says "nobody can connect" only for a read
+`STOPPED`, and says whether anyone can connect is not established for
+everything else. `nfs_share_create` has the same gap with `nfs` and was left
+for its own ticket.
 
 ### An app's web address is its portal, opened the way the web UI opens it (truenas-mcp#37)
 

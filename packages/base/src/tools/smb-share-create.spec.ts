@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { Observable, of, throwError } from 'rxjs';
 import { Role } from '@/interfaces';
-import { fakeSystem, failingSystem } from '@/testing/fake-systems';
+import { failingSystem } from '@/testing/fake-systems';
 import { smbShareCreate } from '@/tools/index';
 
 /**
@@ -36,14 +37,48 @@ const created = {
   options: { hostsallow: [] },
 };
 
-const system = (overrides: Partial<Record<string, unknown>> = {}) =>
-  fakeSystem({
-    'pool.dataset.query': datasets,
-    'sharing.smb.query': [existing],
-    'sharing.smb.share_precheck': null,
-    'sharing.smb.create': created,
-    ...overrides,
+/** The SMB service as `service.query` lists it; stopped and off at boot, as on a fresh install. */
+const cifs = (state: unknown = 'STOPPED', enable: unknown = false) => ({
+  id: 3,
+  service: 'cifs',
+  enable,
+  state,
+  pids: [],
+});
+
+/** The start's job as the client's tracking last reports it. */
+const startJob = { id: 88, state: 'SUCCESS', error: null, result: true, time_finished: { $date: 1_756_000_000_000 } };
+
+/**
+ * A system answering from canned rows, failing the methods named in `failures`,
+ * and correlating and following the start's job — which `fakeSystem` has no
+ * seam for, since a job is a stream rather than a response.
+ */
+const system = (
+  overrides: Partial<Record<string, unknown>> = {},
+  failures: Partial<Record<string, unknown>> = {},
+  job: { started?: Observable<number>; tracked?: Observable<unknown> } = {},
+) => {
+  const fake = failingSystem(
+    {
+      'pool.dataset.query': datasets,
+      'sharing.smb.query': [existing],
+      'sharing.smb.share_precheck': null,
+      'sharing.smb.create': created,
+      'service.query': [cifs()],
+      'service.update': 3,
+      ...overrides,
+    },
+    failures,
+  );
+  const start = vi.fn(() => job.started ?? of(88));
+  const track = vi.fn(() => job.tracked ?? of(startJob));
+  Object.assign(fake.ctx.system.client.api as unknown as Record<string, unknown>, {
+    callAndGetJobId: start,
+    trackJob: track,
   });
+  return { ...fake, start, track };
+};
 
 const args = { name: 'projects', path: '/mnt/tank/projects', readonly: true };
 
@@ -151,9 +186,14 @@ describe('smb_share_create', () => {
   });
 
   describe('the plan it returns', () => {
-    it('is the create alone, sending DEFAULT_SHARE and exactly the settings passed', async () => {
+    it('is the create first, sending DEFAULT_SHARE and exactly the settings passed', async () => {
       const steps = await smbShareCreate.plan(system().ctx, args);
-      expect(steps).toHaveLength(1);
+      expect(steps.map((step) => step.method)).toEqual([
+        'sharing.smb.create',
+        'service.control',
+        'service.update',
+        'service.query',
+      ]);
       expect(steps[0].method).toBe('sharing.smb.create');
       expect(steps[0].params).toEqual([
         { purpose: 'DEFAULT_SHARE', name: 'projects', path: '/mnt/tank/projects', readonly: true },
@@ -562,18 +602,25 @@ describe('smb_share_create', () => {
   });
 
   describe('what it reports', () => {
-    it('creates with exactly what the plan named, and makes no other call', async () => {
-      const { ctx, call, query } = system();
-      const [step] = await smbShareCreate.plan(system().ctx, args);
+    it('makes exactly the calls the plan named, in its order, and no other', async () => {
+      const { ctx, call, query, start } = system();
+      const [create, startStep, bootStep, readStep] = await smbShareCreate.plan(system().ctx, args);
       await smbShareCreate.execute(ctx, args);
-      expect(call).toHaveBeenCalledTimes(1);
-      expect(call).toHaveBeenCalledWith(step.method, step.params);
-      // The path check and the pre-check are the plan's, not made again.
-      expect(query).not.toHaveBeenCalled();
+      expect(call.mock.calls).toEqual([
+        [create.method, create.params],
+        [bootStep.method, bootStep.params],
+      ]);
+      expect(start.mock.calls).toEqual([[startStep.method, startStep.params]]);
+      expect(start.mock.invocationCallOrder[0]).toBeGreaterThan(call.mock.invocationCallOrder[0]);
+      expect(start.mock.invocationCallOrder[0]).toBeLessThan(call.mock.invocationCallOrder[1]);
+      // The path check, the pre-check and the plan-time service read are the
+      // plan's, not made again; the one read is the service after the calls.
+      expect(query.mock.calls).toEqual([[readStep.method]]);
+      expect(readStep.params).toEqual([[], {}]);
     });
 
     it('reads the share off the response through named fields, and confirms what was sent', async () => {
-      const result = await smbShareCreate.execute(system().ctx, args);
+      const result = await smbShareCreate.execute(system().ctx, { ...args, start_service: false });
       expect(result).toEqual({
         requested: { purpose: 'DEFAULT_SHARE', name: 'projects', path: '/mnt/tank/projects', readonly: true },
         share: {
@@ -588,6 +635,17 @@ describe('smb_share_create', () => {
           locked: false,
         },
         confirmed: true,
+        smb_service: {
+          service: 'cifs',
+          start_service: false,
+          start: null,
+          start_on_boot_update: null,
+          lookup: 'FOUND',
+          read_error: null,
+          state: 'STOPPED',
+          start_on_boot: false,
+          running: 'NO',
+        },
       });
     });
 
@@ -632,6 +690,182 @@ describe('smb_share_create', () => {
         const result = await smbShareCreate.execute(system({ 'sharing.smb.create': response }).ctx, args);
         expect(result).toMatchObject({ share: null, confirmed: null });
       }
+    });
+  });
+
+  describe('the SMB service behind the share (truenas-mcp#55)', () => {
+    const planOf = async (
+      rows: unknown,
+      extra: Record<string, unknown> = {},
+      failures: Partial<Record<string, unknown>> = {},
+    ) => smbShareCreate.plan(system({ 'service.query': rows }, failures).ctx, { ...args, ...extra });
+
+    it('keeps start_service through normalization only where it changes the request', () => {
+      expect(smbShareCreate.normalizeArgs?.({ ...args, start_service: true })).toEqual(args);
+      expect(smbShareCreate.normalizeArgs?.({ ...args, start_service: false })).toEqual({
+        ...args,
+        start_service: false,
+      });
+      expect(() => smbShareCreate.normalizeArgs?.({ ...args, start_service: 'no' })).toThrow(
+        /"start_service" must be a boolean/,
+      );
+    });
+
+    it('states a stopped service off at boot, then starts it and sets it to start at boot', async () => {
+      const [create, start, boot, read] = await planOf([cifs()]);
+      expect(create.description).toContain(
+        'When this plan was made the SMB service (`cifs`) read as `STOPPED`, and it is NOT set to start at boot. ' +
+          'The steps after this one start it now and set it to start at every boot, whatever this reading says',
+      );
+      expect(start).toMatchObject({ method: 'service.control', params: ['START', 'cifs'] });
+      expect(start.description).toContain('Start the SMB service (`cifs`) so the share can be reached.');
+      expect(start.description).toContain('for at most 30 seconds');
+      expect(start.description).toContain('IF IT FAILS, THE SHARE IS STILL CREATED');
+      expect(start.description).not.toContain('already read');
+      expect(boot).toMatchObject({ method: 'service.update', params: ['cifs', { enable: true }] });
+      expect(boot.description).toContain('Set the SMB service (`cifs`) to start at every boot');
+      expect(boot.description).not.toContain('already read');
+      expect(read.method).toBe('service.query');
+      expect(read.description).toContain('after the calls above');
+    });
+
+    it('still sends both where the service already runs and starts at boot, and says so', async () => {
+      const [create, start, boot] = await planOf([cifs('RUNNING', true)]);
+      expect(create.description).toContain('read as `RUNNING`, and it IS set to start at boot.');
+      expect(start.description).toContain(
+        'It already read as `RUNNING`, and the start is still sent: whether the system treats the start of a running service as a no-op is (unconfirmed).',
+      );
+      expect(boot.description).toContain('It already read as set to start at boot, and the call is still sent.');
+    });
+
+    it('says the service is unknown, never running, where it could not be read', async () => {
+      const [failed] = await planOf([], {}, { 'service.query': { reason: 'Not authorized' } });
+      expect(failed.description).toContain(
+        'The SMB service (`cifs`) could not be read when this plan was made (Not authorized), so whether ' +
+          'it is running and whether it starts at boot are UNKNOWN — not assumed to be running.',
+      );
+      const [unlisted] = await planOf([{ service: 'nfs', state: 'RUNNING', enable: true }]);
+      expect(unlisted.description).toContain('The system listed no `cifs` service when this plan was made');
+      const [unread] = await planOf([cifs(7, 'yes')]);
+      expect(unread.description).toContain(
+        'reported no run state this tool could read, so whether it is running is UNKNOWN, and whether it starts at boot is UNKNOWN.',
+      );
+    });
+
+    it('leaves the service alone where asked, and says plainly that nobody can connect yet', async () => {
+      const steps = await planOf([cifs()], { start_service: false });
+      expect(steps.map((step) => step.method)).toEqual(['sharing.smb.create', 'service.query']);
+      expect(steps[0].description).toContain('THE SMB SERVICE IS LEFT AS IT IS (`start_service` false).');
+      expect(steps[0].description).toContain('NOBODY CAN CONNECT TO THIS SHARE UNTIL THE SMB SERVICE IS STARTED.');
+      expect(steps[0].description).toContain('nobody can connect after a reboot until it is started again');
+      expect(steps[0].description).toContain('`service_control` starts it');
+    });
+
+    it('says a running service left alone serves the share, and warns only where it will not come back', async () => {
+      const [enabled] = await planOf([cifs('RUNNING', true)], { start_service: false });
+      expect(enabled.description).toContain('The share can be reached while it keeps running.');
+      expect(enabled.description).not.toContain('after a reboot');
+      const [notAtBoot] = await planOf([cifs('RUNNING', false)], { start_service: false });
+      expect(notAtBoot.description).toContain('nobody can connect after a reboot until it is started again');
+    });
+
+    it('does not call a state it has no reading of stopped or running when leaving it alone', async () => {
+      for (const rows of [[cifs('CRASHED')], [cifs(null)], []]) {
+        const [step] = await planOf(rows, { start_service: false });
+        expect(step.description).toContain('WHETHER ANYONE CAN CONNECT TO THIS SHARE IS NOT ESTABLISHED');
+        expect(step.description).not.toContain('NOBODY CAN CONNECT TO THIS SHARE UNTIL');
+      }
+    });
+
+    it('reports the start, the boot setting and the service as read after them', async () => {
+      const { ctx, query } = system();
+      // The plan-time read said stopped; the read after the calls says running.
+      query.mockImplementation(() => of([cifs('RUNNING', true)]));
+      const result = (await smbShareCreate.execute(ctx, args)) as { smb_service: unknown };
+      expect(result.smb_service).toEqual({
+        service: 'cifs',
+        start_service: true,
+        start: {
+          call_error: null,
+          job_id: 88,
+          ended: true,
+          succeeded: true,
+          job_state: 'SUCCESS',
+          error: null,
+          finished_at: '2025-08-24T01:46:40.000Z',
+        },
+        start_on_boot_update: { call_error: null },
+        lookup: 'FOUND',
+        read_error: null,
+        state: 'RUNNING',
+        start_on_boot: true,
+        running: 'YES',
+      });
+    });
+
+    it('keeps the share when the start or the boot setting fails, and reports why', async () => {
+      const { ctx } = system(
+        {},
+        { 'service.update': { reason: 'Not authorized' } },
+        { started: throwError(() => ({ reason: 'service.control refused' })) },
+      );
+      const result = (await smbShareCreate.execute(ctx, args)) as {
+        share: unknown;
+        smb_service: { start: unknown; start_on_boot_update: unknown; running: unknown };
+      };
+      expect(result.share).toMatchObject({ id: 9 });
+      expect(result.smb_service.start).toEqual({
+        call_error: 'service.control refused',
+        job_id: null,
+        ended: false,
+        succeeded: null,
+        job_state: null,
+        error: null,
+        finished_at: null,
+      });
+      expect(result.smb_service.start_on_boot_update).toEqual({ call_error: 'Not authorized' });
+      expect(result.smb_service.running).toBe('NO');
+    });
+
+    it('sends no service call where told to leave it alone, and still reads it after', async () => {
+      const { ctx, call, start, query } = system();
+      await smbShareCreate.execute(ctx, { ...args, start_service: false });
+      expect(start).not.toHaveBeenCalled();
+      expect(call.mock.calls).toEqual([['sharing.smb.create', expect.anything()]]);
+      expect(query.mock.calls).toEqual([['service.query']]);
+    });
+
+    it('reports an unread or unfamiliar state as UNKNOWN, never as running', async () => {
+      const failed = (await smbShareCreate.execute(
+        system({}, { 'service.query': { reason: 'connection lost' } }).ctx,
+        args,
+      )) as { smb_service: unknown };
+      expect(failed.smb_service).toMatchObject({
+        lookup: 'UNREADABLE',
+        read_error: 'connection lost',
+        state: null,
+        start_on_boot: null,
+        running: 'UNKNOWN',
+      });
+      for (const rows of [[cifs('CRASHED')], [cifs(null)], []]) {
+        const result = (await smbShareCreate.execute(system({ 'service.query': rows }).ctx, args)) as {
+          smb_service: { running: unknown };
+        };
+        expect(result.smb_service.running).toBe('UNKNOWN');
+      }
+    });
+
+    it('creates nothing about the service where the create itself refuses', async () => {
+      const { ctx, start, query } = system({}, { 'sharing.smb.create': new Error('Path is locked') });
+      await expect(smbShareCreate.execute(ctx, args)).rejects.toThrow('Path is locked');
+      expect(start).not.toHaveBeenCalled();
+      expect(query).not.toHaveBeenCalledWith('service.query');
+    });
+
+    it('says in its description that a share is reachable only while the service runs', () => {
+      expect(smbShareCreate.description).toContain('A SHARE IS ONLY REACHABLE WHILE THE SMB SERVICE (`cifs`) RUNS.');
+      expect(smbShareCreate.description).toContain('`start_service: false`');
+      expect(smbShareCreate.resultGuidance).toContain('A SHARE THAT EXISTS IS NOT A SHARE ANYONE CAN CONNECT TO.');
     });
   });
 });
