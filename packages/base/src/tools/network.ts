@@ -607,7 +607,7 @@ function staticRouteRows(routes: unknown): StaticRouteRow[] | null {
  * could not read it from, still has the field that was correct before HA — and
  * on a single-node system the two are the same value anyway.
  */
-function localHostname(config: NetworkConfiguration): string | null {
+export function localHostname(config: NetworkConfiguration): string | null {
   return textOrNull(config['hostname_local']) ?? textOrNull(config['hostname']);
 }
 

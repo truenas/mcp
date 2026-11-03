@@ -14,6 +14,7 @@ import {
 import { aclGrant, GRANT_SENT_SENTENCE, grantFor, grantRefusal, weighFolders } from '@/tools/app-folder-access';
 import {
   booleanOrNull,
+  connectedHost,
   errorText,
   isPlainPath,
   NO_REASON,
@@ -92,22 +93,6 @@ import { appInstallStep, webUiSentence } from '@/tools/web-ui';
  * what keeps it out of the result either way. `select` narrows the read; only
  * the mapping bounds what a caller sees.
  */
-
-/**
- * The host the client is connected over, without any port, or null where it
- * could not be read. The connection is a `shareReplay` starting with a closed
- * state, so it answers at once with the current host or null; a closed client
- * completes it instead, which `firstValueFrom` raises and the catch reads as
- * not known.
- */
-async function connectedHost(system: SystemHandle): Promise<string | null> {
-  try {
-    const host = await firstValueFrom(system.client.connection.hostname$);
-    return host === null ? null : new URL(`https://${host}`).hostname;
-  } catch {
-    return null;
-  }
-}
 
 /** One web interface of an application, as `apps_list` reports it. */
 interface WebInterface {

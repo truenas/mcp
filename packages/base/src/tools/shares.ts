@@ -26,6 +26,17 @@ import {
   plannedSmbAccess,
   readAccount,
 } from '@/tools/share-account-access';
+import {
+  nameReadStep,
+  netbiosName,
+  type NfsAddresses,
+  nfsAddresses,
+  SHARE_ADDRESS_GUIDANCE,
+  shareHost,
+  type SmbAddresses,
+  smbAddresses,
+  systemHostname,
+} from '@/tools/share-address';
 import { SMB_SERVICE_GUIDANCE, smbServiceAfterCreate, smbServicePlan } from '@/tools/smb-share-service';
 import { smbAccessStep, webUiSentence } from '@/tools/web-ui';
 
@@ -301,7 +312,11 @@ export const sharesList: ReadOnlyTool = {
     'empty list. This tool says what is shared and from where, not who may ' +
     'reach it: the SMB share ACL and the NFS host and network restrictions are ' +
     'not among these fields. iSCSI targets and NVMe-oF subsystems are not ' +
-    'shares in this sense and are not listed.',
+    'shares in this sense and are not listed. `addresses` on each share is ' +
+    'where a computer opens it: `windows`, `url` and `by_name` on an SMB ' +
+    'share, `address` and `by_name` on an NFS export. ' +
+    SHARE_ADDRESS_GUIDANCE,
+  resultGuidance: SHARE_ADDRESS_GUIDANCE,
   inputSchema: { type: 'object', properties: {} },
   requiredRole: Role.ReadOnly,
   mutating: false,
@@ -333,9 +348,32 @@ export const sharesList: ReadOnlyTool = {
           .join('; ')}`,
       );
     }
-    return { shares, failures };
+    return { shares: await withAddresses(system, shares), failures };
   },
 };
+
+/**
+ * Each share with the addresses a computer opens it on (truenas-mcp#56). The
+ * system's name is read only for a protocol that has a share to name.
+ */
+async function withAddresses(
+  system: SystemHandle,
+  shares: Share[],
+): Promise<(Share & { addresses: SmbAddresses | NfsAddresses })[]> {
+  const has = (protocol: Protocol) => shares.some((share) => share.protocol === protocol);
+  const [host, netbios, hostname] = await Promise.all([
+    shareHost(system),
+    has('SMB') ? netbiosName(system) : null,
+    has('NFS') ? systemHostname(system) : null,
+  ]);
+  return shares.map((share) => ({
+    ...share,
+    addresses:
+      share.protocol === 'SMB'
+        ? smbAddresses(share.name, host, netbios)
+        : nfsAddresses(share.path, host, hostname),
+  }));
+}
 
 /**
  * Who may reach one share, and with what rights.
@@ -1887,7 +1925,10 @@ const SMB_CREATE_GUIDANCE =
   'some value sent could not be read back and none read back as different. A ' +
   'null `share` means nothing here establishes that a share was created, and is ' +
   'not evidence that none was — `shares_list` shows what the system now holds. ' +
-  SMB_SERVICE_GUIDANCE;
+  SMB_SERVICE_GUIDANCE +
+  ' `addresses` is where a computer opens the new share, built from `share`\'s name: ' +
+  '`windows`, `url` and `by_name`, and all three are null where `share` is. ' +
+  SHARE_ADDRESS_GUIDANCE;
 
 export const smbShareCreate: MutatingTool = {
   name: 'smb_share_create',
@@ -2014,6 +2055,7 @@ export const smbShareCreate: MutatingTool = {
         kind: 'change',
       },
       ...service.steps,
+      nameReadStep('SMB'),
     ];
   },
   async execute(ctx, rawArgs) {
@@ -2043,6 +2085,9 @@ export const smbShareCreate: MutatingTool = {
           ? null
           : agreement(requested, { purpose: share.purpose, ...comparableOf(share, fields) }),
       smb_service: await smbServiceAfterCreate(ctx, startService),
+      // Built from the name read back, never the one requested: a null `share`
+      // establishes no share to open.
+      addresses: smbAddresses(share?.name ?? null, await shareHost(ctx.system), await netbiosName(ctx.system)),
     };
   },
 };
@@ -2702,7 +2747,9 @@ const NFS_CREATE_GUIDANCE =
   'and in order; and null is a response in which some value sent could not be read ' +
   'back and none read back as different. A null `share` means nothing here establishes ' +
   'that an export was created, and is not evidence that none was — `shares_list` shows ' +
-  'what the system now holds.';
+  'what the system now holds. `addresses` is where a computer mounts the new export, built ' +
+  "from `share`'s path: `address` and `by_name`, both null where `share` is. " +
+  SHARE_ADDRESS_GUIDANCE;
 
 export const nfsShareCreate: MutatingTool = {
   name: 'nfs_share_create',
@@ -2781,6 +2828,7 @@ export const nfsShareCreate: MutatingTool = {
           ) +
           `${mappingSentence(map)}${nfsExposureSentence(fields.path, fields.enabled ?? null)}${defaults}`,
       },
+      nameReadStep('NFS'),
     ];
   },
   async execute(ctx, rawArgs) {
@@ -2791,10 +2839,14 @@ export const nfsShareCreate: MutatingTool = {
       ctx.system.client.api.call('sharing.nfs.create', [fields]),
     );
     const held = recordOrNull(created);
+    const share = held === null ? null : nfsShareRow(held);
     return {
       requested: fields,
-      share: held === null ? null : nfsShareRow(held),
+      share,
       confirmed: held === null ? null : agreement(nfsSent(fields), nfsComparable(held, Object.keys(fields))),
+      // Built from the path read back, never the one requested, as
+      // `smb_share_create`'s are from the name.
+      addresses: nfsAddresses(share?.path ?? null, await shareHost(ctx.system), await systemHostname(ctx.system)),
     };
   },
 };

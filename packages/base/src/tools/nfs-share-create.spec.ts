@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { of } from 'rxjs';
 import { Role } from '@/interfaces';
 import { fakeSystem, failingSystem } from '@/testing/fake-systems';
 import { nfsShareCreate } from '@/tools/index';
@@ -149,9 +150,11 @@ describe('nfs_share_create', () => {
   });
 
   describe('the plan it returns', () => {
-    it('is the create alone, sending exactly the settings passed', async () => {
+    it('is the create, sending exactly the settings passed, and then the hostname read', async () => {
       const steps = await nfsShareCreate.plan(system().ctx, args);
-      expect(steps).toHaveLength(1);
+      expect(steps.map((step) => step.method)).toEqual(['sharing.nfs.create', 'network.configuration.config']);
+      expect(steps[1]).toMatchObject({ params: [], summary: "Check the system's hostname", kind: 'check' });
+      expect(steps[1].description).toContain('Changes nothing');
       expect(steps[0].method).toBe('sharing.nfs.create');
       expect(steps[0].params).toEqual([args]);
       expect(steps[0].description).toContain(
@@ -323,12 +326,12 @@ describe('nfs_share_create', () => {
   });
 
   describe('what it reports', () => {
-    it('creates with exactly what the plan named, and makes no other call', async () => {
+    it('makes exactly the calls the plan named, in its order, and no other', async () => {
       const { ctx, call, query } = system();
-      const [step] = await nfsShareCreate.plan(system().ctx, args);
+      const [step, nameStep] = await nfsShareCreate.plan(system().ctx, args);
       await nfsShareCreate.execute(ctx, args);
-      expect(call).toHaveBeenCalledTimes(1);
-      expect(call).toHaveBeenCalledWith(step.method, step.params);
+      // The hostname read takes no params, which the client sends as none.
+      expect(call.mock.calls).toEqual([[step.method, step.params], [nameStep.method]]);
       expect(query).not.toHaveBeenCalled();
     });
 
@@ -352,6 +355,11 @@ describe('nfs_share_create', () => {
           locked: false,
         },
         confirmed: true,
+        addresses: {
+          address: null,
+          unavailable: 'the host this catalog is connected to the system over could not be read',
+          by_name: null,
+        },
       });
     });
 
@@ -410,6 +418,83 @@ describe('nfs_share_create', () => {
         const result = await nfsShareCreate.execute(system({ 'sharing.nfs.create': response }).ctx, args);
         expect(result).toMatchObject({ share: null, confirmed: null });
       }
+    });
+  });
+
+  describe('the address a computer mounts the export on (truenas-mcp#56)', () => {
+    // The fakes carry no `connection`, so this adds one, as `apps.spec.ts` does.
+    const connected = (host: string | null, overrides: Partial<Record<string, unknown>> = {}) => {
+      const fake = system(overrides);
+      (fake.ctx.system.client as unknown as Record<string, unknown>)['connection'] = { hostname$: of(host) };
+      return fake.ctx;
+    };
+    const addressesOf = async (ctx: ReturnType<typeof connected>) =>
+      ((await nfsShareCreate.execute(ctx, args)) as { addresses: unknown }).addresses;
+
+    it('builds host:path from the connected host and the path read back, and the hostname beside it', async () => {
+      const ctx = connected('10.0.0.5', {
+        'network.configuration.config': { hostname: 'nas-a', hostname_local: 'nas-b' },
+      });
+      expect(await addressesOf(ctx)).toEqual({
+        address: '10.0.0.5:/mnt/tank/vms',
+        unavailable: null,
+        by_name: { name: 'nas-b', address: 'nas-b:/mnt/tank/vms' },
+      });
+    });
+
+    it('names an HA pair by its virtual hostname, which follows a failover', async () => {
+      const ctx = connected('10.0.0.5', {
+        'network.configuration.config': { hostname: 'nas-a', hostname_local: 'nas-a', hostname_virtual: 'nas' },
+      });
+      expect(await addressesOf(ctx)).toMatchObject({ by_name: { name: 'nas', address: 'nas:/mnt/tank/vms' } });
+    });
+
+    it('keeps an IPv6 host in brackets', async () => {
+      expect(await addressesOf(connected('[fd00::5]'))).toMatchObject({ address: '[fd00::5]:/mnt/tank/vms' });
+    });
+
+    it('gives no address over a tunnel, and says why', async () => {
+      // `[::ffff:127.0.0.1]` reaches the check as `[::ffff:7f00:1]`, after the URL parse.
+      for (const host of ['localhost', 'localhost.', '[::1]', 'nas.localhost', '127.1.2.3', '[::ffff:127.0.0.1]']) {
+        expect(await addressesOf(connected(host))).toMatchObject({
+          address: null,
+          unavailable: expect.stringContaining('a tunnel or proxy'),
+        });
+      }
+    });
+
+    it('gives no address over the unspecified address, which names no machine', async () => {
+      for (const host of ['0.0.0.0', '[::]']) {
+        expect(await addressesOf(connected(host))).toMatchObject({
+          address: null,
+          unavailable: `this catalog is connected over ${host}, which names no machine`,
+        });
+      }
+    });
+
+    it('builds an address over a host that only looks like loopback', async () => {
+      for (const host of ['127.example.com', 'localhost.example.com', '[::ffff:a00:5]']) {
+        expect(await addressesOf(connected(host))).toMatchObject({ unavailable: null });
+      }
+    });
+
+    it('gives no address where the export reported no path to mount', async () => {
+      for (const path of [null, 'tank/vms']) {
+        const ctx = connected('10.0.0.5', {
+          'sharing.nfs.create': { ...created, path },
+          'network.configuration.config': { hostname: 'nas' },
+        });
+        expect(await addressesOf(ctx)).toEqual({
+          address: null,
+          unavailable: 'the system reported no path to mount',
+          by_name: null,
+        });
+      }
+    });
+
+    it('tells the model to give these addresses and never build one', () => {
+      expect(nfsShareCreate.description).toContain('NEVER BUILD AN ADDRESS YOURSELF');
+      expect(nfsShareCreate.resultGuidance).toContain('NEVER BUILD AN ADDRESS YOURSELF');
     });
   });
 });

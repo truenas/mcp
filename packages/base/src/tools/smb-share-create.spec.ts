@@ -193,6 +193,7 @@ describe('smb_share_create', () => {
         'service.control',
         'service.update',
         'service.query',
+        'smb.config',
       ]);
       expect(steps[0].method).toBe('sharing.smb.create');
       expect(steps[0].params).toEqual([
@@ -604,12 +605,15 @@ describe('smb_share_create', () => {
   describe('what it reports', () => {
     it('makes exactly the calls the plan named, in its order, and no other', async () => {
       const { ctx, call, query, start } = system();
-      const [create, startStep, bootStep, readStep] = await smbShareCreate.plan(system().ctx, args);
+      const [create, startStep, bootStep, readStep, nameStep] = await smbShareCreate.plan(system().ctx, args);
       await smbShareCreate.execute(ctx, args);
+      // The name read takes no params, which the client sends as none.
       expect(call.mock.calls).toEqual([
         [create.method, create.params],
         [bootStep.method, bootStep.params],
+        [nameStep.method],
       ]);
+      expect(nameStep.params).toEqual([]);
       expect(start.mock.calls).toEqual([[startStep.method, startStep.params]]);
       expect(start.mock.invocationCallOrder[0]).toBeGreaterThan(call.mock.invocationCallOrder[0]);
       expect(start.mock.invocationCallOrder[0]).toBeLessThan(call.mock.invocationCallOrder[1]);
@@ -645,6 +649,12 @@ describe('smb_share_create', () => {
           state: 'STOPPED',
           start_on_boot: false,
           running: 'NO',
+        },
+        addresses: {
+          windows: null,
+          url: null,
+          unavailable: 'the host this catalog is connected to the system over could not be read',
+          by_name: null,
         },
       });
     });
@@ -754,7 +764,7 @@ describe('smb_share_create', () => {
 
     it('leaves the service alone where asked, and says plainly that nobody can connect yet', async () => {
       const steps = await planOf([cifs()], { start_service: false });
-      expect(steps.map((step) => step.method)).toEqual(['sharing.smb.create', 'service.query']);
+      expect(steps.map((step) => step.method)).toEqual(['sharing.smb.create', 'service.query', 'smb.config']);
       expect(steps[0].description).toContain('THE SMB SERVICE IS LEFT AS IT IS (`start_service` false).');
       expect(steps[0].description).toContain('NOBODY CAN CONNECT TO THIS SHARE UNTIL THE SMB SERVICE IS STARTED.');
       expect(steps[0].description).toContain('nobody can connect after a reboot until it is started again');
@@ -776,6 +786,7 @@ describe('smb_share_create', () => {
         { summary: 'Start the SMB service', kind: 'change' },
         { summary: 'Set the SMB service to start at boot', kind: 'change' },
         { summary: 'Check the SMB service is running', kind: 'check' },
+        { summary: "Check the system's NetBIOS name", kind: 'check' },
       ]);
       expect(steps.filter((step) => step.caution !== undefined)).toEqual([]);
     });
@@ -855,7 +866,7 @@ describe('smb_share_create', () => {
       const { ctx, call, start, query } = system();
       await smbShareCreate.execute(ctx, { ...args, start_service: false });
       expect(start).not.toHaveBeenCalled();
-      expect(call.mock.calls).toEqual([['sharing.smb.create', expect.anything()]]);
+      expect(call.mock.calls).toEqual([['sharing.smb.create', expect.anything()], ['smb.config']]);
       expect(query.mock.calls).toEqual([['service.query']]);
     });
 
@@ -890,6 +901,69 @@ describe('smb_share_create', () => {
       expect(smbShareCreate.description).toContain('A SHARE IS ONLY REACHABLE WHILE THE SMB SERVICE (`cifs`) RUNS.');
       expect(smbShareCreate.description).toContain('`start_service: false`');
       expect(smbShareCreate.resultGuidance).toContain('A SHARE THAT EXISTS IS NOT A SHARE ANYONE CAN CONNECT TO.');
+    });
+  });
+
+  describe('the addresses a computer opens the share on (truenas-mcp#56)', () => {
+    // The fakes carry no `connection`, so this adds one, as `apps.spec.ts` does.
+    const connected = (
+      host: string | null,
+      overrides: Partial<Record<string, unknown>> = {},
+      failures: Partial<Record<string, unknown>> = {},
+    ) => {
+      const fake = system(overrides, failures);
+      (fake.ctx.system.client as unknown as Record<string, unknown>)['connection'] = { hostname$: of(host) };
+      return fake;
+    };
+    const addressesOf = async (ctx: ReturnType<typeof system>['ctx']) =>
+      ((await smbShareCreate.execute(ctx, args)) as { addresses: unknown }).addresses;
+
+    it('builds both addresses from the connected host, and the NetBIOS name beside them', async () => {
+      const { ctx } = connected('192.168.1.20:443', { 'smb.config': { netbiosname: 'TRUENAS' } });
+      expect(await addressesOf(ctx)).toEqual({
+        windows: '\\\\192.168.1.20\\projects',
+        url: 'smb://192.168.1.20/projects',
+        unavailable: null,
+        by_name: { name: 'TRUENAS', windows: '\\\\TRUENAS\\projects', url: 'smb://TRUENAS/projects' },
+      });
+    });
+
+    it('builds the address from the name read back, never the one requested', async () => {
+      const { ctx } = connected('nas.lan', { 'sharing.smb.create': { ...created, name: 'My Projects' } });
+      expect(await addressesOf(ctx)).toMatchObject({
+        windows: '\\\\nas.lan\\My Projects',
+        url: 'smb://nas.lan/My%20Projects',
+      });
+      const none = connected('nas.lan', { 'sharing.smb.create': null, 'smb.config': { netbiosname: 'TRUENAS' } });
+      expect(await addressesOf(none.ctx)).toEqual({
+        windows: null,
+        url: null,
+        unavailable: 'the system reported no share name',
+        by_name: null,
+      });
+    });
+
+    it('gives no address over a tunnel, and still the NetBIOS name', async () => {
+      const { ctx } = connected('127.0.0.1:8443', { 'smb.config': { netbiosname: 'TRUENAS' } });
+      expect(await addressesOf(ctx)).toEqual({
+        windows: null,
+        url: null,
+        unavailable:
+          'this catalog reaches the system over 127.0.0.1, which is a tunnel or proxy on the computer ' +
+          "running the catalog and not the system's own address",
+        by_name: { name: 'TRUENAS', windows: '\\\\TRUENAS\\projects', url: 'smb://TRUENAS/projects' },
+      });
+    });
+
+    it('still gives the address where the NetBIOS name could not be read, and no name', async () => {
+      const { ctx } = connected('nas.lan', {}, { 'smb.config': new Error('denied') });
+      expect(await addressesOf(ctx)).toMatchObject({ windows: '\\\\nas.lan\\projects', by_name: null });
+    });
+
+    it('tells the model to give these addresses and never build one', () => {
+      expect(smbShareCreate.description).toContain('NEVER BUILD AN ADDRESS YOURSELF');
+      expect(smbShareCreate.resultGuidance).toContain('NEVER BUILD AN ADDRESS YOURSELF');
+      expect(smbShareCreate.resultGuidance).toContain("IT WORKS ONLY WHERE THE PERSON'S NETWORK RESOLVES THAT NAME");
     });
   });
 });

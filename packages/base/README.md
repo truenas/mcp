@@ -265,6 +265,14 @@ confirmation UX, audit sinks) enters through injected interfaces.
   `start_service: false` leaves the service alone and the plan says whether
   anyone can connect. The result reports the service as read after the call.
   Nothing here deletes an SMB share.
+  `shares_list`, `smb_share_create` and `nfs_share_create` report the
+  addresses a computer opens each share on: `\\host\share` and
+  `smb://host/share` for SMB, `host:path` for NFS, built from the host the
+  catalog is connected over and null where that cannot be read or is a tunnel
+  on the catalog's own machine. The system's NetBIOS name or hostname is given
+  beside them as an alternative, marked as working only where the network
+  resolves it, and the descriptions tell the model not to build an address
+  itself.
   `nfs_share_create` exports a dataset's mountpoint or a directory inside one
   over NFS, and `nfs_share_update` changes an existing export's path, comment,
   networks, hosts, read-only, identity mapping, security or enabled setting.

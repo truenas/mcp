@@ -36,6 +36,7 @@ import type { TrueNasApiClient } from '@truenas/api-client';
 import {
   catchError,
   EMPTY,
+  firstValueFrom,
   lastValueFrom,
   Observable,
   switchMap,
@@ -44,7 +45,7 @@ import {
   throwError,
   timer,
 } from 'rxjs';
-import type { ApiSurface, PlanStep } from '@/catalog/tool';
+import type { ApiSurface, PlanStep, SystemHandle } from '@/catalog/tool';
 
 /**
  * One string field of a row, or null where the system reported no value.
@@ -716,5 +717,24 @@ export async function switchOutcome(
     changed: previous === null || resulting === null ? null : previous !== resulting,
     confirmed: resulting === null ? null : resulting === wanted,
   };
+}
+
+/**
+ * The host the client is connected over, without any port, or null where it
+ * could not be read. The connection is a `shareReplay` starting with a closed
+ * state, so it answers at once with the current host or null; a closed client
+ * completes it instead, which `firstValueFrom` raises and the catch reads as
+ * not known. An IPv6 host comes back in brackets.
+ *
+ * Here because two families build addresses from it: `apps_list`'s web
+ * interfaces (truenas-mcp#37) and the share addresses (truenas-mcp#56).
+ */
+export async function connectedHost(system: SystemHandle): Promise<string | null> {
+  try {
+    const host = await firstValueFrom(system.client.connection.hostname$);
+    return host === null ? null : new URL(`https://${host}`).hostname;
+  } catch {
+    return null;
+  }
 }
 

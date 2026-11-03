@@ -17,12 +17,16 @@ describe('shares_list', () => {
   const fakeShares = (
     rows: Partial<Record<string, unknown>>,
     failures: Partial<Record<string, unknown>> = {},
-  ): { ctx: ToolContext; query: ReturnType<typeof vi.fn> } => {
-    const query = vi.fn((method: string) =>
-      method in failures ? throwError(() => failures[method]) : of(rows[method]),
-    );
-    const system = { name: 'nas', client: { api: { query } } } as unknown as SystemHandle;
-    return { ctx: { system }, query };
+    host: string | null = null,
+  ): { ctx: ToolContext; query: ReturnType<typeof vi.fn>; call: ReturnType<typeof vi.fn> } => {
+    const answer = (method: string) =>
+      method in failures ? throwError(() => failures[method]) : of(rows[method]);
+    const query = vi.fn(answer);
+    // The system's names, read for the addresses (truenas-mcp#56).
+    const call = vi.fn(answer);
+    const connection = { hostname$: of(host) };
+    const system = { name: 'nas', client: { api: { query, call }, connection } } as unknown as SystemHandle;
+    return { ctx: { system }, query, call };
   };
 
   /**
@@ -65,8 +69,9 @@ describe('shares_list', () => {
   const listed = async (
     rows: Partial<Record<string, unknown>>,
     failures: Partial<Record<string, unknown>> = {},
+    host: string | null = null,
   ): Promise<{ shares: Record<string, unknown>[]; failures: Record<string, unknown>[] }> => {
-    const { ctx } = fakeShares(rows, failures);
+    const { ctx } = fakeShares(rows, failures, host);
     return (await sharesList.handler(ctx, {})) as {
       shares: Record<string, unknown>[];
       failures: Record<string, unknown>[];
@@ -87,10 +92,16 @@ describe('shares_list', () => {
 
   it('merges SMB and NFS into one list, each tagged with its protocol', async () => {
     expect(
-      await listed({
-        ['sharing.smb.query']: [smb()],
-        ['sharing.nfs.query']: [nfs()],
-      }),
+      await listed(
+        {
+          ['sharing.smb.query']: [smb()],
+          ['sharing.nfs.query']: [nfs()],
+          ['smb.config']: { netbiosname: 'TRUENAS' },
+          ['network.configuration.config']: { hostname: 'truenas' },
+        },
+        {},
+        '192.168.1.20',
+      ),
     ).toEqual({
       shares: [
         {
@@ -100,6 +111,12 @@ describe('shares_list', () => {
           path: '/mnt/tank/media',
           enabled: true,
           comment: 'Films and music',
+          addresses: {
+            windows: '\\\\192.168.1.20\\media',
+            url: 'smb://192.168.1.20/media',
+            unavailable: null,
+            by_name: { name: 'TRUENAS', windows: '\\\\TRUENAS\\media', url: 'smb://TRUENAS/media' },
+          },
         },
         {
           protocol: 'NFS',
@@ -109,9 +126,62 @@ describe('shares_list', () => {
           path: '/mnt/tank/backups',
           enabled: true,
           comment: 'Nightly backups',
+          addresses: {
+            address: '192.168.1.20:/mnt/tank/backups',
+            unavailable: null,
+            by_name: { name: 'truenas', address: 'truenas:/mnt/tank/backups' },
+          },
         },
       ],
       failures: [],
+    });
+  });
+
+  describe('addresses (truenas-mcp#56)', () => {
+    it('reads the system name only for a protocol that has a share to name', async () => {
+      const { ctx, call } = fakeShares({ ['sharing.smb.query']: [smb()], ['sharing.nfs.query']: [] }, {}, 'nas');
+      await sharesList.handler(ctx, {});
+      expect(call.mock.calls).toEqual([['smb.config']]);
+    });
+
+    it('leaves every address null where the connected host could not be read, and says so', async () => {
+      const shares = (
+        await listed({ ['sharing.smb.query']: [smb()], ['sharing.nfs.query']: [nfs()] }, {
+          ['smb.config']: new Error('denied'),
+          ['network.configuration.config']: new Error('denied'),
+        })
+      ).shares;
+      const unavailable = 'the host this catalog is connected to the system over could not be read';
+      expect(shares.map((share) => share['addresses'])).toEqual([
+        { windows: null, url: null, unavailable, by_name: null },
+        { address: null, unavailable, by_name: null },
+      ]);
+    });
+
+    it('writes an IPv6 host as Windows takes it in a path, and bracketed in a URL', async () => {
+      const [share] = (await listed({ ['sharing.smb.query']: [smb()], ['sharing.nfs.query']: [] }, {}, '[fd00::5]'))
+        .shares;
+      expect(share['addresses']).toMatchObject({
+        windows: '\\\\fd00--5.ipv6-literal.net\\media',
+        url: 'smb://[fd00::5]/media',
+      });
+    });
+
+    it('gives an SMB share with no name no address', async () => {
+      const [share] = (
+        await listed({ ['sharing.smb.query']: [smb({ name: '' })], ['sharing.nfs.query']: [] }, {}, 'nas')
+      ).shares;
+      expect(share['addresses']).toEqual({
+        windows: null,
+        url: null,
+        unavailable: 'the system reported no share name',
+        by_name: null,
+      });
+    });
+
+    it('tells the model to give these addresses and never build one', () => {
+      expect(sharesList.description).toContain('NEVER BUILD AN ADDRESS YOURSELF');
+      expect(sharesList.resultGuidance).toContain('offer it as an alternative, never as the only address');
     });
   });
 
@@ -128,6 +198,7 @@ describe('shares_list', () => {
         'path',
         'enabled',
         'comment',
+        'addresses',
       ]);
     }
   });

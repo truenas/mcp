@@ -37,6 +37,7 @@ src/tools/            one file per family; all registered by createDefaultCatalo
 src/tools/common.ts   the guards and the job watch; not a family, not exported
 src/tools/share-account-access.ts  per-account weighing for share_access, smb_share_create and app_install; not a family
 src/tools/smb-share-service.ts  the SMB service steps and read in smb_share_create; not a family
+src/tools/share-address.ts  the addresses shares_list and the share creates report; not a family
 src/tools/app-form.ts  reading a catalog app's install form, for app_install and app_catalog_details; not a family
 src/tools/app-folder-access.ts  app_install's folders weighed for the run-as user, and the ACL entry it adds; not a family
 src/tools/web-ui.ts   the web UI step a tool names where it stops at a password or a permission; not a family
@@ -3765,7 +3766,39 @@ does, and the guidance says so. Only `0.0.0.0` is swapped, as in the web UI.
 An entry whose value is not text is kept with nulls, and an empty list is not
 stated as "no web interface", because a custom app need not declare one (#93).
 `connectedHost` catches everything: the spec fakes carry no `connection`, and
-a closed client completes the observable rather than answering.
+a closed client completes the observable rather than answering. It is in
+`common.ts` since truenas-mcp#56, when shares became its second family.
+
+### A share's address is built from the connected host, never from a name (truenas-mcp#56)
+
+`shares_list` rows and the `smb_share_create` and `nfs_share_create` results
+carry `addresses`, built in `src/tools/share-address.ts`: `\\host\share` and
+`smb://host/share` for SMB, `host:path` for NFS, with `host` from
+`connectedHost` as `apps_list` uses it. Without them a model built the address
+from the system's name in the registry or TrueNAS Connect, which no network
+resolves. So an address is null, with `unavailable` saying why, wherever the
+host cannot be read, and nothing falls back to the system's name.
+
+- **The system's own name is an alternative, never the address.** `by_name`
+  is the same address built from `smb.config`'s `netbiosname` (SMB) or the
+  hostname (NFS) — `hostname_virtual` on an HA pair, since it follows a
+  failover, and `network_config`'s reading elsewhere — and the guidance says
+  it works only where the person's network resolves it.
+- **A loopback host is the one relay this code can tell.** `localhost`,
+  127.0.0.0/8 (IPv6-mapped too) and `::1` mean the catalog reaches the system
+  through a tunnel on its own machine, so the address is null and
+  `unavailable` says so; the unspecified address is refused the same way. The
+  check reads the host as `connectedHost` normalises it, so `::ffff:127.0.0.1`
+  is matched as `[::ffff:7f00:1]`. Any other relay looks like an address, and
+  the guidance says that too.
+- **The creates build from the row read back, not the request**, so a null
+  `share` gives null addresses.
+- **The name read is a plan step.** `execute` reads `smb.config` or
+  `network.configuration.config` after the create, so each plan ends with a
+  `check` step naming it (#119). `connectedHost` reads the client, not the
+  middleware, and is not a step.
+- A Windows path cannot hold an IPv6 literal, so one is written as
+  `<addr with - for :>.ipv6-literal.net` there and kept bracketed elsewhere.
 
 ### Choosing the apps pool refuses a pool already chosen, twice (truenas-mcp#39)
 
