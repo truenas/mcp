@@ -769,6 +769,30 @@ describe('smb_share_create', () => {
       expect(notAtBoot.description).toContain('nobody can connect after a reboot until it is started again');
     });
 
+    it('summarises the share, the start and the boot setting as changes, and the read after as a check', async () => {
+      const steps = await planOf([cifs()]);
+      expect(steps.map(({ summary, kind }) => ({ summary, kind }))).toEqual([
+        { summary: 'Share /mnt/tank/projects over SMB as "projects"', kind: 'change' },
+        { summary: 'Start the SMB service', kind: 'change' },
+        { summary: 'Set the SMB service to start at boot', kind: 'change' },
+        { summary: 'Check the SMB service is running', kind: 'check' },
+      ]);
+      expect(steps.filter((step) => step.caution !== undefined)).toEqual([]);
+    });
+
+    it('cautions that nobody can connect where the service is left alone and not serving', async () => {
+      const caution = async (rows: unknown) => (await planOf(rows, { start_service: false }))[0].caution;
+      expect(await caution([cifs()])).toBe('The SMB service is stopped, so nobody can connect yet');
+      expect(await caution([cifs('CRASHED')])).toBe(
+        "Nobody can connect until the SMB service is running, and whether it is couldn't be read",
+      );
+      expect(await caution([cifs('RUNNING', false)])).toBe(
+        'Nobody can connect after a reboot until the SMB service is started again',
+      );
+      expect(await caution([cifs('RUNNING', true)])).toBeUndefined();
+      expect(await caution([cifs('RUNNING', 'yes')])).toBeUndefined();
+    });
+
     it('does not call a state it has no reading of stopped or running when leaving it alone', async () => {
       for (const rows of [[cifs('CRASHED')], [cifs(null)], []]) {
         const [step] = await planOf(rows, { start_service: false });

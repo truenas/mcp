@@ -1,6 +1,25 @@
 import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import type { ElicitResult } from '@modelcontextprotocol/sdk/types.js';
-import type { ConfirmationGate, ConfirmationService, Plan } from '@truenas/mcp-base';
+import type { ConfirmationGate, ConfirmationService, Plan, PlanStep } from '@truenas/mcp-base';
+
+/**
+ * One call's lines: its summary and caution first where the tool wrote them,
+ * then the full description below, then the exact call. A step without a
+ * summary leads with its description, as every step did before steps carried
+ * one (truenas-mcp#54); its caution, if it has one, still shows.
+ */
+function renderCall(system: string, call: PlanStep): string[] {
+  const caution = call.caution === undefined ? [] : [`    Caution: ${call.caution}`];
+  if (call.summary === undefined) {
+    return [`- [${system}] ${call.description}`, ...caution, `    ${call.method} ${JSON.stringify(call.params)}`];
+  }
+  return [
+    `- [${system}] ${call.summary}`,
+    ...caution,
+    `    ${call.description}`,
+    `    ${call.method} ${JSON.stringify(call.params)}`,
+  ];
+}
 
 /** Human-readable rendering of a plan: what would run, where, exactly. */
 export function renderPlan(plan: Plan): string {
@@ -14,8 +33,7 @@ export function renderPlan(plan: Plan): string {
   for (const step of plan.steps) {
     if (step.status === 'SUCCESS') {
       for (const call of step.value) {
-        lines.push(`- [${step.system}] ${call.description}`);
-        lines.push(`    ${call.method} ${JSON.stringify(call.params)}`);
+        lines.push(...renderCall(step.system, call));
       }
     } else {
       lines.push(

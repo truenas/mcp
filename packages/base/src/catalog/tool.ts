@@ -37,14 +37,40 @@ export interface ToolContext {
 /**
  * One API call a mutating tool intends to make, as shown to the user in the
  * plan phase (A2.3).
+ *
+ * `summary`, `caution` and `kind` are what a host shows by default on an
+ * approval card; `description` is the full account, for a details view and the
+ * change record. The tool writes all of them from the same inputs as the call,
+ * because the card is what the person approves and a paraphrase by the model
+ * or the host can understate a destructive step (truenas-mcp#54).
+ *
+ * `summary` and `kind` are optional while tools move over; a host falls back
+ * to `description` where `summary` is absent. `src/testing/plan-summaries.ts`
+ * lists the tools that have not moved yet.
  */
 export interface PlanStep {
   /** TrueNAS API method, e.g. `pool.snapshot.create`. */
   method: string;
   /** Exact params the call will be made with. */
   params: unknown;
-  /** One-line human description of the step. */
+  /**
+   * The full, exact account of the call: every precondition, hedge and thing it
+   * does not do.
+   */
   description: string;
+  /**
+   * One plain line, verb first, naming things in the person's own terms:
+   * "Create pool tank: RAIDZ2 across 9 disks, about 70 GiB usable".
+   */
+  summary?: string;
+  /**
+   * The one consequence a person must not miss, where there is one: data
+   * destroyed, something interrupted, or the call quietly not doing what a
+   * person would assume. A consequence, not a precaution.
+   */
+  caution?: string;
+  /** `check` for a step that changes nothing, such as a read before or after the call. */
+  kind?: 'change' | 'check';
 }
 
 /**

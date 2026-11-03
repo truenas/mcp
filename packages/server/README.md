@@ -113,8 +113,9 @@ it). How the user approval happens depends on the MCP client:
 
 - **Client supports elicitation** — on a mutating call the server asks the
   client to prompt you with the exact plan (per-system API calls); accepting
-  executes within the same call. The confirmation token never enters the
-  LLM's context.
+  executes within the same call. Each call leads with its one-line summary and
+  any caution where the tool gives one, with the full description and the exact
+  call below. The confirmation token never enters the LLM's context.
 - **Client does not support elicitation** — mutating calls are refused, and
   nothing is executed. Read-only tools still work. This is the default; the
   server would rather stop than approve a mutation it cannot show you.

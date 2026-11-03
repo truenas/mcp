@@ -153,6 +153,15 @@ describe('apps_pool_set', () => {
     expect(steps[2].description).toContain('WHEN THE WATCH ENDS');
   });
 
+  it('summarises the update as the one change, between two checks', async () => {
+    const steps = await appsPoolSet.plan(system().ctx, ARGS);
+    expect(steps.map(({ summary, kind }) => ({ summary, kind }))).toEqual([
+      { summary: 'Check no pool has been chosen for apps since, right before it runs', kind: 'check' },
+      { summary: 'Use pool tank for apps', kind: 'change' },
+      { summary: 'Check the app engine is ready', kind: 'check' },
+    ]);
+  });
+
   it('starts the job with the planned params and reports the job, its answer and the engine', async () => {
     const { ctx, start } = system();
     const steps = await appsPoolSet.plan(ctx, ARGS);

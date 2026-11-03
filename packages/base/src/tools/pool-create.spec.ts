@@ -258,6 +258,66 @@ describe('pool_create', () => {
       expect(text).toContain('USABLE CAPACITY COULD NOT BE ESTIMATED: "sdb" reported no size');
     });
 
+    describe('as an approval card shows it', () => {
+      it('marks the reads as checks and the creation as the change', async () => {
+        const steps = await planSteps(poolSystem().ctx);
+        expect(steps.map((step) => step.kind)).toEqual(['check', 'check', 'check', 'change', 'check']);
+        expect(steps.map((step) => step.summary)).toEqual([
+          'Check the disks still belong to no pool, right before it runs',
+          'Check none of the disks is a boot disk, right before it runs',
+          'Check the disks are still unused, right before it runs',
+          'Create pool tank: MIRROR across 2 disks, about 1000 GiB usable',
+          'Check pool tank once it is created',
+        ]);
+        expect(steps.filter((step) => step.caution !== undefined)).toHaveLength(1);
+      });
+
+      it('names every disk erased in the caution', async () => {
+        const [, , , create] = await planSteps(poolSystem().ctx, {
+          ...mirrorArgs,
+          vdevs: [['sdb', 'sdc'], ['sdd', 'sde']],
+        });
+        expect(create.summary).toBe('Create pool tank: 2 MIRROR vdevs across 4 disks, about 2 TiB usable');
+        expect(create.caution).toBe('Erases everything on sdb, sdc, sdd and sde');
+      });
+
+      it('states the size in human units, to a place below 10', async () => {
+        const [, , , create] = await planSteps(poolSystem().ctx, {
+          ...mirrorArgs,
+          layout: 'RAIDZ2',
+          vdevs: [['sdb', 'sdc', 'sdd', 'sde']],
+        });
+        expect(create.summary).toBe('Create pool tank: RAIDZ2 across 4 disks, about 2 TiB usable');
+        const [, , , raidz1] = await planSteps(poolSystem().ctx, {
+          ...mirrorArgs,
+          layout: 'RAIDZ1',
+          vdevs: [['sdb', 'sdc', 'sdd', 'sde']],
+        });
+        expect(raidz1.summary).toBe('Create pool tank: RAIDZ1 across 4 disks, about 2.9 TiB usable');
+        const tiny = poolSystem({ disks: [{ value: [disk('sdb', { size: 512 })] }] });
+        const [, , , stripe] = await planSteps(tiny.ctx, { ...mirrorArgs, layout: 'STRIPE', vdevs: [['sdb']] });
+        expect(stripe.summary).toBe('Create pool tank: STRIPE across 1 disk, about 512 bytes usable');
+      });
+
+      it('leaves the size out where a disk reported none', async () => {
+        const unsized = poolSystem({ disks: [{ value: [disk('sdb', { size: null }), disk('sdc')] }] });
+        const [, , , create] = await planSteps(unsized.ctx);
+        expect(create.summary).toBe('Create pool tank: MIRROR across 2 disks');
+      });
+
+      it('says losing any disk loses the pool where nothing is redundant', async () => {
+        const [, , , create] = await planSteps(poolSystem().ctx, { ...mirrorArgs, layout: 'STRIPE' });
+        expect(create.caution).toBe('Erases everything on sdb and sdc, and losing any one of them loses the whole pool');
+      });
+
+      it('keeps the summary and caution free of bytes, method names and capitals', async () => {
+        const [, , , create] = await planSteps(poolSystem().ctx);
+        for (const text of [create.summary, create.caution]) {
+          expect(text).not.toMatch(/bytes|pool\.create|core\.get_jobs|ERASE/);
+        }
+      });
+    });
+
     it('states how many disks can fail, and what one more costs', async () => {
       expect(await planText()).toContain('DISKS THAT CAN FAIL WITHOUT LOSING DATA: any 1. One more loses the WHOLE POOL.');
       expect(

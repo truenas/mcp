@@ -485,7 +485,12 @@ confirmation UX, audit sinks) enters through injected interfaces.
   (the exact API calls to be made), phase two executes only with a single-use,
   expiring confirmation token bound to the plan's tool + arguments + targets.
   Exercised end to end by `snapshots_create`, `alerts_dismiss` and
-  `alerts_restore`.
+  `alerts_restore`. Each step carries the full `description` of its call, and
+  on `pool_create`, `dataset_create`, `apps_pool_set`, `user_create`,
+  `smb_share_create`, `service_control` and `service_set_start_on_boot` also a
+  one-line `summary`, a `caution` where there is one, and a `kind` of `check`
+  or `change`, for an approval card to show first. A host falls back to the
+  `description` where a step has no `summary`.
 - **Bounded file content** — an optional `SystemHandle.files` reader giving a
   tool the last N lines of a path on one system, over `core.download` and an
   adapter-supplied `ContentFetcher`. The line and byte bounds are enforced on

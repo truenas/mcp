@@ -2067,6 +2067,14 @@ function shareTypeSentence(shareType: ShareType | null): string {
     : ` \`share_type\` ${shareType} is sent.`;
 }
 
+/** What each `share_type` sets a new dataset up for, as its plan step's `summary` ends. */
+const SHARE_TYPE_PURPOSE: Record<ShareType, string> = {
+  GENERIC: '',
+  SMB: ', set up for SMB sharing',
+  NFS: ', set up for NFS sharing',
+  APPS: ', set up for apps',
+};
+
 /** The properties the plan says are set, in words; every one not passed is inherited. */
 function settingsSentence(settings: CreateRequest['settings']): string {
   const parts = (Object.keys(settings) as CreateSetting[]).map((setting) => {
@@ -2250,6 +2258,8 @@ export const datasetCreate: MutatingTool = {
           `${encryptionSentence(parent, parentRow)}${shareTypeSentence(request.shareType)}` +
           `${accessSentence(request.shareType, parent, acl)}${settingsSentence(request.settings)} The parent` +
           `${sendsPreset ? ', its ACL' : ''} and the name were read when this plan was made and are not read again.`,
+        summary: `Create dataset ${name}${SHARE_TYPE_PURPOSE[request.shareType ?? 'GENERIC']}`,
+        kind: 'change',
       },
     ];
   },

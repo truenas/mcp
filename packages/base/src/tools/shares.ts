@@ -9,6 +9,7 @@ import {
   isPlainPath,
   NONE_REPORTED,
   numberOrNull,
+  optionalCaution,
   plural,
   readStep,
   recordOrNull,
@@ -2008,6 +2009,9 @@ export const smbShareCreate: MutatingTool = {
             .map(([key, value]) => `${key} ${sentValue(value as string | boolean)}`)
             .join(', ')}. ${pathSentence(fields.path, owner)}${exposureSentence(fields.path)}` +
           `${defaultsSentence(fields)}${clash}${precheck}${intended}${service.sentence}`,
+        summary: `Share ${fields.path} over SMB as "${fields.name}"`,
+        ...optionalCaution(service.caution),
+        kind: 'change',
       },
       ...service.steps,
     ];

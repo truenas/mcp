@@ -315,6 +315,28 @@ export function bytesText(bytes: number): string {
 }
 
 /**
+ * A byte count as a plan step's `summary` states it: binary units only, to
+ * whole units from 10 up and one place below, where {@link bytesText} gives
+ * the exact number for the `description`.
+ */
+export function sizeText(bytes: number): string {
+  if (bytes < 1024) return plural(bytes, 'byte');
+  let value = bytes;
+  let unit = -1;
+  while (value >= 1024 && unit < BYTE_UNITS.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return `${value >= 10 ? Math.round(value) : Number(value.toFixed(1))} ${BYTE_UNITS[unit]}`;
+}
+
+/** Names as a person lists them: `a`, `a and b`, `a, b and c`. */
+export function listText(names: readonly string[]): string {
+  if (names.length <= 1) return names.join('');
+  return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+}
+
+/**
  * ZFS's dataset-name character set: letters, digits, `_`, `-`, `.`, `:` and
  * space. Here since #198, when `vm_create` became the second family to name a
  * new dataset — a zvol — after `dataset_create` (#191).
@@ -629,7 +651,17 @@ export function readStep(method: string, noun: string, id: number): PlanStep {
     description:
       `Read this system's ${noun} with id ${id}, to report whether it was ` +
       'already in the state this call moves it to. Changes nothing.',
+    summary: `Check whether the ${noun} is already set that way`,
+    kind: 'check',
   };
+}
+
+/**
+ * A plan step's `caution`, spread into it only where there is one, so a step
+ * without one carries no `caution` key at all.
+ */
+export function optionalCaution(caution: string | undefined): Pick<PlanStep, 'caution'> {
+  return caution === undefined ? {} : { caution };
 }
 
 /**

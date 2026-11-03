@@ -1,6 +1,45 @@
 import { describe, expect, it } from 'vitest';
 import { Role } from '@/interfaces';
 import { createDefaultCatalog } from '@/tools/index';
+import { cardProblems, isChecked, mutatingTools, WITHOUT_SUMMARY } from '@/testing/plan-summaries';
+
+describe('plan steps as an approval card shows them (truenas-mcp#54)', () => {
+  it('checks every mutating tool the catalog registers', () => {
+    expect(mutatingTools().length).toBeGreaterThan(0);
+    expect(mutatingTools().filter((tool) => !isChecked(tool)).map((tool) => tool.name)).toEqual([]);
+  });
+
+  it('lists only mutating tools as still lacking a summary, in order', () => {
+    const names = mutatingTools().map((tool) => tool.name);
+    expect(WITHOUT_SUMMARY.filter((name) => !names.includes(name))).toEqual([]);
+    expect([...WITHOUT_SUMMARY]).toEqual([...WITHOUT_SUMMARY].sort());
+  });
+
+  it('refuses a step without a summary or kind, unless its tool is listed', () => {
+    const bare = { method: 'x.update', params: [], description: 'Update x.' };
+    expect(cardProblems('pool_create', [bare])).toEqual([
+      'pool_create step 1 (x.update) has no summary',
+      'pool_create step 1 (x.update) has no kind',
+    ]);
+    expect(cardProblems(WITHOUT_SUMMARY[0], [bare])).toEqual([]);
+  });
+
+  it('refuses a summary or caution of more than one line', () => {
+    const step = { method: 'x.update', params: [], description: 'Update x.', kind: 'change' as const };
+    expect(cardProblems('pool_create', [{ ...step, summary: 'Update\nx', caution: 'Stops\ny' }])).toEqual([
+      'pool_create step 1 (x.update) has a caution of more than one line',
+      'pool_create step 1 (x.update) has a summary of more than one line',
+    ]);
+  });
+
+  it('refuses a step stating an erase without a caution, listed or not', () => {
+    const erase = { method: 'x.wipe', params: [], description: 'THIS ERASES disk sdb.' };
+    expect(cardProblems(WITHOUT_SUMMARY[0], [erase])).toEqual([
+      `${WITHOUT_SUMMARY[0]} step 1 (x.wipe) states an erase and has no caution`,
+    ]);
+    expect(cardProblems(WITHOUT_SUMMARY[0], [{ ...erase, caution: 'Erases everything on sdb' }])).toEqual([]);
+  });
+});
 
 describe('createDefaultCatalog', () => {
   it('registers the one hundred and twenty-two sketch tools', () => {

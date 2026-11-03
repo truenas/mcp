@@ -170,6 +170,18 @@ describe('dataset_create', () => {
       expect(bare?.params).toEqual([{ name: 'tank/projects/new', type: 'FILESYSTEM' }]);
     });
 
+    it.each([
+      [{}, 'Create dataset tank/projects/new'],
+      [{ share_type: 'GENERIC' }, 'Create dataset tank/projects/new'],
+      [{ share_type: 'SMB' }, 'Create dataset tank/projects/new, set up for SMB sharing'],
+      [{ share_type: 'NFS' }, 'Create dataset tank/projects/new, set up for NFS sharing'],
+      [{ share_type: 'APPS' }, 'Create dataset tank/projects/new, set up for apps'],
+    ])('summarises the step as a change, with what it is set up for: %o', async (over, summary) => {
+      const [step] = await datasetCreate.plan(system().ctx, { name: 'tank/projects/new', ...over });
+      expect(step).toMatchObject({ summary, kind: 'change' });
+      expect(step).not.toHaveProperty('caution');
+    });
+
     it('the step is the call execute makes', async () => {
       const args = { name: 'tank/projects/new', atime: 'OFF', refquota_bytes: 0 };
       const [step] = await datasetCreate.plan(system().ctx, args);

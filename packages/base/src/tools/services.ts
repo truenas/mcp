@@ -2,7 +2,7 @@ import type { CallParams, JobParams } from '@truenas/api-client';
 import { firstValueFrom } from 'rxjs';
 import { Role } from '@/interfaces';
 import { ApiSurface, MutatingTool, PlanStep, ReadOnlyTool, ToolContext } from '@/catalog/tool';
-import { booleanOrNull, errorText, textOrNull, watchJob, WatchedJob } from '@/tools/common';
+import { booleanOrNull, errorText, optionalCaution, textOrNull, watchJob, WatchedJob } from '@/tools/common';
 
 /**
  * Services family: which of the system's services are meant to run, which are
@@ -212,6 +212,13 @@ const EXPECTED_STATE: Record<ControlVerb, string> = {
   START: 'RUNNING',
   STOP: 'STOPPED',
   RESTART: 'RUNNING',
+};
+
+/** Each verb as the control step's `summary` opens with it. */
+const CONTROL_SUMMARY_VERBS: Record<ControlVerb, string> = {
+  START: 'Start',
+  STOP: 'Stop',
+  RESTART: 'Restart',
 };
 
 /**
@@ -509,7 +516,46 @@ function serviceReadStep(name: string, seconds: number): PlanStep {
       `READ IS MADE AGAIN WHEN THE WATCH BELOW ENDS — UP TO ${seconds} SECONDS AFTER THIS CALL ` +
       'IS MADE, AND NOT WHEN THE OPERATION FINISHES — to report the state reached by then. It is ' +
       'listed once because it is one call made twice.',
+    summary: `Check the ${serviceLabel(name)} service's state before and after`,
+    kind: 'check',
   };
+}
+
+/**
+ * The web UI's name for the services a person is likeliest to meet, for a plan
+ * step's `summary`; any other service is named as the middleware names it.
+ */
+const SERVICE_LABELS: Record<string, string> = {
+  cifs: 'SMB',
+  nfs: 'NFS',
+  iscsitarget: 'iSCSI',
+  nvmet: 'NVMe-oF',
+  ssh: 'SSH',
+  ftp: 'FTP',
+  ups: 'UPS',
+  snmp: 'SNMP',
+};
+
+function serviceLabel(name: string): string {
+  return Object.hasOwn(SERVICE_LABELS, name) ? SERVICE_LABELS[name] : name;
+}
+
+/**
+ * The control step's `caution`: who is disconnected, and whether the service
+ * comes back after a reboot, which this call does not change.
+ */
+function controlCaution(args: ServiceControlArgs, reading: ServiceReading): string | undefined {
+  const label = serviceLabel(args.service);
+  if (args.verb === 'START') {
+    return reading.start_on_boot === false
+      ? "It won't start again after a reboot unless start-on-boot is on"
+      : undefined;
+  }
+  if (args.verb === 'STOP' && reading.state === 'STOPPED') return undefined;
+  const disconnects = `Disconnects everyone using the ${label} service`;
+  return args.verb === 'STOP' && reading.start_on_boot === true
+    ? `${disconnects}, and it starts again at the next boot`
+    : disconnects;
 }
 
 /** What the plan says about the watch, in this tool's own wording. */
@@ -761,6 +807,9 @@ export const serviceControl: MutatingTool = {
           `${serviceStateSentence(reading)}${alreadyInStateSentence(args, reading)} ` +
           `${controlEffectSentence(args.verb)} ${bootSettingSentence(reading)} ` +
           serviceWatchSentence(SERVICE_CONTROL_WATCH_SECONDS),
+        summary: `${CONTROL_SUMMARY_VERBS[args.verb]} the ${serviceLabel(args.service)} service`,
+        ...optionalCaution(controlCaution(args, reading)),
+        kind: 'change',
       },
     ];
   },
@@ -917,7 +966,21 @@ function startOnBootReadStep(name: string): PlanStep {
       'than filtering for one. THIS SAME READ IS MADE AGAIN IMMEDIATELY AFTER THE CALL, to report ' +
       'the setting and the run state as the system then holds them. It is listed once because it ' +
       'is one call made twice.',
+    summary: `Check the ${serviceLabel(name)} service's boot setting before and after`,
+    kind: 'check',
   };
+}
+
+/**
+ * The boot step's `caution`: the service is not started or stopped now, which
+ * is the reading a person setting this flag is likeliest to get wrong.
+ */
+function startOnBootCaution(args: StartOnBootArgs, reading: ServiceReading): string | undefined {
+  const label = serviceLabel(args.service);
+  const wanted = args.start_on_boot;
+  if (wanted && reading.state !== 'RUNNING') return `Doesn't start the ${label} service now, only at the next boot`;
+  if (!wanted && reading.state !== 'STOPPED') return `Doesn't stop the ${label} service now`;
+  return undefined;
 }
 
 /** Both readings or nothing, as `switchOutcome` derives it. */
@@ -1016,6 +1079,9 @@ export const serviceSetStartOnBoot: MutatingTool = {
           `${args.start_on_boot ? 'start' : 'not start'} at boot. ` +
           `${startOnBootSentence(reading.start_on_boot, args.start_on_boot)} ` +
           runNowSentence(reading),
+        summary: `${args.start_on_boot ? 'Start' : 'Stop starting'} the ${serviceLabel(args.service)} service at boot`,
+        ...optionalCaution(startOnBootCaution(args, reading)),
+        kind: 'change',
       },
     ];
   },

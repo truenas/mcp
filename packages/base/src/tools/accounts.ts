@@ -1067,6 +1067,26 @@ function shareConnection(username: string): string {
   );
 }
 
+/**
+ * The create step's `summary` and `caution`: the account is sent with no
+ * password and SMB access off, so it cannot use a share until a person changes
+ * both, and signs in only where an SSH key was given.
+ */
+function userCreateCard(parsed: UserCreateArgs): { summary: string; caution: string } {
+  const { username } = parsed;
+  return parsed.sshpubkey === undefined
+    ? {
+        summary: `Create user ${username}, with no password yet`,
+        caution: `${username} can't sign in until a password is set, or use shares until SMB access is also turned on`,
+      }
+    : {
+        summary: `Create user ${username}, with an SSH key and no password yet`,
+        caution:
+          `${username} can sign in only with the SSH key, and can't use shares until a password is set ` +
+          'and SMB access is turned on',
+      };
+}
+
 /** What the plan says about the home directory. */
 function homeSentence(parsed: UserCreateArgs): string {
   if (parsed.home === undefined) return '';
@@ -1316,6 +1336,8 @@ export const userCreate: MutatingTool = {
           `them under — ${[primary, ...auxiliary].map(groupText).join(', ')} when this plan was ` +
           'made. Changes nothing. If any of them is not listed, not local, or grants sudo ' +
           'commands when this runs, nothing is created.',
+        summary: `Look up the ${names.length === 1 ? 'group' : 'groups'} ${parsed.username} goes in`,
+        kind: 'check',
       },
       {
         method: 'privilege.query',
@@ -1324,6 +1346,8 @@ export const userCreate: MutatingTool = {
           'Read every privilege, to refuse the create if a group named above holds one — ' +
           'none did when this plan was made. Changes nothing. If one does when this runs, ' +
           'nothing is created.',
+        summary: `Check none of those groups gives ${parsed.username} admin rights`,
+        kind: 'check',
       },
       {
         method: 'user.create',
@@ -1337,6 +1361,8 @@ export const userCreate: MutatingTool = {
           `${parsed.shell === undefined ? '' : ` Login shell ${JSON.stringify(parsed.shell)}.`}` +
           `${userDefaultsSentence(parsed)} No group named holds a privilege or grants sudo ` +
           `commands.${clash} ${shareConnection(parsed.username)}`,
+        ...userCreateCard(parsed),
+        kind: 'change',
       },
     ];
   },

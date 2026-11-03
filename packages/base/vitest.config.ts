@@ -14,6 +14,8 @@ export default defineConfig({
     environment: 'node',
     globals: true,
     include: ['src/**/*.spec.ts'],
+    // Checks every plan a spec makes against the approval-card rules (truenas-mcp#54).
+    setupFiles: ['src/testing/plan-summaries.ts'],
     coverage: {
       provider: 'v8',
       // Narrows the untested-file scan to src. Vitest 3 already pulls

@@ -40,7 +40,7 @@ src/tools/smb-share-service.ts  the SMB service steps and read in smb_share_crea
 src/tools/app-form.ts  reading a catalog app's install form, for app_install and app_catalog_details; not a family
 src/tools/app-folder-access.ts  app_install's folders weighed for the run-as user, and the ACL entry it adds; not a family
 src/tools/web-ui.ts   the web UI step a tool names where it stops at a password or a permission; not a family
-src/testing/          fixtures the specs import; not the library, not covered
+src/testing/          fixtures the specs import, and the plan-summary check every spec runs under; not the library, not covered
 src/index.ts          the public barrel — an export here is a contract
 ```
 
@@ -3916,6 +3916,46 @@ and one fact has one source. The form reported is that of the listing's
 `latest_version`. Versions are sorted newest first by a numeric collation
 and capped at twenty, with `versions_total`. The readme and changelog are
 unbounded prose and are not reported (#101).
+
+### A plan step carries a summary for the card, written by the tool (truenas-mcp#54)
+
+A step's `description` is the full account of the call — every precondition,
+hedge and thing it does not do — and that is what a person used to read on the
+approval card, where nobody could. `PlanStep` now also carries `summary` (one
+plain line), `caution` (the one consequence a person must not miss, only where
+there is one) and `kind` (`check` for a step that changes nothing, `change`
+otherwise). A host shows those by default and the `description` in a details
+view; `renderPlan` in the server shows the summary and caution with the full
+text below them. `description`, `method` and `params` are unchanged.
+
+**The tool writes them, from the same inputs as the call.** Never the model or
+the host: the card is what the person approves, and a paraphrase can understate
+a destructive step. The rules, beside every rule above about `description`:
+
+- One line each. A `summary` starts with a verb.
+- Name the thing in the person's own terms (`tank`, `bob`, `/mnt/tank/media`,
+  "the SMB service" rather than `cifs`), not by id.
+- Human units (`sizeText` in `common.ts`: GiB, not bytes) and plain words.
+- No API method names, no all-caps emphasis, and no "(unconfirmed)" or other
+  hedges. Those stay in `description`.
+- A `caution` is a consequence, not a precaution. "Erases everything on sdb and
+  sdc" is one; "the disks are checked again before the call" is not. It must not
+  understate: `user_create`'s says SMB access has to be turned on as well as a
+  password set, because the create sends `smb: false`.
+- A shared step builder (`readStep` in `common.ts`, `smb-share-service.ts`'s
+  steps) sets `summary` and `kind` itself, so every tool using it gets them.
+
+**Tools move over one at a time, and the specs hold the line.**
+`src/testing/plan-summaries.ts` is a vitest setup file: it wraps `plan` on every
+mutating tool `createDefaultCatalog()` registers, so every plan any spec makes is
+checked. A step of a tool not in its `WITHOUT_SUMMARY` list needs a one-line
+`summary` and a `kind`; a step of ANY tool whose `description` states an erase
+needs a `caution`. So a new mutating tool fails its own spec until its steps
+carry summaries, and nothing is added to the list. A tool leaves the list once
+every step of it carries one. When the list is empty, `summary` and `kind`
+become required on `PlanStep` and the list goes. The check sees only plans a
+spec actually makes, so a tool's spec still asserts its own summaries and
+cautions by value.
 
 ## Conventions
 

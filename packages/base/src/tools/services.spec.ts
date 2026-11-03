@@ -319,6 +319,59 @@ describe('service_control', () => {
       expect(steps[1].params).toEqual(['START', 'cifs']);
     });
 
+    describe('as an approval card shows it', () => {
+      const card = async (rows: unknown[], args: Record<string, unknown> = startArgs) =>
+        (await planSteps(jobSystem({ reads: [{ rows }] }).ctx, args)).map(({ summary, caution, kind }) => ({
+          summary,
+          caution,
+          kind,
+        }));
+
+      it('summarises the read as a check and the control as the change, by the name a person knows', async () => {
+        expect(await card([row({ state: 'STOPPED', enable: false })])).toEqual([
+          { summary: "Check the SMB service's state before and after", caution: undefined, kind: 'check' },
+          {
+            summary: 'Start the SMB service',
+            caution: "It won't start again after a reboot unless start-on-boot is on",
+            kind: 'change',
+          },
+        ]);
+      });
+
+      it('cautions a start only where the service will not come back after a reboot', async () => {
+        const [, enabled] = await card([row({ state: 'STOPPED', enable: true })]);
+        expect(enabled.caution).toBeUndefined();
+        const [, unread] = await card([row({ state: 'STOPPED', enable: 'yes' })]);
+        expect(unread.caution).toBeUndefined();
+      });
+
+      it('cautions a stop or restart that it disconnects everyone, and a stop that it comes back at boot', async () => {
+        const [, stop] = await card([row()], { service: 'cifs', verb: 'STOP' });
+        expect(stop).toEqual({
+          summary: 'Stop the SMB service',
+          caution: 'Disconnects everyone using the SMB service, and it starts again at the next boot',
+          kind: 'change',
+        });
+        const [, notAtBoot] = await card([row({ enable: false })], { service: 'cifs', verb: 'STOP' });
+        expect(notAtBoot.caution).toBe('Disconnects everyone using the SMB service');
+        const [, restart] = await card([row()], { service: 'cifs', verb: 'RESTART' });
+        expect(restart).toMatchObject({
+          summary: 'Restart the SMB service',
+          caution: 'Disconnects everyone using the SMB service',
+        });
+      });
+
+      it('does not caution a stop of a service already stopped', async () => {
+        const [, stop] = await card([row({ state: 'STOPPED' })], { service: 'cifs', verb: 'STOP' });
+        expect(stop.caution).toBeUndefined();
+      });
+
+      it('names a service it has no label for as the middleware does', async () => {
+        const [, start] = await card([row({ service: 'webdav', enable: true })], { service: 'webdav', verb: 'START' });
+        expect(start.summary).toBe('Start the webdav service');
+      });
+    });
+
     it("makes every read with the params the plan's read step named", async () => {
       // Two halves, each against its own literal: the step names the two
       // positional params the call reaches the middleware with, since
@@ -885,6 +938,26 @@ describe('service_set_start_on_boot', () => {
       expect(steps[0].params).toEqual([[], {}]);
       // The name, which the method takes beside the row id, and `enable` alone.
       expect(steps[1].params).toEqual(['cifs', { enable: true }]);
+    });
+
+    it('summarises the read as a check and the update as the change', async () => {
+      const steps = await serviceSetStartOnBoot.plan(bootSystem().ctx, onArgs);
+      expect(steps.map(({ summary, kind }) => ({ summary, kind }))).toEqual([
+        { summary: "Check the SMB service's boot setting before and after", kind: 'check' },
+        { summary: 'Start the SMB service at boot', kind: 'change' },
+      ]);
+    });
+
+    it.each([
+      [true, 'STOPPED', "Doesn't start the SMB service now, only at the next boot"],
+      [true, 'RUNNING', undefined],
+      [false, 'RUNNING', "Doesn't stop the SMB service now"],
+      [false, 'STOPPED', undefined],
+    ])('cautions where start_on_boot %s leaves a %s service as it is', async (wanted, state, caution) => {
+      const args = { service: 'cifs', start_on_boot: wanted };
+      const [, update] = await serviceSetStartOnBoot.plan(bootSystem({ reads: [{ rows: [row({ state })] }] }).ctx, args);
+      expect(update.caution).toBe(caution);
+      if (!wanted) expect(update.summary).toBe('Stop starting the SMB service at boot');
     });
 
     it('says the read is made again immediately after the call', async () => {

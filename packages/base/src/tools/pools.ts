@@ -7,9 +7,11 @@ import {
   booleanOrNull,
   bytesText,
   errorText,
+  listText,
   numberOrNull,
   plural,
   recordOrNull,
+  sizeText,
   strictTextList,
   textOrNull,
   watchJob,
@@ -2232,12 +2234,23 @@ function poolCreateParams(args: PoolCreateArgs): PoolCreateParams {
 
 /** The three reads every disk is checked against, as plan steps name them. */
 const DISK_CHECK_READS = [
-  { method: 'disk.query', params: [[], { extra: { pools: true } }], reads: 'every disk and the pool each belongs to' },
-  { method: 'boot.get_disks', params: [], reads: "the boot pool's disks" },
+  {
+    method: 'disk.query',
+    params: [[], { extra: { pools: true } }],
+    reads: 'every disk and the pool each belongs to',
+    summary: 'Check the disks still belong to no pool, right before it runs',
+  },
+  {
+    method: 'boot.get_disks',
+    params: [],
+    reads: "the boot pool's disks",
+    summary: 'Check none of the disks is a boot disk, right before it runs',
+  },
   {
     method: 'disk.details',
     params: [{ type: 'UNUSED' }],
     reads: 'the disks the system lists as unused, and any exported pool on each',
+    summary: 'Check the disks are still unused, right before it runs',
   },
 ] as const;
 
@@ -2365,18 +2378,14 @@ function diskNames(disks: readonly string[]): string {
 
 /** The estimated usable capacity, or the disks whose size is why there is none. */
 function capacitySentence(args: PoolCreateArgs, sizes: Map<string, number | null>): string {
-  const unsized = args.vdevs.flat().filter((disk) => sizes.get(disk) == null);
-  if (unsized.length > 0) {
+  const total = usableBytes(args, sizes);
+  if (total === null) {
+    const unsized = args.vdevs.flat().filter((disk) => sizes.get(disk) == null);
     return `USABLE CAPACITY COULD NOT BE ESTIMATED: ${diskNames(unsized)} reported no size this tool could read.`;
   }
-  const rule = LAYOUTS[args.layout];
-  const total = args.vdevs.reduce(
-    (sum, disks) => sum + rule.usable(disks.map((disk) => sizes.get(disk) ?? 0)),
-    0,
-  );
   return (
     `USABLE CAPACITY, ESTIMATED: ${bytesText(total)}. That counts each vdev from its disks' raw sizes ` +
-    `— ${rule.counts} — and subtracts none of ZFS's own overhead (metadata, the space it reserves, ` +
+    `— ${LAYOUTS[args.layout].counts} — and subtracts none of ZFS's own overhead (metadata, the space it reserves, ` +
     'RAIDZ padding), so the pool will report less, by an amount not computed here.'
   );
 }
@@ -2424,6 +2433,29 @@ function createSentence(args: PoolCreateArgs, sizes: Map<string, number | null>)
     "followed through the client's own tracking, which reads `core.get_jobs` and changes nothing, for " +
     `at most ${POOL_CREATE_WATCH_SECONDS} seconds. The creation continues if it takes longer.`
   );
+}
+
+/** The usable capacity estimated from the disks' sizes, or null where a disk reported none. */
+function usableBytes(args: PoolCreateArgs, sizes: Map<string, number | null>): number | null {
+  if (args.vdevs.flat().some((disk) => sizes.get(disk) == null)) return null;
+  const rule = LAYOUTS[args.layout];
+  return args.vdevs.reduce((sum, disks) => sum + rule.usable(disks.map((disk) => sizes.get(disk) ?? 0)), 0);
+}
+
+/** The creation step's `summary`: the pool, its layout and its estimated size. */
+function createSummary(args: PoolCreateArgs, sizes: Map<string, number | null>): string {
+  const disks = plural(args.vdevs.flat().length, 'disk');
+  const layout =
+    args.vdevs.length === 1 ? `${args.layout} across ${disks}` : `${args.vdevs.length} ${args.layout} vdevs across ${disks}`;
+  const usable = usableBytes(args, sizes);
+  return `Create pool ${args.name}: ${layout}${usable === null ? '' : `, about ${sizeText(usable)} usable`}`;
+}
+
+/** The creation step's `caution`: every disk erased, and a layout with no redundancy. */
+function createCaution(args: PoolCreateArgs): string {
+  const erased = `Erases everything on ${listText(args.vdevs.flat())}`;
+  const tolerated = Math.min(...args.vdevs.map((disks) => LAYOUTS[args.layout].tolerates(disks.length)));
+  return tolerated === 0 ? `${erased}, and losing any one of them loses the whole pool` : erased;
 }
 
 /** The new pool in `storage_pool_status`'s fields and `storage_pool_topology`'s `vdevs`. */
@@ -2520,22 +2552,33 @@ export const poolCreate: MutatingTool = {
     const args = parsePoolCreateArgs(rawArgs);
     await checkPoolName(ctx, args.name);
     const sizes = await checkDisksFree(ctx, args.vdevs.flat());
-    const reads: PlanStep[] = DISK_CHECK_READS.map(({ method, params, reads }) => ({
+    const reads: PlanStep[] = DISK_CHECK_READS.map(({ method, params, reads, summary }) => ({
       method,
       params,
       description:
         `Read ${reads}, immediately before the call, to check every disk again. Changes nothing. A disk that no ` +
         'longer passes, or a read that fails, refuses the call and nothing is sent.',
+      summary,
+      kind: 'check',
     }));
     return [
       ...reads,
-      { method: 'pool.create', params: poolCreateParams(args), description: createSentence(args, sizes) },
+      {
+        method: 'pool.create',
+        params: poolCreateParams(args),
+        description: createSentence(args, sizes),
+        summary: createSummary(args, sizes),
+        caution: createCaution(args),
+        kind: 'change',
+      },
       {
         method: 'pool.query',
         params: queryParams([['name', '=', args.name]]),
         description:
           `Read pool "${args.name}" WHEN THE WATCH ABOVE ENDS — up to ${POOL_CREATE_WATCH_SECONDS} ` +
           'seconds after the call — to report the pool as the system created it. Changes nothing.',
+        summary: `Check pool ${args.name} once it is created`,
+        kind: 'check',
       },
     ];
   },

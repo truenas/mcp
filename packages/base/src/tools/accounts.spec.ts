@@ -1045,6 +1045,28 @@ describe('user_create', () => {
       expect(steps[0].description).toContain('"projects" (id 12, gid 3001), "staff" (id 13, gid 3002) when this plan was made');
     });
 
+    it('summarises the two lookups as checks, and says the account cannot sign in or reach a share', async () => {
+      const steps = await userCreate.plan(system().ctx, args);
+      expect(steps.map(({ summary, kind }) => ({ summary, kind }))).toEqual([
+        { summary: 'Look up the groups contractor goes in', kind: 'check' },
+        { summary: 'Check none of those groups gives contractor admin rights', kind: 'check' },
+        { summary: 'Create user contractor, with no password yet', kind: 'change' },
+      ]);
+      expect(steps[2].caution).toBe(
+        "contractor can't sign in until a password is set, or use shares until SMB access is also turned on",
+      );
+      const [one] = await userCreate.plan(system().ctx, { ...args, groups: [] });
+      expect(one.summary).toBe('Look up the group contractor goes in');
+    });
+
+    it('says an account given an SSH key signs in with that alone', async () => {
+      const [, , step] = await userCreate.plan(system().ctx, { ...args, sshpubkey: 'ssh-ed25519 AAAA key' });
+      expect(step.summary).toBe('Create user contractor, with an SSH key and no password yet');
+      expect(step.caution).toBe(
+        "contractor can sign in only with the SSH key, and can't use shares until a password is set and SMB access is turned on",
+      );
+    });
+
     it('resolves groups on the response, by name, not on the first row', async () => {
       const [, , step] = await userCreate.plan(system().ctx, { ...args, group: 'staff', groups: [] });
       expect((step.params as Array<{ group: number }>)[0].group).toBe(13);

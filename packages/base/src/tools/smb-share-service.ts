@@ -140,6 +140,8 @@ function startStep(attempt: ServiceAttempt): PlanStep {
       `nothing, for at most ${SMB_START_WATCH_SECONDS} seconds; the start continues after that. ` +
       'IF IT FAILS, THE SHARE IS STILL CREATED: the failure is reported in the result, not ' +
       'raised.',
+    summary: 'Start the SMB service',
+    kind: 'change',
   };
 }
 
@@ -156,6 +158,8 @@ function startOnBootStep(attempt: ServiceAttempt): PlanStep {
       `Set the SMB service (\`${SMB_SERVICE}\`) to start at every boot; \`enable\` is the only ` +
       `field sent.${already} IF IT FAILS, THE SHARE IS STILL CREATED: the failure is reported ` +
       'in the result, not raised.',
+    summary: 'Set the SMB service to start at boot',
+    kind: 'change',
   };
 }
 
@@ -168,22 +172,47 @@ function serviceReadStep(): PlanStep {
       'Read the services this system reports, after the calls above, to report whether the SMB ' +
       `service (\`${SMB_SERVICE}\`) is running and set to start at boot. Changes nothing, and ` +
       'reads every service rather than filtering for one.',
+    summary: 'Check the SMB service is running',
+    kind: 'check',
   };
 }
 
 /**
- * The service half of `smb_share_create`'s plan: a sentence for the create step,
- * and the steps after it. The plan-time read is not a step, since `execute` does
- * not make it (#119), and its failure is stated rather than failing the plan
- * (#154).
+ * The create step's `caution` where the service is left alone: whether anyone
+ * can connect, which the share's own success hides. Absent where it starts the
+ * service, and where it read as running and not read as off at boot: a boot
+ * setting that could not be read is the description's to state, not a claim.
+ */
+function createServiceCaution(attempt: ServiceAttempt, start: boolean): string | undefined {
+  if (start) return undefined;
+  const afterReboot =
+    attempt.reading?.start_on_boot === false
+      ? 'Nobody can connect after a reboot until the SMB service is started again'
+      : undefined;
+  return {
+    YES: afterReboot,
+    NO: 'The SMB service is stopped, so nobody can connect yet',
+    UNKNOWN: "Nobody can connect until the SMB service is running, and whether it is couldn't be read",
+  }[runningOf(attempt.reading?.state ?? null)];
+}
+
+/**
+ * The service half of `smb_share_create`'s plan: a sentence and a caution for
+ * the create step, and the steps after it. The plan-time read is not a step,
+ * since `execute` does not make it (#119), and its failure is stated rather
+ * than failing the plan (#154).
  */
 export async function smbServicePlan(
   ctx: ToolContext,
   start: boolean,
-): Promise<{ sentence: string; steps: PlanStep[] }> {
+): Promise<{ sentence: string; caution: string | undefined; steps: PlanStep[] }> {
   const attempt = await attemptService(ctx, SMB_SERVICE);
   const calls = start ? [startStep(attempt), startOnBootStep(attempt)] : [];
-  return { sentence: createServiceSentence(attempt, start), steps: [...calls, serviceReadStep()] };
+  return {
+    sentence: createServiceSentence(attempt, start),
+    caution: createServiceCaution(attempt, start),
+    steps: [...calls, serviceReadStep()],
+  };
 }
 
 /** How the start went: its rejection before any job was seen, or the watch. */

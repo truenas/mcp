@@ -1963,6 +1963,8 @@ export const appsPoolSet: MutatingTool = {
         description:
           'Read which pool applications use AGAIN, immediately before the call. If one has been chosen since ' +
           'this plan was made, the call is refused and nothing is sent. Changes nothing.',
+        summary: 'Check no pool has been chosen for apps since, right before it runs',
+        kind: 'check',
       },
       {
         method: 'docker.update',
@@ -1973,6 +1975,8 @@ export const appsPoolSet: MutatingTool = {
           'applications in on that pool and starts the app engine there. `migrate_applications` is sent as ' +
           'false. A system not licensed for applications rejects the call. ' +
           `${appWatchSentence(APPS_POOL_WATCH_SECONDS)}`,
+        summary: `Use pool ${pool} for apps`,
+        kind: 'change',
       },
       {
         method: 'docker.status',
@@ -1981,6 +1985,8 @@ export const appsPoolSet: MutatingTool = {
           `Read the app engine's status WHEN THE WATCH ENDS — UP TO ${APPS_POOL_WATCH_SECONDS} SECONDS AFTER ` +
           'THE CALL IS MADE — as `app_engine_status` reports it, to say whether applications are ready to ' +
           'install. An engine still INITIALIZING there is not a failed call. Changes nothing.',
+        summary: 'Check the app engine is ready',
+        kind: 'check',
       },
     ];
   },
