@@ -218,6 +218,18 @@ export function additionalStorageKinds(questions: unknown): string[] | null {
 export interface FolderEntryShape {
   readOnly: boolean;
   aclEnable: boolean;
+  /**
+   * Whether `host_path_config` takes an ACL grant: `acl_enable` beside an `acl`
+   * dict whose `$ref` is `normalize/acl`. The dict declares no fields; the
+   * middleware hands it as is to `filesystem.add_to_acl` (truenas-mcp#52).
+   */
+  acl: boolean;
+}
+
+/** Whether a question is the `acl` dict the middleware applies through `normalize/acl`. */
+function isAclGrant(q: Question): boolean {
+  const ref = q.schema['$ref'];
+  return q.variable === 'acl' && q.schema['type'] === 'dict' && Array.isArray(ref) && ref.includes('normalize/acl');
 }
 
 /**
@@ -242,9 +254,11 @@ export function folderEntryShape(questions: unknown): FolderEntryShape | null {
   ) {
     return null;
   }
+  const aclEnable = configFields.some((q) => q.variable === 'acl_enable');
   return {
     readOnly: named('read_only') !== undefined,
-    aclEnable: configFields.some((q) => q.variable === 'acl_enable'),
+    aclEnable,
+    acl: aclEnable && configFields.some(isAclGrant),
   };
 }
 

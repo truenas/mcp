@@ -13,6 +13,11 @@ const hostPathConfig = {
     attrs: [
       { variable: 'acl_enable', label: 'Enable ACL', schema: { type: 'boolean', default: false } },
       {
+        variable: 'acl',
+        label: 'ACL Configuration',
+        schema: { type: 'dict', show_if: [['acl_enable', '=', true]], attrs: [], $ref: ['normalize/acl'] },
+      },
+      {
         variable: 'path',
         label: 'Host Path',
         schema: { type: 'hostpath', required: true, show_if: [['acl_enable', '=', false]] },

@@ -87,6 +87,35 @@ export function appInstallStep(train: string, app: string, title: string, action
   };
 }
 
+/**
+ * Giving an account access to a folder in the web UI's ACL editor, the step
+ * `app_install` names where it will not grant access itself (truenas-mcp#52).
+ * The route and its `path` query parameter were read from the web UI's
+ * `datasets.routes.ts` and `dataset-acl-editor.component.ts` on `master`.
+ */
+export function folderAclStep(path: string, action: string): WebUiStep {
+  return {
+    page: 'Datasets > Edit ACL',
+    path: `/ui/datasets/acl/edit?path=${encodeURIComponent(path)}`,
+    item: `the folder "${path}"`,
+    action,
+  };
+}
+
+/**
+ * The same where the folder's ACLs are switched off, so its Unix permissions
+ * decide. That editor's route is keyed by dataset, which a folder's path does
+ * not name, so the step opens the datasets page and names the card.
+ */
+export function folderPermissionsStep(path: string, action: string): WebUiStep {
+  return {
+    page: 'Datasets, then the Permissions card of the dataset holding the folder, and Edit',
+    path: '/ui/datasets',
+    item: `the folder "${path}"`,
+    action,
+  };
+}
+
 /** A step as one sentence, for a plan or an error. */
 export function webUiSentence(step: WebUiStep): string {
   return `In the TrueNAS web UI, open ${step.page} (${step.path}) and, for ${step.item}, ${step.action} ${WEB_UI_SOURCE}.`;

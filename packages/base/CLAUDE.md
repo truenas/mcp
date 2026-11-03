@@ -35,10 +35,11 @@ src/execution/        the executor, fan-out, and plan/confirm
 src/content/          bounded file content (see the decision below)
 src/tools/            one file per family; all registered by createDefaultCatalog()
 src/tools/common.ts   the guards and the job watch; not a family, not exported
-src/tools/share-account-access.ts  per-account weighing for share_access and smb_share_create; not a family
+src/tools/share-account-access.ts  per-account weighing for share_access, smb_share_create and app_install; not a family
 src/tools/smb-share-service.ts  the SMB service steps and read in smb_share_create; not a family
 src/tools/app-form.ts  reading a catalog app's install form, for app_install and app_catalog_details; not a family
-src/tools/web-ui.ts   the web UI step a tool names where it stops at a password; not a family
+src/tools/app-folder-access.ts  app_install's folders weighed for the run-as user, and the ACL entry it adds; not a family
+src/tools/web-ui.ts   the web UI step a tool names where it stops at a password or a permission; not a family
 src/testing/          fixtures the specs import; not the library, not covered
 src/index.ts          the public barrel — an export here is a contract
 ```
@@ -3846,6 +3847,48 @@ with the same refusals, because the token binds the arguments and not the
 catalog (#187). The folder `stat` and the install name check are plan-time only.
 The tests are in `app-install.spec.ts` and `app-form.spec.ts`, and the install
 forms they use are in `src/testing/app-forms.ts`.
+
+### Installing an app gives its run-as user one entry on an empty folder, never with force (truenas-mcp#52)
+
+Where a folder's `grant_access` asks for it, `app_install` sends
+`host_path_config` with `acl_enable: true` and an `acl` of
+`{ path, entries: [{ id_type: USER, id, access }], options: { force: false } }`
+in place of `path`. The middleware hands that dict to `filesystem.add_to_acl`,
+which appends only the entries the folder lacks, with inheritance, and
+reapplies the ACL recursively. That is why it requires `force` on a path that
+holds anything, and **this tool never sends `force`**: the middleware refuses
+the whole install where such a folder holds files. `access` is `READ` for a
+folder attached read-only and `MODIFY` otherwise, never `FULL_CONTROL`. The form
+contract was read from Jellyfin's published `app_versions.json`, the apps
+library and the middleware, not checked against a live system.
+`folderEntryShape` reports `acl` only where `host_path_config` carries
+`acl_enable` beside an `acl` dict whose `$ref` names `normalize/acl`.
+
+The weighing is `src/tools/app-folder-access.ts`, at plan time. Whether the
+ACL lets the user in goes through `pathAccess` in `share-account-access.ts`,
+the filesystem-ACL half of `share_access`, over the account read by uid with
+its groups. Where it does not and `filesystem.listdir` reads the folder as
+empty, the plan offers the entry; where that could not be established, it
+offers it all the same, since `add_to_acl` adds nothing the folder already
+holds. A folder holding files, with ACLs off, whose ACL could not be read, or
+on a form with no ACL option, is offered nothing: the plan says the app will
+probably not reach it and names the web UI's ACL editor,
+`/ui/datasets/acl/edit?path=<path>` (from `datasets.routes.ts` and
+`dataset-acl-editor.component.ts` on `master`). `grant_access` on any of those,
+or on a folder that already lets the user in, fails the plan.
+
+**Which folders get an entry is an argument, and `execute` reads no folder.**
+The token binds the arguments and not what a folder held when the plan was
+made, so an entry chosen from reads made in `execute` would be a permission
+change the approval never showed. That is `MutatingTool`'s contract (`execute`
+a pure function of the arguments), and it outranks the cost: a caller who wants
+the entry plans twice, once to be offered it and once asking for it. So a
+folder that fills up between plan and call is still sent its entry, and the
+middleware refuses the whole install for want of `force`; `grantRefusal` turns
+that into `access_refusal`, or into the error where the call fails before a job
+is named. A folder emptied in between gets nothing it did not ask for. The
+user the entry names is the form's run-as user at the call, as the version is
+the catalog's latest at the call where none is named, and the plan says so.
 
 ### Reading the catalog is its own family, and reads the form with nothing sent (truenas-mcp#41)
 

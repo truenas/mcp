@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { concat, NEVER, Observable, of, throwError } from 'rxjs';
 import { Role } from '@/interfaces';
-import { SystemHandle, ToolContext } from '@/catalog/tool';
+import { PlanStep, SystemHandle, ToolContext } from '@/catalog/tool';
 import { appInstall } from '@/tools/apps';
 import { WEB_UI_SOURCE } from '@/tools/web-ui';
 import { additionalStorage, group, jellyfinForm, runAsQuestion, storageQuestion } from '@/testing/app-forms';
@@ -47,6 +47,30 @@ const job = (state: string, extra: Record<string, unknown> = {}): Record<string,
   ...extra,
 });
 
+/** An NFS4 ACL as `filesystem.getacl` answers it, simplified. */
+const nfs4 = (entries: Record<string, unknown>[], acltype = 'NFS4'): Record<string, unknown> => ({
+  acltype,
+  trivial: false,
+  user: 'root',
+  group: 'root',
+  uid: 0,
+  gid: 0,
+  acl: entries,
+});
+
+const ace = (tag: string, basic: string, id = -1): Record<string, unknown> => ({
+  tag,
+  id,
+  type: 'ALLOW',
+  perms: { BASIC: basic },
+  flags: { BASIC: 'INHERIT' },
+});
+
+/** The ACL of the onboarding report: it lets in `builtin_users`, which the apps user is not in. */
+const BUILTIN_USERS_ONLY = nfs4([ace('owner@', 'FULL_CONTROL'), ace('group@', 'FULL_CONTROL'), ace('GROUP', 'MODIFY', 545)]);
+
+const APPS_USER = { username: 'apps', uid: 568, group: { id: 40 }, groups: [], sid: null, smb: false, locked: false };
+
 function system(
   options: {
     engine?: Answer;
@@ -54,6 +78,9 @@ function system(
     details?: Answer | Answer[];
     apps?: Answer[];
     stat?: Answer;
+    acl?: Answer | Answer[];
+    listdir?: Answer | Answer[];
+    users?: Answer;
     started?: Observable<number>;
     tracked?: Observable<unknown>;
   } = {},
@@ -66,9 +93,26 @@ function system(
   // One answer per read, in order; the last repeats.
   const apps = options.apps ?? [{ value: [] }, { value: [installed('RUNNING')] }];
   const detailAnswers = Array.isArray(options.details) ? options.details : [options.details ?? { value: details() }];
+  const sequence = (given: Answer | Answer[] | undefined, fallback: Answer): (() => Answer) => {
+    const answers = given === undefined ? [fallback] : Array.isArray(given) ? given : [given];
+    let read = 0;
+    return () => answers[Math.min(read++, answers.length - 1)] as Answer;
+  };
+  // By default every folder already lets everyone change it.
+  const acl = sequence(options.acl, { value: nfs4([ace('everyone@', 'MODIFY')]) });
+  const listdir = sequence(options.listdir, { value: [] });
   let appRead = 0;
   let detailRead = 0;
-  const query = vi.fn(() => answer(apps[Math.min(appRead++, apps.length - 1)] as Answer));
+  const query = vi.fn((method: string) => {
+    switch (method) {
+      case 'user.query':
+        return answer(options.users ?? { value: [APPS_USER] });
+      case 'group.query':
+        return answer({ value: [{ id: 40, gid: 568, name: 'apps', sid: null }] });
+      default:
+        return answer(apps[Math.min(appRead++, apps.length - 1)] as Answer);
+    }
+  });
   const call = vi.fn((method: string) => {
     switch (method) {
       case 'docker.status':
@@ -79,6 +123,10 @@ function system(
         return answer(detailAnswers[Math.min(detailRead++, detailAnswers.length - 1)] as Answer);
       case 'filesystem.stat':
         return answer(options.stat ?? { value: { type: 'DIRECTORY', uid: 0 } });
+      case 'filesystem.getacl':
+        return answer(acl());
+      case 'filesystem.listdir':
+        return answer(listdir());
       default:
         return throwError(() => new Error(`unexpected ${method}`));
     }
@@ -94,6 +142,15 @@ function system(
 
 const ARGS = { catalog_app: 'jellyfin' };
 const MEDIA = { catalog_app: 'jellyfin', folders: [{ path: '/mnt/tank/media', mount_path: '/media' }] };
+const MEDIA_READ_ONLY = { catalog_app: 'jellyfin', folders: [{ path: '/mnt/tank/media', mount_path: '/media', read_only: true }] };
+const MEDIA_GRANT = { catalog_app: 'jellyfin', folders: [{ path: '/mnt/tank/media', mount_path: '/media', grant_access: true }] };
+const MEDIA_READ_ONLY_GRANT = {
+  catalog_app: 'jellyfin',
+  folders: [{ path: '/mnt/tank/media', mount_path: '/media', read_only: true, grant_access: true }],
+};
+
+/** The plan's install step. */
+const create = (steps: PlanStep[]): PlanStep => steps.find((step) => step.method === 'app.create') as PlanStep;
 
 describe('app_install', () => {
   afterEach(() => {
@@ -118,7 +175,7 @@ describe('app_install', () => {
       app_name: 'jellyfin',
       train: null,
       version: null,
-      folders: [{ path: '/mnt/tank/media', mount_path: '/media', read_only: false }],
+      folders: [{ path: '/mnt/tank/media', mount_path: '/media', read_only: false, grant_access: false }],
     });
     expect(
       appInstall.normalizeArgs?.({
@@ -129,6 +186,7 @@ describe('app_install', () => {
         folders: [{ path: '/mnt/tank/media', mount_path: '/media', read_only: true }],
       }),
     ).toMatchObject({ app_name: 'media-server', train: 'community', version: '1.2.3', folders: [{ read_only: true }] });
+    expect(appInstall.normalizeArgs?.(MEDIA_GRANT)).toMatchObject({ folders: [{ grant_access: true }] });
   });
 
   it.each([
@@ -155,6 +213,7 @@ describe('app_install', () => {
     [{ catalog_app: 'jellyfin', folders: [{ path: '/mnt/a', mount_path: '//' }] }, '"mount_path" must be'],
     [{ catalog_app: 'jellyfin', folders: [{ path: '/mnt/a', mount_path: '/media/' }] }, '"mount_path" must be'],
     [{ catalog_app: 'jellyfin', folders: [{ path: '/mnt/a', mount_path: '/m', read_only: 'yes' }] }, '"read_only"'],
+    [{ catalog_app: 'jellyfin', folders: [{ path: '/mnt/a', mount_path: '/m', grant_access: 1 }] }, '"grant_access"'],
     [
       { catalog_app: 'jellyfin', folders: [{ path: '/mnt/a', mount_path: '/m' }, { path: '/mnt/b', mount_path: '/m' }] },
       'Two folders are attached at "/m"',
@@ -181,8 +240,9 @@ describe('app_install', () => {
     const steps = await appInstall.plan(ctx, MEDIA);
     expect(steps.map((step) => step.method)).toEqual(['catalog.apps', 'catalog.get_app_details', 'app.create', 'app.query']);
     expect(call).toHaveBeenCalledWith('catalog.get_app_details', ['jellyfin', { train: 'community' }]);
+    expect(call).toHaveBeenCalledWith('filesystem.getacl', ['/mnt/tank/media', true, true]);
     expect(call).toHaveBeenCalledWith('filesystem.stat', ['/mnt/tank/media']);
-    expect(steps[2].params).toEqual([
+    expect(create(steps).params).toEqual([
       {
         app_name: 'jellyfin',
         catalog_app: 'jellyfin',
@@ -202,8 +262,12 @@ describe('app_install', () => {
         },
       },
     ]);
-    const text = steps[2].description;
+    const text = create(steps).description;
     expect(text).toContain('Install "Jellyfin" from the TrueNAS app catalog (community train), version 1.2.3 (10.10.7_1.2.3)');
+    expect(text).toContain(
+      'The folder "/mnt/tank/media" already lets the "apps" user (user ID 568) read and write it, so nothing is added ' +
+        "to its permissions. No folder's permissions are changed.",
+    );
     expect(text).toContain('Jellyfin Config Storage, a dataset the system creates for the app');
     expect(text).toContain('Jellyfin Transcode Storage, temporary storage');
     expect(text).toContain('"/mnt/tank/media", seen inside the app at "/media", TO READ AND WRITE');
@@ -228,11 +292,8 @@ describe('app_install', () => {
   });
 
   it('says a read-only folder is read only', async () => {
-    const steps = await appInstall.plan(system().ctx, {
-      ...ARGS,
-      folders: [{ path: '/mnt/tank/media', mount_path: '/media', read_only: true }],
-    });
-    expect(steps[2].description).toContain('READ ONLY');
+    const steps = await appInstall.plan(system().ctx, MEDIA_READ_ONLY);
+    expect(create(steps).description).toContain('READ ONLY');
   });
 
   it('describes a form with other storage kinds, other run-as ids, no storage and no web port', async () => {
@@ -251,7 +312,7 @@ describe('app_install', () => {
       ]),
     ];
     const more = await appInstall.plan(system({ details: { value: details(odd) } }).ctx, MEDIA);
-    const text = more[2].description;
+    const text = create(more).description;
     expect(text).toContain('A, temporary storage in memory');
     expect(text).toContain('B, a folder on the system');
     expect(text).toContain('C, the kind "nfs"');
@@ -260,7 +321,14 @@ describe('app_install', () => {
     expect(text).not.toContain('`apps` user');
     const noRunAs = [storageQuestion()];
     const none = await appInstall.plan(system({ details: { value: details(noRunAs) } }).ctx, MEDIA);
-    expect(none[2].description).toContain('the account the app runs as, which the form states no default for');
+    expect(create(none).description).toContain(
+      "No permissions are changed: the app reaches a folder only where that folder's permissions admit the account " +
+        'the app runs as, which the form states no default for',
+    );
+    await expect(appInstall.plan(system({ details: { value: details(noRunAs) } }).ctx, MEDIA_GRANT)).rejects.toThrow(
+      '"grant_access" is asked for "/mnt/tank/media", but the install form of "Jellyfin" states no user the app runs ' +
+        'as for an entry to name',
+    );
   });
 
   it('names an optional secret the form offers, left empty', async () => {
@@ -340,10 +408,10 @@ describe('app_install', () => {
     const readOnly = { ...ARGS, folders: [{ path: '/mnt/tank/media', mount_path: '/media', read_only: true }] };
     await expect(appInstall.plan(ctx, readOnly)).rejects.toThrow('offers no read-only choice for additional storage');
     const steps = await appInstall.plan(system({ details: { value: details(noReadOnly) } }).ctx, MEDIA);
-    expect(steps[2].params).toMatchObject([
+    expect(create(steps).params).toMatchObject([
       { values: { storage: { additional_storage: [{ type: 'host_path', mount_path: '/media' }] } } },
     ]);
-    expect(JSON.stringify(steps[2].params)).not.toContain('read_only');
+    expect(JSON.stringify(create(steps).params)).not.toContain('read_only');
   });
 
   it('fails the plan where a folder is not a directory or could not be read', async () => {
@@ -416,13 +484,20 @@ describe('app_install', () => {
     const { ctx, start } = system();
     const steps = await appInstall.plan(ctx, MEDIA);
     const result = (await appInstall.execute(ctx, MEDIA)) as Record<string, unknown>;
-    expect(start).toHaveBeenCalledWith('app.create', steps[2].params);
+    expect(start).toHaveBeenCalledWith('app.create', create(steps).params);
     expect(result).toEqual({
       catalog_app: 'jellyfin',
       app_name: 'jellyfin',
       train: 'community',
       version: '1.2.3',
-      folders: [{ path: '/mnt/tank/media', mount_path: '/media', read_only: false }],
+      folders: [
+        {
+          path: '/mnt/tank/media',
+          mount_path: '/media',
+          read_only: false,
+          access_grant: null,
+        },
+      ],
       watched_seconds: 30,
       job_id: 77,
       ended: true,
@@ -430,6 +505,7 @@ describe('app_install', () => {
       job_state: 'SUCCESS',
       error: null,
       finished_at: new Date(1_756_000_000_000).toISOString(),
+      access_refusal: null,
       answered: {
         name: 'jellyfin',
         version: '1.2.3',
@@ -497,5 +573,210 @@ describe('app_install', () => {
   it('fails where the call fails before any job was named', async () => {
     const started = throwError(() => new Error('[EEXIST] app_create.app_name: Application already exists'));
     await expect(appInstall.execute(system({ started }).ctx, ARGS)).rejects.toThrow('EEXIST');
+  });
+});
+
+/** The `host_path_config` the planned install sends for its one folder. */
+const sentConfig = (steps: PlanStep[]): unknown =>
+  (create(steps).params as { values: { storage: { additional_storage: { host_path_config: unknown }[] } } }[])[0]
+    ?.values.storage.additional_storage[0]?.host_path_config;
+
+const DATA = { value: [{ name: 'movie.mkv', type: 'FILE' }] };
+
+/** Jellyfin's form with the ACL dict taken out of `host_path_config`. */
+function noAclForm(): unknown[] {
+  const entry = additionalStorage.schema.items[0];
+  const withoutAcl = entry.schema.attrs.map((a) =>
+    a.variable === 'host_path_config'
+      ? { ...a, schema: { ...(a.schema as { attrs: { variable: string }[] }), attrs: (a.schema as { attrs: { variable: string }[] }).attrs.filter((f) => f.variable !== 'acl') } }
+      : a,
+  );
+  return [
+    runAsQuestion,
+    storageQuestion([
+      { ...additionalStorage, schema: { ...additionalStorage.schema, items: [{ ...entry, schema: { ...entry.schema, attrs: withoutAcl } }] } },
+    ]),
+  ];
+}
+
+/** The `app.create` params `execute` sent, as a plan step. */
+const sentStep = (start: ReturnType<typeof vi.fn>): PlanStep[] => [
+  { method: 'app.create', params: (start.mock.calls[0] as unknown[])[1] as PlanStep['params'], description: '' },
+];
+
+describe('app_install giving the app access to its folders (#52)', () => {
+  it('gives the run-as user READ on an empty read-only folder where grant_access asks, and says so', async () => {
+    const steps = await appInstall.plan(system({ acl: { value: BUILTIN_USERS_ONLY } }).ctx, MEDIA_READ_ONLY_GRANT);
+    expect(sentConfig(steps)).toEqual({
+      acl_enable: true,
+      acl: {
+        path: '/mnt/tank/media',
+        entries: [{ id_type: 'USER', id: 568, access: 'READ' }],
+        options: { force: false },
+      },
+    });
+    const text = create(steps).description;
+    expect(text).toContain(
+      'Give Jellyfin, which runs as the "apps" user (user ID 568), read access to "/mnt/tank/media": one READ entry ' +
+        'for that user alone',
+    );
+    expect(text).toContain('nothing already in the folder is changed, and no existing entry is removed or altered');
+    expect(text).toContain('the call sends an entry for exactly the folders above that are given one, and for no other');
+    expect(text).toContain("the system refuses the whole install: nothing is installed and that folder's permissions are not changed");
+  });
+
+  it('offers the entry without sending it where grant_access does not ask', async () => {
+    const steps = await appInstall.plan(system({ acl: { value: BUILTIN_USERS_ONLY } }).ctx, MEDIA_READ_ONLY);
+    expect(sentConfig(steps)).toEqual({ acl_enable: false, path: '/mnt/tank/media' });
+    const text = create(steps).description;
+    expect(text).toContain(
+      'The folder "/mnt/tank/media" does not let the "apps" user (user ID 568), the account Jellyfin runs as, read it',
+    );
+    expect(text).toContain(
+      'It is empty, so one READ entry for that user alone, added to the folder\'s permissions through the install ' +
+        'form\'s ACL option would let it in; plan again with "grant_access": true on this folder to give it. As ' +
+        'planned, nothing is added, so Jellyfin will probably not be able to read it.',
+    );
+    expect(text).toContain("No folder's permissions are changed.");
+  });
+
+  it('gives MODIFY, never FULL_CONTROL, for a folder attached to read and write', async () => {
+    const steps = await appInstall.plan(system({ acl: { value: BUILTIN_USERS_ONLY } }).ctx, MEDIA_GRANT);
+    expect(sentConfig(steps)).toMatchObject({ acl: { entries: [{ id_type: 'USER', id: 568, access: 'MODIFY' }] } });
+    expect(JSON.stringify(create(steps).params)).not.toContain('FULL_CONTROL');
+    expect(create(steps).description).toContain('read and write access to "/mnt/tank/media": one MODIFY entry');
+  });
+
+  it('adds nothing where the folder lets the account in, and refuses grant_access there', async () => {
+    const readable = nfs4([ace('everyone@', 'READ')]);
+    const { ctx, call } = system({ acl: { value: readable } });
+    const steps = await appInstall.plan(ctx, MEDIA_READ_ONLY);
+    expect(sentConfig(steps)).toEqual({ acl_enable: false, path: '/mnt/tank/media' });
+    expect(create(steps).description).toContain('already lets the "apps" user (user ID 568) read it');
+    expect(call).not.toHaveBeenCalledWith('filesystem.listdir', expect.anything());
+    await expect(appInstall.plan(system({ acl: { value: readable } }).ctx, MEDIA_READ_ONLY_GRANT)).rejects.toThrow(
+      'there is nothing for "grant_access" to add; pass it false for this folder',
+    );
+    // The same folder attached to read and write does not let the account write.
+    const writing = await appInstall.plan(system({ acl: { value: readable } }).ctx, MEDIA_GRANT);
+    expect(sentConfig(writing)).toMatchObject({ acl_enable: true, acl: { entries: [{ access: 'MODIFY' }] } });
+  });
+
+  it('gives no access to a folder that holds files, names the web UI page, and refuses grant_access there', async () => {
+    const steps = await appInstall.plan(system({ acl: { value: BUILTIN_USERS_ONLY }, listdir: DATA }).ctx, MEDIA_READ_ONLY);
+    expect(sentConfig(steps)).toEqual({ acl_enable: false, path: '/mnt/tank/media' });
+    const text = create(steps).description;
+    expect(text).toContain(
+      'no entry can be given here because it already holds files, and this tool never changes the permissions of ' +
+        'anything already in a folder, so Jellyfin will probably not be able to read it.',
+    );
+    expect(text).toContain(
+      'In the TrueNAS web UI, open Datasets > Edit ACL (/ui/datasets/acl/edit?path=%2Fmnt%2Ftank%2Fmedia) and, for ' +
+        'the folder "/mnt/tank/media", give the "apps" user (user ID 568) Read access',
+    );
+    expect(text).toContain('Approving this installs the app anyway.');
+    await expect(
+      appInstall.plan(system({ acl: { value: BUILTIN_USERS_ONLY }, listdir: DATA }).ctx, MEDIA_READ_ONLY_GRANT),
+    ).rejects.toThrow('so "grant_access" cannot be honoured for it. In the TrueNAS web UI, open Datasets > Edit ACL');
+  });
+
+  it('gives no access where ACLs are switched off, the ACL or the folder could not be read, or the form has no ACL option', async () => {
+    const plan = async (options: Parameters<typeof system>[0], args: Record<string, unknown> = MEDIA): Promise<PlanStep[]> =>
+      appInstall.plan(system(options).ctx, args);
+    const disabled = await plan({ acl: { value: nfs4([], 'DISABLED') } });
+    expect(sentConfig(disabled)).toEqual({ acl_enable: false, path: '/mnt/tank/media' });
+    expect(create(disabled).description).toContain('because ACLs are switched off on it');
+    expect(create(disabled).description).toContain(
+      'open Datasets, then the Permissions card of the dataset holding the folder, and Edit (/ui/datasets)',
+    );
+    await expect(plan({ acl: { value: nfs4([], 'DISABLED') } }, MEDIA_GRANT)).rejects.toThrow('ACLs are switched off');
+    const unread = await plan({ acl: { fails: new Error('EACCES') } });
+    expect(sentConfig(unread)).toEqual({ acl_enable: false, path: '/mnt/tank/media' });
+    expect(create(unread).description).toContain('because its permissions could not be read (EACCES)');
+    expect(create(unread).description).toContain('will possibly not be able to read and write it');
+    const odd = await plan({ acl: { value: nfs4([ace('everyone@', 'READ')], 'SOMETHING') } });
+    expect(create(odd).description).toContain('the system named no ACL type an entry can be added in');
+    const unlisted = await plan({ acl: { value: BUILTIN_USERS_ONLY }, listdir: { fails: new Error('gone') } });
+    expect(create(unlisted).description).toContain(
+      'whether it holds anything could not be read (filesystem.listdir failed: gone)',
+    );
+    const notAList = await plan({ acl: { value: BUILTIN_USERS_ONLY }, listdir: { value: 3 } });
+    expect(create(notAList).description).toContain('filesystem.listdir did not answer with a list');
+    const noOption = await plan({ acl: { value: BUILTIN_USERS_ONLY }, details: { value: details(noAclForm()) } });
+    expect(sentConfig(noOption)).toEqual({ acl_enable: false, path: '/mnt/tank/media' });
+    expect(create(noOption).description).toContain("because the app's install form offers no way to give it");
+    await expect(
+      plan({ acl: { value: BUILTIN_USERS_ONLY }, details: { value: details(noAclForm()) } }, MEDIA_GRANT),
+    ).rejects.toThrow('the install form of "Jellyfin" offers no way to give one');
+  });
+
+  it('gives the entry to an empty folder where the account could not be read, and says why', async () => {
+    const steps = await appInstall.plan(system({ users: { fails: new Error('down') } }).ctx, MEDIA_READ_ONLY_GRANT);
+    expect(sentConfig(steps)).toMatchObject({ acl_enable: true, acl: { entries: [{ id: 568, access: 'READ' }] } });
+    expect(create(steps).description).toContain(
+      'Give Jellyfin, which runs as user ID 568, read access to "/mnt/tank/media", since whether its permissions ' +
+        'already allow that could not be established (the account could not be read: down)',
+    );
+    const missing = await appInstall.plan(system({ users: { value: [] } }).ctx, MEDIA_READ_ONLY);
+    expect(create(missing).description).toContain('the system lists no account with user ID 568');
+  });
+
+  it('sends the entry in the call and reports it on the folder', async () => {
+    const { ctx, start } = system({ acl: { value: BUILTIN_USERS_ONLY } });
+    const steps = await appInstall.plan(ctx, MEDIA_READ_ONLY_GRANT);
+    const result = (await appInstall.execute(ctx, MEDIA_READ_ONLY_GRANT)) as Record<string, unknown>;
+    expect(start).toHaveBeenCalledWith('app.create', create(steps).params);
+    expect(result['folders']).toEqual([
+      { path: '/mnt/tank/media', mount_path: '/media', read_only: true, access_grant: 'READ' },
+    ]);
+    expect(result['access_refusal']).toBeNull();
+  });
+
+  it('reads no folder at the call, and sends exactly the entries grant_access asks for', async () => {
+    // Empty and refusing the account at the plan; holding files by the call.
+    const asked = system({ acl: { value: BUILTIN_USERS_ONLY }, listdir: [{ value: [] }, DATA] });
+    const steps = await appInstall.plan(asked.ctx, MEDIA_READ_ONLY_GRANT);
+    asked.call.mockClear();
+    asked.query.mockClear();
+    await appInstall.execute(asked.ctx, MEDIA_READ_ONLY_GRANT);
+    expect(sentConfig(sentStep(asked.start))).toEqual(sentConfig(steps));
+    expect(asked.call).not.toHaveBeenCalledWith('filesystem.getacl', expect.anything());
+    expect(asked.call).not.toHaveBeenCalledWith('filesystem.listdir', expect.anything());
+    expect(asked.query).not.toHaveBeenCalledWith('user.query', expect.anything());
+    // Holding files at the plan, empty by the call: still no entry.
+    const unasked = system({ acl: { value: BUILTIN_USERS_ONLY }, listdir: [DATA, { value: [] }] });
+    await appInstall.plan(unasked.ctx, MEDIA_READ_ONLY);
+    const result = (await appInstall.execute(unasked.ctx, MEDIA_READ_ONLY)) as Record<string, unknown>;
+    expect(sentConfig(sentStep(unasked.start))).toEqual({ acl_enable: false, path: '/mnt/tank/media' });
+    expect(result['folders']).toEqual([expect.objectContaining({ access_grant: null })]);
+  });
+
+  it('refuses the call where the form can no longer carry the entry, sending nothing', async () => {
+    const { ctx, start } = system({ details: [{ value: details() }, { value: details(noAclForm()) }], acl: { value: BUILTIN_USERS_ONLY } });
+    await appInstall.plan(ctx, MEDIA_GRANT);
+    await expect(appInstall.execute(ctx, MEDIA_GRANT)).rejects.toThrow('offers no way to give one');
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it('says plainly that nothing was installed where the system refused the entry for data in the folder', async () => {
+    const refused = '[EINVAL] values.storage.additional_storage.0: Path contains existing data and `force` was not specified';
+    const failing = system({ tracked: of(job('FAILED', { error: refused })), apps: [{ value: [] }] });
+    const result = (await appInstall.execute(failing.ctx, MEDIA_READ_ONLY_GRANT)) as Record<string, unknown>;
+    expect(result).toMatchObject({ succeeded: false, error: refused });
+    expect(result['access_refusal']).toBe(
+      'The system refused the whole install: "/mnt/tank/media" held files by the time of the call, and access is ' +
+        'only ever given to an empty folder, so nothing was installed and no permissions were changed. Plan again ' +
+        'for a plan that says what can be done for it.',
+    );
+    const before = system({ started: throwError(() => new Error(refused)) });
+    await expect(appInstall.execute(before.ctx, MEDIA_READ_ONLY_GRANT)).rejects.toThrow(
+      'The system refused the whole install: "/mnt/tank/media" held files by the time of the call',
+    );
+    const elsewhere = system({ started: throwError(() => new Error('Port in use')) });
+    await expect(appInstall.execute(elsewhere.ctx, MEDIA_READ_ONLY_GRANT)).rejects.toThrow(/^Port in use$/);
+    const other = system({ tracked: of(job('FAILED', { error: 'Port in use' })), apps: [{ value: [] }] });
+    expect(((await appInstall.execute(other.ctx, MEDIA_READ_ONLY_GRANT)) as Record<string, unknown>)['access_refusal']).toBeNull();
+    const noGrant = system({ tracked: of(job('FAILED', { error: refused })), apps: [{ value: [] }] });
+    expect(((await appInstall.execute(noGrant.ctx, MEDIA)) as Record<string, unknown>)['access_refusal']).toBeNull();
   });
 });

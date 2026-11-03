@@ -535,7 +535,7 @@ function mapAcl(row: {
  * one thing that must not happen is an empty entry list standing in for an
  * unread one.
  */
-async function readAcl(
+export async function readAcl(
   system: SystemHandle,
   path: string | null,
 ): Promise<{ acl: Acl | null; error: string | null }> {

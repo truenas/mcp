@@ -167,7 +167,7 @@ describe('additionalStorageKinds', () => {
 
 describe('folderEntryShape', () => {
   it('reads an additional storage list that takes a host path, and which optional fields it has', () => {
-    expect(folderEntryShape(jellyfinForm())).toEqual({ readOnly: true, aclEnable: true });
+    expect(folderEntryShape(jellyfinForm())).toEqual({ readOnly: true, aclEnable: true, acl: true });
   });
 
   it('answers null where the list is missing or its entry cannot take a host path', () => {
@@ -189,6 +189,41 @@ describe('folderEntryShape', () => {
     expect(folderEntryShape(without('mount_path'))).toBeNull();
     expect(folderEntryShape(without('host_path_config'))).toBeNull();
     expect(folderEntryShape(without('type'))).toBeNull();
-    expect(folderEntryShape(without('read_only'))).toEqual({ readOnly: false, aclEnable: true });
+    expect(folderEntryShape(without('read_only'))).toEqual({ readOnly: false, aclEnable: true, acl: true });
+  });
+
+  it('takes an ACL grant only where host_path_config has acl_enable and an acl dict referring to normalize/acl', () => {
+    const entry = additionalStorage.schema.items[0];
+    const config = entry.schema.attrs.find((a) => a.variable === 'host_path_config') as { schema: { attrs: { variable: string; schema: Record<string, unknown> }[] } };
+    const withConfig = (attrs: unknown[]): unknown[] => [
+      storageQuestion([
+        {
+          ...additionalStorage,
+          schema: {
+            ...additionalStorage.schema,
+            items: [
+              {
+                ...entry,
+                schema: {
+                  ...entry.schema,
+                  attrs: entry.schema.attrs.map((a) =>
+                    a.variable === 'host_path_config' ? { ...a, schema: { ...(a.schema as Record<string, unknown>), attrs } } : a,
+                  ),
+                },
+              },
+            ],
+          },
+        },
+      ]),
+    ];
+    const [aclEnable, acl, path] = config.schema.attrs as [unknown, { variable: string; schema: Record<string, unknown> }, unknown];
+    expect(folderEntryShape(withConfig([aclEnable, path]))).toMatchObject({ aclEnable: true, acl: false });
+    expect(folderEntryShape(withConfig([acl, path]))).toMatchObject({ aclEnable: false, acl: false });
+    const noRef = { ...acl, schema: { ...acl.schema, $ref: [] } };
+    expect(folderEntryShape(withConfig([aclEnable, noRef, path]))).toMatchObject({ acl: false });
+    const notDict = { ...acl, schema: { ...acl.schema, type: 'string' } };
+    expect(folderEntryShape(withConfig([aclEnable, notDict, path]))).toMatchObject({ acl: false });
+    const refText = { ...acl, schema: { ...acl.schema, $ref: 'normalize/acl' } };
+    expect(folderEntryShape(withConfig([aclEnable, refText, path]))).toMatchObject({ acl: false });
   });
 });

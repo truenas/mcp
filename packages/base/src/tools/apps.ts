@@ -11,6 +11,7 @@ import {
   ownStorage,
   type FolderEntryShape,
 } from '@/tools/app-form';
+import { aclGrant, GRANT_SENT_SENTENCE, grantFor, grantRefusal, weighFolders } from '@/tools/app-folder-access';
 import {
   booleanOrNull,
   errorText,
@@ -2008,8 +2009,9 @@ export const appsPoolSet: MutatingTool = {
  * NO `values` ARE TAKEN. An install form's values routinely hold passwords and
  * tokens, and tool arguments are recorded verbatim in the audit trail (S3.3).
  * What is sent is nothing but the person's folders, as
- * `storage.additional_storage` entries, and the middleware fills every other
- * field with the form's default (`app-form.ts` says where that was read). A
+ * `storage.additional_storage` entries, each with the one ACL entry for the
+ * run-as user where the caller asked for it with `grant_access`
+ * (`app-folder-access.ts`, #52), and the middleware fills every other field with the form's default (`app-form.ts` says where that was read). A
  * form that requires a secret, or any other field with no default, refuses
  * and names the web UI page holding the install form, so the person is sent
  * to the page rather than told it is done "outside this catalog".
@@ -2034,6 +2036,8 @@ interface InstallFolder {
   path: string;
   mountPath: string;
   readOnly: boolean;
+  /** Whether the run-as user is given an entry on the folder (#52). */
+  grantAccess: boolean;
 }
 
 /** `app_install`'s arguments. */
@@ -2076,7 +2080,11 @@ function parseFolder(raw: unknown, index: number): InstallFolder {
   }
   const readOnly = entry?.['read_only'];
   if (readOnly != null && typeof readOnly !== 'boolean') throw new Error(`${where}: "read_only" must be a boolean`);
-  return { path, mountPath, readOnly: readOnly === true };
+  const grantAccess = entry?.['grant_access'];
+  if (grantAccess != null && typeof grantAccess !== 'boolean') {
+    throw new Error(`${where}: "grant_access" must be a boolean`);
+  }
+  return { path, mountPath, readOnly: readOnly === true, grantAccess: grantAccess === true };
 }
 
 function parseAppInstallArgs(args: Record<string, unknown>): AppInstallArgs {
@@ -2213,8 +2221,19 @@ function installPageSentence(args: AppInstallArgs, choice: CatalogChoice, action
   return ` ${webUiSentence(appInstallStep(choice.train, args.catalogApp, choice.title, `${action}, then install it`))}`;
 }
 
-/** The values sent: the folders as additional storage entries, and nothing else. */
-function installValues(folders: InstallFolder[], shape: FolderEntryShape | null): Record<string, unknown> {
+/** A folder's `host_path_config`: the path, or the ACL entry that names it where one is asked for (#52). */
+function hostPathConfig(folder: InstallFolder, shape: FolderEntryShape, uid: number | null): Record<string, unknown> {
+  const grant = grantFor(folder);
+  if (grant !== null && uid !== null) return { acl_enable: true, acl: aclGrant(folder.path, uid, grant) };
+  return { ...(shape.aclEnable ? { acl_enable: false } : {}), path: folder.path };
+}
+
+/**
+ * The values sent: the folders as additional storage entries, each with the
+ * run-as user's entry where `grant_access` asks for one and `uid` names it, and
+ * nothing else.
+ */
+function installValues(folders: InstallFolder[], shape: FolderEntryShape | null, uid: number | null = null): Record<string, unknown> {
   if (folders.length === 0 || shape === null) return {};
   return {
     storage: {
@@ -2222,18 +2241,47 @@ function installValues(folders: InstallFolder[], shape: FolderEntryShape | null)
         type: 'host_path',
         ...(shape.readOnly ? { read_only: folder.readOnly } : {}),
         mount_path: folder.mountPath,
-        host_path_config: { ...(shape.aclEnable ? { acl_enable: false } : {}), path: folder.path },
+        host_path_config: hostPathConfig(folder, shape, uid),
       })),
     },
   };
 }
 
+/** What an install sends. */
+interface InstallValues {
+  values: Record<string, unknown>;
+  optionalSecrets: string[];
+  shape: FolderEntryShape | null;
+  /** The user the form runs the app as, which an entry names; null where the form states none. */
+  uid: number | null;
+}
+
 /**
- * The values an install sends, or the refusal naming the install page: a form
- * that cannot take the folders, or requires a secret or another field with no
- * default. Made at plan time and again in `execute`.
+ * The values an install sends, from the arguments and the form alone: no
+ * folder is read, so which folders get an entry is what `grant_access` says
+ * (#52). Refuses an entry the form cannot carry. Made at plan time and again in
+ * `execute`.
  */
-function checkedValues(args: AppInstallArgs, choice: CatalogChoice): { values: Record<string, unknown>; optionalSecrets: string[] } {
+function installValuesFor(args: AppInstallArgs, choice: CatalogChoice): InstallValues {
+  const { shape, optionalSecrets } = checkedForm(args, choice);
+  const uid = defaultRunAs(choice.questions)?.user ?? null;
+  const asked = args.folders.filter((folder) => folder.grantAccess).map((folder) => `"${folder.path}"`);
+  if (asked.length > 0 && (shape === null || !shape.acl || uid === null)) {
+    throw new Error(
+      `"grant_access" is asked for ${asked.join(', ')}, but the install form of "${choice.title}" ` +
+        `${uid === null ? 'states no user the app runs as for an entry to name' : 'offers no way to give one'}. ` +
+        'Pass "grant_access" false to install without it.',
+    );
+  }
+  return { values: installValues(args.folders, shape, uid), optionalSecrets, shape, uid };
+}
+
+/**
+ * The form's shape for the folders, or the refusal naming the install page: a
+ * form that cannot take the folders, or requires a secret or another field with
+ * no default. Made at plan time and again in `execute`.
+ */
+function checkedForm(args: AppInstallArgs, choice: CatalogChoice): { shape: FolderEntryShape | null; optionalSecrets: string[] } {
   const shape = args.folders.length === 0 ? null : folderEntryShape(choice.questions);
   const folderStep = args.folders.length === 0 ? '' : ' and add each folder as additional storage';
   if (args.folders.length > 0 && shape === null) {
@@ -2264,7 +2312,7 @@ function checkedValues(args: AppInstallArgs, choice: CatalogChoice): { values: R
         installPageSentence(args, choice, `fill in ${gaps.required.join('; ')}${folderStep}`),
     );
   }
-  return { values, optionalSecrets: gaps.optionalSecrets };
+  return { shape, optionalSecrets: gaps.optionalSecrets };
 }
 
 /** Refuses a folder `filesystem.stat` does not read as a directory. A plan-time read only. */
@@ -2330,7 +2378,7 @@ function storageKind(type: string | null): string {
 }
 
 /** Which folders the app will reach, in the plan's words. */
-function reachSentence(args: AppInstallArgs, questions: unknown[]): string {
+function reachSentence(args: AppInstallArgs, questions: unknown[], accesses: string[] | null): string {
   const own = ownStorage(questions);
   const ownText =
     own.length === 0
@@ -2349,10 +2397,16 @@ function reachSentence(args: AppInstallArgs, questions: unknown[]): string {
       ? 'the account the app runs as, which the form states no default for'
       : `the account the app runs as, user ID ${runAs.user}${runAs.group === null ? '' : ` and group ID ${runAs.group}`} by ` +
         `the form's default${runAs.user === 568 ? ', understood to be the built-in `apps` user (unconfirmed)' : ''}`;
-  return (
-    `${ownText} The person's folders it can reach: ${attached}. No permissions are changed: the app reaches a ` +
-    `folder only where that folder's permissions admit ${who}.`
-  );
+  if (accesses === null) {
+    return (
+      `${ownText} The person's folders it can reach: ${attached}. No permissions are changed: the app reaches a ` +
+      `folder only where that folder's permissions admit ${who}.`
+    );
+  }
+  const sent = args.folders.some((folder) => folder.grantAccess)
+    ? GRANT_SENT_SENTENCE
+    : "No folder's permissions are changed.";
+  return `${ownText} The person's folders attached: ${attached}. It runs as ${who}. ${accesses.join(' ')} ${sent}`;
 }
 
 /** How the app will be reached once running, in the plan's words. */
@@ -2380,7 +2434,11 @@ function runningAfter(after: Record<string, unknown>): boolean | null {
 const APP_INSTALL_GUIDANCE =
   '`catalog_app`, `app_name`, `train` and `version` are what was sent, the train and version as read from the ' +
   'catalog immediately before the call; `folders` are the folders attached, each with `path`, `mount_path` and ' +
-  '`read_only`. `running` is true where the read made when the watch ends found the app RUNNING, false where it ' +
+  '`read_only`, and `access_grant`, the access of the entry sent for the run-as user (READ or MODIFY), null ' +
+  'where `grant_access` asked for none. An entry sent is not an entry applied: `access_refusal` is set only where ' +
+  'the system refused the install because a folder given an entry held files by the time of the call, and ' +
+  'nothing was installed then. ' +
+  '`running` is true where the read made when the watch ends found the app RUNNING, false where it ' +
   'found any other state — `DEPLOYING` is an app still coming up, not a failed install — and null where that ' +
   'read found no state. ' +
   APP_JOB_GUIDANCE;
@@ -2396,8 +2454,15 @@ export const appInstall: MutatingTool = {
     'catalog lists the app in more than one; `version` defaults to the latest the catalog lists. `folders` ' +
     'attaches existing folders, each a `path` under /mnt, the `mount_path` the app sees it at, and `read_only` ' +
     '(default false: the app can change the files); each must be a folder the system lists, and the app\'s ' +
-    'install form must offer additional storage. No permissions are changed, so the app reaches a folder only ' +
-    "where the folder's permissions admit the account it runs as, which the plan names. NO `values` ARE TAKEN: " +
+    'install form must offer additional storage. The plan says, folder by folder, whether its permissions let in ' +
+    'the account the app runs as. Where they do not and the folder is empty, it offers an entry, and `grant_access` ' +
+    '(default false) on that folder gives the account access as part of the install, through the form\'s own ACL ' +
+    'option: one entry for that user alone, READ for a folder attached read-only and MODIFY for one attached ' +
+    'read-write, added to what is there. NOTHING IS GIVEN THAT `grant_access` DID NOT ASK FOR, AND ONLY EVER ON AN ' +
+    'EMPTY FOLDER: the permissions of anything already in a folder are never changed. `grant_access` on a folder ' +
+    'holding files, with ACLs switched off, or already letting the account in fails the plan; without it, such a ' +
+    'folder is left as it is and the plan says whether the app will reach it, naming the web UI page where a ' +
+    'person can fix that. NO `values` ARE TAKEN: ' +
     "an app's settings routinely hold passwords, and this catalog never takes a secret. WHERE THE INSTALL FORM " +
     'REQUIRES A PASSWORD OR OTHER SECRET, OR ANY OTHER SETTING WITH NO DEFAULT, THE PLAN FAILS, naming each ' +
     'one and the web UI page holding that app\'s install form, where the person installs it instead. The plan ' +
@@ -2429,6 +2494,13 @@ export const appInstall: MutatingTool = {
             path: { type: 'string', description: 'The folder\'s full path, under /mnt, such as "/mnt/tank/media".' },
             mount_path: { type: 'string', description: 'Where the app sees it, an absolute path such as "/media".' },
             read_only: { type: 'boolean', default: false, description: 'Keep the app from changing the files.' },
+            grant_access: {
+              type: 'boolean',
+              default: false,
+              description:
+                'Give the account the app runs as one ACL entry on this folder, where the plan offers one: only on ' +
+                'an empty folder whose permissions do not already let it in.',
+            },
           },
           required: ['path', 'mount_path'],
         },
@@ -2448,7 +2520,12 @@ export const appInstall: MutatingTool = {
       app_name: args.name,
       train: args.train,
       version: args.version,
-      folders: args.folders.map((f) => ({ path: f.path, mount_path: f.mountPath, read_only: f.readOnly })),
+      folders: args.folders.map((f) => ({
+        path: f.path,
+        mount_path: f.mountPath,
+        read_only: f.readOnly,
+        grant_access: f.grantAccess,
+      })),
     };
   },
   async plan(ctx, rawArgs): Promise<PlanStep[]> {
@@ -2456,8 +2533,12 @@ export const appInstall: MutatingTool = {
     const engine = await engineSentence(ctx, 'installed');
     await assertNameFree(ctx, args.name);
     const choice = await readCatalogChoice(ctx, args);
-    const { values, optionalSecrets } = checkedValues(args, choice);
+    const { values, optionalSecrets, shape, uid } = installValuesFor(args, choice);
     for (const folder of args.folders) await checkFolder(ctx, folder);
+    const accesses =
+      shape === null || uid === null
+        ? null
+        : await weighFolders(ctx.system, args.folders, { uid, title: choice.title, canGrant: shape.acl });
     const optional =
       optionalSecrets.length === 0
         ? ''
@@ -2490,7 +2571,7 @@ export const appInstall: MutatingTool = {
           `Install "${choice.title}" from the TrueNAS app catalog (${choice.train} train), ` +
           `${versionPhrase(choice.version, choice.humanVersion)}, as the application "${args.name}". Every ` +
           "setting takes the install form's default, which the system fills in; no `values` are taken beyond " +
-          `the folders. ${reachSentence(args, choice.questions)} ${reachableSentence(choice.questions)}${optional} ` +
+          `the folders. ${reachSentence(args, choice.questions, accesses)} ${reachableSentence(choice.questions)}${optional} ` +
           `${engine} ${appWatchSentence(APP_INSTALL_WATCH_SECONDS)}` +
           (args.version === null
             ? ' Where the catalog lists a newer version by the time of the call, that one is installed.'
@@ -2502,22 +2583,34 @@ export const appInstall: MutatingTool = {
   async execute(ctx, rawArgs) {
     const args = parseAppInstallArgs(rawArgs);
     const choice = await readCatalogChoice(ctx, args);
-    const { values } = checkedValues(args, choice);
+    const { values } = installValuesFor(args, choice);
     const api = ctx.system.client.api;
-    const job: WatchedJob & AppJobAnswer = await watchJob(
-      api,
-      api.callAndGetJobId('app.create', appInstallParams(args, choice, values)),
-      { watchMs: APP_INSTALL_WATCH_MS, successStates: APP_JOB_SUCCESS_STATES, extra: appJobAnswer },
-    );
+    let job: WatchedJob & AppJobAnswer;
+    try {
+      job = await watchJob(api, api.callAndGetJobId('app.create', appInstallParams(args, choice, values)), {
+        watchMs: APP_INSTALL_WATCH_MS,
+        successStates: APP_JOB_SUCCESS_STATES,
+        extra: appJobAnswer,
+      });
+    } catch (reason) {
+      const refusal = grantRefusal(errorText(reason), args.folders);
+      throw refusal === null ? reason : new Error(`${refusal} (${errorText(reason)})`);
+    }
     const after = await resultingApp(ctx, args.name);
     return {
       catalog_app: args.catalogApp,
       app_name: args.name,
       train: choice.train,
       version: choice.version,
-      folders: args.folders.map((f) => ({ path: f.path, mount_path: f.mountPath, read_only: f.readOnly })),
+      folders: args.folders.map((f) => ({
+        path: f.path,
+        mount_path: f.mountPath,
+        read_only: f.readOnly,
+        access_grant: grantFor(f),
+      })),
       watched_seconds: APP_INSTALL_WATCH_SECONDS,
       ...job,
+      access_refusal: job.succeeded === false ? grantRefusal(job.error, args.folders) : null,
       ...after,
       running: runningAfter(after),
     };

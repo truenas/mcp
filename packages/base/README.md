@@ -432,8 +432,17 @@ confirmation UX, audit sinks) enters through injected interfaces.
   the plan fails, naming each one and the web UI page holding that app's
   install form, where the person installs it instead. The plan says what is
   installed, which folders the app can reach and the port its web interface
-  is published on. The catalog and the form are read again just before the
-  call. The result says whether the app is running when the watch ends.
+  is published on. It also says whether each folder's permissions let in the
+  account the app runs as. Where they do not and the folder is empty, the plan
+  offers an entry, and `grant_access` on that folder gives that account access
+  through the form's own ACL option: one entry for that user alone, read for a
+  folder attached read-only and modify for one attached read-write, added to
+  what is there. Nothing is given that `grant_access` did not ask for. A folder
+  that already holds files, or has ACLs switched off, is left as it is, and the
+  plan says the app will probably not reach it and names the web UI page where
+  a person can fix that. The catalog and the form are read again just before
+  the call; the folders are not. The result says whether the app is running
+  when the watch ends.
   Nothing here deletes an app.
   `app_catalog_details` reads what the catalog offers rather than what is
   installed. A `search` reports what the catalog's listing says about each

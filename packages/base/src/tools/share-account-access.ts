@@ -171,24 +171,37 @@ async function readGroups(
  * both are resolved through `group.query` because a gid, not a record id, is
  * what an ACL names.
  */
-export async function readAccount(system: SystemHandle, username: string): Promise<AccountRead> {
+export function readAccount(system: SystemHandle, username: string): Promise<AccountRead> {
+  return readAccountWhere(system, ['username', '=', username], `named "${username}"`, username);
+}
+
+/** The account with this uid, read as `readAccount` reads one by name: `app_install`'s run-as user (#52). */
+export function readAccountByUid(system: SystemHandle, uid: number): Promise<AccountRead> {
+  return readAccountWhere(system, ['uid', '=', uid], `with user ID ${uid}`, `user ID ${uid}`);
+}
+
+async function readAccountWhere(
+  system: SystemHandle,
+  filter: ['username', '=', string] | ['uid', '=', number],
+  described: string,
+  label: string,
+): Promise<AccountRead> {
   let rows: unknown;
   try {
-    rows = await firstValueFrom(
-      system.client.api.query('user.query', [['username', '=', username]]),
-    );
+    rows = await firstValueFrom(system.client.api.query('user.query', [filter]));
   } catch (reason) {
-    return { username, error: `the account could not be read: ${errorText(reason)}` };
+    return { username: label, error: `the account could not be read: ${errorText(reason)}` };
   }
   const row = (Array.isArray(rows) ? (rows as unknown[]) : [])
     .map(recordOrNull)
-    .find((candidate) => candidate !== null && candidate['username'] === username);
+    .find((candidate) => candidate !== null && candidate[filter[0]] === filter[2]);
   if (row === undefined || row === null) {
     throw new Error(
-      `the system lists no account named "${username}" (accounts from a directory service ` +
+      `the system lists no account ${described} (accounts from a directory service ` +
         'are not searched)',
     );
   }
+  const username = textOrNull(row['username']) ?? label;
   const primary = numberOrNull(recordOrNull(row['group'])?.['id']);
   const others = idList(row['groups']);
   const memberships =
@@ -661,6 +674,20 @@ export function plannedSmbAccess(share: PlannedSmbShare, read: AccountRead): Acc
       findings.push(aclFinding(share, account, right));
       return [right, combine(findings)];
     }),
+  ) as Record<Right, RightAnswer>;
+  return answered(account, answers);
+}
+
+/**
+ * An account's access to a path through its filesystem ACL alone, with no share
+ * in front of it: what an app's run-as account reaches in a folder attached to
+ * it (`app_install`, #52).
+ */
+export function pathAccess(layers: Pick<ShareLayers, 'acl' | 'aclError'>, read: AccountRead): AccountAccess {
+  if (!('account' in read)) return unreadAccount(read, [], []);
+  const account = read.account;
+  const answers = Object.fromEntries(
+    RIGHTS.map((right) => [right, combine([aclFinding(layers, account, right)])]),
   ) as Record<Right, RightAnswer>;
   return answered(account, answers);
 }
