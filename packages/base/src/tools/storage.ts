@@ -1813,17 +1813,23 @@ const CREATE_VALUES: { [P in 'compression' | 'atime']: Record<NonNullable<Filesy
 };
 
 /**
- * The `share_type`s this tool sends. The API also declares MULTIPROTOCOL and
- * APPS, which prepare a dataset for an SMB-and-NFS share and for an
- * application's storage; what either changes is not stated by the surface, and
- * no tool here serves either purpose, so they are refused rather than guessed
- * at.
+ * The `share_type`s this tool sends. The API also declares MULTIPROTOCOL, which
+ * prepares a dataset for an SMB-and-NFS share; no tool here serves one, so it
+ * is refused. What each sent type does to access is read from the TrueNAS
+ * middleware (`plugins/zfs/share_presets.py`), not this surface (#34).
  */
-const SHARE_TYPES = ['GENERIC', 'SMB', 'NFS'] as const satisfies readonly NonNullable<
+const SHARE_TYPES = ['GENERIC', 'SMB', 'NFS', 'APPS'] as const satisfies readonly NonNullable<
   FilesystemCreate['share_type']
 >[];
 
 type ShareType = (typeof SHARE_TYPES)[number];
+
+/**
+ * The share types whose middleware preset sets `atime` off and drops a
+ * requested `atime` from the create, so one passed beside them is refused
+ * rather than reported as set.
+ */
+const ATIME_PRESET_TYPES: readonly ShareType[] = ['NFS', 'APPS'];
 
 /**
  * Names TrueNAS keeps for its own datasets. Whether the middleware refuses a
@@ -1915,8 +1921,11 @@ function parseCreateRequest(args: Record<string, unknown>): CreateRequest {
   }
   const shareType = args['share_type'];
   if (shareType !== undefined && !(SHARE_TYPES as readonly unknown[]).includes(shareType)) {
+    throw new Error(`"share_type" must be one of ${SHARE_TYPES.join(', ')}; MULTIPROTOCOL is not sent by this tool`);
+  }
+  if (settings.atime !== undefined && ATIME_PRESET_TYPES.includes(shareType as ShareType)) {
     throw new Error(
-      `"share_type" must be one of ${SHARE_TYPES.join(', ')}; MULTIPROTOCOL and APPS are not sent by this tool`,
+      `"atime" cannot be set with share_type ${String(shareType)}, which sets it off and drops a requested value`,
     );
   }
   return {
@@ -1991,21 +2000,71 @@ function encryptionSentence(parent: string, row: Record<string, unknown>): strin
   return text;
 }
 
-/** What the plan says about `share_type`, claiming nothing the surface does not state. */
-function shareTypeSentence(shareType: ShareType | null): string {
-  switch (shareType) {
-    case null:
-      return ' No `share_type` is sent; the default is understood to be GENERIC (unconfirmed).';
-    case 'GENERIC':
-      return ' `share_type` GENERIC is sent, which is understood to be the default (unconfirmed).';
-    case 'SMB':
-      return (
-        ' `share_type` SMB is sent. It is understood to set the dataset\'s ACL type and mode for SMB ' +
-        '(unconfirmed: the API declares only the name).'
-      );
-    case 'NFS':
-      return ' `share_type` NFS is sent. What it changes is not stated by the API (unconfirmed).';
+/** Who reaches a dataset the middleware gives no ACL. */
+const NO_ACL_ACCESS =
+  "no ACL is applied, so the new dataset's folder keeps ZFS's defaults, understood to be owned by root and " +
+  'writable by root alone (unconfirmed): no other account can reach it until its permissions are set in the ' +
+  'TrueNAS web UI.';
+
+/** Who reaches a dataset given the `apps` entry, added after either ACL. */
+const APPS_ACCESS =
+  'the built-in `apps` user, which apps installed from the TrueNAS catalog are understood to run as ' +
+  '(unconfirmed), is given modify rights';
+
+/** Who reaches a dataset the middleware gives the NFS4_RESTRICTED template, as SMB and APPS do. */
+function templateAccess(shareType: ShareType): string {
+  return (
+    'the NFS4_RESTRICTED ACL template is applied: besides the folder\'s owner, it admits the group ' +
+    '`builtin_users` with modify rights and the group `builtin_administrators` with full control. Accounts with ' +
+    'SMB access are understood to be in `builtin_users` (unconfirmed); a group made for one person is not ' +
+    `admitted.${shareType === 'APPS' ? ` Then ${APPS_ACCESS}.` : ''}`
+  );
+}
+
+/**
+ * Where the parent's ACL could be read from, or null: the middleware passes a
+ * parent's ACL down only from a parent mounted at a path.
+ */
+async function parentAcl(system: SystemHandle, parentRow: Record<string, unknown>): Promise<AclSection | null> {
+  const mountpoint = textOrNull(parentRow['mountpoint']);
+  if (mountpoint === null || !mountpoint.startsWith('/')) return null;
+  return aclOf(system, mountpoint);
+}
+
+/**
+ * Who the plan says will reach the new dataset, decided the way the middleware
+ * decides it (#34). GENERIC applies no ACL. Any other type takes the inherited
+ * entries of a parent carrying an NFSv4 ACL beyond its mode; failing that, SMB
+ * and APPS apply the NFS4_RESTRICTED template and NFS applies nothing. APPS
+ * then adds the `apps` user unless an inherited entry already grants it.
+ */
+function accessSentence(shareType: ShareType | null, parent: string, acl: AclSection | null): string {
+  if (shareType === null || shareType === 'GENERIC') {
+    return ` Who can reach it: GENERIC does not take the parent's ACL, and ${NO_ACL_ACCESS}`;
   }
+  const fallback = shareType === 'NFS' ? NO_ACL_ACCESS : templateAccess(shareType);
+  const inherited =
+    `the new dataset takes the entries "${parent}"'s ACL passes down, so whoever "${parent}" admits through ` +
+    `an inherited entry can reach it${shareType === 'APPS' ? `, and ${APPS_ACCESS} unless one already grants them` : ''}.`;
+  if (acl === null) {
+    return ` Who can reach it: "${parent}" is not mounted at a path, so it passes no ACL down, and ${fallback}`;
+  }
+  if (acl.unavailable !== null || acl.acl_type === null || acl.acl_beyond_mode === null) {
+    return (
+      ` WHO CAN REACH IT IS NOT KNOWN: whether "${parent}" carries an ACL to pass down could not be read` +
+      `${acl.unavailable === null ? '' : ` (${acl.unavailable})`}. If it carries an NFSv4 ACL, ${inherited} ` +
+      `If not, ${fallback}`
+    );
+  }
+  if (acl.acl_type === 'NFS4' && acl.acl_beyond_mode) return ` Who can reach it: ${inherited}`;
+  return ` Who can reach it: "${parent}" carries no NFSv4 ACL beyond its mode to pass down, so ${fallback}`;
+}
+
+/** What the plan says was sent as `share_type`. */
+function shareTypeSentence(shareType: ShareType | null): string {
+  return shareType === null
+    ? ' No `share_type` is sent, so the system uses its default, GENERIC.'
+    : ` \`share_type\` ${shareType} is sent.`;
 }
 
 /** The properties the plan says are set, in words; every one not passed is inherited. */
@@ -2063,12 +2122,25 @@ export const datasetCreate: MutatingTool = {
     'encryption root, as read from the parent. Optional settings: `comments`; `compression` and `atime`, ' +
     'each one of the values the API declares; `recordsize`, a size from the system\'s own record size ' +
     'choices, checked when the plan is made; `quota_bytes` and `refquota_bytes`, limits in bytes, `0` being ' +
-    'no limit; and `share_type`, one of GENERIC, SMB and NFS. MULTIPROTOCOL and APPS are refused: what they ' +
-    'change is not stated by the API and no tool here serves them. What `share_type` changes is not stated ' +
-    'by the API either: SMB is understood to set the dataset\'s ACL type and mode for SMB, and GENERIC to be ' +
-    'the default, both (unconfirmed). Every setting not passed is inherited from the parent or is ZFS\'s ' +
-    'default. The plan states the `share_type` and every setting it sends. The parent and the name are read ' +
-    'when the plan is made and not again. `destructiveness` is `reversible`: nothing is deleted or changed. ' +
+    'no limit; and `share_type`, one of GENERIC, SMB, NFS and APPS. MULTIPROTOCOL is refused: no tool here ' +
+    'serves an SMB-and-NFS share. WHO CAN REACH THE NEW DATASET DEPENDS ON `share_type` AND ON THE PARENT. ' +
+    'GENERIC, the default, applies no ACL and does not take the parent\'s, so the folder keeps ZFS\'s ' +
+    'defaults, understood to be owned by root and writable by root alone (unconfirmed): no other account ' +
+    'reaches it until its permissions are set in the TrueNAS web UI. SMB, NFS and APPS each take the ' +
+    'entries the parent\'s ACL passes down when the parent carries an NFSv4 ACL beyond its mode, so whoever ' +
+    'the parent admits that way reaches the new dataset. Otherwise SMB and APPS apply the NFS4_RESTRICTED ' +
+    'template, which admits the folder\'s owner, the group `builtin_users` with modify rights and the group ' +
+    '`builtin_administrators` with full control; accounts with SMB access are understood to be in ' +
+    '`builtin_users` (unconfirmed), and a group made for one person is not admitted. NFS applies no ACL ' +
+    'then, as GENERIC does. APPS also gives the built-in `apps` user modify rights, which apps installed from ' +
+    'the TrueNAS catalog are understood to run as (unconfirmed). CHOOSE APPS FOR A FOLDER AN INSTALLED APP ' +
+    'MUST READ OR WRITE, including one that is also shared over SMB, such as a media folder Jellyfin serves; ' +
+    'choose SMB for a folder only shared over SMB. NFS and APPS set `atime` off, so `atime` is refused beside ' +
+    'them. THE PLAN STATES WHO WILL BE ABLE TO REACH THE DATASET, reading the parent\'s ACL for every ' +
+    '`share_type` but GENERIC. What each type does was read from the TrueNAS implementation, not this ' +
+    'surface. Every setting not passed is inherited from the parent or is ZFS\'s default. The plan states ' +
+    'the `share_type` and every setting it sends. The parent, the name and, where it is read, the parent\'s ' +
+    'ACL are read when the plan is made and not again. `destructiveness` is `reversible`: nothing is deleted or changed. ' +
     'BUT NO TOOL IN THIS CATALOG DELETES A DATASET, so undoing this is a deletion a person makes elsewhere. ' +
     DATASET_CREATE_GUIDANCE,
   resultGuidance: DATASET_CREATE_GUIDANCE,
@@ -2108,7 +2180,9 @@ export const datasetCreate: MutatingTool = {
       share_type: {
         type: 'string',
         enum: [...SHARE_TYPES],
-        description: 'What the dataset is prepared for. Omitted, the system\'s default is used.',
+        description:
+          'What the dataset is prepared for, which decides who can reach it. Omitted, the system\'s default, ' +
+          'GENERIC, is used. APPS for a folder an installed app uses, SMB for one only shared over SMB.',
       },
     },
     required: ['name'],
@@ -2164,6 +2238,9 @@ export const datasetCreate: MutatingTool = {
     }
     const recordsize = request.settings.recordsize;
     if (typeof recordsize === 'string') await checkRecordsize(ctx, parentRow, { dataset: name, value: recordsize });
+    // GENERIC never takes the parent's ACL, so the parent's is read only for the other types.
+    const sendsPreset = request.shareType !== null && request.shareType !== 'GENERIC';
+    const acl = sendsPreset ? await parentAcl(ctx.system, parentRow) : null;
     return [
       {
         method: 'pool.dataset.create',
@@ -2171,8 +2248,8 @@ export const datasetCreate: MutatingTool = {
         description:
           `Create filesystem dataset "${name}" under "${parent}".${typeNote}` +
           `${encryptionSentence(parent, parentRow)}${shareTypeSentence(request.shareType)}` +
-          `${settingsSentence(request.settings)} The parent and the name were read when this plan was made ` +
-          'and are not read again.',
+          `${accessSentence(request.shareType, parent, acl)}${settingsSentence(request.settings)} The parent` +
+          `${sendsPreset ? ', its ACL' : ''} and the name were read when this plan was made and are not read again.`,
       },
     ];
   },

@@ -366,7 +366,9 @@ confirmation UX, audit sinks) enters through injected interfaces.
   parent and no key or passphrase is taken; the plan says whether the new
   dataset will be encrypted, and under which encryption root. It can set
   `comments`, `compression`, `atime`, `recordsize`, a quota and a refquota, and
-  a `share_type` of GENERIC, SMB or NFS, and the plan names each one sent. The
+  a `share_type` of GENERIC, SMB, NFS or APPS, and the plan names each one sent.
+  The description says who each share type lets reach the dataset, and when to
+  choose APPS; the plan reads the parent's ACL and says who will. The
   result reports the new dataset through `storage_list_datasets`' fields. No
   tool here deletes a dataset, so undoing a create is a person's job.
   `dataset_rename` renames one dataset within its pool, children included,

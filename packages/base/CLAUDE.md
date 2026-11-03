@@ -3022,13 +3022,30 @@ carries `user_properties` and every property of the dataset.
 
 Encryption is inherited, never chosen. The plan reads the parent's `encrypted`,
 `encryption_root` and `locked` and states the outcome, because an approver
-cannot see what "inherited" will mean. `share_type` is limited to GENERIC, SMB
-and NFS. MULTIPROTOCOL and APPS prepare a dataset for purposes no tool here
-serves, and the surface states what none of them change. `ix-applications` and
+cannot see what "inherited" will mean. `share_type` is GENERIC, SMB, NFS or
+APPS; MULTIPROTOCOL prepares an SMB-and-NFS share no tool here serves.
+`ix-applications` and
 `.system` are refused here whether or not the middleware refuses them
 `(unconfirmed)`. `compression` and `atime` reuse `dataset_set_property`'s
 lists, typed over the create's unions, so a value only the create declares fails
 to compile.
+
+**Who a share type admits is read from the middleware, and the plan says it
+(#34).** An LLM could not know an SMB dataset admits only `builtin_users`, or
+that an app needs the `apps` user. What each type does was read from the
+`truenas/middleware` source on master, 2026-11-02
+(`plugins/zfs/share_presets.py`, `resource_create.py`). It has not been checked
+against a live system or an older release. GENERIC (the default) applies no ACL.
+Any other type takes `filesystem.get_inherited_acl` of a parent that is mounted
+and carries an NFSv4 ACL beyond its mode. Failing that, SMB and APPS apply the
+NFS4_RESTRICTED template with `builtin_users` (modify) and
+`builtin_administrators` (full control), and NFS applies nothing. APPS then adds
+the `apps` user (modify) unless an inherited entry grants it. So the plan reads
+the parent's ACL with `aclOf`, `dataset_permissions`' reader, for every type but
+GENERIC; `getacl`'s `acltype` and `trivial` stand in for the middleware's
+`path_get_acltype` and `stat().acl`. An unread ACL states both outcomes. The
+NFS and APPS presets set `atime` off and the middleware drops a requested one,
+so `atime` is refused beside them rather than reported as set.
 
 ### A rename lists what refers to the dataset, and promises nothing about it (#192)
 

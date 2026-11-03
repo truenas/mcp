@@ -100,16 +100,17 @@ describe('dataset_create', () => {
       });
     });
 
-    it('takes limits as whole bytes and the three share types only', () => {
+    it('takes limits as whole bytes and the four share types only', () => {
       for (const bad of [-1, 1.5, '10']) {
         expect(() => normalize({ quota_bytes: bad })).toThrow('"quota_bytes" must be a whole number of bytes');
       }
       expect(() => normalize({ refquota_bytes: null })).toThrow('"refquota_bytes" must be a whole number of bytes');
-      for (const shareType of ['MULTIPROTOCOL', 'APPS', 'smb']) {
+      for (const shareType of ['MULTIPROTOCOL', 'apps', 'smb']) {
         expect(() => normalize({ share_type: shareType })).toThrow(
-          '"share_type" must be one of GENERIC, SMB, NFS; MULTIPROTOCOL and APPS are not sent by this tool',
+          '"share_type" must be one of GENERIC, SMB, NFS, APPS; MULTIPROTOCOL is not sent by this tool',
         );
       }
+      expect(normalize({ share_type: 'APPS' })).toEqual({ name: 'tank/projects/new', share_type: 'APPS' });
       expect(() => normalize({ comments: 3 })).toThrow('"comments" must be text');
       expect(() => normalize({ recordsize: '' })).toThrow('"recordsize" must be a size');
       expect(normalize({ quota_bytes: 0, refquota_bytes: 1024, share_type: 'SMB', comments: '', recordsize: '1M' })).toEqual({
@@ -120,6 +121,32 @@ describe('dataset_create', () => {
         refquota_bytes: 1024,
         share_type: 'SMB',
       });
+    });
+
+    it('refuses atime beside the share types whose preset sets it off', () => {
+      for (const shareType of ['NFS', 'APPS']) {
+        expect(() => normalize({ atime: 'ON', share_type: shareType })).toThrow(
+          `"atime" cannot be set with share_type ${shareType}, which sets it off and drops a requested value`,
+        );
+      }
+      expect(normalize({ atime: 'ON', share_type: 'SMB' })).toEqual({
+        name: 'tank/projects/new',
+        atime: 'ON',
+        share_type: 'SMB',
+      });
+    });
+
+    it('says who each share type admits, and when to choose APPS', () => {
+      for (const text of [
+        'GENERIC, the default, applies no ACL and does not take the parent\'s',
+        'take the entries the parent\'s ACL passes down when the parent carries an NFSv4 ACL beyond its mode',
+        'the group `builtin_users` with modify rights',
+        'APPS also gives the built-in `apps` user modify rights',
+        'CHOOSE APPS FOR A FOLDER AN INSTALLED APP MUST READ OR WRITE',
+        'THE PLAN STATES WHO WILL BE ABLE TO REACH THE DATASET',
+      ]) {
+        expect(datasetCreate.description).toContain(text);
+      }
     });
 
     it('is a full-access, reversible mutation whose description says nothing deletes a dataset', () => {
@@ -224,19 +251,89 @@ describe('dataset_create', () => {
       );
     });
 
-    it('states the share_type requested, or that none is sent', async () => {
-      expect(await describeCreate()).toContain(
-        'No `share_type` is sent; the default is understood to be GENERIC (unconfirmed).',
-      );
-      expect(await describeCreate({ share_type: 'GENERIC' })).toContain(
-        '`share_type` GENERIC is sent, which is understood to be the default (unconfirmed).',
-      );
-      expect(await describeCreate({ share_type: 'SMB' })).toContain(
-        "`share_type` SMB is sent. It is understood to set the dataset's ACL type and mode for SMB",
-      );
-      expect(await describeCreate({ share_type: 'NFS' })).toContain(
-        '`share_type` NFS is sent. What it changes is not stated by the API (unconfirmed).',
-      );
+    describe('who can reach it', () => {
+      /** The parent mounted at a path, and the answer `filesystem.getacl` gives for it. */
+      const mounted = (acl: unknown, args: Record<string, unknown> = {}) =>
+        describeCreate(args, {
+          'pool.dataset.query': [projects({ mountpoint: '/mnt/tank/projects' })],
+          'filesystem.getacl': acl,
+        });
+      const nfs4 = { acltype: 'NFS4', trivial: false };
+
+      it('states GENERIC applies no ACL, sent or by default, without reading the parent ACL', async () => {
+        const { ctx, call } = system({ 'pool.dataset.query': [projects({ mountpoint: '/mnt/tank/projects' })] });
+        const [step] = await datasetCreate.plan(ctx, { name: 'tank/projects/new' });
+        expect(step?.description).toContain('No `share_type` is sent, so the system uses its default, GENERIC.');
+        expect(step?.description).toContain(
+          "Who can reach it: GENERIC does not take the parent's ACL, and no ACL is applied, so the new dataset's " +
+            "folder keeps ZFS's defaults",
+        );
+        expect(step?.description).toContain('no other account can reach it until its permissions are set');
+        expect(call).not.toHaveBeenCalledWith('filesystem.getacl', expect.anything());
+        expect(await mounted(nfs4, { share_type: 'GENERIC' })).toContain(
+          "`share_type` GENERIC is sent. Who can reach it: GENERIC does not take the parent's ACL",
+        );
+      });
+
+      it("states a parent's NFSv4 ACL is passed down, reading it at the parent's mountpoint", async () => {
+        const { ctx, call } = system({
+          'pool.dataset.query': [projects({ mountpoint: '/mnt/tank/projects' })],
+          'filesystem.getacl': nfs4,
+        });
+        const [step] = await datasetCreate.plan(ctx, { name: 'tank/projects/new', share_type: 'SMB' });
+        expect(call).toHaveBeenCalledWith('filesystem.getacl', ['/mnt/tank/projects']);
+        expect(step?.description).toContain(
+          'Who can reach it: the new dataset takes the entries "tank/projects"\'s ACL passes down, so whoever ' +
+            '"tank/projects" admits through an inherited entry can reach it.',
+        );
+        expect(step?.description).toContain('The parent, its ACL and the name were read when this plan was made');
+        expect(await mounted(nfs4, { share_type: 'APPS' })).toContain(
+          'can reach it, and the built-in `apps` user, which apps installed from the TrueNAS catalog are ' +
+            'understood to run as (unconfirmed), is given modify rights unless one already grants them.',
+        );
+      });
+
+      it('states the restricted template for SMB and APPS, and no ACL for NFS, where nothing is passed down', async () => {
+        const smb = await mounted({ acltype: 'POSIX1E', trivial: false }, { share_type: 'SMB' });
+        expect(smb).toContain(
+          '"tank/projects" carries no NFSv4 ACL beyond its mode to pass down, so the NFS4_RESTRICTED ACL template ' +
+            "is applied: besides the folder's owner, it admits the group `builtin_users` with modify rights and the " +
+            'group `builtin_administrators` with full control.',
+        );
+        expect(smb).not.toContain('`apps` user');
+        expect(await mounted({ acltype: 'NFS4', trivial: true }, { share_type: 'APPS' })).toContain(
+          'a group made for one person is not admitted. Then the built-in `apps` user',
+        );
+        expect(await mounted({ acltype: 'NFS4', trivial: true }, { share_type: 'NFS' })).toContain(
+          'to pass down, so no ACL is applied',
+        );
+        expect(await describeCreate({ share_type: 'SMB' })).toContain(
+          'Who can reach it: "tank/projects" is not mounted at a path, so it passes no ACL down, and the ' +
+            'NFS4_RESTRICTED ACL template is applied',
+        );
+        expect(
+          await describeCreate(
+            { share_type: 'NFS' },
+            { 'pool.dataset.query': [projects({ mountpoint: 'legacy' })] },
+          ),
+        ).toContain('is not mounted at a path, so it passes no ACL down, and no ACL is applied');
+      });
+
+      it('states both outcomes where the parent ACL could not be read', async () => {
+        const failing = failingSystem(
+          { 'pool.dataset.query': [projects({ mountpoint: '/mnt/tank/projects' })] },
+          { 'filesystem.getacl': new Error('busy') },
+        );
+        const [step] = await datasetCreate.plan(failing.ctx, { name: 'tank/projects/new', share_type: 'SMB' });
+        expect(step?.description).toContain(
+          'WHO CAN REACH IT IS NOT KNOWN: whether "tank/projects" carries an ACL to pass down could not be read ' +
+            '(busy). If it carries an NFSv4 ACL, the new dataset takes the entries',
+        );
+        expect(step?.description).toContain('If not, the NFS4_RESTRICTED ACL template is applied');
+        expect(await mounted({ acltype: 'NFS4' }, { share_type: 'NFS' })).toContain(
+          'could not be read. If it carries an NFSv4 ACL',
+        );
+      });
     });
 
     it('names every setting it sends, and says the rest are inherited', async () => {
