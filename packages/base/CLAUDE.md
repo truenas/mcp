@@ -471,13 +471,8 @@ wrong:
   recorded verbatim in the audit trail (S3.3). Both credentials are read by `id`
   and `name` and no further, as a cloud sync task's already is.
 
-The one thing this tool *does* pass through unredacted is a cron job's `command`
-and an init/shutdown entry's, which can contain a credential an operator inlined.
-That is the operator's own text rather than a secret the repository was asked to
-hold, and the catalog's "no secrets as arguments" rule in `catalog/tool.ts`
-concerns arguments rather than response data. The description says so instead.
-The one place this repository *does* treat response data as credential-shaped is
-the minted download URL in #72, which is a string this code produces.
+A cron job's `command`, an init/shutdown entry's `command` and its `script` path
+are not returned either; see truenas-mcp#83 below.
 
 **Everything stays in the tasks family, source and spec alike.** The cron
 rendering (`describeSchedule` and the helpers under it) and the last-run reading
@@ -928,13 +923,12 @@ for `select`), so a filter that did not apply comes back as the whole table and
 is indistinguishable from one that matched everything — and the first row of that
 is a different task. **Never act on the first row of a filtered read.**
 
-**A cron job's `command` is reported by `automated_tasks_list` and is not
-repeated in a plan.** It is the operator's own text and may hold a credential
-someone inlined; the description and the user identify the job for approval
-without it, and a plan is shown to a person and then recorded. Passing a field
-through in a listing whose description warns about it is not the same act as
-putting it in a mutating tool's approval text. truenas-mcp#71 proposed
-reversing this and the reversal was declined; see that decision below.
+**A cron job's `command` is not repeated in a plan.** It is the operator's own
+text and may hold a credential someone inlined; the description and the user
+identify the job for approval without it, and a plan is shown to a person and
+then recorded. truenas-mcp#71 proposed reversing this and the reversal was
+declined, and since truenas-mcp#83 no listing returns it either; see those
+decisions below.
 
 ### A job-backed tool watches for a bounded time and reports what it has (#122)
 
@@ -1596,9 +1590,9 @@ one.**
 **What decides the remaining fields is whether they answer the tool's own
 question, and that cuts both ways on the same payload.** `shutdowncmd` is
 operator-supplied shell text and it IS reported — it is the most direct answer
-this tool has to "what does this system do on the way down", and #97 already
-passes a cron job's `command` through in a listing whose description warns about
-it, drawing the line at a mutating tool's approval text. `options` and
+this tool has to "what does this system do on the way down", and the description
+warns about it. (This leaned on #97 passing a cron job's `command` through, which
+truenas-mcp#83 reversed for task commands without reaching this field.) `options` and
 `optionsupsd` are operator-supplied text too and are NOT reported: they answer no
 question this tool is asked, the surface states nothing about what goes in
 either, and an option string is where a device credential gets inlined. **Two
@@ -4161,8 +4155,33 @@ and, where `requireElicitation` is false, the model and the transcript. So the
 plan names the job by its description or comment, its id and its user, says
 it runs an operator's command or script, and says the web UI shows which. The
 caution says the same without naming it. The specs fail if the command or path
-appears anywhere in the plan, switching on or off. That `automated_tasks_list`
-returns the command unredacted is truenas-mcp#83's question, not this one.
+appears anywhere in the plan, switching on or off. The listing is truenas-mcp#83,
+below.
+
+### A task's command is not returned; the entry names the web UI page that shows it (truenas-mcp#83)
+
+`automated_tasks_list` returns no cron job `command` and no init/shutdown
+`command` or `script` path. #97 passed them through on the ground that the
+catalog's secrets rule is about arguments, and a description warned. That
+ground did not hold: a command can carry an inlined password, key or token, and
+a tool result reaches the model, the chat, later answers and the provider's
+logs. It is the exposure the catalog already rules out for passwords, so the
+person is sent to the web UI instead. A script path is treated as command text,
+as #71's plans treat it.
+
+Each entry identifies itself without the text: its description or comment, its
+id, the user (cron), the schedule or `when`, `enabled`, and `type` (`COMMAND`
+or `SCRIPT`) for an init/shutdown entry; every cron job runs a command. Each
+entry also carries `web_ui`, a `WebUiStep` from `web-ui.ts` (#38) naming the
+page, its path, the entry as a person finds it in the list, and Edit. The
+routes were read from the web UI's `system.routes.ts`, and the command columns
+from `cron-list.component.ts` and `init-shutdown-list.component.ts`, on
+`master`. Neither page selects a row by query parameter, so `item` names the
+entry by its label and id, and says which of the two could not be read.
+
+`task-effects.ts` already kept both out of plans (#121, #71), and no other read
+returns them. `ups_config`'s `shutdown_command` is UPS configuration rather
+than a task's command, so this ticket did not reach it.
 
 ### A disruptive or id-keyed mutation runs on one system per call (truenas-mcp#73)
 

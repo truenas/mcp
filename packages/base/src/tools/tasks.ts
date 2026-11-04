@@ -31,6 +31,7 @@ import {
   RunScope,
   TaskEffect,
 } from '@/tools/task-effects';
+import { cronJobStep, initShutdownStep, WebUiStep } from '@/tools/web-ui';
 
 /**
  * Tasks family: the work a system does to itself on a schedule, with nobody
@@ -721,25 +722,21 @@ function scheduleOf(row: Record<string, unknown>): CronFields | null {
 interface CronJobRow {
   id: number | null;
   description: string | null;
-  command: string | null;
   user: string | null;
   enabled: boolean | null;
   schedule: CronFields | null;
   schedule_description: string | null;
+  web_ui: WebUiStep;
 }
 
 /**
  * One cron job: a shell command the system runs on a schedule, as a user.
  *
- * `command` and `user` together are the sharpest thing this tool reports — a
- * cron job running arbitrary commands as root is a fact an operator wants
- * surfaced, and neither is a secret this repository is handing over. A command
- * string can nonetheless CONTAIN one, because it is whatever the operator
- * typed; it is passed through rather than redacted, and the description says
- * so. The rule it is measured against is the catalog's own, which concerns
- * secrets as tool ARGUMENTS. The one place this repository does treat response
- * data as credential-shaped is a minted download URL, which is a string this
- * code produces rather than one an operator supplied — see `CLAUDE.md`.
+ * The `command` is NOT reported (truenas-mcp#83). It is whatever the operator
+ * typed and can hold an inlined password, key or token, and a tool result
+ * reaches the model, the transcript and the audit trail. `user` and the
+ * schedule identify the job without it, and `web_ui` names where a person
+ * reads the command.
  *
  * `stdout` and `stderr` are on the row and are not reported: they switch
  * whether the job's output is discarded or mailed, the client declares them as
@@ -749,10 +746,11 @@ interface CronJobRow {
 function mapCronJob(row: unknown): CronJobRow {
   const held = rowFields(row);
   const schedule = scheduleOf(held);
+  const id = numberOrNull(held['id']);
+  const description = textOrNull(held['description']);
   return {
-    id: numberOrNull(held['id']),
-    description: textOrNull(held['description']),
-    command: textOrNull(held['command']),
+    id,
+    description,
     user: textOrNull(held['user']),
     enabled: booleanOrNull(held['enabled']),
     schedule,
@@ -760,6 +758,7 @@ function mapCronJob(row: unknown): CronJobRow {
     // what is described and what is reported cannot be two different readings
     // of the same schedule — as in the two tools above.
     schedule_description: schedule === null ? null : describeSchedule(schedule),
+    web_ui: cronJobStep(description, id),
   };
 }
 
@@ -887,11 +886,10 @@ interface InitShutdownScriptRow {
   id: number | null;
   comment: string | null;
   type: string | null;
-  command: string | null;
-  script: string | null;
   when: string | null;
   enabled: boolean | null;
   timeout: number | null;
+  web_ui: WebUiStep;
 }
 
 /**
@@ -903,17 +901,21 @@ interface InitShutdownScriptRow {
  * `schedule: null` beside the three sections that do carry one would read as a
  * script whose schedule could not be read rather than as one that has none by
  * construction.
+ *
+ * Neither its `command` nor its `script` path is reported, for
+ * {@link mapCronJob}'s reason (truenas-mcp#83); `type` says which of the two
+ * it runs.
  */
 function mapInitShutdownScript(row: unknown): InitShutdownScriptRow {
   const held = rowFields(row);
+  const id = numberOrNull(held['id']);
+  // The middleware's own name for the free-text label on these; there is no
+  // `description` on the row.
+  const comment = textOrNull(held['comment']);
   return {
-    id: numberOrNull(held['id']),
-    // The middleware's own name for the free-text label on these; there is no
-    // `description` on the row.
-    comment: textOrNull(held['comment']),
+    id,
+    comment,
     type: textOrNull(held['type']),
-    command: textOrNull(held['command']),
-    script: textOrNull(held['script']),
     when: textOrNull(held['when']),
     enabled: booleanOrNull(held['enabled']),
     // The middleware's own name, kept unsuffixed: the pinned surface declares a
@@ -921,6 +923,7 @@ function mapInitShutdownScript(row: unknown): InitShutdownScriptRow {
     // one. Suffixing it would assert a unit this tool never read — see the
     // decision in `CLAUDE.md`.
     timeout: numberOrNull(held['timeout']),
+    web_ui: initShutdownStep(comment, id),
   };
 }
 
@@ -969,14 +972,15 @@ export const automatedTasksList: ReadOnlyTool = {
     'tool could read, and a null `enabled` is neither on nor off. AN ENTRY ' +
     'WHOSE FIELDS ARE ALL NULL IS STILL A TASK THE SYSTEM LISTED: it is kept ' +
     'rather than dropped, so the number of entries stays true. ' +
-    'In `cron_jobs`: `command` is the shell command the system runs and `user` ' +
-    'the account it runs it as — a job running arbitrary commands as root is ' +
-    'visible here and nowhere else in this catalog. `command` IS WHATEVER THE ' +
-    'OPERATOR TYPED INTO IT and is passed through unchanged, so it may contain ' +
-    'a password, key or token someone inlined; it is the operator\'s own text ' +
-    'rather than a secret this system was asked to hold, and it is not ' +
-    'redacted. `description` is the name the job was given. Whether the job\'s ' +
-    'output is discarded or mailed is NOT reported. ' +
+    'In `cron_jobs`: every job runs a shell command, and `user` is the account ' +
+    'it runs it as — a job running arbitrary commands as root is visible here ' +
+    'and nowhere else in this catalog. THE COMMAND ITSELF IS NOT RETURNED by any ' +
+    'tool in this catalog: it is whatever the operator typed and can hold an ' +
+    'inlined password, key or token. `web_ui`, on each entry here and in ' +
+    '`init_shutdown_scripts`, names the web UI page that shows it, as read from ' +
+    'TrueNAS\'s current source (an earlier release may differ). ' +
+    '`description` is the name the job was given. ' +
+    'Whether the job\'s output is discarded or mailed is NOT reported. ' +
     'In `rsync_tasks`: `path` is the local end and `direction` is `PUSH`, ' +
     'copying from this system out to the remote, or `PULL`, copying onto it. ' +
     '`mode` is `SSH` or `MODULE` — how the task reaches the remote end. ' +
@@ -1037,12 +1041,11 @@ export const automatedTasksList: ReadOnlyTool = {
     'SCHEDULE. They run at a point in the system\'s lifecycle, which `when` ' +
     'names — `PREINIT` and `POSTINIT` are two points during startup and ' +
     '`SHUTDOWN` is on the way down — and no section field states a time of ' +
-    'day, because there is none to state. `type` is `COMMAND` or `SCRIPT` and ' +
-    'is what says which of `command` and `script` is the one in use: `command` ' +
-    'is a shell command inlined into the entry, carrying the same caveat as a ' +
-    'cron job\'s, and `script` is the PATH to a script file on the system, ' +
-    'whose CONTENTS ARE NOT READ OR RETURNED. The one that does not apply is ' +
-    'null. `comment` is the free-text label the entry was given. `timeout` is ' +
+    'day, because there is none to state. `type` is `COMMAND`, a shell command ' +
+    'inlined into the entry, or `SCRIPT`, a script file on the system. NEITHER ' +
+    'THE COMMAND NOR THE SCRIPT PATH IS RETURNED, for the cron job\'s reason; ' +
+    '`web_ui` names where the web UI shows them. `comment` is the free-text ' +
+    'label the entry was given. `timeout` is ' +
     'how long the system waits for the entry before moving on, as the bare ' +
     'number the system reports. NO UNIT IS REPORTED FOR IT — the API states ' +
     'none — so read it as itself and ask rather than converting it. ' +
@@ -1738,11 +1741,11 @@ const TASK_KINDS: TaskKind[] = [
     hasWindow: false,
     setSchedule: (ctx, id, schedule) =>
       firstValueFrom(ctx.system.client.api.call('cronjob.update', [id, { schedule }])),
-    // The `command` is deliberately NOT among these. `automated_tasks_list`
-    // passes it through and says so, but it is whatever the operator typed and
-    // can hold a password someone inlined — and a plan is shown to a person and
-    // then recorded. The description and the user identify the job without
-    // repeating it, and {@link cronEffect} does not quote it either.
+    // The `command` is deliberately NOT among these: it is whatever the
+    // operator typed and can hold a password someone inlined, and a plan is
+    // shown to a person and then recorded. The description and the user
+    // identify the job without repeating it; {@link cronEffect} does not quote
+    // it, and `automated_tasks_list` does not return it (truenas-mcp#83).
     label: (row) => [
       ['description', textOrNull(row['description'])],
       ['user', textOrNull(row['user'])],
@@ -3358,8 +3361,8 @@ export const automatedTaskSetEnabled: MutatingTool = {
     '— its `comment`, its `when` and its `type` — beside the id, so that what ' +
     'is approved is recognisable. NEITHER THE `command` NOR THE `script` PATH ' +
     'IS REPEATED IN THE PLAN: a command is whatever an operator typed and can ' +
-    'contain a secret, and a script path is not read; `automated_tasks_list` is ' +
-    'where both are reported. NO SCHEDULE IS STATED ANYWHERE, because there is ' +
+    'contain a secret, so no tool here returns either; the web UI shows ' +
+    'both. NO SCHEDULE IS STATED ANYWHERE, because there is ' +
     'none — `automated_tasks_list` describes what each lifecycle point means. ' +
     'PLANNING AGAINST AN id NO INIT/SHUTDOWN SCRIPT HAS FAILS, naming the id ' +
     'and the section its ids come from — so an approved plan is always a plan ' +

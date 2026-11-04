@@ -1362,10 +1362,10 @@ export const systemNtpStatus: ReadOnlyTool = {
  * THE OPPOSITE DECISION IS MADE FOR `shutdowncmd`, and the two are consistent.
  * It is the command the system runs on the way down, so it is the most direct
  * answer this tool has to its own question; it is the operator's own text rather
- * than a secret this repository was asked to hold; and #97 already passes a cron
- * job's `command` through in a listing whose description warns about it, drawing
- * the line at a mutating tool's approval text instead. This is a listing, so the
- * precedent applies, and the warning comes with it.
+ * than a secret this repository was asked to hold, and the description warns
+ * about it. The precedent this rested on, #97 passing a cron job's `command`
+ * through, was reversed for task commands by truenas-mcp#83, which did not reach
+ * this field; whether it follows is a separate decision.
  *
  * SIX MORE DECLARED FIELDS ARE LEFT OUT, AND EVERY ONE OF THOSE OMISSIONS IS
  * NAMED IN THE DESCRIPTION per #102's corollary:

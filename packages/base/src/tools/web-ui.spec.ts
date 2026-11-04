@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { appInstallStep, passwordStep, smbAccessStep, WEB_UI_SOURCE, webUiSentence } from '@/tools/web-ui';
+import {
+  appInstallStep,
+  cronJobStep,
+  initShutdownStep,
+  passwordStep,
+  smbAccessStep,
+  WEB_UI_SOURCE,
+  webUiSentence,
+} from '@/tools/web-ui';
 
 /**
  * The web UI steps a tool names where it stops at a password (truenas-mcp#38):
@@ -37,6 +45,19 @@ describe('web UI steps', () => {
       action: 'choose X',
     });
     expect(appInstallStep('a b', 'c/d', 'T', 'x').path).toBe('/ui/apps/available/a%20b/c%2Fd/install');
+  });
+
+  it('names a task entry by its label and id, by either alone, or as unidentified (truenas-mcp#83)', () => {
+    expect(cronJobStep('backup', 3)).toMatchObject({
+      path: '/ui/system/cron',
+      item: 'the cron job "backup" (id 3)',
+    });
+    expect(cronJobStep('backup', null).item).toBe('the cron job "backup" (its id could not be read)');
+    expect(cronJobStep(null, 3).item).toBe('the cron job with id 3 (it has no description)');
+    expect(initShutdownStep(null, null)).toMatchObject({
+      path: '/ui/system/initshutdown',
+      item: 'an init/shutdown entry whose id and comment could not be read',
+    });
   });
 
   it('reads as one sentence carrying the page, the path, the item and where the layout came from', () => {

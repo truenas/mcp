@@ -1,6 +1,7 @@
 /**
  * Where in the TrueNAS web UI a person does a step this catalog will not do
- * because it needs a password or other secret (truenas-mcp#38). Not a family
+ * because it needs a password or other secret (truenas-mcp#38), or sees text
+ * this catalog will not return because it can hold one (truenas-mcp#83). Not a family
  * and not exported from `src/index.ts`, like `common.ts`.
  *
  * A step names the page, the path that opens it and the item on it, so an
@@ -113,6 +114,53 @@ export function folderPermissionsStep(path: string, action: string): WebUiStep {
     path: '/ui/datasets',
     item: `the folder "${path}"`,
     action,
+  };
+}
+
+/**
+ * An entry as a step names it: by its label and id, by whichever of the two
+ * could be read, or as unidentified. The task pages select nothing by query
+ * parameter, so the label is what a person finds the row by.
+ */
+function taskItem(
+  noun: string,
+  article: 'a' | 'an',
+  labelName: string,
+  label: string | null,
+  id: number | null,
+): string {
+  if (label !== null) {
+    return `the ${noun} "${label}" (${id === null ? 'its id could not be read' : `id ${id}`})`;
+  }
+  if (id !== null) return `the ${noun} with id ${id} (it has no ${labelName})`;
+  return `${article} ${noun} whose id and ${labelName} could not be read`;
+}
+
+/**
+ * Seeing a cron job's command, which `automated_tasks_list` does not return
+ * because it can hold an inlined secret (truenas-mcp#83). The route and the
+ * list's command column were read from the web UI's `system.routes.ts` and
+ * `cron-list.component.ts` on `master`.
+ */
+export function cronJobStep(description: string | null, id: number | null): WebUiStep {
+  return {
+    page: 'System > Advanced Settings > Cron Jobs',
+    path: '/ui/system/cron',
+    item: taskItem('cron job', 'a', 'description', description, id),
+    action: 'find it in the list and open Edit, which shows the command it runs',
+  };
+}
+
+/**
+ * The same for an init/shutdown entry's command or script path, from
+ * `system.routes.ts` and `init-shutdown-list.component.ts` on `master`.
+ */
+export function initShutdownStep(comment: string | null, id: number | null): WebUiStep {
+  return {
+    page: 'System > Advanced Settings > Init/Shutdown Scripts',
+    path: '/ui/system/initshutdown',
+    item: taskItem('init/shutdown entry', 'an', 'comment', comment, id),
+    action: 'find it in the list and open Edit, which shows the command or script path it runs',
   };
 }
 

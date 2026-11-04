@@ -975,23 +975,36 @@ describe('automated_tasks_list', () => {
     const entries = async (rows: unknown[]): Promise<Record<string, unknown>[]> =>
       (await listed({ ['cronjob.query']: rows })).cron_jobs.entries ?? [];
 
-    it('maps a job to its command, the user it runs as, and its schedule', async () => {
+    it('maps a job to the user it runs as, its schedule and where its command is shown', async () => {
       expect(await entries([job()])).toEqual([
         {
           id: 3,
           description: 'nightly report',
-          command: '/usr/local/bin/report.sh',
           user: 'root',
           enabled: true,
           schedule: { minute: '0', hour: '2', dom: '*', month: '*', dow: '*' },
           schedule_description: 'at 02:00, every day',
+          web_ui: {
+            page: 'System > Advanced Settings > Cron Jobs',
+            path: '/ui/system/cron',
+            item: 'the cron job "nightly report" (id 3)',
+            action: 'find it in the list and open Edit, which shows the command it runs',
+          },
         },
       ]);
     });
 
-    it('passes a command through unchanged rather than redacting what is in it', async () => {
+    it('returns no part of the command, which can hold a secret (truenas-mcp#83)', async () => {
       const command = 'curl -u admin:hunter2 https://example.invalid/ping';
-      expect((await entries([job({ command })]))[0]['command']).toBe(command);
+      const result = await listed({ ['cronjob.query']: [job({ command })] });
+      expect(result.cron_jobs.entries?.[0]).not.toHaveProperty('command');
+      expect(JSON.stringify(result)).not.toContain('hunter2');
+      expect(JSON.stringify(result)).not.toContain('example.invalid');
+    });
+
+    it('names a job with no description by its id on the web UI step', async () => {
+      const row = (await entries([job({ description: null })]))[0];
+      expect(row['web_ui']).toMatchObject({ item: 'the cron job with id 3 (it has no description)' });
     });
 
     it('does not report whether the job output is discarded or mailed', async () => {
@@ -1042,11 +1055,16 @@ describe('automated_tasks_list', () => {
       expect((await entries(['not a row']))[0]).toEqual({
         id: null,
         description: null,
-        command: null,
         user: null,
         enabled: null,
         schedule: null,
         schedule_description: null,
+        web_ui: {
+          page: 'System > Advanced Settings > Cron Jobs',
+          path: '/ui/system/cron',
+          item: 'a cron job whose id and description could not be read',
+          action: 'find it in the list and open Edit, which shows the command it runs',
+        },
       });
     });
   });
@@ -1303,13 +1321,32 @@ describe('automated_tasks_list', () => {
           id: 2,
           comment: 'warm the cache',
           type: 'COMMAND',
-          command: 'systemctl restart cache',
-          script: null,
           when: 'POSTINIT',
           enabled: true,
           timeout: 30,
+          web_ui: {
+            page: 'System > Advanced Settings > Init/Shutdown Scripts',
+            path: '/ui/system/initshutdown',
+            item: 'the init/shutdown entry "warm the cache" (id 2)',
+            action: 'find it in the list and open Edit, which shows the command or script path it runs',
+          },
         },
       ]);
+    });
+
+    it('returns neither a command nor a script path (truenas-mcp#83)', async () => {
+      const result = await listed({
+        ['initshutdownscript.query']: [
+          script({ command: 'mount -o password=hunter2 //nas/share /mnt/x' }),
+          script({ id: 4, type: 'SCRIPT', command: null, script: '/mnt/tank/secret-boot.sh' }),
+        ],
+      });
+      for (const row of result.init_shutdown_scripts.entries ?? []) {
+        expect(row).not.toHaveProperty('command');
+        expect(row).not.toHaveProperty('script');
+      }
+      expect(JSON.stringify(result)).not.toContain('hunter2');
+      expect(JSON.stringify(result)).not.toContain('secret-boot.sh');
     });
 
     it('keeps the timeout under the name the middleware gave it, unsuffixed', async () => {
@@ -1331,13 +1368,16 @@ describe('automated_tasks_list', () => {
       expect(row).not.toHaveProperty('error');
     });
 
-    it('reports the path of a script entry and no command', async () => {
+    it('says a script entry runs a script through its type', async () => {
       const row = (
         await entries([script({ type: 'SCRIPT', command: null, script: '/mnt/tank/boot.sh' })])
       )[0];
       expect(row['type']).toBe('SCRIPT');
-      expect(row['script']).toBe('/mnt/tank/boot.sh');
-      expect(row['command']).toBeNull();
+    });
+
+    it('names an entry with no comment by its id on the web UI step', async () => {
+      const row = (await entries([script({ comment: null })]))[0];
+      expect(row['web_ui']).toMatchObject({ item: 'the init/shutdown entry with id 2 (it has no comment)' });
     });
 
     it('keeps an entry it cannot read as a row of nulls rather than dropping it', async () => {
@@ -1345,11 +1385,15 @@ describe('automated_tasks_list', () => {
         id: null,
         comment: null,
         type: null,
-        command: null,
-        script: null,
         when: null,
         enabled: null,
         timeout: null,
+        web_ui: {
+          page: 'System > Advanced Settings > Init/Shutdown Scripts',
+          path: '/ui/system/initshutdown',
+          item: 'an init/shutdown entry whose id and comment could not be read',
+          action: 'find it in the list and open Edit, which shows the command or script path it runs',
+        },
       });
     });
   });
