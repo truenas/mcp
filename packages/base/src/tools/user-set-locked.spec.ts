@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { PlanStep } from '@/catalog/tool';
 import { Role } from '@/interfaces';
 import { fakeSystem, failingSystem } from '@/testing/fake-systems';
 import { userSetLocked } from '@/tools/index';
@@ -51,6 +52,9 @@ describe('user_set_locked', () => {
 
   const lock = { id: 41, locked: true };
 
+  /** The plan's last step, which is the update. */
+  const last = (steps: PlanStep[]): PlanStep => steps[steps.length - 1];
+
   it('is a reversible mutating tool needing full access', () => {
     expect(userSetLocked).toMatchObject({
       name: 'user_set_locked',
@@ -86,17 +90,22 @@ describe('user_set_locked', () => {
   });
 
   describe('the plan it returns', () => {
-    it('is the read and the update, sending the locked flag alone', async () => {
+    it('is the checks made again, the read and the update, sending the locked flag alone', async () => {
       const { ctx, query } = system();
       const steps = await userSetLocked.plan(ctx, lock);
-      expect(steps.map((step) => step.method)).toEqual(['user.query', 'user.update']);
+      expect(steps.map((step) => step.method)).toEqual(['user.query', 'auth.me', 'privilege.query', 'user.query', 'user.update']);
       expect(steps[0].params).toEqual([[['id', '=', 41]], {}]);
+      expect(steps[0].description).toContain('to repeat the checks below when the lock is sent, and again immediately before');
       expect(query).toHaveBeenCalledWith('user.query', (steps[0].params as unknown[])[0]);
-      expect(steps[1].params).toEqual([41, { locked: true }]);
+      expect(steps[3].params).toEqual([[['local', '=', true]], {}]);
+      expect(query).toHaveBeenCalledWith('user.query', (steps[3].params as unknown[])[0]);
+      expect(steps[4].params).toEqual([41, { locked: true }]);
+      const unlock = await userSetLocked.plan(ctx, { id: 41, locked: false });
+      expect(unlock.map((step) => step.method)).toEqual(['user.query', 'user.update']);
     });
 
     it('names the account by username and full name, and its API keys', async () => {
-      const [, step] = await userSetLocked.plan(system().ctx, lock);
+      const step = last(await userSetLocked.plan(system().ctx, lock));
       expect(step.description).toContain('Lock local user "sam" (full name "Sam Jones", id 41).');
       expect(step.description).toContain('It is unlocked, so this will lock it.');
       expect(step.description).toContain('It has 2 API keys.');
@@ -104,14 +113,13 @@ describe('user_set_locked', () => {
     });
 
     it('says when the account is already in the requested state, or its state is unread', async () => {
-      const [, already] = await userSetLocked.plan(
-        system({ 'user.query': [{ ...sam, locked: true }] }).ctx,
-        lock,
-      );
+      const already = last(await userSetLocked.plan(system({ 'user.query': [{ ...sam, locked: true }] }).ctx, lock));
       expect(already.description).toContain('It is already locked, so this changes nothing and is not an error.');
-      const [, unread] = await userSetLocked.plan(
-        system({ 'user.query': [{ ...sam, locked: 'yes', api_keys: 'x', full_name: '' }] }).ctx,
-        { id: 41, locked: false },
+      const unread = last(
+        await userSetLocked.plan(
+          system({ 'user.query': [{ ...sam, locked: 'yes', api_keys: 'x', full_name: '' }] }).ctx,
+          { id: 41, locked: false },
+        ),
       );
       expect(unread.description).toContain('Unlock local user "sam" (full name (the system reported none), id 41).');
       expect(unread.description).toContain('Whether it is locked now could not be read');
@@ -124,9 +132,9 @@ describe('user_set_locked', () => {
         /No user account with id 99 on this system/,
       );
       // A dropped filter returns every account; the first is not the one meant.
-      const [, step] = await userSetLocked.plan(system().ctx, lock);
-      expect(step.description).toContain('"sam"');
-      expect(step.description).not.toContain('someoneelse');
+      const step = last(await userSetLocked.plan(system().ctx, lock));
+      expect(step.description).toContain('Lock local user "sam"');
+      expect(step.description).not.toContain('Lock local user "someoneelse"');
     });
 
     it('fails when the account could not be read', async () => {
@@ -174,7 +182,7 @@ describe('user_set_locked', () => {
     });
 
     it('names every privilege the account holds through its groups', async () => {
-      const [, step] = await userSetLocked.plan(system().ctx, lock);
+      const step = last(await userSetLocked.plan(system().ctx, lock));
       expect(step.description).toContain(
         'Its groups hold 1 privilege "Ops". Locking it is understood to bar password login to an account ' +
           'holding that administrative access (unconfirmed); ITS API KEYS AND OPEN SESSIONS MAY KEEP IT.',
@@ -183,7 +191,7 @@ describe('user_set_locked', () => {
       expect(step.description).not.toMatch(/BARS THAT ADMINISTRATIVE ACCESS/i);
       // By the primary group's gid too, and unlocking says what it restores.
       const byGid = [{ id: 3, name: 'Projects Admin', local_groups: [{ gid: 3001 }] }];
-      const [, unlock] = await userSetLocked.plan(system({ 'privilege.query': byGid }).ctx, { id: 41, locked: false });
+      const unlock = last(await userSetLocked.plan(system({ 'privilege.query': byGid }).ctx, { id: 41, locked: false }));
       expect(unlock.description).toContain(
         'Its groups hold 1 privilege "Projects Admin". Unlocking it is understood to restore password login',
       );
@@ -191,7 +199,7 @@ describe('user_set_locked', () => {
     });
 
     it('says none only where every group and privilege was read', async () => {
-      const [, none] = await userSetLocked.plan(system({ 'privilege.query': [privileges[0]] }).ctx, lock);
+      const none = last(await userSetLocked.plan(system({ 'privilege.query': [privileges[0]] }).ctx, lock));
       expect(none.description).toContain('None of its groups holds a privilege.');
       for (const over of [
         { 'privilege.query': [privileges[0], { id: 9, local_groups: 'x' }] },
@@ -199,12 +207,11 @@ describe('user_set_locked', () => {
         { 'privilege.query': [{ id: 9, name: 'Odd', local_groups: [{ name: 'x' }] }] },
         { 'user.query': [{ ...sam, groups: undefined }], 'privilege.query': [privileges[0]] },
       ]) {
-        const [, step] = await userSetLocked.plan(system(over).ctx, lock);
+        const step = last(await userSetLocked.plan(system(over).ctx, lock));
         expect(step.description).toContain('could not be read in full, so this plan does not say they hold none');
       }
-      const [, partial] = await userSetLocked.plan(
-        system({ 'privilege.query': [...privileges, { id: 9, name: 'Odd', local_groups: 'x' }] }).ctx,
-        lock,
+      const partial = last(
+        await userSetLocked.plan(system({ 'privilege.query': [...privileges, { id: 9, name: 'Odd', local_groups: 'x' }] }).ctx, lock),
       );
       expect(partial.description).toContain('"Ops"');
       expect(partial.description).toContain('so others may be held too');
@@ -212,9 +219,9 @@ describe('user_set_locked', () => {
 
     it('states rather than fails when the privileges could not be read', async () => {
       const failing = failingSystem({ 'user.query': accounts, 'auth.me': me }, { 'privilege.query': new Error('busy') });
-      const [, step] = await userSetLocked.plan(failing.ctx, lock);
+      const step = last(await userSetLocked.plan(failing.ctx, lock));
       expect(step.description).toContain('Whether its groups hold a privilege could not be read (privilege.query failed: busy)');
-      const [, notList] = await userSetLocked.plan(system({ 'privilege.query': 1 }).ctx, lock);
+      const notList = last(await userSetLocked.plan(system({ 'privilege.query': 1 }).ctx, lock));
       expect(notList.description).toContain('(privilege.query did not answer with a list)');
     });
 
@@ -226,14 +233,103 @@ describe('user_set_locked', () => {
     });
   });
 
+  describe('the last administrator (truenas-mcp#72)', () => {
+    /** Group 13 holds full access; `sam` and `someoneelse` are both in it, with password login on. */
+    const admin = [{ id: 1, name: 'Local Administrator', roles: ['FULL_ADMIN'], local_groups: [{ id: 13, gid: 3002 }], ds_groups: [] }];
+    const self = { ...sam, password_disabled: false };
+    const other = { ...accounts[0], password_disabled: false };
+    const admins = (others: Record<string, unknown>[], over: Partial<Record<string, unknown>> = {}) =>
+      system({ 'privilege.query': admin, 'user.query': [...others, self], ...over });
+
+    it('refuses locking the only administrator, at plan and when sent', async () => {
+      for (const others of [[], [{ ...other, locked: true }], [{ ...other, local: false }]]) {
+        const { ctx, call } = admins(others);
+        await expect(userSetLocked.plan(ctx, lock)).rejects.toThrow(
+          /^After this, no account can administer this system: "sam" .* The account is not locked — `privileges_list`/,
+        );
+        await expect(userSetLocked.execute(ctx, lock)).rejects.toThrow(/After this, no account can administer/);
+        expect(call).not.toHaveBeenCalledWith('user.update', expect.anything());
+      }
+    });
+
+    it('names who still administers, and says nothing for an account that does not', async () => {
+      const step = last(await userSetLocked.plan(admins([other]).ctx, lock));
+      expect(step.description).toContain('Afterwards 1 other account can still administer this system');
+      expect(step.description).toContain(': "someoneelse".');
+      const many = Array.from({ length: 7 }, (_, n) => ({ ...other, id: 100 + n, username: `a${n}` }));
+      const crowd = last(await userSetLocked.plan(admins(many).ctx, lock));
+      expect(crowd.description).toContain('Afterwards 7 other accounts can still administer this system');
+      expect(crowd.description).toContain('"a0", "a1", "a2", "a3", "a4" and 2 more.');
+      const nameless = last(await userSetLocked.plan(admins([{ ...other, username: null }]).ctx, lock));
+      expect(nameless.description).toContain(': id 5.');
+      const plain = last(await userSetLocked.plan(admins([], { 'user.query': [{ ...self, groups: [] }] }).ctx, lock));
+      expect(plain.description).not.toContain('administer this system');
+      const unlock = last(await userSetLocked.plan(admins([]).ctx, { id: 41, locked: false }));
+      expect(unlock.description).not.toContain('administer this system');
+    });
+
+    it('states plainly, and does not refuse, where it could not be read in full', async () => {
+      const cases: [Partial<Record<string, unknown>>, string][] = [
+        [{ 'privilege.query': [...admin, { id: 4, roles: ['FULL_ADMIN'], local_groups: 'x' }] }, 'which local groups a privilege whose name could not be read is granted to could not be read'],
+        [{ 'privilege.query': [...admin, { id: 4, name: 'X', roles: ['FULL_ADMIN'], local_groups: [{}] }] }, 'X names a local group that could not be read'],
+        [{ 'privilege.query': [...admin, 'junk'] }, 'a privilege whose name could not be read'],
+        [{ 'privilege.query': [{ ...admin[0], ds_groups: undefined }] }, 'is also granted to directory-service groups'],
+        [{ 'user.query': [{ ...other, password_disabled: undefined }, self] }, 'whether 1 other local account can administer could not be read'],
+        [{ 'user.query': [{ ...other, group: null, groups: [] }, self] }, 'whether 1 other local account can administer could not be read'],
+        [{ 'user.query': [{ ...self, password_disabled: undefined }] }, 'whether the account itself can administer now could not be read'],
+        [{ 'user.query': [{ ...other, local: undefined }, self] }, 'whether 1 other local account can administer could not be read'],
+        [
+          { 'privilege.query': [{ ...admin[0], local_groups: [{ gid: 3002 }] }] },
+          "Local Administrator names a group by gid 3002 alone, which an account's other groups cannot be matched on",
+        ],
+      ];
+      for (const [over, reason] of cases) {
+        const step = last(await userSetLocked.plan(admins([], over).ctx, lock));
+        expect(step.description).toContain(`WHETHER ANY ACCOUNT CAN STILL ADMINISTER THIS SYSTEM AFTERWARDS COULD NOT BE ESTABLISHED`);
+        expect(step.description).toContain(reason);
+      }
+      const failing = failingSystem(
+        { 'user.query': [other, self], 'auth.me': me, 'user.update': updated },
+        { 'privilege.query': new Error('busy') },
+      );
+      const step = last(await userSetLocked.plan(failing.ctx, lock));
+      expect(step.description).toContain('COULD NOT BE ESTABLISHED (privilege.query failed: busy)');
+      expect(step.description).toContain('If a read still fails when the change is sent, nothing is changed.');
+      // When the lock is sent, a read that fails refuses: the plan may have shown another administrator.
+      await expect(userSetLocked.execute(failing.ctx, lock)).rejects.toThrow(
+        'Whether any account can still administer this system after the change could not be read when it was ' +
+          'sent (privilege.query failed: busy). The account is not locked',
+      );
+      expect(failing.call).not.toHaveBeenCalledWith('user.update', expect.anything());
+      // An unknown account is not counted as an administrator, and does not refuse at confirmation.
+      const unknown = admins([{ ...other, locked: null }]);
+      await expect(userSetLocked.execute(unknown.ctx, lock)).resolves.toMatchObject({ confirmed: true });
+    });
+  });
+
   describe('what it reports', () => {
-    it('reads, then sends exactly what the plan named', async () => {
+    it('reads, checks again, then sends exactly what the plan named', async () => {
       const { ctx, call, query } = system();
       const steps = await userSetLocked.plan(system().ctx, lock);
       await userSetLocked.execute(ctx, lock);
       expect(query).toHaveBeenCalledWith('user.query', (steps[0].params as unknown[])[0]);
-      expect(call).toHaveBeenCalledTimes(1);
-      expect(call).toHaveBeenCalledWith(steps[1].method, steps[1].params);
+      expect(query).toHaveBeenCalledWith('privilege.query');
+      expect(query).toHaveBeenCalledWith('user.query', (steps[3].params as unknown[])[0]);
+      expect(call.mock.calls).toEqual([['auth.me'], [steps[4].method, steps[4].params]]);
+    });
+
+    it("refuses the catalog's own account, and one it cannot read, when the lock is sent", async () => {
+      const own = system({ 'auth.me': { pw_name: 'sam' } });
+      await expect(userSetLocked.execute(own.ctx, lock)).rejects.toThrow(/the catalog will not lock its own account/);
+      expect(own.call).not.toHaveBeenCalledWith('user.update', expect.anything());
+      const gone = system({ 'user.query': [] });
+      await expect(userSetLocked.execute(gone.ctx, lock)).rejects.toThrow(/No user account with id 41/);
+      expect(gone.call).not.toHaveBeenCalledWith('user.update', expect.anything());
+      const failing = failingSystem({ 'auth.me': me, 'user.update': updated }, { 'user.query': new Error('busy') });
+      await expect(userSetLocked.execute(failing.ctx, lock)).rejects.toThrow(
+        'The account with id 41 could not be read (user.query failed: busy), so the account is not locked',
+      );
+      expect(failing.call).not.toHaveBeenCalledWith('user.update', expect.anything());
     });
 
     it('reports the move off the read and the response, with the API key count', async () => {
@@ -271,10 +367,10 @@ describe('user_set_locked', () => {
       expect(result).toMatchObject({ resulting_locked: false, changed: false, confirmed: false });
     });
 
-    it('updates anyway where the read fails, and reports what it could not establish', async () => {
-      const failing = failingSystem({ 'user.update': { locked: true } }, { 'user.query': new Error('busy') });
-      const result = await userSetLocked.execute(failing.ctx, lock);
-      expect(failing.call).toHaveBeenCalledWith('user.update', [41, { locked: true }]);
+    it('unlocks anyway where the read fails, and reports what it could not establish', async () => {
+      const failing = failingSystem({ 'user.update': { locked: false } }, { 'user.query': new Error('busy') });
+      const result = await userSetLocked.execute(failing.ctx, { id: 41, locked: false });
+      expect(failing.call).toHaveBeenCalledWith('user.update', [41, { locked: false }]);
       expect(result).toMatchObject({
         lookup: 'UNREADABLE',
         lookup_error: 'busy',

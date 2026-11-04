@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { of, throwError } from 'rxjs';
+import type { PlanStep } from '@/catalog/tool';
 import { Role } from '@/interfaces';
 import { fakeSystem, failingSystem } from '@/testing/fake-systems';
 import { userUpdate } from '@/tools/index';
@@ -55,6 +56,9 @@ describe('user_update', () => {
 
   /** What `user.update` answers with: the updated account, password fields and all. */
   const answered = (changes: Record<string, unknown>) => ({ ...sam, ...changes, password: 'generated-secret' });
+
+  /** The plan's last step, which is the update. */
+  const last = (steps: PlanStep[]): PlanStep => steps[steps.length - 1];
 
   const system = (overrides: Partial<Record<string, unknown>> = {}) =>
     fakeSystem({
@@ -145,20 +149,28 @@ describe('user_update', () => {
       expect(steps[0].description).not.toContain('groups named');
     });
 
-    it('adds the group lookup and the privilege read where groups are named', async () => {
+    it('adds the checks it makes again where groups are named', async () => {
       const steps = await userUpdate.plan(system().ctx, { id: 41, groups: ['staff', 'media'] });
-      expect(steps.map((step) => step.method)).toEqual(['user.query', 'group.query', 'privilege.query', 'user.update']);
-      expect(steps[0].description).toContain('every group named is checked as though it were');
-      expect(steps[1].params).toEqual([[['name', 'in', ['staff', 'media']]], {}]);
-      expect(steps[1].description).toContain('"staff" (id 13, gid 3002), "media" (id 14, gid 3003) when this plan was made');
-      expect(steps[3].params).toEqual([41, { groups: [13, 14] }]);
+      expect(steps.map((step) => step.method)).toEqual([
+        'user.query',
+        'auth.me',
+        'group.query',
+        'privilege.query',
+        'user.query',
+        'user.update',
+      ]);
+      expect(steps[0].description).toContain('if it cannot be read then, nothing is changed');
+      expect(steps[2].params).toEqual([[['name', 'in', ['staff', 'media']]], {}]);
+      expect(steps[2].description).toContain('"staff" (id 13, gid 3002), "media" (id 14, gid 3003) when this plan was made');
+      expect(steps[4].params).toEqual([[['local', '=', true]], {}]);
+      expect(steps[5].params).toEqual([41, { groups: [13, 14] }]);
     });
 
     it('skips the lookup for an empty list, which removes every group', async () => {
       const steps = await userUpdate.plan(system().ctx, { id: 41, groups: [] });
-      expect(steps.map((step) => step.method)).toEqual(['user.query', 'privilege.query', 'user.update']);
-      expect(steps[2].params).toEqual([41, { groups: [] }]);
-      expect(steps[2].description).toContain(
+      expect(steps.map((step) => step.method)).toEqual(['user.query', 'auth.me', 'privilege.query', 'user.query', 'user.update']);
+      expect(steps[4].params).toEqual([41, { groups: [] }]);
+      expect(steps[4].description).toContain(
         'Other groups: "staff" (id 13) → no group beyond its primary one. REMOVES "staff" (id 13)',
       );
     });
@@ -182,16 +194,71 @@ describe('user_update', () => {
     });
 
     it('names the groups added and removed, and the ones kept', async () => {
-      const added = await userUpdate.plan(system().ctx, { id: 41, groups: ['staff', 'media'] });
-      expect(added[3].description).toContain(
+      const added = last(await userUpdate.plan(system().ctx, { id: 41, groups: ['staff', 'media'] }));
+      expect(added.description).toContain(
         'Other groups: "staff" (id 13) → "staff" (id 13, gid 3002), "media" (id 14, gid 3003). Adds "media" (id 14, gid 3003).',
       );
-      expect(added[3].description).not.toContain('REMOVES');
-      const removed = await userUpdate.plan(system().ctx, { id: 41, groups: ['media'] });
-      expect(removed[3].description).toContain('REMOVES "staff" (id 13), and with it whatever privilege');
-      expect(removed[3].description).toContain('grants sudo commands CANNOT BE ADDED BACK from this catalog');
-      const kept = await userUpdate.plan(system().ctx, { id: 41, groups: ['staff'] });
-      expect(kept[3].description).toContain('Other groups: already exactly "staff" (id 13), so unchanged.');
+      expect(added.description).not.toContain('REMOVES');
+      const removed = last(await userUpdate.plan(system().ctx, { id: 41, groups: ['media'] }));
+      expect(removed.description).toContain(
+        'REMOVES "staff" (id 13). THE ACCOUNT LOSES WHAT THESE GIVE IT, unless another of its groups gives the ' +
+          'same: "staff" (id 13) gives privilege "Ops", whose roles could not be read, so it may give full administrative access.',
+      );
+      expect(removed.description).toContain('grants sudo commands CANNOT BE ADDED BACK from this catalog');
+      const kept = last(await userUpdate.plan(system().ctx, { id: 41, groups: ['staff'] }));
+      expect(kept.description).toContain('Other groups: already exactly "staff" (id 13), so unchanged.');
+    });
+
+    it('names full administrative access in a group removed, and says where privileges were not read', async () => {
+      const full = [{ ...privileges[0], roles: ['FULL_ADMIN'] }, { id: 3, name: 'Viewer', roles: ['READONLY_ADMIN'], local_groups: [{ id: 13 }] }];
+      const removed = last(await userUpdate.plan(system({ 'privilege.query': full }).ctx, { id: 41, groups: ['media'] }));
+      expect(removed.description).toContain(
+        '"staff" (id 13) gives privilege "Ops", FULL ADMINISTRATIVE ACCESS (FULL_ADMIN) and "Viewer".',
+      );
+      const none = last(await userUpdate.plan(system({ 'privilege.query': [] }).ctx, { id: 41, groups: ['media'] }));
+      expect(none.description).toContain('None of the groups removed holds a privilege.');
+      const partial = last(
+        await userUpdate.plan(system({ 'privilege.query': [...privileges, { id: 8, local_groups: [{ gid: 5 }] }] }).ctx, {
+          id: 41,
+          groups: ['media'],
+        }),
+      );
+      expect(partial.description).toContain('gives privilege "Ops"');
+      expect(partial.description).toContain('Not every privilege could be read, so a group removed may hold others.');
+      const unread = last(
+        await userUpdate.plan(system({ 'privilege.query': [{ id: 8, local_groups: [{ gid: 5 }] }] }).ctx, { id: 41, groups: ['media'] }),
+      );
+      expect(unread.description).toContain('Not every privilege could be read');
+      expect(unread.description).not.toContain('None of the groups removed');
+      const { ctx, query } = system();
+      let reads = 0;
+      query.mockImplementation((method: string) =>
+        method === 'privilege.query' && ++reads > 1
+          ? throwError(() => ({ reason: 'busy' }))
+          : of({ 'user.query': accounts, 'group.query': groups, 'privilege.query': privileges }[method]),
+      );
+      const failed = last(await userUpdate.plan(ctx, { id: 41, groups: ['media'] }));
+      expect(failed.description).toContain('Whether the groups removed hold a privilege could not be read (privilege.query failed: busy).');
+      // The refusal and the naming are two reads; the second can answer differently.
+      reads = 0;
+      query.mockImplementation((method: string) =>
+        of(
+          method === 'privilege.query' && ++reads > 1
+            ? ['junk', ...privileges]
+            : { 'user.query': accounts, 'group.query': groups, 'privilege.query': privileges }[method],
+        ),
+      );
+      const changed = last(await userUpdate.plan(ctx, { id: 41, groups: ['media'] }));
+      expect(changed.description).toContain('Not every privilege could be read, so a group removed may hold others.');
+    });
+
+    it('names a shell that disables login', async () => {
+      for (const shell of ['/usr/sbin/nologin', '/bin/false']) {
+        const step = last(await userUpdate.plan(system().ctx, { id: 41, shell }));
+        expect(step.description).toContain("THIS SHELL DISABLES THE ACCOUNT'S LOGIN at the console and over SSH.");
+      }
+      const bash = last(await userUpdate.plan(system().ctx, { id: 41, shell: '/usr/bin/bash' }));
+      expect(bash.description).not.toContain('DISABLES');
     });
 
     it('says where what the account is in now could not be read', async () => {
@@ -199,7 +266,7 @@ describe('user_update', () => {
         id: 41,
         groups: ['media'],
       });
-      expect(steps[3].description).toContain(
+      expect(last(steps).description).toContain(
         'Other groups: which ones the account is in now could not be read, so what this adds and removes is not stated; afterwards it is in exactly "media" (id 14, gid 3003).',
       );
     });
@@ -212,23 +279,23 @@ describe('user_update', () => {
         ),
       );
       const steps = await userUpdate.plan(ctx, { id: 41, groups: ['media'] });
-      expect(steps[3].description).toContain('REMOVES id 13 (name not read)');
-      expect(steps[3].description).toContain('(Their names could not be read: group.query failed: busy.)');
+      expect(last(steps).description).toContain('REMOVES id 13 (name not read)');
+      expect(last(steps).description).toContain('(Their names could not be read: group.query failed: busy.)');
       query.mockImplementation((method: string, filters: unknown[][]) =>
         method === 'group.query' && filters[0][0] === 'id' ? of('nope') : of(
           { 'user.query': accounts, 'group.query': groups, 'privilege.query': privileges }[method],
         ),
       );
       const odd = await userUpdate.plan(ctx, { id: 41, groups: ['media'] });
-      expect(odd[3].description).toContain('(Their names could not be read: group.query did not answer with a list.)');
+      expect(last(odd).description).toContain('(Their names could not be read: group.query did not answer with a list.)');
       query.mockImplementation((method: string, filters: unknown[][]) =>
         method === 'group.query' && filters[0][0] === 'id' ? of([{ id: 13 }, 'junk']) : of(
           { 'user.query': accounts, 'group.query': groups, 'privilege.query': privileges }[method],
         ),
       );
       const nameless = await userUpdate.plan(ctx, { id: 41, groups: ['media'] });
-      expect(nameless[3].description).toContain('REMOVES id 13 (name not read)');
-      expect(nameless[3].description).not.toContain('Their names');
+      expect(last(nameless).description).toContain('REMOVES id 13 (name not read)');
+      expect(last(nameless).description).not.toContain('Their names');
     });
 
     it('states a recorded home, a created one, and what is copied', async () => {
@@ -309,7 +376,7 @@ describe('user_update', () => {
     it('keeps a group already held whatever it holds', async () => {
       const held = system({ 'user.query': [{ ...sam, groups: [13, 15] }] });
       const steps = await userUpdate.plan(held.ctx, { id: 41, groups: ['staff', 'wheel', 'media'] });
-      expect(steps[3].params).toEqual([41, { groups: [13, 15, 14] }]);
+      expect(last(steps).params).toEqual([41, { groups: [13, 15, 14] }]);
     });
 
     it('checks every group named as added where the account names no groups', async () => {
@@ -346,6 +413,106 @@ describe('user_update', () => {
       await expect(userUpdate.plan(unread.ctx, { id: 41, groups: ['staff'] })).rejects.toThrow(
         /Which account this catalog is signed in as could not be read \(auth.me failed: gone\), so changing the groups/,
       );
+    });
+  });
+
+  describe('the last administrator (truenas-mcp#72)', () => {
+    /** `staff` holds full access; `sam` and `someoneelse` are both in it. */
+    const admin = [{ id: 1, name: 'Local Administrator', roles: ['FULL_ADMIN'], local_groups: [{ id: 13, gid: 3002 }], ds_groups: [] }];
+    const other = accounts[0];
+    const admins = (others: Record<string, unknown>[]) =>
+      system({ 'privilege.query': admin, 'user.query': [...others, sam] });
+
+    it('refuses removing the only administrator from the group that makes it one, at plan and when sent', async () => {
+      for (const others of [[], [{ ...other, locked: true }], [{ ...other, password_disabled: true }], [{ ...other, groups: [] }]]) {
+        const { ctx, call } = admins(others);
+        await expect(userUpdate.plan(ctx, { id: 41, groups: ['media'] })).rejects.toThrow(
+          /After this, no account can administer this system: "sam" .* is the last account found that is local, not locked, with password login on, and in a group holding a privilege with the FULL_ADMIN role.* The account is not changed/,
+        );
+        await expect(userUpdate.execute(ctx, { id: 41, groups: ['media'] })).rejects.toThrow(/After this, no account can administer/);
+        expect(call).not.toHaveBeenCalledWith('user.update', expect.anything());
+      }
+    });
+
+    it('names the accounts that still administer, and keeps quiet where nothing is removed', async () => {
+      const step = last(await userUpdate.plan(admins([other]).ctx, { id: 41, groups: ['media'] }));
+      expect(step.description).toContain(
+        'Afterwards 1 other account can still administer this system (local, not locked, with password login on, ' +
+          'and in a group holding a privilege with the FULL_ADMIN role): "someoneelse".',
+      );
+      const { ctx, query } = admins([]);
+      const kept = last(await userUpdate.plan(ctx, { id: 41, groups: ['staff', 'media'] }));
+      expect(kept.description).not.toContain('administer');
+      expect(query).not.toHaveBeenCalledWith('user.query', [['local', '=', true]]);
+    });
+
+    it('states plainly, and does not refuse, where it could not be read in full', async () => {
+      const cases: [Partial<Record<string, unknown>>, string][] = [
+        [{ 'user.query': [{ ...other, locked: 'x' }, sam] }, 'whether 1 other local account can administer could not be read'],
+        [{ 'user.query': [{ ...other, groups: 'x' }, sam] }, 'whether 1 other local account can administer could not be read'],
+        [{ 'user.query': ['junk', sam] }, 'whether 1 other local account can administer could not be read'],
+        [{ 'privilege.query': [{ ...admin[0], ds_groups: [{ sid: 'S-1' }] }] }, 'Local Administrator is also granted to directory-service groups'],
+        [{ 'privilege.query': [{ ...admin[0], roles: undefined }] }, 'whether Local Administrator holds FULL_ADMIN could not be read'],
+      ];
+      for (const [over, reason] of cases) {
+        const step = last(
+          await userUpdate.plan(system({ 'privilege.query': admin, 'user.query': [sam], ...over }).ctx, { id: 41, groups: ['media'] }),
+        );
+        expect(step.description).toContain('WHETHER ANY ACCOUNT CAN STILL ADMINISTER THIS SYSTEM AFTERWARDS COULD NOT BE ESTABLISHED');
+        expect(step.description).toContain(reason);
+        expect(step.description).toContain('If none can, AFTER THIS, NO ACCOUNT CAN ADMINISTER THIS SYSTEM.');
+      }
+    });
+
+    it('states plainly where the account listing could not be read', async () => {
+      const { ctx, query } = admins([]);
+      query.mockImplementation((method: string, filters?: unknown[][]) =>
+        method === 'user.query' && filters?.[0][0] === 'local'
+          ? throwError(() => ({ reason: 'busy' }))
+          : of({ 'user.query': [sam], 'group.query': groups, 'privilege.query': admin }[method]),
+      );
+      const step = last(await userUpdate.plan(ctx, { id: 41, groups: ['media'] }));
+      expect(step.description).toContain('COULD NOT BE ESTABLISHED (user.query failed: busy)');
+      query.mockImplementation((method: string, filters?: unknown[][]) =>
+        of(method === 'user.query' && filters?.[0][0] === 'local' ? 'nope' : { 'user.query': [sam], 'group.query': groups, 'privilege.query': admin }[method]),
+      );
+      const odd = last(await userUpdate.plan(ctx, { id: 41, groups: ['media'] }));
+      expect(odd.description).toContain('(user.query did not answer with a list)');
+      await expect(userUpdate.execute(ctx, { id: 41, groups: ['media'] })).rejects.toThrow(
+        'could not be read when it was sent (user.query did not answer with a list). The account is not changed',
+      );
+    });
+
+    it('counts an administrator through its primary group, by id or gid', async () => {
+      const byId = { ...other, group: { id: 13, gid: 3009 }, groups: [] };
+      const byGid = { ...other, group: { id: 99, gid: 3009 }, groups: [] };
+      const privileges = [{ ...admin[0], local_groups: [{ id: 13 }, { gid: 3009 }] }];
+      for (const primary of [byId, byGid]) {
+        const step = last(
+          await userUpdate.plan(system({ 'privilege.query': privileges, 'user.query': [primary, sam] }).ctx, { id: 41, groups: ['media'] }),
+        );
+        expect(step.description).toContain(': "someoneelse".');
+      }
+    });
+
+    it('states plainly where whether the account still administers afterwards is not known', async () => {
+      // Its primary group, `projects`, is granted a privilege whose roles could not be read.
+      const maybe = [...admin, { id: 5, name: 'Odd', local_groups: [{ id: 12, gid: 3001 }], ds_groups: [] }];
+      const step = last(await userUpdate.plan(system({ 'privilege.query': maybe, 'user.query': [sam] }).ctx, { id: 41, groups: [] }));
+      expect(step.description).toContain('whether the account itself can still administer afterwards could not be read');
+    });
+
+    it('states plainly where the account itself is not in the listing', async () => {
+      const { ctx, query } = admins([]);
+      query.mockImplementation((method: string, filters?: unknown[][]) =>
+        of(
+          method === 'user.query' && filters?.[0][0] === 'local'
+            ? [{ ...other, groups: [] }]
+            : { 'user.query': [sam], 'group.query': groups, 'privilege.query': admin }[method],
+        ),
+      );
+      const step = last(await userUpdate.plan(ctx, { id: 41, groups: ['media'] }));
+      expect(step.description).toContain('the account with id 41 was not in the listing of local accounts');
     });
   });
 
@@ -415,15 +582,34 @@ describe('user_update', () => {
       });
     });
 
-    it('checks every group as added where the read before failed, and sends nothing on a refusal', async () => {
+    it('refuses a groups change where the account cannot be read when it is sent', async () => {
       const failing = failingSystem(
-        { 'group.query': groups, 'privilege.query': privileges, 'user.update': answered({}) },
+        { 'group.query': groups, 'privilege.query': privileges, 'auth.me': me, 'user.update': answered({}) },
         { 'user.query': { reason: 'busy' } },
       );
       await expect(userUpdate.execute(failing.ctx, { id: 41, groups: ['staff'] })).rejects.toThrow(
-        /Group "staff" holds privilege "Ops"/,
+        'The account with id 41 could not be read when the change was sent (user.query failed: busy), so its groups are not changed',
       );
       expect(failing.call).not.toHaveBeenCalledWith('user.update', expect.anything());
+      await expect(userUpdate.execute(system({ 'user.query': [] }).ctx, { id: 41, groups: [] })).rejects.toThrow(
+        '(it was not listed)',
+      );
+    });
+
+    it('checks every group as added where the groups held cannot be read, and sends nothing on a refusal', async () => {
+      const { ctx, call } = system({ 'user.query': [{ ...sam, groups: undefined }] });
+      await expect(userUpdate.execute(ctx, { id: 41, groups: ['staff'] })).rejects.toThrow(
+        /Group "staff" holds privilege "Ops"/,
+      );
+      expect(call).not.toHaveBeenCalledWith('user.update', expect.anything());
+    });
+
+    it("refuses the catalog's own account again when the change is sent", async () => {
+      const { ctx, call } = system({ 'auth.me': { pw_name: 'sam' } });
+      await expect(userUpdate.execute(ctx, { id: 41, groups: ['staff'] })).rejects.toThrow(
+        /the catalog will not change its own groups/,
+      );
+      expect(call).not.toHaveBeenCalledWith('user.update', expect.anything());
     });
 
     it('resolves the groups again, refusing one that became privileged since the plan', async () => {

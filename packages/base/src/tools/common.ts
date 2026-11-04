@@ -133,6 +133,22 @@ export function strictTextList(value: unknown): string[] | null {
 }
 
 /**
+ * A list of record ids, all of it or none, as {@link strictTextList} is for
+ * text: an account's group list one id shorter says it is in one fewer group,
+ * which understates what it may do (#93).
+ */
+export function idList(value: unknown): number[] | null {
+  if (!Array.isArray(value)) return null;
+  const ids: number[] = [];
+  for (const entry of value) {
+    const id = numberOrNull(entry);
+    if (id === null) return null;
+    ids.push(id);
+  }
+  return ids;
+}
+
+/**
  * The keys of a record whose values a tool does not report, by name and never
  * by value.
  *

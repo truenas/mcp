@@ -42,6 +42,7 @@ src/tools/app-form.ts  reading a catalog app's install form, for app_install and
 src/tools/app-folder-access.ts  app_install's folders weighed for the run-as user, and the ACL entry it adds; not a family
 src/tools/web-ui.ts   the web UI step a tool names where it stops at a password or a permission; not a family
 src/tools/task-effects.ts  what a task deletes each run, for the plans that enable, reschedule or run it; not a family
+src/tools/account-admins.ts  whether a lock or a groups change leaves an account able to administer; not a family
 src/testing/          fixtures the specs import, and the plan-summary check every spec runs under; not the library, not covered
 src/index.ts          the public barrel — an export here is a contract
 ```
@@ -2921,9 +2922,9 @@ so, and the result carries `api_key_count` so a caller can see access that may
 remain. An admin offboarding someone acts on "disabled", so over-promising is
 the costly direction.
 
-The local / `builtin` / `immutable` and own-account refusals are plan-time only
-— the id cannot come to name a different account, and `execute` re-reading
-would branch on state the token cannot bind. The privileges the account's
+The local / `builtin` / `immutable` refusals are plan-time only, since the id
+cannot come to name a different account. The own-account refusal is made again
+in `execute` since truenas-mcp#72, below. The privileges the account's
 groups hold are a supporting read (#154): a failure is stated, and "holds
 none" is said only where every group and privilege entry was read.
 
@@ -3613,10 +3614,55 @@ administrator's other groups can still be edited. The same rule makes removing
 a privileged or sudo group one-way: adding it back is refused, here and by
 `user_create`, so the description and the plan name it beside SMB (#153).
 Which groups are added is read from the account in `execute` too. Where that
-read fails, every group named is checked as if it were being added, because
-matching more refuses more. The catalog will not change its own account's
-groups, because removing one could take away the authority it is using (#188).
+read fails, a change to `groups` is refused, since the checks are made on it
+(truenas-mcp#72); where the account's group list cannot be read, every group
+named is checked as if it were being added, because matching more refuses
+more. The catalog will not change its own account's groups, because removing
+one could take away the authority it is using (#188).
 The tests are in `user-update.spec.ts`.
+
+### The last administrator is counted, and a lock or removal that leaves none is refused (truenas-mcp#72)
+
+`user_set_locked` (locking) and `user_update` (changing `groups`) ask
+`lockout` in `src/tools/account-admins.ts` whether the change leaves any
+account able to administer the system. An account counts where it is local,
+`locked` is false, `password_disabled` is false, and its primary group or one
+of its other groups is named in `local_groups` by a privilege whose `roles`
+hold `FULL_ADMIN`. That is password login to full access, the route a person
+takes back in. API keys are not counted, because whether a lock stops them is
+not established (#188). Directory-service accounts are not counted either, and
+a `FULL_ADMIN` privilege granted to directory groups makes the answer
+unestablished rather than "none".
+
+**Every answer is three-valued, and only a definite one refuses.** Another
+account that counts settles it, and the plan names up to five. Where none does
+and something could not be read (a privilege's roles or groups, another
+account's flags or groups, either read failing), the plan states plainly that
+afterwards no account may be able to administer the system, with the reasons.
+Only where everything was read and no other account counts is the change
+refused. An account that could not be read is never counted as an
+administrator (#93): that would be the reassuring guess. The ticket allowed
+refusing or stating; this refuses where it can read the answer and states
+where it cannot.
+
+**The checks the plan relied on are made again in `execute`**, as #187's and
+#193's are: the own-account check and this one, for a lock and for a groups
+change. The token binds the arguments, not what the plan read, so an
+administrator locked between plan and approval is caught before anything is
+sent. That is a refusal, not a branch. An account that cannot be read at that
+point refuses, since the own-account check needs it. So does a privilege or
+account-listing read that FAILS there: the plan may have named an
+administrator that read would have found gone, and nothing at that point can
+tell the approver. Data that was read but is incomplete (directory groups,
+unreadable fields) does not refuse there, because the plan already stated it. A lock's `execute` reads
+the account twice (once for the checks, once in `switchOutcome`), and the plan
+lists that read once and says so (#156).
+
+`user_update`'s plan also names the privileges each removed group gives, with
+`FULL_ADMIN` called out, and names a shell whose last path part is `nologin`
+or `false` as disabling console and SSH login. Whether such a shell also stops
+web UI or API sign-in is `(unconfirmed)`. `idList` moved to `common.ts` for the
+new module.
 
 ### A change that waits for the next start says so from the state it read (truenas-mcp#24)
 
