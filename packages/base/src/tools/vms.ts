@@ -21,6 +21,7 @@ import {
   recordOrNull,
   refuseArgs,
   textOrNull,
+  WATCH_ERROR_GUIDANCE,
   watchJob,
 } from '@/tools/common';
 
@@ -1876,6 +1877,7 @@ export const vmStop: MutatingTool = {
     'or restart one (`vm_restart` does), cannot suspend or resume one, and ' +
     'CANNOT RECOVER DATA A FORCED STOP LOST — starting the VM again boots it ' +
     'from what reached the disk.',
+  resultGuidance: WATCH_ERROR_GUIDANCE,
   inputSchema: {
     type: 'object',
     properties: {
@@ -2139,6 +2141,7 @@ export const vmRestart: MutatingTool = {
     'TOOL CANNOT STOP A RUNNING JOB once it has started one, cannot start or ' +
     'stop a VM without the other half (`vm_start` and `vm_stop` do), cannot ' +
     'suspend or resume one, and CANNOT RECOVER DATA THE FORCED STOP LOST.',
+  resultGuidance: WATCH_ERROR_GUIDANCE,
   inputSchema: {
     type: 'object',
     properties: {
@@ -3796,7 +3799,8 @@ const VM_DISK_IMAGE_IMPORT_GUIDANCE =
   'where the job ended and succeeded. WHERE `zvol_created` IS TRUE AND `complete` IS FALSE THE ZVOL STILL ' +
   'EXISTS, and no tool in this catalog deletes a zvol. `complete` false is NOT evidence the conversion ' +
   'failed: a job still going, or one followed to an end this tool could not read as success, can leave the ' +
-  'zvol fully written, and `tasks_recent_runs` is how to check.';
+  'zvol fully written, and `tasks_recent_runs` is how to check. ' +
+  WATCH_ERROR_GUIDANCE;
 
 export const vmDiskImageImport: MutatingTool = {
   name: 'vm_disk_image_import',
@@ -3926,6 +3930,7 @@ export const vmDiskImageImport: MutatingTool = {
         job_state: null,
         error: null,
         finished_at: null,
+        watch_error: null,
         convert_result: null,
         complete: false,
       };

@@ -845,6 +845,7 @@ describe('smb_share_create', () => {
           job_state: 'SUCCESS',
           error: null,
           finished_at: '2025-08-24T01:46:40.000Z',
+          watch_error: null,
         },
         start_on_boot_update: { call_error: null },
         lookup: 'FOUND',
@@ -874,6 +875,7 @@ describe('smb_share_create', () => {
         job_state: null,
         error: null,
         finished_at: null,
+        watch_error: null,
       });
       expect(result.smb_service.start_on_boot_update).toEqual({ call_error: 'Not authorized' });
       expect(result.smb_service.running).toBe('NO');

@@ -194,6 +194,7 @@ describe('system_update_apply', () => {
         job_state: 'SUCCESS',
         error: null,
         finished_at: new Date(1_756_000_000_000).toISOString(),
+        watch_error: null,
         environments_read_error: null,
         running_environment: '25.10.0',
         active_on_reboot: '25.10.1',

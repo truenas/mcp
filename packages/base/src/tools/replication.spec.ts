@@ -942,6 +942,7 @@ describe('replication_run', () => {
         state: 'SUCCESS',
         error: null,
         finished_at: '2025-08-24T01:46:40.000Z',
+        watch_error: null,
       });
     });
 
@@ -967,6 +968,8 @@ describe('replication_run', () => {
           succeeded: null,
           state: 'RUNNING',
           finished_at: null,
+          // The bound running out is not a dropped watch.
+          watch_error: null,
         });
       } finally {
         vi.useRealTimers();
@@ -979,6 +982,7 @@ describe('replication_run', () => {
         job_id: 77,
         ended: false,
         succeeded: null,
+        watch_error: 'connection dropped',
       });
     });
 

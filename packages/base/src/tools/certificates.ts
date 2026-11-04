@@ -10,6 +10,7 @@ import {
   refuseArgs,
   textList,
   textOrNull,
+  WATCH_ERROR_GUIDANCE,
   watchJob,
   type WatchedJob,
 } from '@/tools/common';
@@ -564,7 +565,8 @@ const CERTIFICATE_CSR_CREATE_GUIDANCE =
   '`watched_seconds` is the ceiling that applied, not how long the watch lasted. WHERE THE WATCH ENDED ' +
   'FIRST, THE CSR IS NOT IN HAND AND NO TOOL IN THIS CATALOG RETURNS IT LATER: `certificates_list` lists ' +
   'the entry by name once it exists, with null validity dates, and does not say it is a signing request or ' +
-  'return its PEM. The web UI is where it is read then.';
+  'return its PEM. The web UI is where it is read then. ' +
+  WATCH_ERROR_GUIDANCE;
 
 export const certificateCsrCreate: MutatingTool = {
   name: 'certificate_csr_create',

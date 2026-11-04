@@ -1,7 +1,7 @@
 import type { CallParams, JobParams } from '@truenas/api-client';
 import { firstValueFrom } from 'rxjs';
 import { ApiSurface, PlanStep, ToolContext } from '@/catalog/tool';
-import { errorText, watchJob, WatchedJob } from '@/tools/common';
+import { errorText, WATCH_ERROR_GUIDANCE, watchJob, WatchedJob } from '@/tools/common';
 import {
   attemptService,
   SERVICE_JOB_SUCCESS_STATES,
@@ -246,6 +246,7 @@ function failedStart(reason: unknown): StartOutcome {
     job_state: null,
     error: null,
     finished_at: null,
+    watch_error: null,
   };
 }
 
@@ -313,4 +314,5 @@ export const SMB_SERVICE_GUIDANCE =
   '`STOPPED`, and UNKNOWN otherwise — a state not read is never taken as ' +
   'running. A running service is not proof a client can connect: the network, ' +
   "the share's settings and the dataset's ACL still decide, and `share_access` " +
-  'weighs the last two.';
+  'weighs the last two. In `start`, ' +
+  WATCH_ERROR_GUIDANCE;

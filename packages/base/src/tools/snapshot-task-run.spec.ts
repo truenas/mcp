@@ -400,6 +400,7 @@ describe('snapshot_task_run', () => {
         state: 'SUCCESS',
         error: null,
         finished_at: '2025-08-24T01:46:40.000Z',
+        watch_error: null,
       });
     });
 
@@ -554,6 +555,7 @@ describe('snapshot_task_run', () => {
         succeeded: null,
         state: 'RUNNING',
         finished_at: null,
+        watch_error: 'connection dropped',
       });
     });
 

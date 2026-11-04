@@ -17,6 +17,7 @@ import {
   refuseArgs,
   strictTextList,
   textOrNull,
+  WATCH_ERROR_GUIDANCE,
   watchJob,
 } from '@/tools/common';
 import { nfsClients } from '@/tools/nfs';
@@ -1725,7 +1726,8 @@ const UPDATE_APPLY_GUIDANCE =
   'target version the plan named. It is false where they are the same, which AFTER A JOB THAT SUCCEEDED means ' +
   'the next boot does NOT run the update, and null wherever either is null. Read before the job has ended it ' +
   'describes the system part-way through, not the outcome. ' +
-  '`system_reboot_info` reports whether the system says it needs restarting.';
+  '`system_reboot_info` reports whether the system says it needs restarting. ' +
+  WATCH_ERROR_GUIDANCE;
 
 export const systemUpdateApply: MutatingTool = {
   name: 'system_update_apply',
@@ -2035,7 +2037,8 @@ const REBOOT_GUIDANCE =
   '`ha_status` for which node answered before comparing. `system_reboot_info` reads ' +
   "`system.reboot.info`, whose `boot_id` TrueNAS builds from `system.boot_id`; that the two are one identifier " +
   'is read from the TrueNAS implementation and is not stated on the API surface, so it is (unconfirmed) here. A ' +
-  'call that fails while the system is down is the system being down, not an answer.';
+  'call that fails while the system is down is the system being down, not an answer. ' +
+  WATCH_ERROR_GUIDANCE;
 
 export const systemReboot: MutatingTool = {
   name: 'system_reboot',

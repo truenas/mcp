@@ -17,6 +17,7 @@ import {
   switchOutcome,
   switchSentence,
   textOrNull,
+  WATCH_ERROR_GUIDANCE,
   watchJob,
 } from '@/tools/common';
 import {
@@ -3063,6 +3064,7 @@ export const cloudsyncRun: MutatingTool = {
     'itself can be stopped from the TrueNAS UI, which is all this tool\'s ' +
     "`destructiveness` records; the bytes it has already written or deleted " +
     'stay written or deleted.',
+  resultGuidance: WATCH_ERROR_GUIDANCE,
   inputSchema: {
     type: 'object',
     properties: {
@@ -3185,6 +3187,7 @@ export const cloudsyncRun: MutatingTool = {
       // so the finish time follows it and cannot contradict it. The listings
       // keep reading the set: none of them carries an `ended` to disagree with.
       finished_at: job.finished_at,
+      watch_error: job.watch_error,
     };
   },
 };
@@ -3780,6 +3783,7 @@ export const snapshotTaskRun: MutatingTool = {
     'system, and CANNOT UNDO THE RETENTION THE RUN APPLIES — a destroyed ' +
     'snapshot stays destroyed. Running the task again takes another snapshot; ' +
     'it does not bring one back.',
+  resultGuidance: WATCH_ERROR_GUIDANCE,
   inputSchema: {
     type: 'object',
     properties: {
@@ -3883,6 +3887,7 @@ export const snapshotTaskRun: MutatingTool = {
       // contradict it — {@link cloudsyncRun} spells out why the two readings
       // are not the same one.
       finished_at: job.finished_at,
+      watch_error: job.watch_error,
     };
   },
 };
@@ -4048,7 +4053,8 @@ const ABORT_GUIDANCE =
   'where none was read. `error` is the text the job recorded, null where it recorded none. `finished_at` is when ' +
   'the job ended, as an ISO 8601 UTC timestamp, null wherever `ended` is false. `watched_seconds` is the ' +
   'ceiling that applied to the watch, not how long it lasted. `job_id` is the `id` that was asked for, and ' +
-  '`tasks_recent_runs` reports the job under it afterwards.';
+  '`tasks_recent_runs` reports the job under it afterwards. ' +
+  WATCH_ERROR_GUIDANCE;
 
 export const jobAbort: MutatingTool = {
   name: 'job_abort',
@@ -4175,6 +4181,7 @@ export const jobAbort: MutatingTool = {
       state: job.job_state,
       error: job.error,
       finished_at: job.finished_at,
+      watch_error: job.watch_error,
     };
   },
 };

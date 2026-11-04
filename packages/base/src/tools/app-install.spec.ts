@@ -505,6 +505,7 @@ describe('app_install', () => {
       job_state: 'SUCCESS',
       error: null,
       finished_at: new Date(1_756_000_000_000).toISOString(),
+      watch_error: null,
       access_refusal: null,
       answered: {
         name: 'jellyfin',

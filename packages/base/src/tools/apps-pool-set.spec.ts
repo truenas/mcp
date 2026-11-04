@@ -176,6 +176,7 @@ describe('apps_pool_set', () => {
       job_state: 'SUCCESS',
       error: null,
       finished_at: new Date(1_756_000_000_000).toISOString(),
+      watch_error: null,
       answered: { pool: 'tank', dataset: 'tank/ix-apps' },
       engine: { unavailable: null, running: true, status: 'RUNNING', description: 'Docker is running' },
     });

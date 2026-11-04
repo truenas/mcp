@@ -255,6 +255,7 @@ describe('job_abort', () => {
         state: 'ABORTED',
         error: null,
         finished_at: new Date(1_756_000_100_000).toISOString(),
+        watch_error: null,
       });
     });
 
@@ -303,9 +304,10 @@ describe('job_abort', () => {
         aborted: null,
         confirmed: null,
         state: null,
+        watch_error: 'connection closed',
       });
       // The tracking completing with nothing is the client finding no such job.
-      expect(await run({ job: of() })).toMatchObject({ ended: false, confirmed: null, state: null });
+      expect(await run({ job: of() })).toMatchObject({ ended: false, confirmed: null, state: null, watch_error: null });
     });
   });
 });

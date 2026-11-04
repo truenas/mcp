@@ -354,6 +354,7 @@ describe('cloudsync_run', () => {
         state: 'SUCCESS',
         error: null,
         finished_at: '2025-08-24T01:46:40.000Z',
+        watch_error: null,
       });
     });
 
@@ -440,6 +441,7 @@ describe('cloudsync_run', () => {
         state: null,
         error: null,
         finished_at: null,
+        watch_error: null,
       });
       expect(track).not.toHaveBeenCalled();
     });
@@ -493,6 +495,7 @@ describe('cloudsync_run', () => {
         ended: false,
         succeeded: null,
         state: null,
+        watch_error: 'core.get_jobs failed',
       });
     });
 
@@ -509,6 +512,8 @@ describe('cloudsync_run', () => {
         succeeded: null,
         state: 'RUNNING',
         finished_at: null,
+        // What separates a dropped watch from a job still running at the bound.
+        watch_error: 'connection dropped',
       });
     });
 

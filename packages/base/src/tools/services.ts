@@ -2,7 +2,15 @@ import type { CallParams, JobParams } from '@truenas/api-client';
 import { firstValueFrom } from 'rxjs';
 import { Role } from '@/interfaces';
 import { ApiSurface, MutatingTool, PlanStep, ReadOnlyTool, ToolContext } from '@/catalog/tool';
-import { booleanOrNull, errorText, optionalCaution, textOrNull, watchJob, WatchedJob } from '@/tools/common';
+import {
+  booleanOrNull,
+  errorText,
+  optionalCaution,
+  textOrNull,
+  WATCH_ERROR_GUIDANCE,
+  watchJob,
+  WatchedJob,
+} from '@/tools/common';
 
 /**
  * Services family: which of the system's services are meant to run, which are
@@ -759,6 +767,7 @@ export const serviceControl: MutatingTool = {
     '(`smb.config` and the like are in no tool here), does not change whether ' +
     'one starts at boot, and does not touch applications or containers, whose ' +
     'lifecycle is a different surface entirely.',
+  resultGuidance: WATCH_ERROR_GUIDANCE,
   inputSchema: {
     type: 'object',
     properties: {

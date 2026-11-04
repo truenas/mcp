@@ -806,6 +806,7 @@ describe.each([
       succeeded: true,
       job_state: 'SUCCESS',
       finished_at: new Date(1_756_000_000_000).toISOString(),
+      watch_error: null,
       answered: {
         name: 'plex',
         version: '1.3.0',
@@ -1066,6 +1067,7 @@ describe.each([
       job_state: 'SUCCESS',
       error: null,
       finished_at: new Date(1_756_000_000_000).toISOString(),
+      watch_error: null,
       previous_lookup: 'FOUND',
       previous_read_error: null,
       previously_state: before,

@@ -14,6 +14,7 @@ import {
   sizeText,
   strictTextList,
   textOrNull,
+  WATCH_ERROR_GUIDANCE,
   watchJob,
 } from '@/tools/common';
 
@@ -1449,7 +1450,8 @@ const SCRUB_RUN_GUIDANCE =
   'when the job ended, as ISO 8601 UTC, only where `ended` is true. `job_id` comes from the job ' +
   'event that named this request and is null where none was seen within the watch, WHICH DOES ' +
   'NOT MEAN NOTHING STARTED. `watched_seconds` is the ceiling that applied, not how long the ' +
-  'watch lasted.';
+  'watch lasted. ' +
+  WATCH_ERROR_GUIDANCE;
 
 export const poolScrubRun: MutatingTool = {
   name: 'pool_scrub_run',
@@ -2568,7 +2570,8 @@ const POOL_CREATE_GUIDANCE =
   'only where `ended` is true. `job_id` comes from the job event that named this request and is ' +
   'null where none was seen within the watch, WHICH DOES NOT MEAN NOTHING STARTED; ' +
   '`tasks_recent_runs` with it follows the job afterwards. `watched_seconds` is the ceiling that ' +
-  'applied, not how long the watch lasted.';
+  'applied, not how long the watch lasted. ' +
+  WATCH_ERROR_GUIDANCE;
 
 export const poolCreate: MutatingTool = {
   name: 'pool_create',

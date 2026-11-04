@@ -306,6 +306,7 @@ describe('vm_restart', () => {
         job_state: 'SUCCESS',
         error: null,
         finished_at: '2025-08-24T01:46:40.000Z',
+        watch_error: null,
       });
     });
 

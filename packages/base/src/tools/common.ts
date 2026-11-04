@@ -461,7 +461,24 @@ export interface WatchedJob {
   job_state: string | null;
   error: string | null;
   finished_at: string | null;
+  /**
+   * Why following the job stopped before it ended: the error that cut the watch
+   * once the job was under way. Null where the job ended, where the bound ran
+   * out first and where no job was seen, so a null here beside `ended: false`
+   * still covers a job running past the bound.
+   */
+  watch_error: string | null;
 }
+
+/**
+ * How to read {@link WatchedJob.watch_error}, in every job-backed tool's
+ * `resultGuidance`. One sentence because the field means one thing everywhere.
+ */
+export const WATCH_ERROR_GUIDANCE =
+  '`watch_error` is why following the job stopped before it ended — a dropped connection, a failed read of ' +
+  'the job — and null where the job ended, where the watch ran out first, or where no job was seen. A NULL ' +
+  '`watch_error` BESIDE `ended` FALSE STILL COVERS A JOB RUNNING PAST THE WATCH, and a set one is not the job ' +
+  'failing: only following it stopped.';
 
 /**
  * Start nothing, watch a job someone else started for a bounded time, and
@@ -537,6 +554,8 @@ export async function watchJob<Extra extends object = Record<never, never>>(
   let sawJob = false;
   // The job's id, held from the moment the client correlates it.
   let jobId: number | null = null;
+  // The error that ended the watch after the job was seen; reported, not thrown.
+  let watchError: string | null = null;
   const watched = await lastValueFrom(
     started.pipe(
       tap((correlated) => {
@@ -557,7 +576,11 @@ export async function watchJob<Extra extends object = Record<never, never>>(
       // failure that did not happen AND take the job id with it. Before that
       // event there is nothing to report and no id to keep, so an error there
       // still fails.
-      catchError((error: unknown) => (sawJob ? EMPTY : throwError(() => error))),
+      catchError((error: unknown) => {
+        if (!sawJob) return throwError(() => error);
+        watchError = errorText(error);
+        return EMPTY;
+      }),
       takeUntil(timer(options.watchMs)),
     ),
     // No emission at all: the request went out and nothing the tool can see
@@ -580,6 +603,7 @@ export async function watchJob<Extra extends object = Record<never, never>>(
     // Gated on `ended` rather than on a state list of its own, so the finish
     // time follows the claim already made and cannot contradict it.
     finished_at: ended ? isoOrNull(jobMillis(record?.['time_finished'])) : null,
+    watch_error: watchError,
   };
   return { ...reported, ...options.extra?.(record, ended) } as WatchedJob & Extra;
 }

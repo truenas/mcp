@@ -284,6 +284,7 @@ describe('certificate_csr_create', () => {
         job_state: 'SUCCESS',
         error: null,
         finished_at: new Date(1_756_000_000_000).toISOString(),
+        watch_error: null,
         certificate_id: 9,
         certificate_name: 'web',
         csr: CSR,

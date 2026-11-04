@@ -2343,6 +2343,13 @@ not in the returned shape, and `...job` spread into a result is the existing idi
 in two of these tools, so a record reachable there would put a whole middleware
 payload into an audit trail the first time someone reused it.
 
+**Why a watch stopped early is in the shared shape (truenas-mcp#82).** An error
+after the job was seen ends the watch quietly, so `watch_error` carries its
+`errorText`; it is null where the job ended, the bound ran out or no job was
+seen. Every job-backed tool reports it, and a tool that builds the shape by
+hand or picks fields by name must add it. Its one sentence,
+`WATCH_ERROR_GUIDANCE`, is shared and goes in each tool's `resultGuidance`.
+
 **`common.ts` is still not on the public barrel**, and promoting a function into
 it is not a step towards exporting it.
 

@@ -22,6 +22,7 @@ import {
   refuseArgs,
   strictTextList,
   textOrNull,
+  WATCH_ERROR_GUIDANCE,
   watchJob,
   type WatchedJob,
 } from '@/tools/common';
@@ -914,7 +915,9 @@ const APP_WATCH_GUIDANCE =
   'recorded, null where it recorded none. `finished_at` is when the job ended, as an ISO 8601 UTC timestamp, ' +
   "and null wherever `ended` is false. `job_id` is the job's numeric identity, taken from the job event that " +
   'named this request; it is null where no such event was seen, which does not mean nothing started. ' +
-  '`watched_seconds` is the ceiling that applied, not how long the watch lasted. ';
+  '`watched_seconds` is the ceiling that applied, not how long the watch lasted. ' +
+  WATCH_ERROR_GUIDANCE +
+  ' ';
 
 /** The half of both results' guidance that is about the job and the read after it. */
 const APP_JOB_GUIDANCE =

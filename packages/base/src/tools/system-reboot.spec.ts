@@ -267,6 +267,7 @@ describe('system_reboot', () => {
         job_state: 'SUCCESS',
         error: null,
         finished_at: new Date(1_756_000_000_000).toISOString(),
+        watch_error: null,
         boot_id_before: 'boot-a',
         boot_id_read_error: null,
       });

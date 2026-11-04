@@ -13,6 +13,7 @@ import {
   rowWithId,
   strictTextList,
   textOrNull,
+  WATCH_ERROR_GUIDANCE,
   watchJob,
 } from '@/tools/common';
 import { replicationEffect } from '@/tools/task-effects';
@@ -717,7 +718,8 @@ const REPLICATION_RUN_GUIDANCE =
   'named the job within the watch, or named it with an id this tool could ' +
   'not read; NEITHER MEANS THE RUN DID NOT START. `task_id` is the `id` that ' +
   'was asked for and `watched_seconds` the CEILING that applied to the ' +
-  'watch, not how long it lasted.';
+  'watch, not how long it lasted. ' +
+  WATCH_ERROR_GUIDANCE;
 
 export const replicationRun: MutatingTool = {
   name: 'replication_run',
@@ -842,6 +844,7 @@ export const replicationRun: MutatingTool = {
       state: job.job_state,
       error: job.error,
       finished_at: job.finished_at,
+      watch_error: job.watch_error,
     };
   },
 };
