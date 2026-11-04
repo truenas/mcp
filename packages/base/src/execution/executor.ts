@@ -250,7 +250,9 @@ export class ToolExecutor {
       );
       throw error;
     }
-    const results = await fanOut(targets, (system) => tool.execute({ system }, args));
+    const results = await fanOut(targets, (system) => tool.execute({ system }, args), {
+      mutation: true,
+    });
     this.record(tool, 'execute', args, results);
     return this.results(tool, results);
   }

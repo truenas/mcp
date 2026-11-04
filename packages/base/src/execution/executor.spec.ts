@@ -4,6 +4,7 @@ import { ToolCatalog } from '@/catalog/catalog';
 import { MutatingTool, ReadOnlyTool, SystemHandle } from '@/catalog/tool';
 import { ConfirmationError, ConfirmationService, planKey } from '@/execution/confirmation';
 import { ToolExecutor } from '@/execution/executor';
+import { CALL_CEILING_MS } from '@/execution/system-deadline';
 import { AuditEvent, Role } from '@/interfaces';
 import { SystemRegistry } from '@/registry/system-registry';
 
@@ -562,6 +563,38 @@ describe('ToolExecutor — unavailable systems', () => {
       tool: 'snap_create',
       results: [{ system: 'c', ...notConnected }],
     });
+  });
+});
+
+describe('ToolExecutor — a system that stops responding', () => {
+  it('returns the others and reports the execution there as an unknown outcome', async () => {
+    vi.useFakeTimers();
+    try {
+      const { executor, confirmations, events, executeSpy } = setup();
+      executeSpy.mockImplementation(async ({ system }) =>
+        system.name === 'b' ? new Promise<never>(() => undefined) : { created: `${system.name}-snap` },
+      );
+      const plan = await executor.execute('snap_create', { systems: 'all', dataset: 'tank' });
+      if (plan.type !== 'PLAN') {
+        throw new Error('expected a plan');
+      }
+      const pending = executor.execute('snap_create', {
+        systems: 'all',
+        dataset: 'tank',
+        confirmation_token: confirmations.mint(plan.key),
+      });
+      await vi.advanceTimersByTimeAsync(CALL_CEILING_MS);
+      const outcome = await pending;
+      if (outcome.type !== 'RESULTS') {
+        throw new Error('expected results');
+      }
+      expect(outcome.results[0]).toEqual({ system: 'a', status: 'SUCCESS', value: { created: 'a-snap' } });
+      const unknown = /^System "b" did not respond: .* The outcome there is UNKNOWN/;
+      expect(outcome.results[1].status === 'ERROR' && outcome.results[1].error.message).toMatch(unknown);
+      expect(events.at(-1)?.outcomes[1].outcome).toMatch(unknown);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

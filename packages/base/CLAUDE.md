@@ -31,7 +31,7 @@ lowered.
 src/interfaces.ts     the injected interfaces — the whole environment boundary
 src/catalog/          Tool, SystemHandle, ToolContext; the catalog and its policy
 src/registry/         SystemRegistry, connectSystems, the client factory
-src/execution/        the executor, fan-out, and plan/confirm
+src/execution/        the executor, fan-out and its per-system deadline, and plan/confirm
 src/content/          bounded file content (see the decision below)
 src/tools/            one file per family; all registered by createDefaultCatalog()
 src/tools/common.ts   the guards and the job watch; not a family, not exported
@@ -3368,6 +3368,42 @@ handler always gets a connected `SystemHandle`. On the mutating path it is a
 system that failed to plan, so the token never covers it. Nothing retries a
 failed system. `systems_connection_status` is the tool that reports these
 states, and its handler only answers for connected systems.
+
+### A system that stops answering is given up on in the fan-out (truenas-mcp#68)
+
+`fanOut` runs each system's part of a call against a guarded client
+(`src/execution/system-deadline.ts`), so no tool has to bound its own requests.
+A single-reply request (`client.api`'s `call`, the query verbs,
+`callAndGetJobId` and `generateToken`; `client.ops`'s `containerQuery` and
+`smbStatus`) unanswered for 30 seconds gives the system up. So does a part
+still running at 120 seconds, which is the backstop for what cannot be timed by
+silence: `trackJob`, `job`, `events` and the `client.ops` operations
+legitimately stay quiet, and the tools' own bounds (#122, truenas-mcp#15) end
+those. **The ceiling sits above the longest tool, a 30-second watch with reads
+on either side; a tool that needs longer has to move it deliberately.**
+
+Giving up unsubscribes every request of that call and completes every later
+one at once without making it. That is what keeps a mutation from being sent
+behind the caller's back: the client queues a request made while the socket
+is down and sends it when one reopens, and unsubscribing takes it out of the
+queue. The result is an `ERROR` naming the system and saying it did not
+respond, even where the tool caught the failed request and carried on. On
+`execute` it says the outcome is UNKNOWN, since a request already on the wire
+cannot be recalled. The other systems' results are returned as usual.
+
+**A `client.ops` operation already started is not unsubscribed**, which is #173's
+rule — the bound must not unsubscribe the operation — holding against this one.
+A v26+ restart is a stop and then a start dialled only once the stop has
+finished, so tearing it down after the stop was sent leaves the container
+stopped when a restart was approved: the guard would be changing the outcome,
+not just reporting it. One requested after giving up is still never made. What
+that costs is the queue: an operation started while the socket was down stays
+queued and is sent when one reopens, so the UNKNOWN message says an operation
+already under way is left to finish.
+
+Composites call handlers with the handle they were given, so they inherit the
+guard. `SystemHandle.files` holds the client it was built with at connect time,
+so its reads are bounded by the ceiling only.
 
 ### A connected system logs in again until it is authenticated (truenas-mcp#28)
 
