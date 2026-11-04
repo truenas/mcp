@@ -1985,6 +1985,8 @@ export const scheduledTaskSetEnabled: MutatingTool = {
   requiredRole: Role.Full,
   mutating: true,
   destructiveness: 'reversible',
+  // An id means a different task on every system (truenas-mcp#73).
+  singleSystem: true,
   normalizeArgs(rawArgs) {
     const { spec, id, enabled } = parseSwitch(rawArgs);
     return { kind: spec.kind, id, enabled };
@@ -2469,6 +2471,8 @@ export const scheduledTaskSetSchedule: MutatingTool = {
   requiredRole: Role.Full,
   mutating: true,
   destructiveness: 'reversible',
+  // An id means a different task on every system (truenas-mcp#73).
+  singleSystem: true,
   normalizeArgs(rawArgs) {
     const { spec, id, schedule } = parseScheduleChange(rawArgs);
     return { kind: spec.kind, id, schedule };
@@ -3096,6 +3100,8 @@ export const cloudsyncRun: MutatingTool = {
   // data is in the description above and named in the plan, which is where the
   // person approving it reads it, and where that declaration says it belongs.
   destructiveness: 'reversible',
+  // An id means a different task on every system (truenas-mcp#73).
+  singleSystem: true,
   normalizeArgs(rawArgs) {
     const run = parseRun(rawArgs);
     return { id: run.id, dry_run: run.dryRun };
@@ -3423,6 +3429,8 @@ export const automatedTaskSetEnabled: MutatingTool = {
   // here. What the script itself does when it next runs is the operator's, and
   // this tool neither reads nor changes it.
   destructiveness: 'reversible',
+  // An id means a different script on every system (truenas-mcp#73).
+  singleSystem: true,
   normalizeArgs(rawArgs) {
     const { id, enabled } = parseIdAndEnabled(rawArgs);
     return { id, enabled };
@@ -3809,6 +3817,8 @@ export const snapshotTaskRun: MutatingTool = {
   // plan, which is where the person approving reads it, and where that
   // declaration says it belongs.
   destructiveness: 'reversible',
+  // An id means a different task on every system (truenas-mcp#73).
+  singleSystem: true,
   normalizeArgs(rawArgs) {
     return { id: parseSnapshotTaskId(rawArgs) };
   },
@@ -4099,6 +4109,8 @@ export const jobAbort: MutatingTool = {
   // its own (#122's test). What the run already did is not undone, which the
   // description says beside the field (#153).
   destructiveness: 'reversible',
+  // An id means a different job on every system (truenas-mcp#73).
+  singleSystem: true,
   normalizeArgs(rawArgs) {
     return { id: parseJobId(rawArgs) };
   },

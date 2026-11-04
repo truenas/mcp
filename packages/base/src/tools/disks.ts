@@ -760,6 +760,8 @@ export const diskIdentify: MutatingTool = {
   requiredRole: Role.Full,
   mutating: true,
   destructiveness: 'reversible',
+  // A disk name means a different disk on every system (truenas-mcp#73).
+  singleSystem: true,
   normalizeArgs(rawArgs) {
     const { disk, on } = parseIdentifyArgs(rawArgs);
     return { disk, on };

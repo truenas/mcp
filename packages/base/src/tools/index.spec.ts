@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import { TrueNasApiClient } from '@truenas/api-client';
+import { SystemHandle } from '@/catalog/tool';
+import { ConfirmationService } from '@/execution/confirmation';
+import { ToolExecutor } from '@/execution/executor';
 import { Role } from '@/interfaces';
+import { SystemRegistry } from '@/registry/system-registry';
 import { createDefaultCatalog } from '@/tools/index';
 import { cardProblems, isChecked, mutatingTools, WITHOUT_SUMMARY } from '@/testing/plan-summaries';
 import {
@@ -70,6 +75,72 @@ describe('plan steps as an approval card shows them (truenas-mcp#54)', () => {
       `${WITHOUT_SUMMARY[0]} step 1 (x.wipe) states an erase and has no caution`,
     ]);
     expect(cardProblems(WITHOUT_SUMMARY[0], [{ ...erase, caution: 'Erases everything on sdb' }])).toEqual([]);
+  });
+});
+
+describe('tools that run on one system per call (truenas-mcp#73)', () => {
+  // Disruptive or destructive in effect, or naming their target by something
+  // that means a different object on every system: a record id, a job id, a
+  // disk, an app or a VM.
+  const ONE_SYSTEM = [
+    'app_rollback',
+    'app_start',
+    'app_stop',
+    'app_upgrade',
+    'automated_task_set_enabled',
+    'boot_environment_activate',
+    'cloudsync_run',
+    'container_restart',
+    'container_start',
+    'container_stop',
+    'dataset_rename',
+    'disk_identify',
+    'iscsi_target_update',
+    'job_abort',
+    'nfs_share_update',
+    'nvmeof_subsystem_update',
+    'pool_create',
+    'pool_device_set_online',
+    'pool_scrub_task_update',
+    'replication_run',
+    'scheduled_task_set_enabled',
+    'scheduled_task_set_schedule',
+    'service_control',
+    'share_set_enabled',
+    'smb_share_update',
+    'snapshot_task_run',
+    'system_reboot',
+    'system_update_apply',
+    'user_set_locked',
+    'user_update',
+    'vm_clone',
+    'vm_restart',
+    'vm_start',
+    'vm_stop',
+    'vm_update',
+  ];
+
+  it('marks exactly these tools', () => {
+    const marked = mutatingTools()
+      .filter((tool) => tool.singleSystem === true)
+      .map((tool) => tool.name)
+      .sort();
+    expect(marked).toEqual(ONE_SYSTEM);
+  });
+
+  it.each([['all'], [['a', 'b']]])('refuses system_reboot aimed at %j before planning', async (systems) => {
+    const registry = new SystemRegistry();
+    for (const name of ['a', 'b']) {
+      registry.add({ name, client: {} as TrueNasApiClient } as SystemHandle);
+    }
+    const executor = new ToolExecutor({
+      catalog: createDefaultCatalog(),
+      registry,
+      confirmations: new ConfirmationService(),
+    });
+    await expect(executor.execute('system_reboot', { systems, reason: 'patch' })).rejects.toThrow(
+      'Tool "system_reboot" runs on one system per call',
+    );
   });
 });
 

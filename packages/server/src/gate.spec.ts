@@ -41,6 +41,38 @@ describe('renderPlan', () => {
     expect(text.split('\n').slice(5)).toEqual(['- [nas] Update x.', '    x.update [1]']);
   });
 
+  it('says how many systems a plan over several changes, and lists each one under its name', () => {
+    const call = { method: 'system.reboot', params: ['patch'], description: 'Reboot.', summary: 'Reboot', kind: 'change' as const };
+    const text = renderPlan({
+      tool: 'system_reboot',
+      args: { reason: 'patch' },
+      systems: ['a', 'b', 'c'],
+      steps: [
+        { system: 'a', status: 'SUCCESS', value: [call] },
+        { system: 'b', status: 'ERROR', error: { message: 'unreachable', errname: null, errno: null } },
+        { system: 'c', status: 'SUCCESS', value: [call] },
+      ],
+    });
+    expect(text.split('\n')).toEqual([
+      'Tool: system_reboot',
+      'Arguments: {"reason":"patch"}',
+      'Target systems: a, b, c',
+      "This changes 2 systems: a, c. Each system's calls are listed under its name and can differ.",
+      '',
+      'API calls to be made:',
+      'On a:',
+      '- [a] Reboot',
+      '    Reboot.',
+      '    system.reboot ["patch"]',
+      'On b:',
+      '- [b] planning failed: unreachable — this system will be skipped',
+      'On c:',
+      '- [c] Reboot',
+      '    Reboot.',
+      '    system.reboot ["patch"]',
+    ]);
+  });
+
   it('still shows the caution where a step has one but no summary yet', () => {
     const text = renderPlan(
       planOf({ method: 'disk.wipe', params: ['sdb'], description: 'Wipe sdb.', caution: 'Erases everything on sdb' }),

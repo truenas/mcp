@@ -4164,6 +4164,33 @@ caution says the same without naming it. The specs fail if the command or path
 appears anywhere in the plan, switching on or off. That `automated_tasks_list`
 returns the command unredacted is truenas-mcp#83's question, not this one.
 
+### A disruptive or id-keyed mutation runs on one system per call (truenas-mcp#73)
+
+A mutating tool sets `singleSystem` (#30's flag) where one approval fanned out
+across the registry would be unsafe. Two tests decide it:
+
+- **Its target is named by something that means a different object on every
+  system**: a record id (a task, share, account, target, subsystem), a job
+  id, a VM or container id, or a disk name. Id 3 is a different task on each
+  system, and an approver would have to read every system's section of the
+  plan to notice.
+- **Its effect is disruptive or destructive**: `system_reboot`,
+  `system_update_apply`, `boot_environment_activate`, `service_control` (one
+  tool over all three verbs, #164), `dataset_rename`, which breaks whatever
+  refers to the old name, and the app tools that stop or redeploy an app.
+
+Of the two options the ticket allowed, one system per call was taken over
+"named explicitly, not `all`": a list of names still applies one approval
+everywhere. The tools that create something, change a dataset or a snapshot by
+its name, or change a setting are left fanning out; those are the routine
+changes a fleet approval is for. The exact set is pinned in
+`src/tools/index.spec.ts`, so a new tool joining it is a visible decision.
+
+**A plan over more than one system says how many it changes.** The executor's
+plan `message` names the count and the systems, and the server's `renderPlan`
+lists each system's calls under an `On <system>:` header. A one-system plan is
+rendered as before.
+
 ## Conventions
 
 - **A tool description must not promise more than the normalization delivers.**

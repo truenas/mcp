@@ -324,6 +324,8 @@ describe('ToolExecutor — plan/confirm', () => {
     expect(outcome.type).toBe('PLAN');
     if (outcome.type !== 'PLAN') return;
     expect(outcome.message).toMatch(/Planning failed on b/);
+    // One system planned, so the plan does not say it changes several.
+    expect(outcome.message).not.toMatch(/This plan changes/);
 
     const confirmations2 = new ConfirmationService();
     const executor2 = new ToolExecutor({ catalog, registry, confirmations: confirmations2 });
@@ -921,6 +923,23 @@ describe('ToolExecutor — a tool that runs on one system per call', () => {
     const { executor } = oneSystemSetup(systems === undefined ? ['a'] : ['a', 'b']);
     const outcome = await executor.execute('disk_wipe', systems === undefined ? {} : { systems });
     expect(outcome.type === 'PLAN' && outcome.plan.systems).toEqual(['a']);
+  });
+});
+
+describe('ToolExecutor — a plan over several systems (truenas-mcp#73)', () => {
+  it('says how many systems it changes, and which', async () => {
+    const { executor } = setup({ systems: ['a', 'b', 'c'] });
+    const outcome = await executor.execute('snap_create', { systems: 'all', dataset: 'tank' });
+    expect(outcome.type === 'PLAN' && outcome.message).toContain(
+      "This plan changes 3 systems (a, b, c). Each system's steps are listed under its own name " +
+        "and can differ from the others; show the user every system's steps.",
+    );
+  });
+
+  it('says nothing of the kind for one system', async () => {
+    const { executor } = setup();
+    const outcome = await executor.execute('snap_create', { systems: 'a', dataset: 'tank' });
+    expect(outcome.type === 'PLAN' && outcome.message).not.toContain('This plan changes');
   });
 });
 

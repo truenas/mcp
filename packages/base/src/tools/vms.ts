@@ -1621,6 +1621,8 @@ export const vmStart: MutatingTool = {
   // declaration, and — unlike `cloudsync_run` or `snapshot_clone` — there is no
   // account of the data that comes apart from the field.
   destructiveness: 'reversible',
+  // An id means a different VM on every system (truenas-mcp#73).
+  singleSystem: true,
   normalizeArgs(rawArgs) {
     const args = parseVmStartArgs(rawArgs);
     return { id: args.id, overcommit: args.overcommit };
@@ -1916,6 +1918,8 @@ export const vmStop: MutatingTool = {
   // reads it. That division is #122's and is stated at the field's own
   // declaration in `catalog/tool.ts`.
   destructiveness: 'reversible',
+  // An id means a different VM on every system (truenas-mcp#73).
+  singleSystem: true,
   normalizeArgs(rawArgs) {
     const args = parseVmStopArgs(rawArgs);
     return { id: args.id, force: args.force, force_after_timeout: args.forceAfterTimeout };
@@ -2162,6 +2166,8 @@ export const vmRestart: MutatingTool = {
   // to data the guest had not written is not. The field records the operation
   // and the description carries the account of the data (#122).
   destructiveness: 'reversible',
+  // An id means a different VM on every system (truenas-mcp#73).
+  singleSystem: true,
   normalizeArgs(rawArgs) {
     return { id: parseVmId(rawArgs) };
   },
@@ -2851,6 +2857,8 @@ export const vmClone: MutatingTool = {
   // DOES EITHER. The description says that outright, next to the field's own
   // meaning, because a caller reads a reversal it could ask for into the word.
   destructiveness: 'reversible',
+  // An id means a different VM on every system (truenas-mcp#73).
+  singleSystem: true,
   normalizeArgs(rawArgs) {
     const args = parseVmCloneArgs(rawArgs);
     return { id: args.id, name: args.name };
@@ -4298,6 +4306,8 @@ export const vmUpdate: MutatingTool = {
   // The same call with the earlier values puts every field back, and nothing
   // is deleted.
   destructiveness: 'reversible',
+  // An id means a different VM on every system (truenas-mcp#73).
+  singleSystem: true,
   normalizeArgs(rawArgs) {
     return { ...parseVmUpdateArgs(rawArgs) };
   },

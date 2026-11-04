@@ -483,8 +483,13 @@ confirmation UX, audit sinks) enters through injected interfaces.
 - **System registry** — 1..N named systems, each owning its own
   `@truenas/api-client` instance and credentials; `systems` selector
   (name / list / `all`, defaulting when one system is registered). A mutating
-  tool marked `singleSystem`, which `pool_create` is, takes exactly one system
-  per call and refuses `all` and a list naming more than one.
+  tool marked `singleSystem` takes exactly one system per call and refuses
+  `all` and a list naming more than one. That is every tool that names its
+  target by something meaning a different object on each system (a record id,
+  a job id, a disk, a VM, a container, an app) and every disruptive one
+  (`system_reboot`, `system_update_apply`, `boot_environment_activate`,
+  `service_control`, `dataset_rename`, the app power and version tools,
+  `pool_create`). A plan over more than one system says how many it changes.
   `connectSystems` fails if any system fails to connect;
   `connectAvailableSystems` registers each one that fails as unavailable
   instead, with the reason (API key cut out), and a call aimed at it answers

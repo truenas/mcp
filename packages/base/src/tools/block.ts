@@ -2164,6 +2164,8 @@ export const iscsiTargetUpdate: MutatingTool = {
   // held. What a rename or a narrower group does to connected initiators is
   // stated in the plan rather than recorded here.
   destructiveness: 'reversible',
+  // An id means a different target on every system (truenas-mcp#73).
+  singleSystem: true,
   normalizeArgs(rawArgs) {
     const { id, fields } = parseTargetUpdate(rawArgs);
     return { id, ...fields };
@@ -2608,6 +2610,8 @@ export const nvmeofSubsystemUpdate: MutatingTool = {
   // held. What a new NQN or a narrower admission does to connected hosts is
   // stated in the plan rather than recorded here.
   destructiveness: 'reversible',
+  // An id means a different subsystem on every system (truenas-mcp#73).
+  singleSystem: true,
   normalizeArgs(rawArgs) {
     const { id, fields } = parseSubsystemUpdate(rawArgs);
     return { id, ...fields };

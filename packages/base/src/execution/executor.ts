@@ -225,6 +225,7 @@ export class ToolExecutor {
         message:
           'This is a plan — nothing has been executed. Present it to the user; ' +
           'after they approve, call the tool again with the confirmation_token.' +
+          fleetSentence(planned) +
           (failed.length > 0
             ? ` Planning failed on ${failed.join(', ')} — the token is only valid ` +
               `for the successfully planned systems; the confirm call must set ` +
@@ -384,6 +385,19 @@ export class ToolExecutor {
       this.onAuditError(error, event);
     }
   }
+}
+
+/**
+ * How many systems a plan changes, where it is more than one, so an approver
+ * does not read one system's steps as the whole change (truenas-mcp#73).
+ */
+function fleetSentence(planned: string[]): string {
+  if (planned.length < 2) return '';
+  return (
+    ` This plan changes ${planned.length} systems (${planned.join(', ')}). Each system's ` +
+    'steps are listed under its own name and can differ from the others; show the user ' +
+    'every system\'s steps.'
+  );
 }
 
 /** `ok`, the error message, or why a job the call started failed. */

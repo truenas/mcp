@@ -2755,6 +2755,8 @@ export const datasetRename: MutatingTool = {
   // Renaming back undoes the name; what broke while it was gone is not undone,
   // which the description says (#153).
   destructiveness: 'reversible',
+  // Breaks whatever refers to the dataset by its old name (truenas-mcp#73).
+  singleSystem: true,
   normalizeArgs(rawArgs) {
     const { dataset, newName } = parseRenameRequest(rawArgs);
     return { dataset, new_name: newName };

@@ -777,6 +777,8 @@ export const replicationRun: MutatingTool = {
   // at the destination is in the description and the plan, where the
   // declaration of `Destructiveness` says it belongs.
   destructiveness: 'reversible',
+  // An id means a different task on every system (truenas-mcp#73).
+  singleSystem: true,
   normalizeArgs(rawArgs) {
     return { id: parseReplicationTaskId(rawArgs) };
   },

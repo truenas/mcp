@@ -213,7 +213,8 @@ export interface MutatingTool extends ToolBase {
    * selector naming more than one system before planning, so one approval
    * cannot apply the change across the registry (truenas-mcp#67). For a tool
    * whose arguments mean something different on every system, such as a disk
-   * name, or whose effect is too drastic to repeat unread.
+   * name or a record id, or whose effect is disruptive or destructive, such as
+   * a reboot (truenas-mcp#73). `src/tools/index.spec.ts` lists every such tool.
    */
   singleSystem?: true;
   plan(ctx: ToolContext, args: Record<string, unknown>): Promise<PlanStep[]>;

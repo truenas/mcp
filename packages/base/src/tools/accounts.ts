@@ -1745,6 +1745,8 @@ export const userSetLocked: MutatingTool = {
   mutating: true,
   // One boolean on one row, and the call with it flipped puts it back.
   destructiveness: 'reversible',
+  // An id means a different account on every system (truenas-mcp#73).
+  singleSystem: true,
   normalizeArgs(rawArgs) {
     return { ...parseUserSetLocked(rawArgs) };
   },
@@ -2616,6 +2618,8 @@ export const userUpdate: MutatingTool = {
   // The same call with the earlier values puts most of it back; what it does
   // not is stated in the description and the plan rather than recorded here.
   destructiveness: 'reversible',
+  // An id means a different account on every system (truenas-mcp#73).
+  singleSystem: true,
   normalizeArgs(rawArgs) {
     return { ...parseUserUpdate(rawArgs) };
   },

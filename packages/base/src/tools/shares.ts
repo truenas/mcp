@@ -1275,6 +1275,8 @@ export const shareSetEnabled: MutatingTool = {
   // cuts off reconnect on their own terms once it is back on, which is a cost
   // the plan states rather than a destruction this tool authors.
   destructiveness: 'reversible',
+  // An id means a different share on every system (truenas-mcp#73).
+  singleSystem: true,
   normalizeArgs(rawArgs) {
     const { kind, id, enabled } = parseShareSwitch(rawArgs);
     return { protocol: kind.protocol, id, enabled };
@@ -2176,6 +2178,8 @@ export const smbShareUpdate: MutatingTool = {
   // held. What a rename or a new path does to connected clients is stated in
   // the plan rather than recorded here.
   destructiveness: 'reversible',
+  // An id means a different share on every system (truenas-mcp#73).
+  singleSystem: true,
   normalizeArgs(rawArgs) {
     const { id, fields } = parseSmbUpdate(rawArgs);
     return { id, ...fields };
@@ -2909,6 +2913,8 @@ export const nfsShareUpdate: MutatingTool = {
   // held. What a new path or a narrower restriction does to clients that have
   // it mounted is stated in the plan rather than recorded here.
   destructiveness: 'reversible',
+  // An id means a different share on every system (truenas-mcp#73).
+  singleSystem: true,
   normalizeArgs(rawArgs) {
     const { id, fields } = parseNfsUpdate(rawArgs);
     return { id, ...fields };

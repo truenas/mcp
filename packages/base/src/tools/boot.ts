@@ -424,6 +424,8 @@ export const bootEnvironmentActivate: MutatingTool = {
   // Nothing is deleted, and the call naming the previously marked environment
   // puts the mark back.
   destructiveness: 'reversible',
+  // Decides what the system boots next (truenas-mcp#73).
+  singleSystem: true,
   normalizeArgs(rawArgs) {
     return { name: parseActivateArgs(rawArgs) };
   },

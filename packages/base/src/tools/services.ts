@@ -798,6 +798,8 @@ export const serviceControl: MutatingTool = {
   // plan, which is where the person approving reads it. That division is #122's
   // and is stated at the field's own declaration in `catalog/tool.ts`.
   destructiveness: 'reversible',
+  // Stopping or restarting a service interrupts its clients (truenas-mcp#73).
+  singleSystem: true,
   normalizeArgs(rawArgs) {
     const args = parseServiceControlArgs(rawArgs);
     return { service: args.service, verb: args.verb };

@@ -21,16 +21,34 @@ function renderCall(system: string, call: PlanStep): string[] {
   ];
 }
 
+/**
+ * Where a plan reaches more than one system, the count of systems it changes,
+ * so an approver does not read one system's calls as the whole change
+ * (truenas-mcp#73).
+ */
+function fleetLines(plan: Plan): string[] {
+  if (plan.steps.length < 2) return [];
+  const planned = plan.steps.filter((step) => step.status === 'SUCCESS').map((step) => step.system);
+  return [
+    `This changes ${planned.length} system${planned.length === 1 ? '' : 's'}: ${planned.join(', ')}. ` +
+      "Each system's calls are listed under its name and can differ.",
+  ];
+}
+
 /** Human-readable rendering of a plan: what would run, where, exactly. */
 export function renderPlan(plan: Plan): string {
   const lines: string[] = [
     `Tool: ${plan.tool}`,
     `Arguments: ${JSON.stringify(plan.args)}`,
     `Target systems: ${plan.systems.join(', ')}`,
+    ...fleetLines(plan),
     '',
     'API calls to be made:',
   ];
   for (const step of plan.steps) {
+    if (plan.steps.length > 1) {
+      lines.push(`On ${step.system}:`);
+    }
     if (step.status === 'SUCCESS') {
       for (const call of step.value) {
         lines.push(...renderCall(step.system, call));

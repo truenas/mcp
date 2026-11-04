@@ -1759,6 +1759,8 @@ export const systemUpdateApply: MutatingTool = {
   // The previous boot environment stays, and `boot_environment_activate` marks
   // it for the next boot again.
   destructiveness: 'reversible',
+  // Installs an update (truenas-mcp#73).
+  singleSystem: true,
   normalizeArgs(rawArgs) {
     parseUpdateApplyArgs(rawArgs);
     return {};
@@ -2078,6 +2080,8 @@ export const systemReboot: MutatingTool = {
   // Nothing is destroyed. A reboot is not undone either, which the description
   // says beside the field (#153).
   destructiveness: 'reversible',
+  // Takes the system down (truenas-mcp#73).
+  singleSystem: true,
   normalizeArgs(rawArgs) {
     return { reason: parseRebootArgs(rawArgs) };
   },

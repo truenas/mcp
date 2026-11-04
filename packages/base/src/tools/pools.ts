@@ -1209,6 +1209,8 @@ export const poolScrubTaskUpdate: MutatingTool = {
   requiredRole: Role.Full,
   mutating: true,
   destructiveness: 'reversible',
+  // An id means a different task on every system (truenas-mcp#73).
+  singleSystem: true,
   normalizeArgs(rawArgs) {
     const { id, fields } = parseScrubUpdate(rawArgs);
     return { id, ...fields };
@@ -1958,6 +1960,8 @@ export const poolDeviceSetOnline: MutatingTool = {
   requiredRole: Role.Full,
   mutating: true,
   destructiveness: 'reversible',
+  // A disk name means a different disk on every system (truenas-mcp#73).
+  singleSystem: true,
   normalizeArgs(rawArgs) {
     const { pool, disk, online } = parseDeviceArgs(rawArgs);
     return { pool, disk, online };

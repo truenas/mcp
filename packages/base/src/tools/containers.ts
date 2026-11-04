@@ -788,6 +788,8 @@ export const containerStart: MutatingTool = {
   // Starting a container destroys nothing and the named reversal is in this
   // catalog: `container_stop`.
   destructiveness: 'reversible',
+  // An id means a different container on every system (truenas-mcp#73).
+  singleSystem: true,
   normalizeArgs(rawArgs) {
     return { id: parseContainerId(rawArgs) };
   },
@@ -996,6 +998,8 @@ export const containerStop: MutatingTool = {
   // field cannot say both: it records the operation, and the account of the
   // data is in the description and in the plan (#153).
   destructiveness: 'reversible',
+  // An id means a different container on every system (truenas-mcp#73).
+  singleSystem: true,
   normalizeArgs(rawArgs) {
     const args = parseContainerStopArgs(rawArgs);
     return args.timeout === null
@@ -1174,6 +1178,8 @@ export const containerRestart: MutatingTool = {
   // sense the field records — the container is started again by the call itself
   // — while what a forced stop does to data it had not written is not.
   destructiveness: 'reversible',
+  // An id means a different container on every system (truenas-mcp#73).
+  singleSystem: true,
   normalizeArgs(rawArgs) {
     const args = parseContainerRestartArgs(rawArgs);
     return args.timeout === null

@@ -1051,6 +1051,8 @@ export const appUpgrade: MutatingTool = {
   // The version can be moved back, and `app_rollback` is in this catalog. What
   // a migration did to the data cannot, and the description says so (#122, #153).
   destructiveness: 'reversible',
+  // Interrupts the app while it is redeployed (truenas-mcp#73).
+  singleSystem: true,
   normalizeArgs(rawArgs) {
     const args = parseAppUpgradeArgs(rawArgs);
     return { app_name: args.name, app_version: args.version, snapshot_hostpaths: args.snapshotHostpaths };
@@ -1156,6 +1158,8 @@ export const appRollback: MutatingTool = {
   // The version can be moved forward again with `app_upgrade`. The data is the
   // newer version's and is not rolled back, which the description says (#153).
   destructiveness: 'reversible',
+  // Interrupts the app while it is redeployed (truenas-mcp#73).
+  singleSystem: true,
   normalizeArgs(rawArgs) {
     const args = parseAppRollbackArgs(rawArgs);
     return { app_name: args.name, app_version: args.version };
@@ -1379,6 +1383,8 @@ export const appStart: MutatingTool = {
   mutating: true,
   // Starting destroys nothing and `app_stop` is in this catalog.
   destructiveness: 'reversible',
+  // Recreates the app's containers even where it is running (truenas-mcp#73).
+  singleSystem: true,
   normalizeArgs(rawArgs) {
     return { app_name: parseAppName(rawArgs) };
   },
@@ -1440,6 +1446,8 @@ export const appStop: MutatingTool = {
   // Stopping takes containers down without removing volumes or images, and
   // `app_start` is in this catalog.
   destructiveness: 'reversible',
+  // Stops whatever the app serves (truenas-mcp#73).
+  singleSystem: true,
   normalizeArgs(rawArgs) {
     return { app_name: parseAppName(rawArgs) };
   },
