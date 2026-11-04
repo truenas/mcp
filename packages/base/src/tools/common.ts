@@ -219,18 +219,17 @@ const NO_SUCH_METHOD = 'ENOMETHOD';
  * deliberately does not match looser English like "not found", which is also
  * what a system says about an id that does not exist.
  *
- * Here since #183, when `smb_share_create` became the second family to need it:
+ * The client rejects a call with a `TrueNasApiError`, an `Error` whose `code`
+ * and `errname` are getters and whose message for an absent method is the
+ * frame's "Method does not exist" (truenas-mcp#70). So an `Error` is read as a
+ * carrier like any other object, not by its message alone.
+ *
  * `nvmeof_list` reports a system without the method as having no NVMe-oF, and
- * the share create reads it as a pre-check it cannot call rather than one that
+ * `smb_share_create` reads it as a pre-check it cannot call rather than one that
  * refused. In both, getting it wrong costs a raised error rather than a wrong
  * answer — an unrecognised rejection is treated as the method having run.
- *
- * (unconfirmed) Which of those shapes a TrueNAS lacking a method actually
- * rejects with has not been observed against a live system — only read off the
- * client's own error types.
  */
 export function isMissingMethod(reason: unknown): boolean {
-  if (reason instanceof Error) return namesMissingMethod(reason.message);
   if (typeof reason !== 'object' || reason === null) return namesMissingMethod(reason);
   const carrier = reason as Record<string, unknown>;
   if (carrier['code'] === METHOD_NOT_FOUND) return true;

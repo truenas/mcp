@@ -1,3 +1,4 @@
+import { TrueNasApiError } from '@truenas/api-client';
 import { describe, expect, it } from 'vitest';
 import { failingSystem } from '@/testing/fake-systems';
 import { fcList, nvmeofList } from '@/tools/index';
@@ -552,6 +553,20 @@ describe('nvmeof_list', () => {
       (await listed({}, { ['nvmet.subsys.query']: { code: -32601, message: 'Method not found' } }))
         .unsupported_reason,
     ).toBe('Method not found');
+  });
+
+  it('reports unsupported off the error the client really rejects with', async () => {
+    // The client rejects with a TrueNasApiError: an Error whose message is the
+    // frame's "Method does not exist", with the code on a getter and no `data`.
+    const reason = new TrueNasApiError(
+      { code: -32601, message: 'Method does not exist' },
+      'nvmet.subsys.query',
+    );
+    expect(await listed({}, { ['nvmet.subsys.query']: reason })).toMatchObject({
+      supported: false,
+      unsupported_reason: 'Method does not exist',
+      failures: [],
+    });
   });
 
   it('raises rather than calling a read it could not make unsupported', async () => {

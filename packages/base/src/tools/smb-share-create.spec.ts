@@ -1,3 +1,4 @@
+import { TrueNasApiError } from '@truenas/api-client';
 import { describe, expect, it, vi } from 'vitest';
 import { Observable, of, throwError } from 'rxjs';
 import { Role } from '@/interfaces';
@@ -371,6 +372,22 @@ describe('smb_share_create', () => {
       const failing = failingSystem(
         { 'pool.dataset.query': datasets, 'sharing.smb.query': [] },
         { 'sharing.smb.share_precheck': { errname: 'ENOMETHOD', reason: 'Method does not exist' } },
+      );
+      const [step] = await smbShareCreate.plan(failing.ctx, args);
+      expect(step.description).toContain(
+        'could not be called — this system has no such method — so it was not run.',
+      );
+    });
+
+    it('reads the error the client really rejects with as no such method, not as a refusal', async () => {
+      const failing = failingSystem(
+        { 'pool.dataset.query': datasets, 'sharing.smb.query': [] },
+        {
+          'sharing.smb.share_precheck': new TrueNasApiError(
+            { code: -32601, message: 'Method does not exist' },
+            'sharing.smb.share_precheck',
+          ),
+        },
       );
       const [step] = await smbShareCreate.plan(failing.ctx, args);
       expect(step.description).toContain(

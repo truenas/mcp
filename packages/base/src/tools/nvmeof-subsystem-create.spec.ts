@@ -1,3 +1,4 @@
+import { TrueNasApiError } from '@truenas/api-client';
 import { describe, expect, it } from 'vitest';
 import { Role } from '@/interfaces';
 import { fakeSystem, failingSystem } from '@/testing/fake-systems';
@@ -112,6 +113,15 @@ describe('nvmeof_subsystem_create', () => {
       await expect(nvmeofSubsystemCreate.plan(missing.ctx, args)).rejects.toThrow(
         'NVMe-oF is not supported on this system: it has no nvmet.subsys methods (ENOMETHOD nvmet.subsys.query), ' +
           'which `nvmeof_list` reports as `supported: false`.',
+      );
+    });
+
+    it('fails as unsupported on the error the client really rejects with', async () => {
+      const missing = failingSystem({}, {
+        'nvmet.subsys.query': new TrueNasApiError({ code: -32601, message: 'Method does not exist' }, 'nvmet.subsys.query'),
+      });
+      await expect(nvmeofSubsystemCreate.plan(missing.ctx, args)).rejects.toThrow(
+        'NVMe-oF is not supported on this system: it has no nvmet.subsys methods (Method does not exist)',
       );
     });
 
