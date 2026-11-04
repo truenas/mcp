@@ -851,6 +851,18 @@ describe('replication_run', () => {
       expect(await planText({ ...task, allow_from_scratch })).toContain(sentence);
     });
 
+    it('puts what the run can destroy on the card (truenas-mcp#71)', async () => {
+      const caution = async (row: Record<string, unknown>) =>
+        (await planStep(jobSystem({ rows: [row] }).ctx, { id: 3 })).caution;
+      expect(await caution(task)).toBe(
+        'Can destroy snapshots at the destination under its retention policy',
+      );
+      expect(await caution({ ...task, allow_from_scratch: true })).toBe(
+        'Can destroy every snapshot at the destination where it shares none with the source',
+      );
+      expect(await caution({ ...task, retention_policy: 'NONE' })).toBeUndefined();
+    });
+
     it('says where its account of the destruction comes from, and that it enumerates nothing', async () => {
       const text = await planText();
       expect(text).toContain('READ FROM THE TRUENAS IMPLEMENTATION');

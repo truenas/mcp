@@ -19,6 +19,17 @@ import {
   textOrNull,
   watchJob,
 } from '@/tools/common';
+import {
+  cloudBackupEffect,
+  cloudSyncEffect,
+  cronEffect,
+  initShutdownEffect,
+  periodicSnapshotEffect,
+  replicationEffect,
+  rsyncEffect,
+  RunScope,
+  TaskEffect,
+} from '@/tools/task-effects';
 
 /**
  * Tasks family: the work a system does to itself on a schedule, with nobody
@@ -1550,6 +1561,11 @@ interface TaskKind {
    * without one, and the person approving cannot tell which.
    */
   label(row: Record<string, unknown>): [string, string | null][];
+  /**
+   * What the task deletes each time it runs, stated wherever a plan re-arms it:
+   * enabling it or changing its schedule (truenas-mcp#71).
+   */
+  effect(row: Record<string, unknown>, scope: RunScope): TaskEffect;
 }
 
 /**
@@ -1659,6 +1675,7 @@ const TASK_KINDS: TaskKind[] = [
     setSchedule: (ctx, id, schedule) =>
       firstValueFrom(ctx.system.client.api.call('pool.snapshottask.update', [id, { schedule }])),
     label: (row) => [['dataset', textOrNull(row['dataset'])]],
+    effect: periodicSnapshotEffect,
   },
   {
     kind: 'cloud_sync',
@@ -1674,11 +1691,15 @@ const TASK_KINDS: TaskKind[] = [
     hasWindow: false,
     setSchedule: (ctx, id, schedule) =>
       firstValueFrom(ctx.system.client.api.call('cloudsync.update', [id, { schedule }])),
+    // The remote end is named because a SYNC or MOVE deletes there on a PUSH.
     label: (row) => [
       ['description', textOrNull(row['description'])],
       ['path', textOrNull(row['path'])],
       ['direction', textOrNull(row['direction'])],
+      ['remote bucket', stringField(row['attributes'], 'bucket')],
+      ['remote folder', stringField(row['attributes'], 'folder')],
     ],
+    effect: cloudSyncEffect,
   },
   {
     kind: 'replication',
@@ -1700,6 +1721,7 @@ const TASK_KINDS: TaskKind[] = [
       ['name', textOrNull(row['name'])],
       ['target dataset', textOrNull(row['target_dataset'])],
     ],
+    effect: replicationEffect,
   },
   {
     kind: 'cron',
@@ -1719,11 +1741,12 @@ const TASK_KINDS: TaskKind[] = [
     // passes it through and says so, but it is whatever the operator typed and
     // can hold a password someone inlined — and a plan is shown to a person and
     // then recorded. The description and the user identify the job without
-    // repeating it, and the listing tool is where the command is read.
+    // repeating it, and {@link cronEffect} does not quote it either.
     label: (row) => [
       ['description', textOrNull(row['description'])],
       ['user', textOrNull(row['user'])],
     ],
+    effect: cronEffect,
   },
   {
     kind: 'rsync',
@@ -1747,6 +1770,7 @@ const TASK_KINDS: TaskKind[] = [
       ['path', textOrNull(row['path'])],
       ['direction', textOrNull(row['direction'])],
     ],
+    effect: rsyncEffect,
   },
   {
     kind: 'cloud_backup',
@@ -1766,6 +1790,7 @@ const TASK_KINDS: TaskKind[] = [
       ['description', textOrNull(row['description'])],
       ['path', textOrNull(row['path'])],
     ],
+    effect: cloudBackupEffect,
   },
 ];
 
@@ -1887,9 +1912,9 @@ export const scheduledTaskSetEnabled: MutatingTool = {
     'is the tool that changes when a task runs. THE PLAN NAMES THE TASK IN ' +
     'HUMAN TERMS — its description or name, its dataset or path, and its ' +
     'schedule in words — beside the kind and the id, so that what is approved ' +
-    'is recognisable. A cron job\'s `command` is NOT repeated in the plan, ' +
-    'because it is whatever an operator typed and can contain a secret; ' +
-    '`automated_tasks_list` is where it is reported. PLANNING AGAINST AN id NO ' +
+    'is recognisable. ENABLING ONE STATES WHAT EACH RUN DELETES, in the plan ' +
+    'and its caution. A cron job\'s `command` is NOT repeated in the plan, as ' +
+    'it can contain a secret. PLANNING AGAINST AN id NO ' +
     'TASK OF THAT KIND HAS FAILS, naming the id, the kind searched and the ' +
     'tool that lists it — so an approved plan is always a plan about a task ' +
     'that existed when it was made, and a failure here is very often the wrong ' +
@@ -1967,6 +1992,8 @@ export const scheduledTaskSetEnabled: MutatingTool = {
     const { spec, id, enabled } = parseSwitch(rawArgs);
     const row = rowWithId(await spec.read(ctx, id), id);
     if (row === null) throw noSuchTask(spec, id);
+    // Only switching a task on re-arms what it deletes; switching it off stops that.
+    const effect = enabled ? spec.effect(row, 'each run') : null;
     return [
       readStep(spec.readMethod, spec.noun, id),
       {
@@ -1974,7 +2001,9 @@ export const scheduledTaskSetEnabled: MutatingTool = {
         params: [id, { enabled }],
         description:
           `${enabled ? 'Enable' : 'Disable'} ${describeTask(spec, row, id)}. ` +
-          `Only the enabled flag is sent. ${switchSentence(booleanOrNull(row['enabled']), enabled)}`,
+          `Only the enabled flag is sent. ${switchSentence(booleanOrNull(row['enabled']), enabled)}` +
+          (effect === null ? '' : ` ${effect.account}`),
+        caution: effect?.caution,
       },
     ];
   },
@@ -2370,8 +2399,9 @@ export const scheduledTaskSetSchedule: MutatingTool = {
     'as they are; this tool cannot create or delete a task, cannot run one now, ' +
     'and cannot switch one on or off — `scheduled_task_set_enabled` does that. THE ' +
     'PLAN STATES THE CURRENT SCHEDULE AND THE REQUESTED ONE IN THE SAME WORDS the ' +
-    'listing tools use, beside the task in human terms. A cron job\'s `command` is ' +
-    'NOT repeated in the plan or the result. A REPLICATION TASK WITH NO SCHEDULE OF ' +
+    'listing tools use, beside the task in human terms and WHAT EACH RUN ' +
+    'DELETES, never a cron job\'s `command`. ' +
+    'A REPLICATION TASK WITH NO SCHEDULE OF ' +
     'ITS OWN runs after its periodic snapshot task (the TrueNAS UI\'s reading, ' +
     'unconfirmed here), so giving it one changes what triggers it, and the plan ' +
     'says so; THIS TOOL CANNOT SET A SCHEDULE BACK TO NONE, so that change is not ' +
@@ -2453,6 +2483,7 @@ export const scheduledTaskSetSchedule: MutatingTool = {
         : '';
     const retention =
       spec.kind === 'periodic_snapshot' ? await retentionChangeSentence(ctx, id, schedule) : '';
+    const effect = spec.effect(row, 'each run');
     return [
       readStep(spec.readMethod, spec.noun, id),
       {
@@ -2462,7 +2493,8 @@ export const scheduledTaskSetSchedule: MutatingTool = {
           `Change when the ${spec.noun} with ${taskLabels(spec, row).join(', ')} (id ${id}) ` +
           `runs, to ${requestedWords(schedule)}. Only the schedule is sent. ` +
           `${currentScheduleSentence(spec, row)}${already}${windowSentence(spec, schedule, row)}` +
-          retention,
+          `${retention} ${effect.account}`,
+        caution: effect.caution,
       },
     ];
   },
@@ -2936,64 +2968,6 @@ function describeCloudSyncTask(task: Record<string, unknown>, id: number): strin
   return `the cloud sync task with ${named.join(', ')} (id ${id})`;
 }
 
-/**
- * What each transfer mode does to the data, in the plan's own words.
- *
- * `transfer_mode` is declared REQUIRED on the pinned cloud sync entity and it
- * decides whether the run deletes anything: `COPY` deletes nothing, `SYNC`
- * makes the destination match the source and so removes whatever is not at the
- * source, and `MOVE` removes the source once the copy has landed. A plan that
- * said "this copies data" for all three would hide a deletion behind the word
- * the tool's name uses — a plan is what a person approves, so that is the same
- * defect as a description promising more than the normalization delivers,
- * pointed the other way.
- */
-const TRANSFER_MODE_EFFECT: Record<string, string> = {
-  COPY: 'new and changed files are copied to the destination, and nothing is deleted at either end.',
-  SYNC:
-    'the destination is made to match the source, so anything at the destination that is ' +
-    'not at the source IS DELETED.',
-  MOVE: 'files are copied to the destination and are then DELETED FROM THE SOURCE.',
-};
-
-/**
- * Which end is which, since every sentence above is written in terms of source
- * and destination.
- *
- * This is `cloudsync_tasks_list`'s own reading of `direction`, restated rather
- * than re-derived — that tool's description already says `path` is the local
- * end, the source on a `PUSH` and the destination on a `PULL`.
- */
-const TRANSFER_ENDS =
-  'On a PUSH this system is the source and the remote the destination; on a PULL it is the ' +
-  'other way round.';
-
-/**
- * The effect sentence for this task's mode, or the statement that the effect
- * was not established.
- *
- * A mode this tool cannot read is said to be exactly that, and NOT defaulted to
- * the harmless one: an approver told nothing about deletion would read the
- * absence as "nothing is deleted", which is the one reading that costs data.
- *
- * `Object.hasOwn` rather than `in`, which walks the prototype — `'constructor'`
- * is `in` every object literal and would come back as a function where a
- * sentence is expected (#101).
- */
-function transferModeSentence(task: Record<string, unknown>): string {
-  const mode = stringField(task, 'transfer_mode');
-  const effect =
-    mode !== null && Object.hasOwn(TRANSFER_MODE_EFFECT, mode)
-      ? TRANSFER_MODE_EFFECT[mode]
-      : undefined;
-  if (effect !== undefined) return `Transfer mode ${mode}: ${effect} ${TRANSFER_ENDS}`;
-  return (
-    `Transfer mode ${mode === null ? NONE_REPORTED : `"${mode}"`}: whether this run DELETES ` +
-    'anything, at either end, is not established here — read the task\'s transfer mode before ' +
-    'approving.'
-  );
-}
-
 export const cloudsyncRun: MutatingTool = {
   name: 'cloudsync_run',
   description:
@@ -3139,13 +3113,14 @@ export const cloudsyncRun: MutatingTool = {
           'tool takes come from `cloudsync_tasks_list`',
       );
     }
+    const effect = cloudSyncEffect(task, 'this run');
     return [
       {
         method: 'cloudsync.sync',
         params: syncParams(run),
         description:
           `${run.dryRun ? 'Dry-run' : 'Run'} ${describeCloudSyncTask(task, run.id)} now. ` +
-          `${transferModeSentence(task)} ` +
+          `${effect.account} ` +
           `${
             run.dryRun
               ? 'This is a dry run: it transfers and deletes nothing, and still contacts the remote.'
@@ -3155,6 +3130,8 @@ export const cloudsyncRun: MutatingTool = {
           "client's own tracking, which reads `core.get_jobs` and changes " +
           `nothing, for at most ${SYNC_WATCH_SECONDS} seconds. The sync ` +
           'continues after that whether or not it has finished.',
+        // A dry run deletes nothing, so it has nothing to warn of.
+        caution: run.dryRun ? undefined : effect.caution,
       },
     ];
   },
@@ -3269,7 +3246,7 @@ export const cloudsyncRun: MutatingTool = {
  * The three values are NOT glossed here. `automated_tasks_list`'s description
  * already says what `PREINIT`, `POSTINIT` and `SHUTDOWN` name, and a second
  * account of them written into a plan is a second opinion that can drift from
- * the first — the same reason {@link TRANSFER_ENDS} restates
+ * the first — the same reason `TRANSFER_ENDS` in `task-effects.ts` restates
  * `cloudsync_tasks_list`'s reading of `direction` rather than deriving its own.
  * The value is passed through as the system spelled it and the approver is
  * pointed at the tool that describes it, which is {@link schedulePhrase}'s move
@@ -3301,10 +3278,11 @@ function lifecycleSentence(row: Record<string, unknown>): string {
  * cron job's `command` reaching both fields of the one entry that has them: a
  * `command` is whatever an operator typed and can hold a password someone
  * inlined, a `script` is a path this repository never reads the contents of,
- * and a plan is shown to a person and then recorded. `comment`, `when` and
- * `type` identify the entry without repeating either. `type` is carried because
- * it is what says WHICH of the two is in use, which is the part of them an
- * approver needs and the part that holds no secret.
+ * and a plan is shown to a person and then recorded. `initShutdownEffect` does
+ * not quote them either. `comment`, `when` and `type` identify the entry
+ * without repeating either. `type` is carried because it is what says WHICH of
+ * the two is in use, which is the part of them an approver needs and the part
+ * that holds no secret.
  *
  * A label the system named no value for is stated as {@link NONE_REPORTED}
  * rather than dropped, as {@link describeTask}'s are: a plan silently omitting
@@ -3459,6 +3437,7 @@ export const automatedTaskSetEnabled: MutatingTool = {
           `tool takes come from ${SCRIPT_IDS_FROM}`,
       );
     }
+    const effect = enabled ? initShutdownEffect(row, 'each run') : null;
     return [
       readStep('initshutdownscript.query', 'init/shutdown script', id),
       {
@@ -3466,9 +3445,10 @@ export const automatedTaskSetEnabled: MutatingTool = {
         params: [id, { enabled }],
         description:
           `${enabled ? 'Enable' : 'Disable'} ${describeInitShutdownScript(row, id)}. ` +
-          `${lifecycleSentence(row)} Only the enabled flag is sent, and neither the ` +
-          "script's command nor its path is repeated here. " +
-          `${switchSentence(booleanOrNull(row['enabled']), enabled)}`,
+          `${lifecycleSentence(row)} Only the enabled flag is sent. ` +
+          `${switchSentence(booleanOrNull(row['enabled']), enabled)}` +
+          (effect === null ? '' : ` ${effect.account}`),
+        caution: effect?.caution,
       },
     ];
   },
@@ -3509,7 +3489,7 @@ export const automatedTaskSetEnabled: MutatingTool = {
  * snapshot: it interrupts zettarepl's scheduler with the task, which then goes
  * round the same loop a scheduled fire goes round, ending in the retention
  * pass. So a plan reading "this takes a snapshot now" would be a plan that
- * omits a deletion — {@link transferModeSentence}'s defect in a second family,
+ * omits a deletion — `transferModeSentence`'s defect in a second family,
  * and the one reading that costs data.
  *
  * AND THE BLAST RADIUS IS WIDER THAN THE TASK NAMED. That retention pass builds
@@ -3524,7 +3504,7 @@ export const automatedTaskSetEnabled: MutatingTool = {
  * opinion composites exist to prevent (#44). And it could not be done soundly
  * from this side anyway: that listing is bounded, and its own description says a
  * truncated list cannot show a snapshot is absent. So this tool names the
- * mechanism and its scope and POINTS, which is {@link TRANSFER_MODE_EFFECT}'s
+ * mechanism and its scope and POINTS, which is `TRANSFER_MODE_EFFECT`'s
  * posture — say what the operation does, do not compute the outcome.
  *
  * THE ACCOUNT OF THE PRUNING IS NOT READ OFF THE API SURFACE, and that is
@@ -3612,7 +3592,7 @@ function describePeriodicSnapshotTask(task: Record<string, unknown>, id: number)
  * Not defaulted to the narrow reading. An approver told nothing reads the
  * silence as "just that dataset", and a recursive task on a pool root is the
  * case where that assumption is most wrong — the same refusal
- * {@link transferModeSentence} makes about a mode it cannot read.
+ * `transferModeSentence` makes about a mode it cannot read.
  */
 function recursionSentence(task: Record<string, unknown>): string {
   const recursive = booleanOrNull(task['recursive']);

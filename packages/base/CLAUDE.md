@@ -41,6 +41,7 @@ src/tools/share-address.ts  the addresses shares_list and the share creates repo
 src/tools/app-form.ts  reading a catalog app's install form, for app_install and app_catalog_details; not a family
 src/tools/app-folder-access.ts  app_install's folders weighed for the run-as user, and the ACL entry it adds; not a family
 src/tools/web-ui.ts   the web UI step a tool names where it stops at a password or a permission; not a family
+src/tools/task-effects.ts  what a task deletes each run, for the plans that enable, reschedule or run it; not a family
 src/testing/          fixtures the specs import, and the plan-summary check every spec runs under; not the library, not covered
 src/index.ts          the public barrel — an export here is a contract
 ```
@@ -931,7 +932,8 @@ repeated in a plan.** It is the operator's own text and may hold a credential
 someone inlined; the description and the user identify the job for approval
 without it, and a plan is shown to a person and then recorded. Passing a field
 through in a listing whose description warns about it is not the same act as
-putting it in a mutating tool's approval text.
+putting it in a mutating tool's approval text. truenas-mcp#71 proposed
+reversing this and the reversal was declined; see that decision below.
 
 ### A job-backed tool watches for a bounded time and reports what it has (#122)
 
@@ -4066,6 +4068,35 @@ new name's last part, as before. **Add a name to that one list, never to a
 tool**, so the four cannot drift apart. The apps dataset is `.ix-apps` on
 current releases; middleware's `INTERNAL_PATHS` spells it `ix-apps`, so the
 list carries both, and the older `ix-applications`.
+
+### A plan that re-arms a task states what each run deletes, and the card warns (truenas-mcp#71)
+
+`scheduled_task_set_enabled` (switching on), `scheduled_task_set_schedule`,
+`automated_task_set_enabled` (switching on), `cloudsync_run` and
+`replication_run` all read what the task deletes through `src/tools/task-effects.ts`:
+a cloud sync's transfer mode, rsync's `delete`, a replication's retention and
+from-scratch setting, a periodic snapshot task's retention, a cloud backup's
+`keep_last`, and that a cron job or init/shutdown entry runs an operator's
+command or script. Each kind gives an `account` for the `description` and a
+`caution` for the card; a setting that could not be read gets a caution saying
+so, never none. Switching a task off states none of it, and neither does a dry
+run's caution.
+
+**`reversible` stays.** These tools trigger what an operator configured (#128),
+and a host reading only that field under-warns; the `caution` is the field a
+card shows by default, so that is where the warning goes rather than into a
+redefinition of `Destructiveness` for the whole catalog.
+
+**#121 still stands: no plan names the command or the script path.** A first
+version of this change put them in the description, and the reviewer decided
+against it. A command is whatever the operator typed and can hold an inlined
+secret, and a plan's description reaches the approval dialog (`renderPlan`)
+and, where `requireElicitation` is false, the model and the transcript. So the
+plan names the job by its description or comment, its id and its user, says
+it runs an operator's command or script, and says the web UI shows which. The
+caution says the same without naming it. The specs fail if the command or path
+appears anywhere in the plan, switching on or off. That `automated_tasks_list`
+returns the command unredacted is truenas-mcp#83's question, not this one.
 
 ## Conventions
 

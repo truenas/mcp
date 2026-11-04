@@ -553,17 +553,96 @@ describe('scheduled_task_set_enabled', () => {
       );
     });
 
-    it("does not repeat a cron job's command, which can hold an inlined secret", async () => {
+    it("does not repeat a cron job's command anywhere in the plan, switching on or off", async () => {
+      // It can hold an inlined secret (#121, kept by truenas-mcp#71).
       const cron = kinds[3];
-      const [, mutation] = await scheduledTaskSetEnabled.plan(system(cron).ctx, off(cron));
-      expect(mutation.description).not.toContain('hunter2');
-      expect(mutation.description).not.toContain('curl');
+      const offRow = { ...cron.row, enabled: false };
+      for (const plan of [
+        await scheduledTaskSetEnabled.plan(system(cron).ctx, off(cron)),
+        await scheduledTaskSetEnabled.plan(system(cron, [offRow]).ctx, { ...off(cron), enabled: true }),
+      ]) {
+        const text = JSON.stringify(plan);
+        expect(text).not.toContain('hunter2');
+        expect(text).not.toContain('curl');
+      }
     });
 
     it("does not repeat a cloud backup task's repository passphrase", async () => {
       const backup = kinds[5];
       const [, mutation] = await scheduledTaskSetEnabled.plan(system(backup).ctx, off(backup));
       expect(mutation.description).not.toContain('repository-passphrase');
+    });
+  });
+
+  describe('what switching a task on says it deletes (truenas-mcp#71)', () => {
+    /** Each kind with the settings it deletes by, and what the plan must then say. */
+    const armed = [
+      {
+        spec: kinds[0],
+        settings: { lifetime_value: 2, lifetime_unit: 'WEEK' },
+        effect: 'Its retention is 2 WEEK: its snapshots ARE DESTROYED once they are that old.',
+        caution: 'Destroys its snapshots once they are older than 2 WEEK',
+      },
+      {
+        spec: kinds[1],
+        settings: { transfer_mode: 'MOVE', direction: 'PULL' },
+        effect: 'Transfer mode MOVE: files are copied to the destination and are then DELETED FROM THE SOURCE.',
+        caution: 'Deletes files at the remote end once they are copied to this system',
+      },
+      {
+        spec: kinds[2],
+        settings: { retention_policy: 'NONE', allow_from_scratch: true },
+        effect: 'It ALLOWS REPLICATION FROM SCRATCH',
+        caution: 'Can destroy every snapshot at the destination where it shares none with the source',
+      },
+      {
+        spec: kinds[3],
+        settings: {},
+        effect: 'It runs an operator\'s command as user "root"',
+        caution: "Runs an operator's command as user \"root\", which can change or delete anything that user can",
+      },
+      {
+        spec: kinds[4],
+        settings: { delete: true },
+        effect: 'Its delete option is ON: each run DELETES anything at the destination',
+        caution: 'Deletes files at the remote end that are not on this system',
+      },
+      {
+        spec: kinds[5],
+        settings: { keep_last: 7 },
+        effect: 'It keeps the newest 7 backups: each run DELETES older ones',
+        caution: 'Deletes backups in the remote repository beyond the newest 7',
+      },
+    ];
+
+    it.each(armed.map((one) => [one.spec.kind, one] as const))(
+      'states it and puts it on the card for %s',
+      async (_name, { spec, settings, effect, caution }) => {
+        const row = { ...spec.row, ...settings, enabled: false };
+        const [, mutation] = await scheduledTaskSetEnabled.plan(system(spec, [row]).ctx, {
+          kind: spec.kind,
+          id: 3,
+          enabled: true,
+        });
+        expect(mutation.description).toContain(effect);
+        expect(mutation.caution).toBe(caution);
+      },
+    );
+
+    it('says nothing about deletions, and warns of none, when switching a task off', async () => {
+      for (const { spec, settings } of armed) {
+        const row = { ...spec.row, ...settings };
+        const [, mutation] = await scheduledTaskSetEnabled.plan(system(spec, [row]).ctx, off(spec));
+        expect(mutation.caution).toBeUndefined();
+        expect(mutation.description).not.toMatch(/DELETE|DESTROY/);
+      }
+    });
+
+    it('names the remote end of a cloud sync task, where a SYNC or MOVE deletes on a PUSH', async () => {
+      const cloudSync = kinds[1];
+      const row = { ...cloudSync.row, attributes: { bucket: 'media-backup', folder: 'nightly' } };
+      const [, mutation] = await scheduledTaskSetEnabled.plan(system(cloudSync, [row]).ctx, off(cloudSync));
+      expect(mutation.description).toContain('remote bucket "media-backup", remote folder "nightly"');
     });
   });
 });

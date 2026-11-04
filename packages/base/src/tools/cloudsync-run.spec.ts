@@ -256,6 +256,21 @@ describe('cloudsync_run', () => {
       );
       // The mode is still stated: what a dry run is a dry run OF is the point.
       expect(dry.description).toContain('DELETED FROM THE SOURCE');
+      // But the card warns of nothing, because a dry run deletes nothing.
+      expect(dry.caution).toBeUndefined();
+    });
+
+    it('puts what a real run deletes on the card (truenas-mcp#71)', async () => {
+      const sync = jobSystem({ rows: [{ ...task, transfer_mode: 'SYNC' }] });
+      expect((await planStep(sync.ctx, { id: 4 })).caution).toBe(
+        'Deletes files at the remote end that are not on this system',
+      );
+      const move = jobSystem({ rows: [{ ...task, transfer_mode: 'MOVE' }] });
+      expect((await planStep(move.ctx, { id: 4 })).caution).toBe(
+        'Deletes files on this system once they are copied to the remote end',
+      );
+      // COPY deletes nothing, so the card has nothing to warn of.
+      expect((await planStep(jobSystem().ctx, { id: 4 })).caution).toBeUndefined();
     });
 
     it('says the job is followed for a bounded time and then left running', async () => {

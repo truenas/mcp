@@ -102,7 +102,8 @@ export interface PlanStep {
  *
  * So an adapter deciding how loudly to warn cannot read this field alone: what
  * an operation does to the data is in the tool's `description`, which is where
- * such a tool is required to state it.
+ * such a tool is required to state it, and in each plan step's `caution` where
+ * the step deletes something (truenas-mcp#71).
  */
 export type Destructiveness = 'reversible' | 'irreversible';
 

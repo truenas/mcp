@@ -235,20 +235,73 @@ describe('automated_task_set_enabled', () => {
       expect(mutation.description).toContain('type (the system reported none)');
     });
 
-    it("does not repeat the script's command, which can hold an inlined secret", async () => {
-      const [, mutation] = await automatedTaskSetEnabled.plan(system().ctx, off);
-      expect(mutation.description).not.toContain('hunter2');
-      expect(mutation.description).not.toContain('mount -t nfs');
+    /** The whole plan switching `row` on. */
+    const enablingPlan = async (row: Record<string, unknown>) => {
+      const offRow = { ...row, enabled: false };
+      return automatedTaskSetEnabled.plan(system([offRow], { ...offRow, enabled: true }).ctx, {
+        id: 3,
+        enabled: true,
+      });
+    };
+
+    /** The update step of a plan switching `row` on. */
+    const enabling = async (row: Record<string, unknown>) => (await enablingPlan(row))[1];
+
+    it("does not repeat the script's command or path anywhere in the plan, switching on or off", async () => {
+      // Either can hold an inlined secret (#121, kept by truenas-mcp#71).
+      for (const row of [script, shutdownScript]) {
+        for (const plan of [
+          await enablingPlan(row),
+          await automatedTaskSetEnabled.plan(system([row]).ctx, off),
+        ]) {
+          const text = JSON.stringify(plan);
+          expect(text).not.toContain('hunter2');
+          expect(text).not.toContain('mount -t nfs');
+          expect(text).not.toContain('flush-cache.sh');
+        }
+      }
+    });
+
+    it('says a COMMAND entry runs an operator command when switching it on (truenas-mcp#71)', async () => {
+      const mutation = await enabling(script);
       expect(mutation.description).toContain(
-        "neither the script's command nor its path is repeated here",
+        "It runs an operator's command; whatever that changes or deletes, each run changes or deletes",
+      );
+      expect(mutation.description).toContain('The command is not repeated here');
+      expect(mutation.description).toContain('the web UI shows it');
+      expect(mutation.caution).toBe(
+        "Runs an operator's command or script, which can change or delete data",
       );
     });
 
-    it('does not repeat the path of a SCRIPT-type entry either', async () => {
-      const [, mutation] = await automatedTaskSetEnabled.plan(system([shutdownScript]).ctx, off);
-      expect(mutation.description).not.toContain('flush-cache.sh');
+    it('says a SCRIPT entry runs a script, and names neither its path nor its contents', async () => {
+      const mutation = await enabling(shutdownScript);
+      expect(mutation.description).toContain("It runs an operator's script");
+      expect(mutation.description).toContain('The script path is not repeated here');
       expect(mutation.description).toContain('type "SCRIPT"');
       expect(mutation.description).toContain('It runs at SHUTDOWN');
+      expect(mutation.caution).toBeDefined();
+    });
+
+    it('says what it runs was not read rather than leaving it out', async () => {
+      for (const row of [
+        { ...script, type: null },
+        { ...script, command: null },
+        { ...shutdownScript, script: '' },
+      ]) {
+        const mutation = await enabling(row);
+        expect(mutation.description).toContain('What it runs could not be read');
+        expect(mutation.description).toContain('is NOT established');
+        expect(mutation.caution).toBeDefined();
+      }
+    });
+
+    it('states no caution when switching an entry off', async () => {
+      // Switching it off stops what it runs; there is nothing to warn of.
+      for (const row of [script, shutdownScript]) {
+        const [, mutation] = await automatedTaskSetEnabled.plan(system([row]).ctx, off);
+        expect(mutation.caution).toBeUndefined();
+      }
     });
 
     it('says which way the switch will move', async () => {

@@ -28,8 +28,17 @@ const kinds = [
     read: 'pool.snapshottask.query',
     update: 'pool.snapshottask.update',
     window: true,
-    row: { id: 3, dataset: 'tank/media', enabled: true, schedule: AT_TWO },
+    row: {
+      id: 3,
+      dataset: 'tank/media',
+      enabled: true,
+      schedule: AT_TWO,
+      lifetime_value: 2,
+      lifetime_unit: 'WEEK',
+    },
     named: 'dataset "tank/media"',
+    effect: 'Its retention is 2 WEEK: its snapshots ARE DESTROYED once they are that old.',
+    caution: 'Destroys its snapshots once they are older than 2 WEEK',
   },
   {
     kind: 'cloud_sync',
@@ -43,10 +52,16 @@ const kinds = [
       description: 'Nightly Backblaze',
       path: '/mnt/tank/media',
       direction: 'PUSH',
+      transfer_mode: 'SYNC',
+      attributes: { bucket: 'media-backup', folder: 'nightly' },
       enabled: true,
       schedule: AT_TWO,
     },
-    named: 'description "Nightly Backblaze", path "/mnt/tank/media", direction "PUSH"',
+    named:
+      'description "Nightly Backblaze", path "/mnt/tank/media", direction "PUSH", ' +
+      'remote bucket "media-backup", remote folder "nightly"',
+    effect: 'Transfer mode SYNC: the destination is made to match the source',
+    caution: 'Deletes files at the remote end that are not on this system',
   },
   {
     kind: 'replication',
@@ -59,10 +74,14 @@ const kinds = [
       id: 3,
       name: 'media to backup',
       target_dataset: 'backup/media',
+      retention_policy: 'SOURCE',
+      allow_from_scratch: false,
       enabled: true,
       schedule: AT_TWO,
     },
     named: 'name "media to backup", target dataset "backup/media"',
+    effect: 'CAN BE DESTROYED by each run.',
+    caution: 'Can destroy snapshots at the destination under its retention policy',
   },
   {
     kind: 'cron',
@@ -80,6 +99,8 @@ const kinds = [
       schedule: AT_TWO,
     },
     named: 'description "prune logs", user "root"',
+    effect: 'It runs an operator\'s command as user "root"',
+    caution: "Runs an operator's command as user \"root\", which can change or delete anything that user can",
   },
   {
     kind: 'rsync',
@@ -93,10 +114,13 @@ const kinds = [
       desc: 'offsite copy',
       path: '/mnt/tank/docs',
       direction: 'PUSH',
+      delete: true,
       enabled: true,
       schedule: AT_TWO,
     },
     named: 'description "offsite copy", path "/mnt/tank/docs", direction "PUSH"',
+    effect: 'Its delete option is ON: each run DELETES anything at the destination',
+    caution: 'Deletes files at the remote end that are not on this system',
   },
   {
     kind: 'cloud_backup',
@@ -110,10 +134,13 @@ const kinds = [
       description: 'restic to B2',
       path: '/mnt/tank/vault',
       password: 'repository-passphrase',
+      keep_last: 7,
       enabled: true,
       schedule: AT_TWO,
     },
     named: 'description "restic to B2", path "/mnt/tank/vault"',
+    effect: 'It keeps the newest 7 backups: each run DELETES older ones from the remote repository',
+    caution: 'Deletes backups in the remote repository beyond the newest 7',
   },
 ] as const;
 
@@ -329,6 +356,12 @@ describe('scheduled_task_set_schedule', () => {
         `Change when the ${spec.noun} with ${spec.named} (id 3) runs, to at 03:00, every day.`,
       );
       expect(text).toContain('Its schedule now is at 02:00, every day.');
+    });
+
+    it('states what each run deletes or runs, and puts it on the card (truenas-mcp#71)', async () => {
+      const [, mutation] = await scheduledTaskSetSchedule.plan(system(spec).ctx, toThree(spec));
+      expect(mutation.description).toContain(spec.effect);
+      expect(mutation.caution).toBe(spec.caution);
     });
 
     it('fails when no task of that kind has that id, naming the kind searched', async () => {
@@ -681,9 +714,12 @@ describe('scheduled_task_set_schedule', () => {
   });
 
   describe('what the plan and the result leave out', () => {
-    it("does not repeat a cron job's command, which can hold an inlined secret", async () => {
+    it("does not repeat a cron job's command, which can hold an inlined secret, in the plan or the result", async () => {
+      // #121, kept by truenas-mcp#71: not in any step, the card's line included.
       const { ctx } = system(cron);
-      expect(await mutationText(ctx, toThree(cron))).not.toContain('hunter2');
+      const plan = JSON.stringify(await scheduledTaskSetSchedule.plan(ctx, toThree(cron)));
+      expect(plan).not.toContain('hunter2');
+      expect(plan).not.toContain('curl');
       expect(JSON.stringify(await scheduledTaskSetSchedule.execute(ctx, toThree(cron)))).not.toContain(
         'hunter2',
       );

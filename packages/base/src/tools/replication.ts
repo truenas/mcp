@@ -15,6 +15,7 @@ import {
   textOrNull,
   watchJob,
 } from '@/tools/common';
+import { replicationEffect } from '@/tools/task-effects';
 
 /**
  * Replication family: the replication tasks that exist, how their last run went,
@@ -657,70 +658,6 @@ function replicationRecursionSentence(task: Record<string, unknown>): string {
 }
 
 /**
- * What the task's retention lets this run destroy at the destination.
- *
- * Every arm says "can", not "will": which snapshots go depends on what the
- * destination holds, which this tool does not read. A policy that could not be
- * read, or one this tool does not know, is stated as not established — never
- * as `NONE`, which is the one reading that costs data.
- */
-function replicationRetentionSentence(task: Record<string, unknown>): string {
-  const policy = textOrNull(task['retention_policy']);
-  switch (policy) {
-    case 'SOURCE':
-      return (
-        'Its retention policy is `SOURCE`: snapshots at the destination that no longer exist ' +
-        'at the source CAN BE DESTROYED by this run.'
-      );
-    case 'CUSTOM': {
-      const value = numberOrNull(task['lifetime_value']);
-      const unit = textOrNull(task['lifetime_unit']);
-      const lifetime =
-        value === null || unit === null
-          ? 'with a lifetime this tool could not read: snapshots at the destination CAN BE ' +
-            'DESTROYED by this run, and how old they must be is not established here.'
-          : `${value} ${unit}: snapshots at the destination older than that CAN BE DESTROYED ` +
-            'by this run.';
-      return (
-        `Its retention policy is \`CUSTOM\`, ${lifetime} Any per-schedule lifetimes the task ` +
-        'also records are not read here.'
-      );
-    }
-    case 'NONE':
-      return 'Its retention policy is `NONE`, so this run applies no retention at the destination.';
-    default:
-      return (
-        `${
-          policy === null
-            ? 'Its retention policy could not be read'
-            : `Its retention policy is \`${policy}\`, which this tool does not recognise`
-        }, so whether this run destroys snapshots at the destination is NOT established — ` +
-        'which is not the same as it destroying none.'
-      );
-  }
-}
-
-/**
- * The second way a run destroys data at the destination, separate from
- * retention: starting over where the two ends share no snapshot.
- */
-function fromScratchSentence(task: Record<string, unknown>): string {
-  const allowed = booleanOrNull(task['allow_from_scratch']);
-  if (allowed === null) {
-    return (
-      'Whether it may replicate from scratch — destroying every snapshot at the destination ' +
-      'where none is in common with the source — could not be read, so that is NOT ruled out.'
-    );
-  }
-  return allowed
-    ? 'It ALLOWS REPLICATION FROM SCRATCH: where the destination holds snapshots but none in ' +
-        'common with the source, the run DESTROYS EVERY SNAPSHOT AT THE DESTINATION and sends ' +
-        'the data again in full.'
-    : 'It does not allow replication from scratch, so it does not destroy the destination\'s ' +
-        'snapshots to start over.';
-}
-
-/**
  * What the plan says about the switch, given that an explicit `false` has
  * already failed the plan — `snapshot_task_run`'s two cases.
  */
@@ -731,15 +668,6 @@ function replicationEnabledSentence(task: Record<string, unknown>): string {
         'switches one on.'
     : 'The task was enabled when this plan was made.';
 }
-
-/**
- * Where the account above comes from, and what the plan does not do. One text,
- * so no later edit can keep the warnings and drop the statement of their source.
- */
-const REPLICATION_EFFECTS_SOURCE =
-  'THAT ACCOUNT OF WHAT A RUN CAN DESTROY IS READ FROM THE TRUENAS IMPLEMENTATION and is not ' +
-  'something this catalog can check. THIS PLAN DOES NOT SAY WHICH SNAPSHOTS WILL BE DESTROYED, ' +
-  'and nothing here reads the destination to work it out.';
 
 /**
  * How a run still going is followed after the watch. Selection class as well
@@ -876,15 +804,16 @@ export const replicationRun: MutatingTool = {
     const lookup: CredentialLookup =
       source.kind === 'lookup' ? await readCredentials(ctx.system) : { peers: new Map(), error: null };
     const peer = resolvePeer(source, lookup);
+    const effect = replicationEffect(task, 'this run');
     return [
       {
         method: 'replication.run',
         params: replicationRunParams(id),
+        caution: effect.caution,
         description:
           `Run the replication task ${quoted(textOrNull(task['name']))} (id ${id}) now. ` +
           `${endpointsSentence(task, peer)} ${replicationRecursionSentence(task)} ` +
-          `${replicationRetentionSentence(task)} ${fromScratchSentence(task)} ` +
-          `${REPLICATION_EFFECTS_SOURCE} ${replicationEnabledSentence(task)} ` +
+          `${effect.account} ${replicationEnabledSentence(task)} ` +
           'This starts a background job; the job is then followed through the ' +
           "client's own tracking, which reads `core.get_jobs` and changes " +
           `nothing, for at most ${REPLICATION_RUN_WATCH_SECONDS} seconds. The run ` +
