@@ -94,6 +94,37 @@ describe('dataset_set_property', () => {
   });
 
   describe('plan', () => {
+    it("refuses a system's own dataset, and anything beneath one, before anything is sent", async () => {
+      const refused = [
+        ['boot-pool', 'boot-pool'],
+        ['boot-pool/ROOT/25.04', 'boot-pool'],
+        ['freenas-boot/ROOT', 'freenas-boot'],
+        ['tank/.ix-apps', 'tank/.ix-apps'],
+        ['tank/.ix-apps/app_mounts/plex', 'tank/.ix-apps'],
+        ['tank/ix-apps', 'tank/ix-apps'],
+        ['tank/ix-applications/releases', 'tank/ix-applications'],
+        ['tank/.system', 'tank/.system'],
+        ['tank/.system/cores', 'tank/.system'],
+      ];
+      for (const [dataset, owner] of refused) {
+        const { ctx, call, query } = system();
+        const where = dataset === owner ? 'is' : `is inside "${owner}", which is`;
+        await expect(datasetSetProperty.plan(ctx, { dataset, property: 'readonly', value: 'ON' })).rejects.toThrow(
+          `"${dataset}" ${where} a dataset TrueNAS keeps for its own use, not one of yours: its properties are ` +
+            'managed by TrueNAS, so this tool does not change them',
+        );
+        expect(call).not.toHaveBeenCalled();
+        expect(query).not.toHaveBeenCalled();
+      }
+      expect(datasetSetProperty.description).toContain('A DATASET THE SYSTEM KEEPS FOR ITS OWN USE FAILS THE PLAN');
+      // The names are reserved directly under a pool, not deeper down.
+      await expect(plan({ property: 'readonly', value: 'ON' })).resolves.toHaveLength(2);
+      const { ctx } = system({ 'pool.dataset.query': [logs({ id: 'tank/projects/.system' })] });
+      await expect(
+        datasetSetProperty.plan(ctx, { dataset: 'tank/projects/.system', property: 'readonly', value: 'ON' }),
+      ).resolves.toHaveLength(2);
+    });
+
     it('names the read execute makes, then the update with only the one property', async () => {
       const [read, update] = await plan({ property: 'compression', value: 'ZSTD' });
       expect(read).toMatchObject({

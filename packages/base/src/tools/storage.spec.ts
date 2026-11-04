@@ -1205,6 +1205,21 @@ describe('dataset_set_quota', () => {
   });
 
   describe('plan', () => {
+    it("refuses a system's own dataset, as dataset_set_property does, before anything is sent", async () => {
+      for (const dataset of ['boot-pool/ROOT', 'tank/.ix-apps', 'tank/ix-apps/docker', 'tank/ix-applications', 'tank/.system']) {
+        const { ctx, call, query } = system();
+        await expect(datasetSetQuota.plan(ctx, { dataset, quota_bytes: GIB })).rejects.toThrow(
+          `"${dataset}" is`,
+        );
+        await expect(datasetSetQuota.plan(ctx, { dataset, quota_bytes: GIB })).rejects.toThrow(
+          'a dataset TrueNAS keeps for its own use, not one of yours: its properties are managed by TrueNAS',
+        );
+        expect(call).not.toHaveBeenCalled();
+        expect(query).not.toHaveBeenCalled();
+      }
+      expect(datasetSetQuota.description).toContain('A DATASET THE SYSTEM KEEPS FOR ITS OWN USE FAILS THE PLAN');
+    });
+
     it('reads the one dataset by id, with the walk off and the four properties', async () => {
       const { ctx, query } = system();
       await datasetSetQuota.plan(ctx, { dataset: 'tank/media', quota_bytes: 5 * TIB });

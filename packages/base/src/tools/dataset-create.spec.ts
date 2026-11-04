@@ -81,8 +81,8 @@ describe('dataset_create', () => {
       expect(datasetCreate.normalizeArgs?.({ name: 'tank/My Data_1.v2:x-y' })).toEqual({ name: 'tank/My Data_1.v2:x-y' });
     });
 
-    it('refuses the two names TrueNAS reserves', () => {
-      for (const leaf of ['ix-applications', '.system']) {
+    it('refuses the names TrueNAS reserves', () => {
+      for (const leaf of ['.ix-apps', 'ix-apps', 'ix-applications', '.system']) {
         expect(() => datasetCreate.normalizeArgs?.({ name: `tank/${leaf}` })).toThrow(
           `"${leaf}" is a name TrueNAS reserves for its own datasets`,
         );

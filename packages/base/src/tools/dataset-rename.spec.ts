@@ -100,7 +100,7 @@ describe('dataset_rename', () => {
           `"${leaf}" names a directory, not a dataset, and ZFS does not accept it as a dataset name`,
         );
       }
-      for (const leaf of ['ix-applications', '.system']) {
+      for (const leaf of ['.ix-apps', 'ix-apps', 'ix-applications', '.system']) {
         expect(() => normalize({ new_name: `tank/${leaf}` })).toThrow(`"${leaf}" is a name TrueNAS reserves`);
       }
       // A sibling whose name merely starts with the dataset's is not beneath it.

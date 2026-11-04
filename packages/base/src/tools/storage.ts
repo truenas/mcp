@@ -1107,6 +1107,42 @@ export const datasetPermissions: ReadOnlyTool = {
   },
 };
 
+/**
+ * Names TrueNAS keeps for its own datasets directly under a pool: the apps
+ * dataset (`.ix-apps`, and `ix-apps` and `ix-applications` on older releases)
+ * and the system dataset. Every tool that names a dataset to change it reads
+ * this one list, so they cannot drift apart. Whether the middleware refuses a
+ * new one is (unconfirmed), and `pool.dataset.update` does not refuse a change
+ * to one, so these tools refuse them regardless.
+ */
+const RESERVED_DATASET_NAMES: readonly string[] = ['.ix-apps', 'ix-apps', 'ix-applications', '.system'];
+
+/** The pools TrueNAS boots from; every dataset in one is the system's. */
+const BOOT_POOLS: readonly string[] = ['boot-pool', 'freenas-boot'];
+
+/**
+ * Refuses a dataset that is the system's own, or beneath one: anything in a
+ * boot pool, and a reserved name directly under a pool with everything under
+ * it. Made in the parse, so the refusal comes before any read or call.
+ */
+function refuseSystemOwned(dataset: string): void {
+  const [pool = '', child] = dataset.split('/');
+  let owner: string | null = null;
+  if (BOOT_POOLS.includes(pool)) owner = pool;
+  else if (child !== undefined && RESERVED_DATASET_NAMES.includes(child)) owner = `${pool}/${child}`;
+  if (owner === null) return;
+  throw new Error(
+    `"${dataset}" ${owner === dataset ? 'is' : `is inside "${owner}", which is`} a dataset TrueNAS keeps for ` +
+      'its own use, not one of yours: its properties are managed by TrueNAS, so this tool does not change them',
+  );
+}
+
+/** The descriptions' account of {@link refuseSystemOwned}. */
+const SYSTEM_OWNED_SENTENCE =
+  'A DATASET THE SYSTEM KEEPS FOR ITS OWN USE FAILS THE PLAN before anything is read: every dataset in a boot ' +
+  'pool (`boot-pool`, `freenas-boot`), and the apps and system datasets directly under a pool (`.ix-apps`, ' +
+  '`ix-apps`, `ix-applications`, `.system`) with everything beneath them, whose properties TrueNAS manages. ';
+
 /** The two limits `dataset_set_quota` sets, by the argument that names each. */
 const QUOTA_ARGS = { quota: 'quota_bytes', refquota: 'refquota_bytes' } as const;
 
@@ -1127,6 +1163,7 @@ function parseQuotaRequest(args: Record<string, unknown>): QuotaRequest {
   if (typeof dataset !== 'string' || dataset === '') {
     throw new Error('"dataset" is required and must be a dataset name, such as "tank/media"');
   }
+  refuseSystemOwned(dataset);
   const limits: QuotaRequest['limits'] = {};
   for (const kind of Object.keys(QUOTA_ARGS) as QuotaKind[]) {
     const key = QUOTA_ARGS[kind];
@@ -1305,8 +1342,9 @@ export const datasetSetQuota: MutatingTool = {
     'this TrueNAS system. Two-phase: called without a confirmation_token it returns a plan ' +
     'for user approval; called with one it sends the change. `dataset` is the dataset\'s ' +
     'full name, as `storage_list_datasets` and `datasets_quota_report` report it in `id`; ' +
-    'a name the system does not list fails the plan, naming it. `quota_bytes` and ' +
-    '`refquota_bytes` are limits in bytes, and at least one is required; ONLY THE LIMITS ' +
+    'a name the system does not list fails the plan, naming it. ' +
+    SYSTEM_OWNED_SENTENCE +
+    '`quota_bytes` and `refquota_bytes` are limits in bytes, and at least one is required; ONLY THE LIMITS ' +
     'PASSED ARE SENT. `0` and null both REMOVE that limit. The two limits cap different ' +
     'things, as `datasets_quota_report` describes: `quota` caps `used`, the dataset with ' +
     'its descendants and snapshots, and `refquota` caps `referenced`, the data the dataset ' +
@@ -1543,6 +1581,7 @@ function parsePropertyRequest(args: Record<string, unknown>): PropertyRequest {
   if (typeof dataset !== 'string' || dataset === '') {
     throw new Error('"dataset" is required and must be a dataset name, such as "tank/media"');
   }
+  refuseSystemOwned(dataset);
   const property = args['property'];
   if (typeof property !== 'string' || !(SETTABLE_PROPERTIES as readonly string[]).includes(property)) {
     throw new Error(
@@ -1743,7 +1782,9 @@ export const datasetSetProperty: MutatingTool = {
     "READ THE CURRENT VALUE AND SOURCE FIRST with `storage_list_datasets`' `properties` argument, rather " +
     'than proposing a change to learn it. Two-phase: called without a confirmation_token it returns a plan for user approval; called with one ' +
     "it sends the change. `dataset` is the dataset's full name, as `storage_list_datasets` reports it in " +
-    '`id`; a name the system does not list fails the plan, naming it. `property` is one of `compression`, ' +
+    '`id`; a name the system does not list fails the plan, naming it. ' +
+    SYSTEM_OWNED_SENTENCE +
+    '`property` is one of `compression`, ' +
     '`atime`, `recordsize`, `snapdir`, `exec` and `readonly` — properties whose change loses no data, and ' +
     'is undone by setting it back. `snapdir` CAN EXPOSE DATA: VISIBLE lists `.zfs/snapshot` and HIDDEN ' +
     'leaves it reachable by name, so anything but DISABLED makes snapshot contents readable — ' +
@@ -1923,12 +1964,6 @@ type ShareType = (typeof SHARE_TYPES)[number];
  * rather than reported as set.
  */
 const ATIME_PRESET_TYPES: readonly ShareType[] = ['NFS', 'APPS'];
-
-/**
- * Names TrueNAS keeps for its own datasets. Whether the middleware refuses a
- * new one is (unconfirmed), so this tool refuses them regardless.
- */
-const RESERVED_DATASET_NAMES: readonly string[] = ['ix-applications', '.system'];
 
 /** The properties `dataset_create` sets, by API name, and the argument that names each. */
 const CREATE_SETTINGS = {

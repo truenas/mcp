@@ -3026,9 +3026,8 @@ Encryption is inherited, never chosen. The plan reads the parent's `encrypted`,
 `encryption_root` and `locked` and states the outcome, because an approver
 cannot see what "inherited" will mean. `share_type` is GENERIC, SMB, NFS or
 APPS; MULTIPROTOCOL prepares an SMB-and-NFS share no tool here serves.
-`ix-applications` and
-`.system` are refused here whether or not the middleware refuses them
-`(unconfirmed)`. `compression` and `atime` reuse `dataset_set_property`'s
+The names in `RESERVED_DATASET_NAMES` are refused here whether or not the
+middleware refuses them `(unconfirmed)`; see truenas-mcp#61 below. `compression` and `atime` reuse `dataset_set_property`'s
 lists, typed over the create's unions, so a value only the create declares fails
 to compile.
 
@@ -4007,6 +4006,20 @@ where unread, never a default. `inherited_from` is `source_info` read only
 beside an `INHERITED` source: the middleware passes libzfs's source value
 through, which names the ancestor, but the client types it `unknown`, so the
 guidance marks it `(unconfirmed)`.
+
+### A system's own datasets are refused from one list (truenas-mcp#61)
+
+`dataset_set_property` and `dataset_set_quota` refuse, in the parse and so
+before any read, every dataset in a boot pool (`BOOT_POOLS`) and every dataset
+that is, or is beneath, a `RESERVED_DATASET_NAMES` name directly under a pool.
+`readonly` ON or a quota on the apps or system dataset stops it writing, and
+middleware's own `has_internal_path` guard is called by `pool.dataset.delete`
+but not by `pool.dataset.update` (read from `truenas/middleware` master, not a
+live system). `dataset_create` and `dataset_rename` read the same list for the
+new name's last part, as before. **Add a name to that one list, never to a
+tool**, so the four cannot drift apart. The apps dataset is `.ix-apps` on
+current releases; middleware's `INTERNAL_PATHS` spells it `ix-apps`, so the
+list carries both, and the older `ix-applications`.
 
 ## Conventions
 
