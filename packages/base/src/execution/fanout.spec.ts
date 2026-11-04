@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { TrueNasApiClient } from '@truenas/api-client';
-import { firstValueFrom, NEVER } from 'rxjs';
-import { fanOut } from '@/execution/fanout';
+import { firstValueFrom, lastValueFrom, NEVER, of, switchMap } from 'rxjs';
+import { fanOut, succeeded } from '@/execution/fanout';
 
 const RESPONSE_DEADLINE_MS = 30_000;
 import { SystemHandle } from '@/catalog/tool';
@@ -115,6 +115,32 @@ describe('fanOut', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('marks a system whose started job failed, and does not count it as succeeded', async () => {
+    const client = {
+      api: {
+        callAndGetJobId: () => of(42),
+        trackJob: () => of({ id: 42, state: 'FAILED', error: 'pool is busy' }),
+      },
+    } as unknown as TrueNasApiClient;
+    const results = await fanOut([system('a'), { name: 'b', client }], async ({ name, client: api }) =>
+      name === 'a'
+        ? 'done'
+        : lastValueFrom(
+            api.api.callAndGetJobId('pool.scrub.scrub', ['tank']).pipe(switchMap((id) => api.api.trackJob(id))),
+          ),
+    );
+    expect(results[1]).toEqual({
+      system: 'b',
+      status: 'SUCCESS',
+      value: { id: 42, state: 'FAILED', error: 'pool is busy' },
+      jobFailures: ['Job 42 ended FAILED: pool is busy'],
+    });
+    expect(results.map(succeeded)).toEqual([true, false]);
+    expect(succeeded({ system: 'c', status: 'ERROR', error: { message: 'x', errname: null, errno: null } })).toBe(
+      false,
+    );
   });
 
   it('extracts errname and errno when the thrown error carries them', async () => {

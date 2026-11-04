@@ -67,7 +67,7 @@ export type {
 // ── Execution ────────────────────────────────────────────────────────────────
 export { ToolExecutor } from '@/execution/executor';
 export type { Plan, ExecutionOutcome, ToolExecutorOptions } from '@/execution/executor';
-export { fanOut } from '@/execution/fanout';
+export { fanOut, succeeded } from '@/execution/fanout';
 export type { SystemResult } from '@/execution/fanout';
 export {
   ConfirmationService,

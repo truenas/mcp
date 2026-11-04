@@ -173,7 +173,11 @@ export interface AuditEvent {
   mutating: boolean;
   /** Tool arguments (reserved executor arguments stripped). */
   args: Record<string, unknown>;
-  /** Per-system outcome: `ok` or the error message. */
+  /**
+   * Per-system outcome: `ok`, the error message, or, where the call returned but
+   * a job it started ended in a state other than SUCCESS or FINISHED, that job's id, state
+   * and error.
+   */
   outcomes: { system: string; outcome: string }[];
 }
 

@@ -1,4 +1,5 @@
 import { SystemHandle } from '@/catalog/tool';
+import { observeJobs } from '@/execution/job-outcomes';
 import { guardSystem } from '@/execution/system-deadline';
 import { isUnavailable, ResolvedSystem, unavailableMessage } from '@/registry/system-registry';
 
@@ -23,8 +24,23 @@ export interface SystemError {
  * (parent dataset missing)` comes back as two entries.
  */
 export type SystemResult<T> =
-  | { system: string; status: 'SUCCESS'; value: T }
+  | {
+      system: string;
+      status: 'SUCCESS';
+      value: T;
+      /**
+       * Present only where a job this call started ended in a state other than
+       * SUCCESS or FINISHED, one sentence per job. The tool returned, and reports the job in
+       * `value`; this is what keeps the call from counting as a success.
+       */
+      jobFailures?: string[];
+    }
   | { system: string; status: 'ERROR'; error: SystemError };
+
+/** Whether a system's part of a call succeeded: it returned, and no job it started failed. */
+export function succeeded(result: SystemResult<unknown>): boolean {
+  return result.status === 'SUCCESS' && result.jobFailures === undefined;
+}
 
 /**
  * Reads whatever shape the client threw into the one structured form the core
@@ -86,13 +102,20 @@ async function runGuarded<T>(
   mutation: boolean,
 ): Promise<SystemResult<T>> {
   const guard = guardSystem(handle);
-  const running = Promise.resolve().then(() => fn(guard.system));
+  const jobs = observeJobs(guard.system);
+  const running = Promise.resolve().then(() => fn(jobs.system));
   // A run given up on settles after its result is reported, and nothing reads it.
   running.catch(() => undefined);
   let result: SystemResult<T>;
   try {
     const value = await Promise.race([running, guard.expired]);
-    result = { system: handle.name, status: 'SUCCESS', value: value as T };
+    const failures = jobs.failures();
+    result = {
+      system: handle.name,
+      status: 'SUCCESS',
+      value: value as T,
+      ...(failures.length > 0 ? { jobFailures: failures } : {}),
+    };
   } catch (error) {
     result = { system: handle.name, status: 'ERROR', error: toSystemError(error) };
   } finally {

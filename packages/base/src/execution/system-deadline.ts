@@ -30,7 +30,7 @@ export const CALL_CEILING_MS = 120_000;
 const SINGLE_REPLY = new Set(['call', 'query', 'queryOne', 'queryCount', 'callAndGetJobId', 'generateToken']);
 
 /** The `client.ops` reads, each answered by exactly one reply. Every other `ops` member is an operation. */
-const OPS_READS = new Set(['containerQuery', 'smbStatus']);
+export const OPS_READS = new Set(['containerQuery', 'smbStatus']);
 
 /** One system's handle for one call, and how to tell that the system was given up on. */
 export interface GuardedSystem {
@@ -116,7 +116,7 @@ export function guardSystem(handle: SystemHandle): GuardedSystem {
 }
 
 /** A view of `target` whose methods pass every Observable they return through `guard`. */
-function guardMethods<T extends object>(
+export function guardMethods<T extends object>(
   target: T,
   guard: (name: string, source: Observable<unknown>) => Observable<unknown>,
 ): T {

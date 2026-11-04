@@ -31,6 +31,10 @@ interface SetupOptions {
   onElicit?: (message: string) => ElicitResult | Promise<ElicitResult>;
   /** System names whose plan phase fails. */
   planFailsOn?: string[];
+  /** System names whose execute phase fails. */
+  executeFailsOn?: string[];
+  /** System names whose read-only handler fails. */
+  readFailsOn?: string[];
   elicitationTimeoutMs?: number;
   requireElicitation?: boolean;
 }
@@ -54,7 +58,9 @@ async function setup(options: SetupOptions = {}) {
   }
 
   const executeSpy = vi.fn(({ system }: { system: SystemHandle }) =>
-    Promise.resolve({ created: `${system.name}-snap` }),
+    options.executeFailsOn?.includes(system.name)
+      ? Promise.reject(new Error(`dataset is busy on ${system.name}`))
+      : Promise.resolve({ created: `${system.name}-snap` }),
   );
   const mutatingTool: MutatingTool = {
     name: 'snap_create',
@@ -91,7 +97,10 @@ async function setup(options: SetupOptions = {}) {
     requiredRole: Role.ReadOnly,
     mutating: false,
     resultGuidance: READ_GUIDANCE,
-    handler: ({ system }) => Promise.resolve(`${system.name}-healthy`),
+    handler: ({ system }) =>
+      options.readFailsOn?.includes(system.name)
+        ? Promise.reject(new Error(`pool.query failed on ${system.name}`))
+        : Promise.resolve(`${system.name}-healthy`),
   };
 
   const catalog = new ToolCatalog();
@@ -588,6 +597,64 @@ describe('tools/call — mutating, elicitation path', () => {
     expect(parseResults(text(result))).toEqual([
       { system: 'a', status: 'SUCCESS', value: { created: 'a-snap' } },
     ]);
+  });
+});
+
+describe('tools/call — a response in which nothing succeeded is an error', () => {
+  it('marks a read that failed on every system', async () => {
+    const { client } = await setup({ readFailsOn: ['a', 'b'] });
+    const result = await client.callTool({ name: 'pool_status', arguments: { systems: 'all' } });
+    expect((result as CallToolResult).isError).toBe(true);
+    expect(parseResults(text(result))).toHaveLength(2);
+  });
+
+  it('leaves a read that succeeded somewhere unmarked', async () => {
+    const { client } = await setup({ readFailsOn: ['b'] });
+    const result = await client.callTool({ name: 'pool_status', arguments: { systems: 'all' } });
+    expect((result as CallToolResult).isError).toBeUndefined();
+  });
+
+  it('marks a plan that could be made nowhere', async () => {
+    const { client, executeSpy } = await setup({
+      onElicit: () => ({ action: 'accept' }),
+      planFailsOn: ['a', 'b'],
+    });
+    const result = await client.callTool({ name: 'snap_create', arguments: { dataset: 'tank/x', systems: 'all' } });
+    expect(executeSpy).not.toHaveBeenCalled();
+    expect((result as CallToolResult).isError).toBe(true);
+  });
+
+  it('marks an approved execution that failed on every system, and does not present it as a success', async () => {
+    const { client } = await setup({ onElicit: () => ({ action: 'accept' }), executeFailsOn: ['a', 'b'] });
+    const result = await client.callTool({ name: 'snap_create', arguments: { dataset: 'tank/x', systems: 'all' } });
+    expect((result as CallToolResult).isError).toBe(true);
+    expect(text(result)).toMatch(/^Approved by the user in the client UI, and it failed on every system\./);
+  });
+
+  it('leaves an approved execution that succeeded somewhere unmarked', async () => {
+    const { client } = await setup({ onElicit: () => ({ action: 'accept' }), executeFailsOn: ['b'] });
+    const result = await client.callTool({ name: 'snap_create', arguments: { dataset: 'tank/x', systems: 'all' } });
+    expect((result as CallToolResult).isError).toBeUndefined();
+    expect(text(result)).toMatch(/^Approved by the user in the client UI\.\n/);
+  });
+
+  it('marks a result whose only success started a job that failed', async () => {
+    const executor = {
+      execute: vi.fn().mockResolvedValue({
+        type: 'RESULTS',
+        tool: 'pool_create',
+        results: [
+          { system: 'a', status: 'SUCCESS', value: { ended: true }, jobFailures: ['Job 4 ended FAILED: busy'] },
+        ],
+      }),
+    } as unknown as ToolExecutor;
+    const server = createServer({ catalog: new ToolCatalog(), executor, confirmations: new ConfirmationService() });
+    const client = new Client({ name: 'test-client', version: '0.0.0' }, {});
+    await connectPair(server, client);
+
+    const result = await client.callTool({ name: 'pool_create', arguments: {} });
+    expect((result as CallToolResult).isError).toBe(true);
+    expect(text(result)).toContain('Job 4 ended FAILED: busy');
   });
 });
 

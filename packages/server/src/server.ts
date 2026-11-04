@@ -12,6 +12,7 @@ import {
   type ExecutionOutcome,
   type ToolCatalog,
   type ToolExecutor,
+  succeeded,
 } from '@truenas/mcp-base';
 import { ElicitationGate, renderPlan } from '@/gate';
 import { VERSION } from '@/version';
@@ -50,6 +51,12 @@ function toMcpTool(tool: AdvertisedTool): McpTool {
 
 function textResult(text: string, isError = false): CallToolResult {
   return { content: [{ type: 'text', text }], ...(isError ? { isError: true } : {}) };
+}
+
+/** Results are an error to the client where no system's part of the call succeeded. */
+function resultsResult(outcome: ResultsOutcome, prefix?: string): CallToolResult {
+  const failed = outcome.results.length > 0 && !outcome.results.some(succeeded);
+  return textResult(resultsText(outcome, prefix), failed);
 }
 
 /**
@@ -118,7 +125,7 @@ export function createServer({
     try {
       const outcome = await executor.execute(name, args);
       if (outcome.type === 'RESULTS') {
-        return textResult(resultsText(outcome));
+        return resultsResult(outcome);
       }
       if (server.getClientCapabilities()?.elicitation) {
         return await approveAndExecute(outcome);
@@ -179,7 +186,10 @@ export function createServer({
     if (executed.type !== 'RESULTS') {
       throw new Error('Internal error: a confirmed call returned another plan');
     }
-    return textResult(resultsText(executed, 'Approved by the user in the client UI.'));
+    const prefix = executed.results.some(succeeded)
+      ? 'Approved by the user in the client UI.'
+      : 'Approved by the user in the client UI, and it failed on every system.';
+    return resultsResult(executed, prefix);
   }
 
   return server;

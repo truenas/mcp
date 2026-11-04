@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { TrueNasApiClient } from '@truenas/api-client';
+import { lastValueFrom, of, switchMap } from 'rxjs';
 import { ToolCatalog } from '@/catalog/catalog';
 import { MutatingTool, ReadOnlyTool, SystemHandle } from '@/catalog/tool';
 import { ConfirmationError, ConfirmationService, planKey } from '@/execution/confirmation';
@@ -864,5 +865,61 @@ describe('ToolExecutor — result guidance on the mutating paths', () => {
       throw new Error('expected RESULTS');
     }
     expect(executed.guidance).toBe('how to read what came back');
+  });
+});
+
+describe('ToolExecutor — a job the call started', () => {
+  it('audits a job that ended FAILED as a failure with its reason, not as ok', async () => {
+    const registry = new SystemRegistry();
+    const client = {
+      api: {
+        callAndGetJobId: () => of(42),
+        trackJob: () => of({ id: 42, state: 'FAILED', error: 'disk sdb is busy' }),
+      },
+    };
+    registry.add({ name: 'a', client: client as unknown as TrueNasApiClient });
+    const tool: MutatingTool = {
+      name: 'pool_make',
+      description: 'test',
+      inputSchema: { type: 'object', properties: {} },
+      requiredRole: Role.Full,
+      mutating: true,
+      destructiveness: 'reversible',
+      plan: async () => [{ method: 'pool.create', params: {}, description: 'create' }],
+      // A job-backed tool reports the failed job as data and returns.
+      execute: async ({ system }) => {
+        const { api } = system.client;
+        return lastValueFrom(api.callAndGetJobId('pool.scrub.scrub', ['tank']).pipe(switchMap((id) => api.trackJob(id))));
+      },
+    };
+    const catalog = new ToolCatalog();
+    catalog.register(tool);
+    const confirmations = new ConfirmationService();
+    const events: AuditEvent[] = [];
+    const executor = new ToolExecutor({
+      catalog,
+      registry,
+      confirmations,
+      audit: { record: (e) => void events.push(e) },
+    });
+
+    const planned = await executor.execute('pool_make', { systems: 'a' });
+    if (planned.type !== 'PLAN') throw new Error('expected plan');
+    const executed = await executor.execute('pool_make', {
+      systems: 'a',
+      confirmation_token: confirmations.mint(planned.key),
+    });
+
+    expect(executed.type === 'RESULTS' && executed.results).toEqual([
+      {
+        system: 'a',
+        status: 'SUCCESS',
+        value: { id: 42, state: 'FAILED', error: 'disk sdb is busy' },
+        jobFailures: ['Job 42 ended FAILED: disk sdb is busy'],
+      },
+    ]);
+    expect(events.find((e) => e.phase === 'execute')?.outcomes).toEqual([
+      { system: 'a', outcome: 'Job 42 ended FAILED: disk sdb is busy' },
+    ]);
   });
 });

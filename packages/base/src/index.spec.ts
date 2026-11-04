@@ -125,6 +125,7 @@ describe('the public barrel', () => {
         'planKey',
         'roleSatisfies',
         'stableStringify',
+        'succeeded',
       ].sort(),
     );
   });

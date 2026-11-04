@@ -341,10 +341,7 @@ export class ToolExecutor {
       phase,
       mutating: tool.mutating,
       args,
-      outcomes: results.map((r) => ({
-        system: r.system,
-        outcome: r.status === 'SUCCESS' ? 'ok' : r.error.message,
-      })),
+      outcomes: results.map((r) => ({ system: r.system, outcome: auditOutcome(r) })),
     };
     try {
       const result = this.audit.record(event);
@@ -355,4 +352,10 @@ export class ToolExecutor {
       this.onAuditError(error, event);
     }
   }
+}
+
+/** `ok`, the error message, or why a job the call started failed. */
+function auditOutcome(result: SystemResult<unknown>): string {
+  if (result.status === 'ERROR') return result.error.message;
+  return result.jobFailures === undefined ? 'ok' : result.jobFailures.join('; ');
 }
