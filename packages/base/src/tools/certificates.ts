@@ -585,8 +585,7 @@ export const certificateCsrCreate: MutatingTool = {
     'will carry. THE RESULT IS ABOUT THE JOB THIS CALL STARTED: the tool watches it for at most ' +
     '`watched_seconds` and then returns what it has, leaving the job going. `destructiveness` is ' +
     '`reversible`: nothing is deleted or changed. BUT NO TOOL IN THIS CATALOG DELETES A CERTIFICATE OR A ' +
-    'SIGNING REQUEST, so undoing this is a deletion a person makes in the web UI. ' +
-    CERTIFICATE_CSR_CREATE_GUIDANCE,
+    'SIGNING REQUEST, so undoing this is a deletion a person makes in the web UI.',
   resultGuidance: CERTIFICATE_CSR_CREATE_GUIDANCE,
   inputSchema: {
     type: 'object',

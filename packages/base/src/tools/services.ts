@@ -988,7 +988,7 @@ function comparedOrNull<T>(before: T | null, after: T | null): boolean | null {
   return before === null || after === null ? null : before !== after;
 }
 
-/** How to read `service_set_start_on_boot`'s result: its description's suffix, and its `resultGuidance` (#131). */
+/** How to read `service_set_start_on_boot`'s result: its `resultGuidance` (#131). */
 const SERVICE_SET_START_ON_BOOT_GUIDANCE =
   'THE SETTING IS READ BACK FROM THE SYSTEM RATHER THAN INFERRED FROM THE ' +
   'CALL BEING ACCEPTED: the method answers the service\'s row id and nothing ' +
@@ -1035,8 +1035,7 @@ export const serviceSetStartOnBoot: MutatingTool = {
     'THE WAY ASKED IS NOT AN ERROR: the call is planned and made like any ' +
     'other, and the result says it was already there. `destructiveness` is ' +
     '`reversible`: the same call with `start_on_boot` flipped puts it back. ' +
-    'This tool does not change a service\'s configuration. ' +
-    SERVICE_SET_START_ON_BOOT_GUIDANCE,
+    'This tool does not change a service\'s configuration.',
   resultGuidance: SERVICE_SET_START_ON_BOOT_GUIDANCE,
   inputSchema: {
     type: 'object',

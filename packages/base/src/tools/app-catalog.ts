@@ -266,8 +266,7 @@ export const appCatalogDetails: ReadOnlyTool = {
     'storage it can use, whether a password or other secret has to be chosen, and any other setting with no ' +
     'default, read the same way `app_install` reads it. `train` narrows either to one catalog train. The ' +
     "readme and the changelog are not reported. A catalog that could not be read, or a `train` it does not " +
-    'list, is an error. This tool installs and changes nothing. ' +
-    APP_CATALOG_GUIDANCE,
+    'list, is an error. This tool installs and changes nothing.',
   resultGuidance: APP_CATALOG_GUIDANCE,
   inputSchema: {
     type: 'object',

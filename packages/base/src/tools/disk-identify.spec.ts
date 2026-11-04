@@ -84,7 +84,7 @@ describe('disk_identify', () => {
     it('is a full-access, reversible mutation carrying its result guidance', () => {
       expect(diskIdentify.mutating).toBe(true);
       expect(diskIdentify.destructiveness).toBe('reversible');
-      expect(diskIdentify.description).toContain(diskIdentify.resultGuidance as string);
+      expect(diskIdentify.description).not.toContain(diskIdentify.resultGuidance as string);
       expect(diskIdentify.description).toContain('A DISK NO ENCLOSURE SLOT LISTS FAILS THE PLAN');
     });
   });

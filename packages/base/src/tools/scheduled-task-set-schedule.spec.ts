@@ -198,12 +198,12 @@ describe('scheduled_task_set_schedule', () => {
     expect(description).toContain('`scheduled_task_set_enabled`');
   });
 
-  it('delivers the result account with the result, and still carries it in the description', () => {
+  it('delivers the result account with the result, and not in the description', () => {
     const guidance = scheduledTaskSetSchedule.resultGuidance ?? '';
     expect(guidance).toContain('WHICH IS TWO OUTCOMES AND NOT ONE');
     expect(guidance).toContain('FALSE IS NOT A SUCCESS');
     expect(guidance).toContain('`previously_unscheduled`');
-    expect(scheduledTaskSetSchedule.description.endsWith(guidance)).toBe(true);
+    expect(scheduledTaskSetSchedule.description).not.toContain(guidance);
   });
 
   it('normalizes args: keeps the three and drops unknown top-level keys', () => {

@@ -406,8 +406,7 @@ export const bootEnvironmentActivate: MutatingTool = {
     'and whether the other node is changed too is (unconfirmed). Under fan-out this runs on every system ' +
     "selected, under one confirmation, and the plan is made per system — read each system's. `destructiveness` " +
     'is `reversible`: this tool called with the `previous_next_boot` the result reports puts the mark back. ' +
-    'Cloning, renaming, destroying and keeping boot environments are not done here. ' +
-    ACTIVATE_GUIDANCE,
+    'Cloning, renaming, destroying and keeping boot environments are not done here.',
   resultGuidance: ACTIVATE_GUIDANCE,
   inputSchema: {
     type: 'object',

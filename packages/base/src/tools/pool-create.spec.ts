@@ -143,11 +143,11 @@ describe('pool_create', () => {
     });
 
     it('does not partition a false ended', () => {
-      expect(poolCreate.description).toContain('FALSE MEANS NOTHING WAS ESTABLISHED AND IS NOT ONE ANSWER');
+      expect(poolCreate.resultGuidance).toContain('FALSE MEANS NOTHING WAS ESTABLISHED AND IS NOT ONE ANSWER');
     });
 
-    it('ends with the result guidance it carries', () => {
-      expect(poolCreate.description.endsWith(poolCreate.resultGuidance ?? '')).toBe(true);
+    it('does not advertise the result guidance it carries', () => {
+      expect(poolCreate.description).not.toContain(poolCreate.resultGuidance ?? '');
     });
   });
 

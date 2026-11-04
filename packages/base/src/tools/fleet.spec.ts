@@ -1111,17 +1111,16 @@ describe('fleet_compliance_report — result guidance', () => {
    * text, so nothing could catch it. These pin the two properties that would
    * have. Fifty-three more tools take the same edit.
    */
-  it('appends the same guidance text it delivers, from one source', () => {
-    // Structural rather than held here: both fields reference one hoisted
-    // const, so a reflow cannot drop a line from one copy — there is no second
-    // copy. This asserts the arrangement rather than the text, and it is what
-    // fails if someone reintroduces a literal in either field.
-    expect(fleetComplianceReport.description).toContain(
+  it('does not advertise its guidance, and keeps its cross-tool pointers in the description', () => {
+    // The pointers tell a caller this tool cannot answer their question, which
+    // they need before choosing it (truenas-mcp#66).
+    expect(fleetComplianceReport.description).not.toContain(
       fleetComplianceReport.resultGuidance ?? '',
     );
-    expect(fleetComplianceReport.description.endsWith(
-      fleetComplianceReport.resultGuidance ?? '',
-    )).toBe(true);
+    for (const pointer of ['`audit_config`', '`audit_log_query`', '`share_access`', '`iscsi_list`', '`nvmeof_list`']) {
+      expect(fleetComplianceReport.description).toContain(pointer);
+    }
+    expect(fleetComplianceReport.description).toContain('This tool only reads.');
   });
 
   it('states the expiry horizon and the entry cap, both interpolated', () => {

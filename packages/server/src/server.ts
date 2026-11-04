@@ -57,13 +57,13 @@ function textResult(text: string, isError = false): CallToolResult {
  * results as a JSON block, and — when the core attached it — the tool's
  * result guidance after the data it is about.
  *
- * The guidance is the interpretation half of a tool's description (null /
- * empty / unreadable conventions, what a field does not establish), which the
- * core delivers with the first data-bearing result per tool per session
- * instead of advertising it in every `tools/list`. Rendering it here is what
- * lets the core stop carrying that text in `description`, so the field must
- * never be dropped: its absence on a later call means "already delivered",
- * and a caller that never saw it would be left without the caveats.
+ * The guidance is how to read a tool's result (null / empty / unreadable
+ * conventions, what a field does not establish), which the core delivers with
+ * the first data-bearing result per tool per session instead of advertising it
+ * in every `tools/list`. No description carries that text, so this is the only
+ * place a caller sees it and the field must never be dropped: its absence on a
+ * later call means "already delivered", and a caller that never saw it would be
+ * left without the caveats.
  */
 function resultsText(outcome: ResultsOutcome, prefix?: string): string {
   const body = JSON.stringify(outcome.results, null, 2);

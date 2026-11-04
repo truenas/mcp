@@ -115,7 +115,7 @@ describe('dataset_rename', () => {
       expect(datasetRename.destructiveness).toBe('reversible');
       expect(datasetRename.description).toContain('BUT NOT WHAT BROKE IN BETWEEN');
       expect(datasetRename.description).toContain('DOES NOT CLAIM THE SYSTEM WILL');
-      expect(datasetRename.description).toContain(datasetRename.resultGuidance as string);
+      expect(datasetRename.description).not.toContain(datasetRename.resultGuidance as string);
     });
   });
 

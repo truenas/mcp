@@ -1430,9 +1430,10 @@ describe('app_logs', () => {
     expect(events.mock.calls[0][1]).toMatchObject({ tail_lines: 1_001 });
   });
 
-  it('delivers the account of its fields with the result as well as in the description', () => {
+  it('delivers the account of its fields with the result, and not in the description', () => {
     expect(appLogs.resultGuidance).toContain('NOTHING_ARRIVED');
-    expect(appLogs.description.endsWith(appLogs.resultGuidance ?? '')).toBe(true);
+    expect(appLogs.description).not.toContain('NOTHING_ARRIVED');
+    expect(appLogs.description).toContain('`app_engine_status` says whether the engine is up');
   });
 
   it('is read-only and requires only the application name', () => {

@@ -899,9 +899,9 @@ describe('service_set_start_on_boot', () => {
     expect(serviceSetStartOnBoot.description).toContain('`service_control` is what starts or stops it now');
   });
 
-  it('carries the reading of its result as guidance, and still in the description', () => {
+  it('carries the reading of its result as guidance, and not in the description', () => {
     expect(serviceSetStartOnBoot.resultGuidance).toContain('`confirmed: false` IS NOT A SUCCESS');
-    expect(serviceSetStartOnBoot.description.endsWith(serviceSetStartOnBoot.resultGuidance ?? '')).toBe(true);
+    expect(serviceSetStartOnBoot.description).not.toContain(serviceSetStartOnBoot.resultGuidance ?? '');
   });
 
   it('is named by the two sibling tools as what changes the boot setting', () => {

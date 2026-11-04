@@ -680,8 +680,7 @@ export const poolScrubTasksList: ReadOnlyTool = {
     'covers the data pools; the boot pool\'s scrub interval is a different ' +
     'setting this catalog does not read. THIS TOOL ONLY READS: it does not start ' +
     'a scrub now, which `pool_scrub_run` does, and does not delete a task, which ' +
-    'nothing in this catalog does. ' +
-    SCRUB_LIST_GUIDANCE,
+    'nothing in this catalog does.',
   resultGuidance: SCRUB_LIST_GUIDANCE,
   inputSchema: { type: 'object', properties: {} },
   requiredRole: Role.ReadOnly,
@@ -1017,8 +1016,7 @@ export const poolScrubTaskCreate: MutatingTool = {
     'if no pool of that name is listed then. `destructiveness` is `reversible`, ' +
     'but NO TOOL IN THIS CATALOG DELETES A SCRUB TASK: undoing this means ' +
     'disabling the task with `pool_scrub_task_update`, or deleting it outside ' +
-    'this catalog. ' +
-    SCRUB_CREATE_GUIDANCE,
+    'this catalog.',
   resultGuidance: SCRUB_CREATE_GUIDANCE,
   inputSchema: {
     type: 'object',
@@ -1191,8 +1189,7 @@ export const poolScrubTaskUpdate: MutatingTool = {
     'EACH VALUE SENT BESIDE THE ONE THE TASK HOLDS NOW, with the schedule as its ' +
     'five cron fields exactly. SENDING A TASK A VALUE IT ALREADY HOLDS IS NOT AN ' +
     'ERROR. This tool cannot create, delete or run a task; `pool_scrub_task_create` ' +
-    'creates one. ' +
-    SCRUB_UPDATE_GUIDANCE,
+    'creates one.',
   resultGuidance: SCRUB_UPDATE_GUIDANCE,
   inputSchema: {
     type: 'object',
@@ -1421,11 +1418,15 @@ async function attemptScrubReport(ctx: ToolContext, name: string): Promise<Scrub
 }
 
 /**
- * How to read a `pool_scrub_run` result, delivered with it (#131) and kept in
- * the description until an adapter renders it. It carries the pointers to
- * `storage_scrub_history` and `tasks_recent_runs`, which are how a scrub is
- * followed after the watch and belong in the description either way.
+ * How a scrub is followed after the watch. Selection class as well as result
+ * guidance, so it ends `pool_scrub_run`'s description and sits in its guidance.
  */
+const SCRUB_FOLLOW_UP =
+  'TO FOLLOW A SCRUB AFTERWARDS, call `storage_scrub_history` for the pool\'s state, start time ' +
+  'and running error count, and `tasks_recent_runs` with this result\'s `job_id` for the job\'s ' +
+  'own state and progress. ';
+
+/** How to read a `pool_scrub_run` result, delivered with it and not advertised (#131, truenas-mcp#66). */
 const SCRUB_RUN_GUIDANCE =
   '`scrub` is the pool\'s last scrub READ WHEN THE WATCH ENDS, in exactly the fields and states ' +
   '`storage_scrub_history` reports — so after a START, `SCANNING` is a scrub running on the pool ' +
@@ -1434,9 +1435,8 @@ const SCRUB_RUN_GUIDANCE =
   'the record of an EARLIER scrub — compare `started_at`. `scrub_lookup` is `FOUND` where that ' +
   'read listed the pool, `NOT_FOUND` where it completed and did not, and `UNREADABLE` where it ' +
   'failed, with `scrub_read_error` saying why; `scrub` is null under the last two, which is this ' +
-  'tool being unable to say and not the scrub having failed. TO FOLLOW A SCRUB AFTERWARDS, call ' +
-  '`storage_scrub_history` for the pool\'s state, start time and running error count, and ' +
-  '`tasks_recent_runs` with this result\'s `job_id` for the job\'s own state and progress. ' +
+  'tool being unable to say and not the scrub having failed. ' +
+  SCRUB_FOLLOW_UP +
   '`ended` is whether the job was ESTABLISHED to have reached a state it will not move out of; ' +
   'FALSE MEANS NOTHING WAS ESTABLISHED AND IS NOT ONE ANSWER — the job is still going, or ' +
   'following it failed, or it reached a state the client does not treat as final, or no job was ' +
@@ -1472,7 +1472,7 @@ export const poolScrubRun: MutatingTool = {
     'rather than assuming nothing happened. This tool does not change the periodic scrub tasks; ' +
     '`pool_scrub_task_create` and `pool_scrub_task_update` do. `job_abort` does not stop a scrub; ' +
     'STOP here does. ' +
-    SCRUB_RUN_GUIDANCE,
+    SCRUB_FOLLOW_UP.trimEnd(),
   resultGuidance: SCRUB_RUN_GUIDANCE,
   inputSchema: {
     type: 'object',
@@ -1933,8 +1933,7 @@ export const poolDeviceSetOnline: MutatingTool = {
     'state asked for is not an error. `destructiveness` is `reversible`: the ' +
     'reverse call brings the device back, and destroys no data either way — but a ' +
     'device taken offline adds nothing to its vdev\'s redundancy until it is back ' +
-    'and resilvered. ' +
-    DEVICE_GUIDANCE,
+    'and resilvered.',
   resultGuidance: DEVICE_GUIDANCE,
   inputSchema: {
     type: 'object',
@@ -2472,8 +2471,8 @@ function createdPool(row: Record<string, unknown>) {
 }
 
 /**
- * How to read a `pool_create` result, delivered with it (#131) and kept in the
- * description until an adapter renders it.
+ * How to read a `pool_create` result, delivered with it and not advertised
+ * (#131, truenas-mcp#66).
  */
 const POOL_CREATE_GUIDANCE =
   '`pool` is the pool READ WHEN THE WATCH ENDS, as the system created it: `storage_pool_status`\'s ' +
@@ -2517,8 +2516,7 @@ export const poolCreate: MutatingTool = {
     `WATCH ENDED: this tool follows the job for at most ${POOL_CREATE_WATCH_SECONDS} seconds, then ` +
     'reads the pool and returns. A failure BEFORE anything was seen of the job fails this call, and ' +
     'even then the disks MAY HAVE BEEN ERASED: read `storage_pool_status` and `disks_list` rather ' +
-    'than assuming nothing happened. ' +
-    POOL_CREATE_GUIDANCE,
+    'than assuming nothing happened.',
   resultGuidance: POOL_CREATE_GUIDANCE,
   inputSchema: {
     type: 'object',

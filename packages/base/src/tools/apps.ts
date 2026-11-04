@@ -138,7 +138,7 @@ function portalAddress(url: string, host: string | null): string | null {
 
 /**
  * How to read the `web_interfaces` of an `apps_list` result, delivered with it
- * as well as in the description (#131).
+ * and not advertised (#131, truenas-mcp#66).
  */
 const APPS_LIST_WEB_GUIDANCE =
   '`web_interfaces` lists the web interfaces the system reports for each app, one entry per portal: `name` is ' +
@@ -177,8 +177,7 @@ export const appsList: ReadOnlyTool = {
     'of the list for carrying one, so a null never shortens this list. THERE ' +
     'IS NO PARTIAL ANSWER HERE: the listing either succeeds or this tool ' +
     'fails, so a null is always about one field of one app rather than about ' +
-    'a read that did not happen. ' +
-    APPS_LIST_WEB_GUIDANCE,
+    'a read that did not happen.',
   resultGuidance: APPS_LIST_WEB_GUIDANCE,
   inputSchema: { type: 'object', properties: {} },
   requiredRole: Role.ReadOnly,
@@ -1026,8 +1025,7 @@ export const appUpgrade: MutatingTool = {
     '`app_rollback` moves the application back to a version it previously ran. ' +
     DATA_CAVEAT +
     ' THE RESULT IS ABOUT THE JOB THIS CALL STARTED: the tool watches it for at most `watched_seconds` and ' +
-    'then returns what it has, leaving the upgrade going. ' +
-    APP_UPGRADE_GUIDANCE,
+    'then returns what it has, leaving the upgrade going.',
   resultGuidance: APP_UPGRADE_GUIDANCE,
   inputSchema: {
     type: 'object',
@@ -1137,8 +1135,7 @@ export const appRollback: MutatingTool = {
     ' This tool always sends `rollback_snapshot: false` and takes no argument to change that, so the ' +
     "application's data is left as the newer version left it. `destructiveness` is `reversible`: `app_upgrade` " +
     'moves the version forward again. THE RESULT IS ABOUT THE JOB THIS CALL STARTED: the tool watches it for ' +
-    'at most `watched_seconds` and then returns what it has, leaving the rollback going. ' +
-    APP_ROLLBACK_GUIDANCE,
+    'at most `watched_seconds` and then returns what it has, leaving the rollback going.',
   resultGuidance: APP_ROLLBACK_GUIDANCE,
   inputSchema: {
     type: 'object',
@@ -1366,8 +1363,7 @@ export const appStart: MutatingTool = {
     'the state it read as. AN APPLICATION ALREADY RUNNING IS NOT REFUSED AND IS NOT AN ERROR, BUT STARTING ONE IS ' +
     `NOT A NO-OP: ${APP_START_RECREATES} \`destructiveness\` is \`reversible\`: \`app_stop\` stops it again. ` +
     'THE RESULT IS ABOUT THE JOB THIS CALL STARTED: the tool watches it for at most `watched_seconds` and then ' +
-    'returns what it has, leaving the start going. ' +
-    APP_START_GUIDANCE,
+    'returns what it has, leaving the start going.',
   resultGuidance: APP_START_GUIDANCE,
   inputSchema: {
     type: 'object',
@@ -1427,8 +1423,7 @@ export const appStop: MutatingTool = {
     `the state it read as. ${APP_STOP_INTERRUPTS} AN APPLICATION ALREADY STOPPED IS NOT REFUSED AND IS NOT AN ` +
     'ERROR: the call is made and the result says it was already stopped. `destructiveness` is `reversible`: ' +
     '`app_start` starts it again. THE RESULT IS ABOUT THE JOB THIS CALL STARTED: the tool watches it for at most ' +
-    '`watched_seconds` and then returns what it has, leaving the stop going. ' +
-    APP_POWER_GUIDANCE,
+    '`watched_seconds` and then returns what it has, leaving the stop going.',
   resultGuidance: APP_POWER_GUIDANCE,
   inputSchema: {
     type: 'object',
@@ -1695,9 +1690,9 @@ async function readContainerLog(
 }
 
 /**
- * How to read an `app_logs` result, delivered with it as well as in the
- * description (#131). The pointer to `app_engine_status` for an empty
- * `containers` is selection class and stays in the description too.
+ * How to read an `app_logs` result, delivered with it and not advertised (#131,
+ * truenas-mcp#66). The pointer to `app_engine_status` for an empty
+ * `containers` is selection class, and the description states it too.
  */
 const APP_LOGS_GUIDANCE =
   'Each entry in `containers` is one container: `service_name` is the application service it runs, ' +
@@ -1733,8 +1728,7 @@ export const appLogs: ReadOnlyTool = {
     `${APP_LOG_QUIET_MS / 1000} second passes with no line, or for ${APP_LOG_CEILING_MS / 1000} seconds at ` +
     "most, and a call can take that long. THE TEXT IS THE APPLICATION'S OWN OUTPUT, passed through as written, " +
     'and can contain anything the application printed, a credential among them. This tool reads output and ' +
-    "nothing else: it does not start, stop or change an application, and a virtual machine's log is `vm_logs`. " +
-    APP_LOGS_GUIDANCE,
+    "nothing else: it does not start, stop or change an application, and a virtual machine's log is `vm_logs`.",
   resultGuidance: APP_LOGS_GUIDANCE,
   inputSchema: {
     type: 'object',
@@ -1916,8 +1910,7 @@ export const appsPoolSet: MutatingTool = {
     'makes on the chosen pool. `destructiveness` is `reversible`, but NO TOOL HERE UNDOES IT: clearing the ' +
     'pool again stops the app engine and every application on it. THE RESULT IS ABOUT THE JOB THIS CALL ' +
     'STARTED: the tool watches it for at most `watched_seconds`, leaving it going, and then reads the app ' +
-    'engine as `app_engine_status` does, which says whether applications are ready to install. ' +
-    APPS_POOL_SET_GUIDANCE,
+    'engine as `app_engine_status` does, which says whether applications are ready to install.',
   resultGuidance: APPS_POOL_SET_GUIDANCE,
   inputSchema: {
     type: 'object',
@@ -2462,8 +2455,7 @@ export const appInstall: MutatingTool = {
     'form are read again immediately before the call, with the same refusals. `destructiveness` is ' +
     '`reversible`, BUT NO TOOL IN THIS CATALOG DELETES AN APP, so undoing this is a deletion a person makes in ' +
     'the web UI. THE RESULT IS ABOUT THE JOB THIS CALL STARTED: the tool watches it for at most ' +
-    '`watched_seconds`, leaving the install going, and then reads the app to say whether it is running. ' +
-    APP_INSTALL_GUIDANCE,
+    '`watched_seconds`, leaving the install going, and then reads the app to say whether it is running.',
   resultGuidance: APP_INSTALL_GUIDANCE,
   inputSchema: {
     type: 'object',

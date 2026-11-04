@@ -106,18 +106,20 @@ describe('pool_scrub_run', () => {
       expect(poolScrubRun.description).toContain('PAUSE keeps the scrub\'s progress');
     });
 
-    it('names how to follow a scrub after the watch', () => {
-      expect(poolScrubRun.description).toContain('TO FOLLOW A SCRUB AFTERWARDS');
-      expect(poolScrubRun.description).toContain('`storage_scrub_history`');
-      expect(poolScrubRun.description).toContain('`tasks_recent_runs` with this result\'s `job_id`');
+    it('names how to follow a scrub after the watch, in both fields', () => {
+      for (const text of [poolScrubRun.description, poolScrubRun.resultGuidance ?? '']) {
+        expect(text).toContain('TO FOLLOW A SCRUB AFTERWARDS');
+        expect(text).toContain('`storage_scrub_history`');
+        expect(text).toContain('`tasks_recent_runs` with this result\'s `job_id`');
+      }
     });
 
     it('does not partition a false ended', () => {
-      expect(poolScrubRun.description).toContain('FALSE MEANS NOTHING WAS ESTABLISHED AND IS NOT ONE ANSWER');
+      expect(poolScrubRun.resultGuidance).toContain('FALSE MEANS NOTHING WAS ESTABLISHED AND IS NOT ONE ANSWER');
     });
 
-    it('ends with the result guidance it carries', () => {
-      expect(poolScrubRun.description.endsWith(poolScrubRun.resultGuidance ?? '')).toBe(true);
+    it('does not advertise the result guidance it carries', () => {
+      expect(poolScrubRun.description).not.toContain('FALSE MEANS NOTHING WAS ESTABLISHED');
     });
   });
 

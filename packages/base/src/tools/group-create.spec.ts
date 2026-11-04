@@ -68,7 +68,7 @@ describe('group_create', () => {
   it('says it deletes nothing, that the system chooses the gid, and where privileges are read', () => {
     expect(groupCreate.description).toContain('NO TOOL IN THIS CATALOG DELETES A GROUP');
     expect(groupCreate.description).toContain('THE SYSTEM CHOOSES THE GID');
-    expect(groupCreate.description).toContain('`privileges_list`');
+    expect(groupCreate.resultGuidance).toContain('`privileges_list`');
     expect(groupCreate.description).toContain('`user_create`');
   });
 

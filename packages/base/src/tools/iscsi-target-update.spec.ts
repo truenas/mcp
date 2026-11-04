@@ -69,7 +69,7 @@ describe('iscsi_target_update', () => {
     expect(description).toContain('PLANNING AGAINST AN id NO iSCSI TARGET HAS FAILS');
     expect(description).toContain('`groups` REPLACES THE WHOLE LIST');
     expect(description).toContain('RENAMING A TARGET CHANGES THE IQN INITIATORS CONNECT TO');
-    expect(description).toContain('`changed` must not be read without it');
+    expect(iscsiTargetUpdate.resultGuidance).toContain('`changed` must not be read without it');
   });
 
   it('normalizes args: keeps the id and the settings passed, in schema order, drops unknown keys', () => {

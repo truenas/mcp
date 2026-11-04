@@ -742,8 +742,19 @@ const REPLICATION_EFFECTS_SOURCE =
   'and nothing here reads the destination to work it out.';
 
 /**
- * How to read the result: delivered with it and appended to the description,
- * the split `app_start`'s guidance takes (#131).
+ * How a run still going is followed after the watch. Selection class as well
+ * as result guidance, so it ends `replication_run`'s description and sits in
+ * its guidance.
+ */
+const REPLICATION_FOLLOW_UP =
+  'A RUN STILL GOING IS FOLLOWED BY THAT `job_id`, WHICH MATCHES `id` IN ' +
+  "`tasks_recent_runs` — that tool reports the job's progress and state — " +
+  'and by `task_id` in `replication_status`, which reports the task\'s own ' +
+  'last-run state under the same `id`. ';
+
+/**
+ * How to read the result, delivered with it and not advertised (#131,
+ * truenas-mcp#66).
  */
 const REPLICATION_RUN_GUIDANCE =
   'THE WATCH ALSO ENDS IF FOLLOWING THE JOB FAILS — a dropped connection, a failed read of the job ' +
@@ -773,10 +784,8 @@ const REPLICATION_RUN_GUIDANCE =
   'where the job ended and recorded no time this tool could read. `job_id` ' +
   "is the job's numeric identity, TAKEN FROM THE JOB EVENT THAT NAMED THIS " +
   'REQUEST, so it is reported even where the watch established nothing else. ' +
-  'A RUN STILL GOING IS FOLLOWED BY THAT `job_id`, WHICH MATCHES `id` IN ' +
-  "`tasks_recent_runs` — that tool reports the job's progress and state — " +
-  'and by `task_id` in `replication_status`, which reports the task\'s own ' +
-  'last-run state under the same `id`. `job_id` is null where no job event ' +
+  REPLICATION_FOLLOW_UP +
+  '`job_id` is null where no job event ' +
   'named the job within the watch, or named it with an id this tool could ' +
   'not read; NEITHER MEANS THE RUN DID NOT START. `task_id` is the `id` that ' +
   'was asked for and `watched_seconds` the CEILING that applied to the ' +
@@ -814,7 +823,7 @@ export const replicationRun: MutatingTool = {
     "RUNNING JOB — `job_abort`, given this result's `job_id`, is how a run is " +
     'stopped — it cannot create, change or delete a replication task, and it ' +
     'CANNOT UNDO WHAT THE RUN DESTROYS AT THE DESTINATION. ' +
-    REPLICATION_RUN_GUIDANCE,
+    REPLICATION_FOLLOW_UP.trimEnd(),
   resultGuidance: REPLICATION_RUN_GUIDANCE,
   inputSchema: {
     type: 'object',

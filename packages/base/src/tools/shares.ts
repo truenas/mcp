@@ -314,8 +314,7 @@ export const sharesList: ReadOnlyTool = {
     'not among these fields. iSCSI targets and NVMe-oF subsystems are not ' +
     'shares in this sense and are not listed. `addresses` on each share is ' +
     'where a computer opens it: `windows`, `url` and `by_name` on an SMB ' +
-    'share, `address` and `by_name` on an NFS export. ' +
-    SHARE_ADDRESS_GUIDANCE,
+    'share, `address` and `by_name` on an NFS export.',
   resultGuidance: SHARE_ADDRESS_GUIDANCE,
   inputSchema: { type: 'object', properties: {} },
   requiredRole: Role.ReadOnly,
@@ -745,19 +744,21 @@ function ambiguous(selector: Selector, matches: AccessTarget[]): Error {
 }
 
 /**
- * The interpretation half of this tool's description (#131), hoisted so the two
- * fields cannot drift: `description` is this text appended to the selection half,
- * and `resultGuidance` is this text. One copy means a reflow cannot drop a line
- * from one of them — the round-one failure on this very literal — and the
- * follow-up that stops advertising it deletes a reference rather than 140 lines.
- *
- * **It ends at the literal's end, so it carries four sentences that are selection
- * class by `resultGuidance`'s own rule** — the pointers at `audit_config`,
- * `audit_log_query`, `share_access` and `iscsi_list`/`nvmeof_list`, plus the
- * read-only statement. A cross-tool pointer tells a caller this tool cannot
- * answer their question, which is worth knowing BEFORE choosing it. The follow-up
- * must leave those in `description` rather than deleting the whole reference.
+ * What `share_access` does not read, so that its answer is an upper bound on
+ * access. A caller needs this before choosing the tool as well as when reading
+ * its result, so it ends both the description and the guidance.
  */
+const SHARE_ACCESS_LIMITS =
+  'This tool reads access and changes none of it. It does not report Unix mode ' +
+  'bits, the SMB service\'s own bind addresses, which users are members of a ' +
+  'group named here (except the one `account` names), whether a dataset is ' +
+  'locked by encryption or set read-only as a ZFS property, whether the SMB ' +
+  'or NFS service is running, or how the NFS server resolves the groups a ' +
+  'client sends — so a principal this reports as having access can still be ' +
+  'stopped by something outside these fields, and this is an upper bound on ' +
+  'access rather than a proof of it.';
+
+/** How to read a `share_access` result, delivered with it and not advertised (#131, truenas-mcp#66). */
 const SHARE_ACCESS_RESULT_GUIDANCE =
   '`failures` reports a protocol whose ' +
   'share list could not be read, as `protocol` and `error`, and is empty ' +
@@ -890,15 +891,8 @@ const SHARE_ACCESS_RESULT_GUIDANCE =
   'which machine it connects from. Over NFS the answer is for a request ' +
   'arriving with this account\'s uid and the groups TrueNAS lists for it; a ' +
   'mapping that replaces them makes it null, naming the account to ask about ' +
-  'instead, and so does root, whose requests root squashing decides. This ' +
-  'tool reads access and changes none of it. It does not report Unix mode ' +
-  'bits, the SMB service\'s own bind addresses, which users are members of a ' +
-  'group named here (except the one `account` names), whether a dataset is ' +
-  'locked by encryption or set read-only as a ZFS property, whether the SMB ' +
-  'or NFS service is running, or how the NFS server resolves the groups a ' +
-  'client sends — so a principal this reports as having access can still be ' +
-  'stopped by something outside these fields, and this is an upper bound on ' +
-  'access rather than a proof of it.';
+  'instead, and so does root, whose requests root squashing decides. ' +
+  SHARE_ACCESS_LIMITS;
 
 export const shareAccess: ReadOnlyTool = {
   name: 'share_access',
@@ -916,7 +910,7 @@ export const shareAccess: ReadOnlyTool = {
     'memberships taken into account and the entry that decided named; an ' +
     'account the system does not list is an error. Only accounts the system ' +
     'itself holds are searched, not directory-service ones. ' +
-    SHARE_ACCESS_RESULT_GUIDANCE,
+    SHARE_ACCESS_LIMITS,
   resultGuidance: SHARE_ACCESS_RESULT_GUIDANCE,
   inputSchema: {
     type: 'object',
@@ -1972,8 +1966,7 @@ export const smbShareCreate: MutatingTool = {
     '(unconfirmed); a refusal is reported in the result. ' +
     '`destructiveness` is `reversible`, but NO TOOL IN THIS CATALOG DELETES AN SMB ' +
     'SHARE: undoing this means switching it off with `share_set_enabled`, or ' +
-    'deleting it outside this catalog. ' +
-    SMB_CREATE_GUIDANCE,
+    'deleting it outside this catalog.',
   resultGuidance: SMB_CREATE_GUIDANCE,
   inputSchema: {
     type: 'object',
@@ -2151,8 +2144,7 @@ export const smbShareUpdate: MutatingTool = {
     'false` cuts off whoever is connected, which this tool does not read and ' +
     '`smb_clients` lists. SENDING A SHARE A VALUE IT ALREADY HOLDS IS NOT AN ERROR. This ' +
     'tool cannot create or delete a share; `smb_share_create` creates one, and ' +
-    '`share_set_enabled` switches one on or off alone. ' +
-    SMB_UPDATE_GUIDANCE,
+    '`share_set_enabled` switches one on or off alone.',
   resultGuidance: SMB_UPDATE_GUIDANCE,
   inputSchema: {
     type: 'object',
@@ -2774,8 +2766,7 @@ export const nfsShareCreate: MutatingTool = {
     '(unconfirmed). It does not start the NFS service, which `service_control` does. ' +
     '`destructiveness` is `reversible`, but NO TOOL IN THIS CATALOG DELETES AN NFS ' +
     'EXPORT: undoing this means switching it off with `share_set_enabled`, or deleting it ' +
-    'outside this catalog. ' +
-    NFS_CREATE_GUIDANCE,
+    'outside this catalog.',
   resultGuidance: NFS_CREATE_GUIDANCE,
   inputSchema: {
     type: 'object',
@@ -2893,8 +2884,7 @@ export const nfsShareUpdate: MutatingTool = {
     '`path` means clients mounting the old path no longer find it; `enabled: false` cuts ' +
     'off every client with it mounted, which `nfs_clients` reports. SENDING AN EXPORT A ' +
     'VALUE IT ALREADY HOLDS IS NOT AN ERROR. This tool cannot create or delete an export; ' +
-    '`nfs_share_create` creates one, and `share_set_enabled` switches one on or off alone. ' +
-    NFS_UPDATE_GUIDANCE,
+    '`nfs_share_create` creates one, and `share_set_enabled` switches one on or off alone.',
   resultGuidance: NFS_UPDATE_GUIDANCE,
   inputSchema: {
     type: 'object',

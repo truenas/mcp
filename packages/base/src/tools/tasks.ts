@@ -2304,8 +2304,8 @@ async function retentionChangeSentence(
 }
 
 /**
- * The account of the result, delivered with it (#131) and also still carried in
- * the description, as every tool's is until an adapter renders the field.
+ * The account of the result, delivered with it and not advertised (#131,
+ * truenas-mcp#66).
  */
 const SCHEDULE_SET_GUIDANCE =
   '`requested_schedule` is exactly what was sent. `previous_schedule` is the ' +
@@ -2383,8 +2383,7 @@ export const scheduledTaskSetSchedule: MutatingTool = {
     'the plan. PLANNING AGAINST AN id NO TASK OF THAT KIND HAS FAILS, naming the ' +
     'id, the kind searched and the tool that lists it, and a failure here is very ' +
     'often the wrong `kind` rather than a missing task. SENDING A TASK THE SCHEDULE ' +
-    'IT ALREADY HAS IS NOT AN ERROR. ' +
-    SCHEDULE_SET_GUIDANCE,
+    'IT ALREADY HAS IS NOT AN ERROR.',
   resultGuidance: SCHEDULE_SET_GUIDANCE,
   inputSchema: {
     type: 'object',
@@ -2700,8 +2699,7 @@ export const snapshotTaskCreate: MutatingTool = {
     'on a dataset that already has one is not checked here. `destructiveness` is `reversible`, ' +
     'but NO TOOL IN THIS CATALOG DELETES A PERIODIC SNAPSHOT TASK: undoing this means disabling it ' +
     'with `scheduled_task_set_enabled`, or deleting it outside this catalog, and neither brings back ' +
-    'a snapshot its retention already destroyed. ' +
-    SNAPSHOT_TASK_CREATE_GUIDANCE,
+    'a snapshot its retention already destroyed.',
   resultGuidance: SNAPSHOT_TASK_CREATE_GUIDANCE,
   inputSchema: {
     type: 'object',
@@ -4095,8 +4093,7 @@ export const jobAbort: MutatingTool = {
     'off the list, or one that does not report itself abortable; a different job ON the list under the same id ' +
     'is not told apart from the one the plan named. A job that finishes between the plan and its confirmation ' +
     'is not refused, and is reported in the state it finished in. After the call the tool follows the job for ' +
-    'at most `watched_seconds` and returns what it has. ' +
-    ABORT_GUIDANCE,
+    'at most `watched_seconds` and returns what it has.',
   resultGuidance: ABORT_GUIDANCE,
   inputSchema: {
     type: 'object',

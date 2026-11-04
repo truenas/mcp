@@ -880,18 +880,10 @@ function updateUnreadable(read: UpdateRead, system: string): Unreadable[] {
  * setting it was asked for.
  */
 /**
- * The interpretation half of this tool's description (#131), hoisted so the two
- * fields cannot drift: `description` is this text appended to the selection half,
- * and `resultGuidance` is this text. One copy means a reflow cannot drop a line
- * from one of them — the round-one failure on this very literal — and the
- * follow-up that stops advertising it deletes a reference rather than 140 lines.
- *
- * **It ends at the literal's end, so it carries four sentences that are selection
- * class by `resultGuidance`'s own rule** — the pointers at `audit_config`,
- * `audit_log_query`, `share_access` and `iscsi_list`/`nvmeof_list`, plus the
- * read-only statement. A cross-tool pointer tells a caller this tool cannot
- * answer their question, which is worth knowing BEFORE choosing it. The follow-up
- * must leave those in `description` rather than deleting the whole reference.
+ * How to read this tool's result, delivered with it and not advertised (#131,
+ * truenas-mcp#66). Its pointers at `audit_config`, `audit_log_query`,
+ * `share_access` and `iscsi_list`/`nvmeof_list`, and the read-only statement,
+ * are selection class too, so the description restates them in a sentence.
  */
 const COMPLIANCE_RESULT_GUIDANCE =
   '`system` is the system every fact below ' +
@@ -1056,7 +1048,10 @@ export const fleetComplianceReport: ReadOnlyTool = {
     'contract — is not this tool\'s to assert, so it reports the facts and the ' +
     'auditor decides. Any pass/fail reading of this report is the READER\'s ' +
     'judgement and not the system\'s. ' +
-    COMPLIANCE_RESULT_GUIDANCE,
+    'It cannot say whether auditing is configured on — `audit_config` reads that setting — and returns ' +
+    'no audit entry, which is `audit_log_query`\'s answer. Who may reach a share is `share_access`, and ' +
+    'iSCSI and NVMe-oF exports are not counted as shares: see `iscsi_list` and `nvmeof_list`. This tool ' +
+    'only reads.',
   resultGuidance: COMPLIANCE_RESULT_GUIDANCE,
   inputSchema: { type: 'object', properties: {} },
   requiredRole: Role.ReadOnly,

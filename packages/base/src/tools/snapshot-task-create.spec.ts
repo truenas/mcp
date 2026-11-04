@@ -88,10 +88,10 @@ describe('snapshot_task_create', () => {
     expect(description).toContain('WITHOUT THEM THE WHOLE DAY, 00:00 TO 23:59, IS SENT');
   });
 
-  it('delivers the result account with the result, and still carries it in the description', () => {
+  it('delivers the result account with the result, and not in the description', () => {
     const guidance = snapshotTaskCreate.resultGuidance ?? '';
     expect(guidance).toContain('FALSE IS NOT A SUCCESS');
-    expect(snapshotTaskCreate.description.endsWith(guidance)).toBe(true);
+    expect(snapshotTaskCreate.description).not.toContain(guidance);
   });
 
   it('normalizes args to the payload sent, dropping unknown keys', () => {

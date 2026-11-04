@@ -1137,12 +1137,9 @@ describe('dataset_permissions', () => {
     }
   });
 
-  it('carries the interpretation half in both fields, and only that half', async () => {
-    // One hoisted const referenced twice (#131), so no reflow can drift them.
-    expect(datasetPermissions.description).toContain(datasetPermissions.resultGuidance ?? '');
-    expect(datasetPermissions.description.endsWith(datasetPermissions.resultGuidance ?? '')).toBe(
-      true,
-    );
+  it('delivers the interpretation half with the result only, and only that half', async () => {
+    expect(datasetPermissions.description).not.toContain(datasetPermissions.resultGuidance ?? '');
+    expect(datasetPermissions.description).toContain('named by the `id` `storage_list_datasets` reports');
     // The selection half stays out of it: which id the tool takes, and that
     // nothing here changes a permission, are things a caller needs BEFORE it
     // chooses the tool.
@@ -1200,7 +1197,7 @@ describe('dataset_set_quota', () => {
     it('is a full-access, reversible mutation', () => {
       expect(datasetSetQuota.mutating).toBe(true);
       expect(datasetSetQuota.destructiveness).toBe('reversible');
-      expect(datasetSetQuota.description).toContain(datasetSetQuota.resultGuidance as string);
+      expect(datasetSetQuota.description).not.toContain(datasetSetQuota.resultGuidance as string);
     });
   });
 

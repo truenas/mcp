@@ -79,7 +79,7 @@ describe('job_abort', () => {
       requiredRole: Role.Full,
     });
     expect(jobAbort.resultGuidance).toBeDefined();
-    expect(jobAbort.description).toContain(jobAbort.resultGuidance ?? '');
+    expect(jobAbort.description).not.toContain(jobAbort.resultGuidance ?? '');
   });
 
   it('names every allowlisted method in the description, with what an aborted run leaves behind', () => {

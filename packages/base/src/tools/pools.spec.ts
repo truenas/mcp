@@ -887,7 +887,7 @@ describe('pool_scrub_tasks_list', () => {
     // qualified rather than stated flat.
     expect(guidance).toContain('UNLESS A ROW WITH A NULL `pool_name` IS PRESENT');
     expect(guidance).toContain('NO UNIT IS REPORTED FOR IT AND IT IS NOT TO BE CONVERTED');
-    expect(poolScrubTasksList.description.endsWith(guidance)).toBe(true);
+    expect(poolScrubTasksList.description).not.toContain(guidance);
   });
 });
 
@@ -1322,6 +1322,6 @@ describe('pool_scrub_task_update', () => {
   it('says what disabling costs, and that it cannot move a task to another pool', () => {
     expect(poolScrubTaskUpdate.description).toContain('`enabled: false` STOPS THE POOL BEING SCRUBBED');
     expect(poolScrubTaskUpdate.description).toContain('the pool a task scrubs is not changed by this tool');
-    expect(poolScrubTaskUpdate.description.endsWith(poolScrubTaskUpdate.resultGuidance ?? '')).toBe(true);
+    expect(poolScrubTaskUpdate.description).not.toContain(poolScrubTaskUpdate.resultGuidance ?? '');
   });
 });

@@ -180,7 +180,7 @@ describe('shares_list', () => {
     });
 
     it('tells the model to give these addresses and never build one', () => {
-      expect(sharesList.description).toContain('NEVER BUILD AN ADDRESS YOURSELF');
+      expect(sharesList.resultGuidance).toContain('NEVER BUILD AN ADDRESS YOURSELF');
       expect(sharesList.resultGuidance).toContain('offer it as an alternative, never as the only address');
     });
   });
@@ -1195,11 +1195,14 @@ describe('share_access', () => {
 });
 
 describe('share_access — result guidance', () => {
-  it('appends the same guidance text it delivers, from one source', () => {
-    // See fleet.spec.ts: one hoisted const backs both fields, so this asserts
-    // the arrangement rather than holding the text.
-    expect(shareAccess.description).toContain(shareAccess.resultGuidance ?? '');
-    expect(shareAccess.description.endsWith(shareAccess.resultGuidance ?? '')).toBe(true);
+  it('does not advertise its guidance, and ends both fields with what it does not read', () => {
+    // What the tool does not read bears on choosing it, so the description
+    // keeps it (truenas-mcp#66); one const backs both, so they cannot drift.
+    expect(shareAccess.description).not.toContain(shareAccess.resultGuidance ?? '');
+    expect(shareAccess.description).not.toContain('AN EMPTY LIST MEANS UNRESTRICTED');
+    const limits = 'this is an upper bound on access rather than a proof of it.';
+    expect(shareAccess.description.endsWith(limits)).toBe(true);
+    expect(shareAccess.resultGuidance?.endsWith(limits)).toBe(true);
   });
 
   it('keeps the inversion that makes an empty list mean its opposite', () => {

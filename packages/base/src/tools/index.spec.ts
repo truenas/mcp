@@ -2,6 +2,38 @@ import { describe, expect, it } from 'vitest';
 import { Role } from '@/interfaces';
 import { createDefaultCatalog } from '@/tools/index';
 import { cardProblems, isChecked, mutatingTools, WITHOUT_SUMMARY } from '@/testing/plan-summaries';
+import {
+  DESCRIPTION_BUDGET,
+  OVER_BUDGET,
+  TOOLS_LIST_CHARS,
+  TOOLS_LIST_SLACK,
+} from '@/testing/catalog-budget';
+
+describe('the size of tools/list (truenas-mcp#66)', () => {
+  const advertised = createDefaultCatalog().list(Role.Full);
+
+  it('holds every description to the budget, or to its recorded length while over it', () => {
+    const over = advertised
+      .filter((tool) => tool.description.length > (OVER_BUDGET[tool.name] ?? DESCRIPTION_BUDGET))
+      .map((tool) => `${tool.name}: ${tool.description.length}`);
+    expect(over, `over budget; the limit is ${DESCRIPTION_BUDGET} characters`).toEqual([]);
+  });
+
+  it('lists only registered tools still over the budget, in order', () => {
+    const lengths = new Map(advertised.map((tool) => [tool.name, tool.description.length]));
+    const names = Object.keys(OVER_BUDGET);
+    expect(names.filter((name) => (lengths.get(name) ?? 0) <= DESCRIPTION_BUDGET)).toEqual([]);
+    expect(names).toEqual([...names].sort());
+  });
+
+  it('records the size of the list', () => {
+    const size = JSON.stringify(advertised).length;
+    expect(size, 'the list grew: raise TOOLS_LIST_CHARS to this').toBeLessThanOrEqual(TOOLS_LIST_CHARS);
+    expect(size, 'the list shrank: lower TOOLS_LIST_CHARS to this').toBeGreaterThan(
+      TOOLS_LIST_CHARS - TOOLS_LIST_SLACK,
+    );
+  });
+});
 
 describe('plan steps as an approval card shows them (truenas-mcp#54)', () => {
   it('checks every mutating tool the catalog registers', () => {

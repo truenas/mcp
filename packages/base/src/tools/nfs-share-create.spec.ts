@@ -493,7 +493,6 @@ describe('nfs_share_create', () => {
     });
 
     it('tells the model to give these addresses and never build one', () => {
-      expect(nfsShareCreate.description).toContain('NEVER BUILD AN ADDRESS YOURSELF');
       expect(nfsShareCreate.resultGuidance).toContain('NEVER BUILD AN ADDRESS YOURSELF');
     });
   });

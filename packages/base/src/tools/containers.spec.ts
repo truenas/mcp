@@ -261,31 +261,29 @@ describe('container_list', () => {
     expect(await containerList.handler(ctx, {})).toMatchObject({ api_version: null });
   });
 
-  describe('description', () => {
+  describe('description and result guidance', () => {
     it('names all three causes of a null in the version-split fields', () => {
       // The version rules ONE of them in or out. A guidance claiming it
       // separates the set would be a two-valued account of a three-valued
       // outcome — and the third cause is the guards in this very file.
-      expect(containerList.description).toContain('CANNOT BE READ WITHOUT IT');
-      expect(containerList.description).toContain(
-        'THREE CAUSES AND THIS TOOL SEPARATES NONE OF THEM',
-      );
-      expect(containerList.description).toContain(
-        'it arrived in a form this tool would not read',
-      );
-      expect(containerList.description).toContain('rules the FIRST cause in or out');
+      const guidance = containerList.resultGuidance ?? '';
+      expect(guidance).toContain('CANNOT BE READ WITHOUT IT');
+      expect(guidance).toContain('THREE CAUSES AND THIS TOOL SEPARATES NONE OF THEM');
+      expect(guidance).toContain('it arrived in a form this tool would not read');
+      expect(guidance).toContain('rules the FIRST cause in or out');
     });
 
     it('says UNKNOWN is not a container at rest', () => {
-      expect(containerList.description).toContain('NOT a container at rest');
+      expect(containerList.resultGuidance).toContain('NOT a container at rest');
     });
 
-    it('points at vms_list for the machines this does not list', () => {
-      expect(containerList.description).toContain('IT DOES NOT LIST VIRTUAL MACHINES OF ANY KIND');
+    it('points at vms_list for the machines this does not list, before the call', () => {
+      expect(containerList.description).toContain('`vms_list` reports virtual machines');
+      expect(containerList.resultGuidance).toContain('IT DOES NOT LIST VIRTUAL MACHINES OF ANY KIND');
     });
 
-    it('carries the guidance as a suffix of the description, one copy of the prose', () => {
-      expect(containerList.description.endsWith(containerList.resultGuidance ?? '')).toBe(true);
+    it('does not advertise its result guidance', () => {
+      expect(containerList.description).not.toContain(containerList.resultGuidance ?? '');
     });
   });
 });
@@ -321,9 +319,10 @@ describe('the container power tools', () => {
     },
   );
 
-  it('carry the guidance as a suffix of the description, one copy of the prose', () => {
+  it('carry result guidance and do not advertise it', () => {
     for (const tool of tools) {
-      expect(tool.description.endsWith(tool.resultGuidance ?? '')).toBe(true);
+      expect(tool.resultGuidance).toBeDefined();
+      expect(tool.description).not.toContain(tool.resultGuidance ?? '');
     }
   });
 
@@ -951,14 +950,14 @@ describe('container_restart', () => {
   });
 
   it('says a changed of false is the ordinary answer for a restart that worked', () => {
-    expect(containerRestart.description).toContain(
+    expect(containerRestart.resultGuidance).toContain(
       'A `changed: false` ACROSS A RESTART IS THE ORDINARY ANSWER FOR ONE THAT WORKED',
     );
-    expect(containerRestart.description).toContain('DOES NOT SEPARATE THE TWO');
+    expect(containerRestart.resultGuidance).toContain('DOES NOT SEPARATE THE TWO');
   });
 
   it('says the job fields are about the stop half', () => {
-    expect(containerRestart.description).toContain('ALL ABOUT THE STOP HALF');
+    expect(containerRestart.resultGuidance).toContain('ALL ABOUT THE STOP HALF');
   });
 
   it('reports a restart that left the container running as changed false', async () => {

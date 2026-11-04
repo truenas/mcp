@@ -201,7 +201,7 @@ async function readService(system: SystemHandle): Promise<{ unavailable: string 
   }
 }
 
-/** How to read the result; carried in the description and with the result. */
+/** How to read the result, delivered with it and not advertised. */
 const SMB_CLIENTS_RESULT_GUIDANCE =
   'THREE SECTIONS, EACH A SEPARATE READ THAT CAN FAIL ON ITS OWN, each ' +
   'carrying `unavailable`: null where it was read, otherwise why not — and ' +
@@ -243,8 +243,7 @@ export const smbClients: ReadOnlyTool = {
     'service is not mistaken for nobody connected. It does not report open ' +
     'files or locks, signing or encryption, or the SMB service settings, does ' +
     'not report NFS or iSCSI sessions — those are `nfs_clients` and ' +
-    '`iscsi_list` — and does not disconnect anything. ' +
-    SMB_CLIENTS_RESULT_GUIDANCE,
+    '`iscsi_list` — and does not disconnect anything.',
   resultGuidance: SMB_CLIENTS_RESULT_GUIDANCE,
   inputSchema: { type: 'object', properties: {} },
   requiredRole: Role.ReadOnly,

@@ -1749,8 +1749,7 @@ export const systemUpdateApply: MutatingTool = {
     '`boot_environment_activate` marks it for the next boot again. Choosing a train or a version, a manual ' +
     'update file, and restarting are not done here. THE ' +
     'RESULT IS ABOUT THE JOB THIS CALL STARTED: the tool watches it for at most `watched_seconds` and then ' +
-    'returns what it has, leaving the install going. ' +
-    UPDATE_APPLY_GUIDANCE,
+    'returns what it has, leaving the install going.',
   resultGuidance: UPDATE_APPLY_GUIDANCE,
   inputSchema: { type: 'object', properties: {} },
   requiredRole: Role.Full,
@@ -2056,8 +2055,7 @@ export const systemReboot: MutatingTool = {
     '`destructiveness` is `reversible` because nothing is destroyed; a reboot is not undone, and what it ' +
     'interrupted is not resumed by anything here. Shutting a system down and HA failover are not done here. THE ' +
     'RESULT IS ABOUT THE JOB THIS CALL STARTED: the tool watches it for at most `watched_seconds` and then ' +
-    'returns what it has. ' +
-    REBOOT_GUIDANCE,
+    'returns what it has.',
   resultGuidance: REBOOT_GUIDANCE,
   inputSchema: {
     type: 'object',

@@ -978,7 +978,6 @@ describe('smb_share_create', () => {
     });
 
     it('tells the model to give these addresses and never build one', () => {
-      expect(smbShareCreate.description).toContain('NEVER BUILD AN ADDRESS YOURSELF');
       expect(smbShareCreate.resultGuidance).toContain('NEVER BUILD AN ADDRESS YOURSELF');
       expect(smbShareCreate.resultGuidance).toContain("IT WORKS ONLY WHERE THE PERSON'S NETWORK RESOLVES THAT NAME");
     });

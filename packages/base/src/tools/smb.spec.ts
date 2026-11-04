@@ -56,7 +56,7 @@ describe('smb_clients', () => {
       requiredRole: Role.ReadOnly,
     });
     expect(smbClients.inputSchema).toEqual({ type: 'object', properties: {} });
-    expect(smbClients.description.endsWith(smbClients.resultGuidance ?? '')).toBe(true);
+    expect(smbClients.description).not.toContain(smbClients.resultGuidance ?? '');
   });
 
   it('reads sessions and shares as two calls, with no options that would change the shape', async () => {

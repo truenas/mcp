@@ -89,7 +89,7 @@ describe('dataset_set_property', () => {
     it('is a full-access, reversible mutation', () => {
       expect(datasetSetProperty.mutating).toBe(true);
       expect(datasetSetProperty.destructiveness).toBe('reversible');
-      expect(datasetSetProperty.description).toContain(datasetSetProperty.resultGuidance as string);
+      expect(datasetSetProperty.description).not.toContain(datasetSetProperty.resultGuidance as string);
     });
   });
 

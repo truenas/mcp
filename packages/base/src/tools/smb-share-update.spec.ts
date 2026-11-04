@@ -64,7 +64,7 @@ describe('smb_share_update', () => {
     expect(description).toContain('PLANNING AGAINST AN id NO SMB SHARE HAS FAILS');
     expect(description).toContain("an NFS export's id is a different table");
     expect(description).toContain('THE PLAN STATES EACH VALUE SENT BESIDE THE ONE THE SHARE HOLDS NOW');
-    expect(description).toContain('`changed` must not be read without it');
+    expect(smbShareUpdate.resultGuidance).toContain('`changed` must not be read without it');
   });
 
   it('points at `smb_clients` for who disabling the share cuts off', () => {

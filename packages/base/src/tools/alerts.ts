@@ -892,8 +892,7 @@ export const alertClassSet: MutatingTool = {
     'class already holds is not an error. It does not change alert destinations, dismiss ' +
     'alerts (`alerts_dismiss`) or set `proactive_support`. `destructiveness` is `reversible`: ' +
     'the plan names the stored setting, and setting it back restores the level and policy — ' +
-    'BUT A RESET ALSO REMOVES A STORED `proactive_support`, WHICH NO TOOL HERE SETS BACK. ' +
-    ALERT_CLASS_SET_GUIDANCE,
+    'BUT A RESET ALSO REMOVES A STORED `proactive_support`, WHICH NO TOOL HERE SETS BACK.',
   resultGuidance: ALERT_CLASS_SET_GUIDANCE,
   inputSchema: {
     type: 'object',

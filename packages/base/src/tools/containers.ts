@@ -174,13 +174,9 @@ function readContainerRow(row: Container): ContainerRow {
 }
 
 /**
- * The interpretation half of `container_list`'s description (#131), hoisted so
- * the two fields cannot drift apart.
- *
- * It carries one sentence that is selection class by `resultGuidance`'s own
- * rule — the pointer at `vms_list` for the other stack — which a caller needs
- * before choosing this tool rather than after. The follow-up that stops
- * appending this to `description` must leave that sentence there.
+ * How to read a `container_list` result, delivered with it and not advertised
+ * (#131, truenas-mcp#66). Its pointer at `vms_list` for the other stack is
+ * selection class, and the description states it too.
  */
 const CONTAINER_LIST_RESULT_GUIDANCE =
   '`api_version` is the API version negotiated with this system, and FOUR OF ' +
@@ -235,8 +231,7 @@ export const containerList: ReadOnlyTool = {
     'choosing a method — but the two versions populate DIFFERENT FIELDS, which ' +
     'is why the negotiated version is reported beside the containers. ' +
     'The `id` reported here is what `container_start`, `container_stop` and ' +
-    '`container_restart` take, and it is per-system. ' +
-    CONTAINER_LIST_RESULT_GUIDANCE,
+    '`container_restart` take, and it is per-system.',
   resultGuidance: CONTAINER_LIST_RESULT_GUIDANCE,
   inputSchema: { type: 'object', properties: {} },
   requiredRole: Role.ReadOnly,
@@ -774,8 +769,7 @@ export const containerStart: MutatingTool = {
     CONTAINER_VERB_PREAMBLE +
     ' WHETHER THIS STARTS A BACKGROUND JOB DEPENDS ON THE VERSION, and the ' +
     'result says which happened rather than assuming: TrueNAS 25.10 runs it as ' +
-    'a job, and 26 and later perform it inline and report no job at all. ' +
-    CONTAINER_START_GUIDANCE,
+    'a job, and 26 and later perform it inline and report no job at all.',
   resultGuidance: CONTAINER_START_GUIDANCE,
   inputSchema: {
     type: 'object',
@@ -964,8 +958,7 @@ export const containerStop: MutatingTool = {
     'ASSERTED for it: the API declares none and it is not to be converted. ' +
     'Omitted, no timeout is sent and the system\'s own default applies. ' +
     'THE RESULT IS ABOUT THE OPERATION THIS CALL STARTED, AND "STARTED" IS NOT ' +
-    '"STOPPED". ' +
-    CONTAINER_STOP_GUIDANCE,
+    '"STOPPED".',
   resultGuidance: CONTAINER_STOP_GUIDANCE,
   inputSchema: {
     type: 'object',
@@ -1144,8 +1137,7 @@ export const containerRestart: MutatingTool = {
     'optional, IS NOT SENT AT ALL ON 26 AND LATER — those versions have no such ' +
     'parameter — and NO UNIT IS ASSERTED for it. Omitted, the system\'s own ' +
     'default applies. THE RESULT IS ABOUT THE OPERATION THIS CALL STARTED, AND ' +
-    '"STARTED" IS NOT "RESTARTED". ' +
-    CONTAINER_RESTART_GUIDANCE,
+    '"STARTED" IS NOT "RESTARTED".',
   resultGuidance: CONTAINER_RESTART_GUIDANCE,
   inputSchema: {
     type: 'object',

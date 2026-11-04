@@ -52,7 +52,7 @@ describe('nvmeof_subsystem_update', () => {
     const description = nvmeofSubsystemUpdate.description;
     expect(description).toContain('PLANNING AGAINST AN id NO NVMe-oF SUBSYSTEM HAS FAILS');
     expect(description).toContain('CHANGING `subnqn` CHANGES WHAT HOSTS CONNECT TO');
-    expect(description).toContain('`changed` must not be read without it');
+    expect(nvmeofSubsystemUpdate.resultGuidance).toContain('`changed` must not be read without it');
   });
 
   it('normalizes args: keeps the id and the settings passed, in schema order, drops unknown keys', () => {

@@ -1268,8 +1268,7 @@ export const userCreate: MutatingTool = {
     'refused `password` or `smb` true. ' +
     '`destructiveness` is `reversible`, but NO TOOL IN THIS CATALOG DELETES A ' +
     'USER: undoing this means deleting the account outside this catalog, and ' +
-    'the most this catalog can do is lock it with `user_set_locked`. ' +
-    USER_CREATE_GUIDANCE,
+    'the most this catalog can do is lock it with `user_set_locked`.',
   resultGuidance: USER_CREATE_GUIDANCE,
   inputSchema: {
     type: 'object',
@@ -1694,8 +1693,7 @@ export const userSetLocked: MutatingTool = {
     'another account holds it is not read. LOCKING AN ACCOUNT ALREADY LOCKED, ' +
     'OR UNLOCKING ONE ALREADY UNLOCKED, IS NOT AN ERROR, and the result says ' +
     'which happened. `destructiveness` is `reversible`: the call with `locked` ' +
-    'flipped is the inverse. ' +
-    USER_SET_LOCKED_GUIDANCE,
+    'flipped is the inverse.',
   resultGuidance: USER_SET_LOCKED_GUIDANCE,
   inputSchema: {
     type: 'object',
@@ -2040,8 +2038,7 @@ export const groupCreate: MutatingTool = {
     'has fails the plan, naming it. `destructiveness` is `reversible`, but NO ' +
     'TOOL IN THIS CATALOG DELETES A GROUP: undoing this means deleting the ' +
     'group outside this catalog. `user_create` can put a new account in the ' +
-    'group once it exists. ' +
-    GROUP_CREATE_GUIDANCE,
+    'group once it exists.',
   resultGuidance: GROUP_CREATE_GUIDANCE,
   inputSchema: {
     type: 'object',
@@ -2438,8 +2435,7 @@ export const userUpdate: MutatingTool = {
     'person turns it on; a home directory already copied, which is not ' +
     'uncopied; and a group removed that holds a privilege or grants sudo ' +
     'commands, which cannot be added back, since adding one is refused here ' +
-    'and by `user_create`. ' +
-    USER_UPDATE_GUIDANCE,
+    'and by `user_create`.',
   resultGuidance: USER_UPDATE_GUIDANCE,
   inputSchema: {
     type: 'object',

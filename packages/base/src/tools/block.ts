@@ -2042,8 +2042,7 @@ export const iscsiTargetCreate: MutatingTool = {
     'NEW TARGET HAS NO EXTENT MAPPED AND SERVES NO STORAGE: no tool in this catalog maps an ' +
     "extent, and `iscsi_list` reports a target's extents once one is mapped. `iscsi_list` does " +
     "not report a target's groups. `destructiveness` is `reversible`, but NO TOOL IN THIS " +
-    'CATALOG DELETES AN iSCSI TARGET: undoing this means deleting it outside this catalog. ' +
-    TARGET_CREATE_GUIDANCE,
+    'CATALOG DELETES AN iSCSI TARGET: undoing this means deleting it outside this catalog.',
   resultGuidance: TARGET_CREATE_GUIDANCE,
   inputSchema: {
     type: 'object',
@@ -2142,8 +2141,7 @@ export const iscsiTargetUpdate: MutatingTool = {
     'RENAMING A TARGET CHANGES THE IQN INITIATORS CONNECT TO, so initiators configured with the ' +
     'old name will no longer find it. SENDING A TARGET A VALUE IT ALREADY HOLDS IS NOT AN ERROR. ' +
     "`iscsi_list` does not report a target's groups. This tool cannot create or delete a target; " +
-    '`iscsi_target_create` creates one. ' +
-    TARGET_UPDATE_GUIDANCE,
+    '`iscsi_target_create` creates one.',
   resultGuidance: TARGET_UPDATE_GUIDANCE,
   inputSchema: {
     type: 'object',
@@ -2481,8 +2479,7 @@ export const nvmeofSubsystemCreate: MutatingTool = {
     'PUBLISHED ON NO PORT, SO IT SERVES NOTHING AND IS UNREACHABLE: no tool in this catalog adds a ' +
     'namespace, allows a host or publishes a subsystem on a port, and `nvmeof_list` reports where ' +
     'one is published under `ports[].subsystems`. `destructiveness` is `reversible`, but NO TOOL IN ' +
-    'THIS CATALOG DELETES AN NVMe-oF SUBSYSTEM: undoing this means deleting it outside this catalog. ' +
-    SUBSYSTEM_CREATE_GUIDANCE,
+    'THIS CATALOG DELETES AN NVMe-oF SUBSYSTEM: undoing this means deleting it outside this catalog.',
   resultGuidance: SUBSYSTEM_CREATE_GUIDANCE,
   inputSchema: {
     type: 'object',
@@ -2584,8 +2581,7 @@ export const nvmeofSubsystemUpdate: MutatingTool = {
     'configured with the old NQN will no longer find it; whether renaming it changes the NQN too is ' +
     '(unconfirmed), and the result reports the NQN read back. SENDING A SUBSYSTEM A VALUE IT ALREADY ' +
     'HOLDS IS NOT AN ERROR. This tool cannot create or delete a subsystem; `nvmeof_subsystem_create` ' +
-    'creates one. ' +
-    SUBSYSTEM_UPDATE_GUIDANCE,
+    'creates one.',
   resultGuidance: SUBSYSTEM_UPDATE_GUIDANCE,
   inputSchema: {
     type: 'object',

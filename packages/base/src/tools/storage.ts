@@ -213,8 +213,7 @@ export const listDatasets: ReadOnlyTool = {
     'restricted to one pool. Optionally reports ZFS properties of every dataset ' +
     'listed, each with its value and its source: pass `properties` with the names ' +
     'wanted. Read a property here before proposing a change to it with ' +
-    '`dataset_set_property` or `dataset_set_quota`. ' +
-    LIST_DATASETS_GUIDANCE,
+    '`dataset_set_property` or `dataset_set_quota`.',
   resultGuidance: LIST_DATASETS_GUIDANCE,
   inputSchema: {
     type: 'object',
@@ -826,15 +825,10 @@ async function permissionsOf(
 }
 
 /**
- * The interpretation half of this tool's description (#131), hoisted so the two
- * fields cannot drift: `description` is this text appended to the selection
- * half, and `resultGuidance` is this text.
- *
- * It carries one sentence that is selection class by `resultGuidance`'s own
- * rule — the pointer at `storage_list_datasets` for the `id` these rows join
- * on. A cross-tool pointer tells a caller where the other half of an answer
- * lives, which is worth knowing before the call, so the follow-up that stops
- * appending this to `description` must leave that one in place.
+ * How to read a `dataset_permissions` result, delivered with it and not
+ * advertised (#131, truenas-mcp#66). Its pointer at `storage_list_datasets` for
+ * the `id` these rows join on is selection class, and the description states it
+ * too.
  */
 const DATASET_PERMISSIONS_RESULT_GUIDANCE =
   '`dataset` is the dataset that was asked about. `children` is every dataset ' +
@@ -986,8 +980,7 @@ export const datasetPermissions: ReadOnlyTool = {
     'not report and nothing in this catalog does — so an NFSv4 ACL reported ' +
     'here is a reason to check, not a proof that the mode is fixed. Share-level ' +
     'permissions are a different question again and `share_access` is what ' +
-    'answers it. ' +
-    DATASET_PERMISSIONS_RESULT_GUIDANCE,
+    'answers it.',
   resultGuidance: DATASET_PERMISSIONS_RESULT_GUIDANCE,
   inputSchema: {
     type: 'object',
@@ -1369,8 +1362,7 @@ export const datasetSetQuota: MutatingTool = {
     'is deleted, and sending back the old values the plan names puts the limits back — ' +
     'BUT ONLY WHILE THE USAGE EACH CAPS IS STILL AT OR BELOW THE OLD VALUE. A dataset that ' +
     'grows past an old limit after it was raised or removed cannot be given it back, by ' +
-    'this tool or by ZFS. ' +
-    DATASET_SET_QUOTA_GUIDANCE,
+    'this tool or by ZFS.',
   resultGuidance: DATASET_SET_QUOTA_GUIDANCE,
   inputSchema: {
     type: 'object',
@@ -1864,8 +1856,7 @@ export const datasetSetProperty: MutatingTool = {
     'call is made whatever that second read finds. Setting a value the dataset already holds locally, or ' +
     'INHERIT on one that already inherits, is not an error. `destructiveness` is `reversible`: nothing is ' +
     'deleted, and setting the property back undoes the setting, `recordsize`\'s source aside — but blocks written while a ' +
-    '`compression` or `recordsize` was in force keep it, and nothing here rewrites them. ' +
-    DATASET_SET_PROPERTY_GUIDANCE,
+    '`compression` or `recordsize` was in force keep it, and nothing here rewrites them.',
   resultGuidance: DATASET_SET_PROPERTY_GUIDANCE,
   inputSchema: {
     type: 'object',
@@ -2336,8 +2327,7 @@ export const datasetCreate: MutatingTool = {
     'surface. Every setting not passed is inherited from the parent or is ZFS\'s default. The plan states ' +
     'the `share_type` and every setting it sends. The parent, the name and, where it is read, the parent\'s ' +
     'ACL are read when the plan is made and not again. `destructiveness` is `reversible`: nothing is deleted or changed. ' +
-    'BUT NO TOOL IN THIS CATALOG DELETES A DATASET, so undoing this is a deletion a person makes elsewhere. ' +
-    DATASET_CREATE_GUIDANCE,
+    'BUT NO TOOL IN THIS CATALOG DELETES A DATASET, so undoing this is a deletion a person makes elsewhere.',
   resultGuidance: DATASET_CREATE_GUIDANCE,
   inputSchema: {
     type: 'object',
@@ -2744,8 +2734,7 @@ export const datasetRename: MutatingTool = {
     'that rejection is passed through naming the dataset. Everything is read when the plan is made and not ' +
     "again. `destructiveness` is `reversible`: renaming back restores the name, BUT NOT WHAT BROKE IN " +
     'BETWEEN — a share, task, app or VM that failed while its reference pointed at a name that did not ' +
-    'exist. ' +
-    DATASET_RENAME_GUIDANCE,
+    'exist.',
   resultGuidance: DATASET_RENAME_GUIDANCE,
   inputSchema: {
     type: 'object',

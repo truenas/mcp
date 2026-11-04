@@ -3450,8 +3450,7 @@ export const vmCreate: MutatingTool = {
     'DEVICE CALL THAT FAILS AFTER THE MACHINE WAS CREATED DOES NOT FAIL THE TOOL AND IS NOT ROLLED BACK: the ' +
     'result names what was made and what was not. `destructiveness` is `reversible` because nothing is deleted ' +
     'or changed, and that MUST NOT be read as "this catalog can undo it": undoing this means deleting a ' +
-    'virtual machine and a zvol, and NO TOOL HERE DOES EITHER. ' +
-    VM_CREATE_GUIDANCE,
+    'virtual machine and a zvol, and NO TOOL HERE DOES EITHER.',
   resultGuidance: VM_CREATE_GUIDANCE,
   inputSchema: {
     type: 'object',
@@ -3821,8 +3820,7 @@ export const vmDiskImageImport: MutatingTool = {
     'zvol and says what happened. Converting into an existing zvol, exporting a zvol to an image, getting an ' +
     'image onto the system and attaching the zvol to a virtual machine are not done here. `destructiveness` is ' +
     '`reversible` because nothing is deleted or changed, and that MUST NOT be read as "this catalog can undo ' +
-    'it": undoing this means deleting a zvol, and NO TOOL HERE DOES THAT. ' +
-    VM_DISK_IMAGE_IMPORT_GUIDANCE,
+    'it": undoing this means deleting a zvol, and NO TOOL HERE DOES THAT.',
   resultGuidance: VM_DISK_IMAGE_IMPORT_GUIDANCE,
   inputSchema: {
     type: 'object',
@@ -4264,8 +4262,7 @@ export const vmUpdate: MutatingTool = {
     'middleware refuses both; those checks are made only where the values were read, and only when the plan ' +
     'is made. Any argument other than `id` and those five is refused, including the name, description, ' +
     'memory floor, CPU mode and pinning, bootloader and secure boot. `destructiveness` is `reversible`: the same call with the earlier values puts them ' +
-    'back. ' +
-    VM_UPDATE_GUIDANCE,
+    'back.',
   resultGuidance: VM_UPDATE_GUIDANCE,
   inputSchema: {
     type: 'object',

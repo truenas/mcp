@@ -1270,15 +1270,13 @@ weaker half of this and must not be the one a change here is justified by.
 `ToolBase.resultGuidance` is where the interpretation half is delivered: with
 the result, once per tool per session, and never advertised.
 
-**What ships first is a COPY, and the distinction matters for a reader of this
-file.** `description` is byte-identical to what it was, still carries every word
-of the guidance, and is therefore still advertised — one hoisted `const` is
-referenced by both fields, so there is exactly one copy of the prose in the
-source and no reflow can drift them apart. `tools/list` does not shrink until
-the FOLLOW-UP stops appending that const to `description`, which lands only once
-an adapter renders `guidance`. The ordering is not discipline: while nothing
-renders the new field, removing the text from the old one would delete the
-caveats rather than move them.
+**#131 shipped a COPY; truenas-mcp#66 removed it.** The guidance was first
+appended to `description` as well, while no adapter rendered `guidance` —
+removing it then would have deleted the caveats rather than moved them. The
+server renders it now, so no description carries its guidance: the 54 carriers
+dropped about 121,000 characters from `tools/list`. Do not append a guidance
+const to a description again; the budget below fails on most attempts, and
+`server.spec.ts` asserts no description contains its tool's guidance.
 
 **The line is drawn by WHEN the text becomes actionable, not by length.**
 Interpretation guidance cannot be acted on at selection time — a caller cannot
@@ -1298,14 +1296,26 @@ in doubt the text stays in the description: the cost of leaving it there is
 tokens, and the cost of moving it wrongly is a caller acting on an answer it
 would not have asked for.
 
-**A cross-tool pointer may legitimately end up in BOTH, and the follow-up is
-where that is honoured.** Because the guidance is a contiguous suffix, it
-carries some sentences that are selection class — "this tool cannot answer that,
+**A cross-tool pointer may legitimately sit in BOTH.** Some guidance carries
+sentences that are selection class — "this tool cannot answer that,
 `audit_config` is the one that reads it", "who may reach one share is
 `share_access`". Those tell a caller the tool is the wrong choice, which is
-worth knowing before the call, so the removal must leave them in `description`
-rather than deleting the whole reference. The const's own comment in each file
-names the ones it carries.
+worth knowing before the call, so they stay in `description` too: as a shared
+const where the sentence is one piece (`SHARE_ACCESS_LIMITS`,
+`SCRUB_FOLLOW_UP`), or restated in a sentence where it is scattered through the
+guidance (`fleet_compliance_report`).
+
+**Every description has a size budget, and the catalog's total is recorded.**
+`src/testing/catalog-budget.ts` holds both and `src/tools/index.spec.ts` checks
+them against `createDefaultCatalog()`, so CI fails when a description goes over.
+A description is held to `DESCRIPTION_BUDGET` characters unless it is listed in
+`OVER_BUDGET`, which records each existing over-budget description at its
+length when the budget was set: it may shrink, never grow, and leaves the list
+once it fits. `TOOLS_LIST_CHARS` is the length of the full-access `list()`
+serialized, and a change that grows it raises the number in the same diff,
+which is what makes growth visible in review. A change that shrinks it by more
+than the slack the spec allows lowers the number, so the recorded total stays
+close to the real one.
 
 **Once per session, not once per call, and that is a cost decision with a
 scoping assumption.** Guidance in a result is paid at full price when it arrives

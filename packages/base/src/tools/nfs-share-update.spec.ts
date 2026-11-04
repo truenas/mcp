@@ -68,7 +68,7 @@ describe('nfs_share_update', () => {
     expect(description).toContain('PLANNING AGAINST AN id NO NFS EXPORT HAS FAILS');
     expect(description).toContain("an SMB share's id is a different table");
     expect(description).toContain('THE PLAN STATES EACH VALUE SENT BESIDE THE ONE THE EXPORT HOLDS NOW');
-    expect(description).toContain('`changed` must not be read without it');
+    expect(nfsShareUpdate.resultGuidance).toContain('`changed` must not be read without it');
   });
 
   it('normalizes args: keeps the id and the settings passed, in schema order, drops unknown keys', () => {

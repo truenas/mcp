@@ -153,7 +153,7 @@ describe('dataset_create', () => {
       expect(datasetCreate.mutating).toBe(true);
       expect(datasetCreate.destructiveness).toBe('reversible');
       expect(datasetCreate.description).toContain('NO TOOL IN THIS CATALOG DELETES A DATASET');
-      expect(datasetCreate.description).toContain(datasetCreate.resultGuidance as string);
+      expect(datasetCreate.description).not.toContain(datasetCreate.resultGuidance as string);
     });
   });
 

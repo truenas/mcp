@@ -741,8 +741,7 @@ export const diskIdentify: MutatingTool = {
     'The `CLEAR` status and fault lights are not covered, and nothing here ' +
     'lists enclosures or empty slots. `destructiveness` is `reversible`: the ' +
     'reverse call turns the light back, and no data or configuration is ' +
-    'touched. ' +
-    IDENTIFY_GUIDANCE,
+    'touched.',
   resultGuidance: IDENTIFY_GUIDANCE,
   inputSchema: {
     type: 'object',
