@@ -253,6 +253,101 @@ describe('dataset_set_property', () => {
       expect(await describeUpdate({ property: 'atime', value: 'INHERIT' })).not.toContain('changes nothing');
     });
 
+    it('gives each step a one-line summary and a kind, naming the current value in plain words', async () => {
+      const disabled = { 'pool.dataset.query': [logs({ snapdir: { value: 'DISABLED', source: 'LOCAL' } })] };
+      const [read, update] = await plan({ property: 'snapdir', value: 'VISIBLE' }, disabled);
+      expect(read).toMatchObject({ summary: "Check tank/logs's current snapdir right before it runs", kind: 'check' });
+      expect(update).toMatchObject({
+        summary: 'Set snapdir on tank/logs to VISIBLE (now DISABLED, set on this dataset)',
+        kind: 'change',
+      });
+      const summary = async (args: Record<string, unknown>, over: Record<string, unknown> = {}) =>
+        (await plan(args, over))[1]?.summary;
+      expect(await summary({ property: 'compression', value: 'ZSTD' })).toBe(
+        'Set compression on tank/logs to ZSTD (now lz4, inherited)',
+      );
+      expect(await summary({ property: 'atime', value: 'INHERIT' })).toBe(
+        'Set atime on tank/logs back to inheriting (now on, set on this dataset)',
+      );
+      expect(await summary({ property: 'readonly', value: 'ON' })).toBe(
+        'Set readonly on tank/logs to ON (now off, the default)',
+      );
+      const odd = { 'pool.dataset.query': [logs({ atime: { value: 'on', source: 'RECEIVED' } })] };
+      expect(await summary({ property: 'atime', value: 'OFF' }, odd)).toBe(
+        'Set atime on tank/logs to OFF (now on, received)',
+      );
+      const noSource = { 'pool.dataset.query': [logs({ atime: { value: 'on' } })] };
+      expect(await summary({ property: 'atime', value: 'OFF' }, noSource)).toBe('Set atime on tank/logs to OFF (now on)');
+      const unread = { 'pool.dataset.query': [logs({ atime: 'x' })] };
+      expect(await summary({ property: 'atime', value: 'OFF' }, unread)).toBe(
+        'Set atime on tank/logs to OFF (current value could not be read)',
+      );
+    });
+
+    it('cautions on each consequence a person must not miss, and nowhere else', async () => {
+      const caution = async (args: Record<string, unknown>, over: Record<string, unknown> = {}) => {
+        const [read, update] = await plan(args, over);
+        expect(read).not.toHaveProperty('caution');
+        return update?.caution;
+      };
+      const local = (property: string, value: string) => ({
+        'pool.dataset.query': [logs({ [property]: { value, source: 'LOCAL' } })],
+      });
+      expect(await caution({ property: 'snapdir', value: 'VISIBLE' })).toBe(
+        'Anyone who can open a share of tank/logs can read every snapshot, including deleted files',
+      );
+      expect(await caution({ property: 'snapdir', value: 'HIDDEN' })).toBe(
+        'Every snapshot stays readable by path through any share of tank/logs, including deleted files',
+      );
+      expect(await caution({ property: 'snapdir', value: 'INHERIT' }, local('snapdir', 'disabled'))).toBe(
+        "If the parent's snapdir is visible or hidden, every snapshot becomes readable through any share of " +
+          'tank/logs, including deleted files',
+      );
+      expect(await caution({ property: 'readonly', value: 'ON' })).toBe(
+        'Every write to tank/logs will fail until this is set back',
+      );
+      expect(await caution({ property: 'readonly', value: 'INHERIT' }, local('readonly', 'off'))).toBe(
+        'If the parent is read-only, every write to tank/logs will fail until this is set back',
+      );
+      expect(await caution({ property: 'exec', value: 'OFF' })).toBe(
+        'Programs on tank/logs will no longer run, which stops apps that run from it',
+      );
+      expect(await caution({ property: 'recordsize', value: '1M' })).toBe(
+        'No tool here can make tank/logs inherit its record size again',
+      );
+      const inheritedSize = { 'pool.dataset.query': [logs({ recordsize: { value: '128K', source: 'INHERITED' } })] };
+      expect(await caution({ property: 'recordsize', value: '1M' }, inheritedSize)).toBe(
+        'No tool here can make tank/logs inherit its record size again',
+      );
+      expect(await caution({ property: 'recordsize', value: '1M' }, local('recordsize', '128K'))).toBeUndefined();
+      for (const [property, value] of [
+        ['snapdir', 'DISABLED'],
+        ['readonly', 'OFF'],
+        ['exec', 'ON'],
+        ['exec', 'INHERIT'],
+        ['atime', 'OFF'],
+        ['compression', 'ZSTD'],
+      ]) {
+        expect(await caution({ property, value })).toBeUndefined();
+      }
+    });
+
+    it('gives no caution for a change the plan says does nothing', async () => {
+      const caution = async (args: Record<string, unknown>, over: Record<string, unknown> = {}) =>
+        (await plan(args, over))[1]?.caution;
+      const held = (property: string, value: string) => ({
+        'pool.dataset.query': [logs({ [property]: { value, source: 'LOCAL' } })],
+      });
+      expect(await caution({ property: 'snapdir', value: 'VISIBLE' }, held('snapdir', 'visible'))).toBeUndefined();
+      expect(await caution({ property: 'snapdir', value: 'HIDDEN' }, held('snapdir', 'hidden'))).toBeUndefined();
+      expect(await caution({ property: 'readonly', value: 'ON' }, held('readonly', 'on'))).toBeUndefined();
+      expect(await caution({ property: 'exec', value: 'OFF' }, held('exec', 'off'))).toBeUndefined();
+      // readonly is read as DEFAULT, so INHERIT already holds.
+      expect(await caution({ property: 'readonly', value: 'INHERIT' })).toBeUndefined();
+      const inherited = { 'pool.dataset.query': [logs({ snapdir: { value: 'hidden', source: 'INHERITED' } })] };
+      expect(await caution({ property: 'snapdir', value: 'INHERIT' }, inherited)).toBeUndefined();
+    });
+
     it('refuses a filesystem property on a volume, and states rather than refuses an unread type', async () => {
       const volume = { 'pool.dataset.query': [logs({ type: 'VOLUME' })] };
       for (const [property, value] of [['atime', 'OFF'], ['snapdir', 'HIDDEN'], ['exec', 'OFF']]) {

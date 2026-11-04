@@ -9,6 +9,7 @@ import {
   DATASET_NAME_CHARS,
   errorText,
   numberOrNull,
+  optionalCaution,
   plural,
   recordOrNull,
   refuseArgs,
@@ -1758,6 +1759,57 @@ function propertyEffect(request: PropertyRequest, current: PropertyReading): str
   return effect;
 }
 
+/**
+ * The update step's `caution`, decided on the same cases as the warnings
+ * {@link propertyEffect} writes into the description, and likewise not given
+ * for a change the plan says does nothing. Where INHERIT's outcome turns on the
+ * parent's value, which the plan does not read, the caution is conditional.
+ */
+function propertyCaution(request: PropertyRequest, current: PropertyReading): string | undefined {
+  const { dataset, property, value } = request;
+  if (readingMatches(value, current) === true) return undefined;
+  const deleted = 'including deleted files';
+  if (property === 'snapdir' && value === 'VISIBLE') {
+    return `Anyone who can open a share of ${dataset} can read every snapshot, ${deleted}`;
+  }
+  if (property === 'snapdir' && value === 'HIDDEN') {
+    return `Every snapshot stays readable by path through any share of ${dataset}, ${deleted}`;
+  }
+  if (property === 'snapdir' && value === 'INHERIT') {
+    return (
+      "If the parent's snapdir is visible or hidden, every snapshot becomes readable through any share of " +
+      `${dataset}, ${deleted}`
+    );
+  }
+  if (property === 'readonly' && value === 'ON') return `Every write to ${dataset} will fail until this is set back`;
+  if (property === 'readonly' && value === 'INHERIT') {
+    return `If the parent is read-only, every write to ${dataset} will fail until this is set back`;
+  }
+  if (property === 'exec' && value === 'OFF') {
+    return `Programs on ${dataset} will no longer run, which stops apps that run from it`;
+  }
+  if (property === 'recordsize' && current.source !== null && NOT_LOCAL_SOURCES.has(current.source.toUpperCase())) {
+    return `No tool here can make ${dataset} inherit its record size again`;
+  }
+  return undefined;
+}
+
+/** Where a value comes from, in plain words, for a step's `summary`. */
+const SOURCE_WORDS: Record<string, string> = {
+  LOCAL: 'set on this dataset',
+  INHERITED: 'inherited',
+  DEFAULT: 'the default',
+};
+
+/** The current value as the update step's `summary` closes with it. */
+function currentText(current: PropertyReading): string {
+  if (current.value === null) return 'current value could not be read';
+  const source = current.source?.toUpperCase() ?? null;
+  if (source === null) return `now ${current.value}`;
+  const words = Object.hasOwn(SOURCE_WORDS, source) ? SOURCE_WORDS[source] : current.source?.toLowerCase();
+  return `now ${current.value}, ${words}`;
+}
+
 const DATASET_SET_PROPERTY_GUIDANCE =
   '`dataset` and `property` are as named, and `requested` is the value passed, `INHERIT` included. ' +
   '`previous_value` and `previous_source` are the property as a read made immediately before the call ' +
@@ -1882,6 +1934,8 @@ export const datasetSetProperty: MutatingTool = {
         description:
           `Read dataset "${dataset}"'s \`${property}\`, to report its value and source as they were ` +
           'immediately before the change. Changes nothing.',
+        summary: `Check ${dataset}'s current ${property} right before it runs`,
+        kind: 'check',
       },
       {
         method: 'pool.dataset.update',
@@ -1889,6 +1943,11 @@ export const datasetSetProperty: MutatingTool = {
         description:
           `Set \`${property}\` on dataset "${dataset}". Now: ${readingText(current)}. Will be: ${target}.` +
           `${typeNote}${propertyEffect(request, current)} The current value was read when this plan was made.`,
+        summary:
+          `Set ${property} on ${dataset} ${value === 'INHERIT' ? 'back to inheriting' : `to ${value}`} ` +
+          `(${currentText(current)})`,
+        ...optionalCaution(propertyCaution(request, current)),
+        kind: 'change',
       },
     ];
   },

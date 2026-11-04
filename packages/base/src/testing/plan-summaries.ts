@@ -36,7 +36,6 @@ export const WITHOUT_SUMMARY: readonly string[] = [
   'container_start',
   'container_stop',
   'dataset_rename',
-  'dataset_set_property',
   'dataset_set_quota',
   'disk_identify',
   'group_create',
