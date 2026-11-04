@@ -3990,6 +3990,24 @@ become required on `PlanStep` and the list goes. The check sees only plans a
 spec actually makes, so a tool's spec still asserts its own summaries and
 cautions by value.
 
+### A dataset's properties are read through the listing, by the caller's names (truenas-mcp#60)
+
+`storage_list_datasets` takes an optional `properties` list rather than a new
+tool taking one dataset, so the catalog does not grow. Without it the row is
+exactly what it was, with no `properties` key. `READABLE_PROPERTIES` maps each
+name a caller passes to the ZFS name the read asks for and the field the row
+answers under. The middleware renames two on the way out: `dedup` comes back as
+`deduplication` and `encryption` as `encryption_algorithm`, read from its
+`dataset_query_utils.py` on master, 2026-11-03. It holds every property
+`dataset_set_property` and `dataset_set_quota` change, and its spec checks that
+against the set tool's enum.
+
+Each property reports `value` and `source` as the system spelled them, null
+where unread, never a default. `inherited_from` is `source_info` read only
+beside an `INHERITED` source: the middleware passes libzfs's source value
+through, which names the ancestor, but the client types it `unknown`, so the
+guidance marks it `(unconfirmed)`.
+
 ## Conventions
 
 - **A tool description must not promise more than the normalization delivers.**

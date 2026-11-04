@@ -132,11 +132,89 @@ export const poolStatus: ReadOnlyTool = {
   },
 };
 
+/**
+ * The properties `storage_list_datasets` reports on request, by the name a
+ * caller passes: the name the read asks the middleware for, and the field the
+ * row answers under. The middleware renames two of them on the way out
+ * (`dedup`, `encryption`), read from its `dataset_query_utils.py`. Every
+ * property `dataset_set_property` and `dataset_set_quota` change is here, so a
+ * value can be read before a change to it is proposed.
+ */
+const READABLE_PROPERTIES = {
+  compression: { zfs: 'compression', field: 'compression' },
+  atime: { zfs: 'atime', field: 'atime' },
+  recordsize: { zfs: 'recordsize', field: 'recordsize' },
+  snapdir: { zfs: 'snapdir', field: 'snapdir' },
+  exec: { zfs: 'exec', field: 'exec' },
+  readonly: { zfs: 'readonly', field: 'readonly' },
+  quota: { zfs: 'quota', field: 'quota' },
+  refquota: { zfs: 'refquota', field: 'refquota' },
+  sync: { zfs: 'sync', field: 'sync' },
+  deduplication: { zfs: 'dedup', field: 'deduplication' },
+  encryption: { zfs: 'encryption', field: 'encryption_algorithm' },
+} as const;
+
+type ReadableProperty = keyof typeof READABLE_PROPERTIES;
+
+const READABLE_NAMES = Object.keys(READABLE_PROPERTIES) as ReadableProperty[];
+
+/** The properties asked for, each once and in the order given; null where none were. */
+function parseReadableProperties(value: unknown): ReadableProperty[] | null {
+  if (value === undefined) return null;
+  if (!Array.isArray(value)) {
+    throw new Error(`"properties" must be a list of property names from ${READABLE_NAMES.join(', ')}`);
+  }
+  const named: ReadableProperty[] = [];
+  for (const entry of value) {
+    if (typeof entry !== 'string' || !Object.hasOwn(READABLE_PROPERTIES, entry)) {
+      throw new Error(`"${String(entry)}" is not a property this tool reads; it reads ${READABLE_NAMES.join(', ')}`);
+    }
+    if (!named.includes(entry as ReadableProperty)) named.push(entry as ReadableProperty);
+  }
+  return named;
+}
+
+/**
+ * One property of one dataset: its value and source as the system spelled
+ * them, and the dataset it inherits from where the source says it inherits.
+ * Null is a part that could not be read, never a default.
+ */
+function propertyState(row: Record<string, unknown>, property: ReadableProperty): Record<string, string | null> {
+  const held = recordOrNull(row[READABLE_PROPERTIES[property].field]);
+  const source = held === null ? null : textOrNull(held['source']);
+  return {
+    value: held === null ? null : textOrNull(held['value']),
+    source,
+    // The middleware passes libzfs's source value through as `source_info`,
+    // which for an inherited value is the ancestor's name; the client types it
+    // `unknown`, so it is read only beside an INHERITED source (unconfirmed).
+    inherited_from: held !== null && source?.toUpperCase() === 'INHERITED' ? textOrNull(held['source_info']) : null,
+  };
+}
+
+const LIST_DATASETS_GUIDANCE =
+  'Each row is `id`, `pool`, `type`, `mountpoint`, and `used` and `available` in bytes. Where `properties` ' +
+  'was passed, each row also carries `properties`, an object keyed by the names asked for; without it the ' +
+  'row has no such key. Each entry is `value`, `source` and `inherited_from`. `value` is as the system ' +
+  "spelled it — ZFS's own lower-case values, and for `quota` and `refquota` a size as ZFS writes it, with " +
+  '`datasets_quota_report` reporting them in bytes. `source` is where ZFS says the value comes from: ' +
+  '`LOCAL` set on this dataset, `INHERITED` from an ancestor, `DEFAULT` from ZFS itself, as the system ' +
+  "spelled it; those names are ZFS's, not declared by this API surface (unconfirmed). `inherited_from` is " +
+  'the ancestor named where `source` is `INHERITED`, and null otherwise (unconfirmed). A NULL `value` OR ' +
+  '`source` IS A PROPERTY THAT COULD NOT BE READ, NEVER A DEFAULT OR "UNSET": do not read it as off, and ' +
+  'do not propose a change on the strength of it. A value whose source is INHERITED or DEFAULT is put ' +
+  'back by INHERIT, not by setting the same value, which would set it on this dataset.';
+
 export const listDatasets: ReadOnlyTool = {
   name: 'storage_list_datasets',
   description:
     'Lists ZFS datasets with type, mountpoint, and space usage. Optionally ' +
-    'restricted to one pool.',
+    'restricted to one pool. Optionally reports ZFS properties of every dataset ' +
+    'listed, each with its value and its source: pass `properties` with the names ' +
+    'wanted. Read a property here before proposing a change to it with ' +
+    '`dataset_set_property` or `dataset_set_quota`. ' +
+    LIST_DATASETS_GUIDANCE,
+  resultGuidance: LIST_DATASETS_GUIDANCE,
   inputSchema: {
     type: 'object',
     properties: {
@@ -144,11 +222,19 @@ export const listDatasets: ReadOnlyTool = {
         type: 'string',
         description: 'Only list datasets in this pool.',
       },
+      properties: {
+        type: 'array',
+        items: { type: 'string', enum: [...READABLE_NAMES] },
+        description:
+          'ZFS properties to report for every dataset listed, by name. Omit it to list without properties. ' +
+          '`encryption` is the encryption algorithm, `off` where the dataset is not encrypted.',
+      },
     },
   },
   requiredRole: Role.ReadOnly,
   mutating: false,
   async handler({ system }, args) {
+    const asked = parseReadableProperties(args['properties']);
     // retrieve_children makes the middleware walk the whole dataset tree; the
     // response is already a flat list (every dataset is a top-level entry) in
     // which each entry redundantly nests its descendants under `children`, so
@@ -161,7 +247,10 @@ export const listDatasets: ReadOnlyTool = {
         'pool.dataset.query',
         typeof args['pool'] === 'string' ? [['pool', '=', args['pool']]] : [],
         {
-          extra: { retrieve_children: true, properties: ['used', 'available'] },
+          extra: {
+            retrieve_children: true,
+            properties: ['used', 'available', ...(asked ?? []).map((name) => READABLE_PROPERTIES[name].zfs)],
+          },
         },
       ),
     );
@@ -176,6 +265,9 @@ export const listDatasets: ReadOnlyTool = {
       // — this is the middleware's own value, not a number this file checked.
       used: (dataset['used'] as ZfsProperty | undefined)?.parsed,
       available: (dataset['available'] as ZfsProperty | undefined)?.parsed,
+      ...(asked === null
+        ? {}
+        : { properties: Object.fromEntries(asked.map((name) => [name, propertyState(dataset, name)])) }),
     }));
   },
 };
@@ -1648,7 +1740,8 @@ export const datasetSetProperty: MutatingTool = {
   name: 'dataset_set_property',
   description:
     'Sets one ZFS property on one dataset to a value, or back to inheriting it, on this TrueNAS system. ' +
-    'Two-phase: called without a confirmation_token it returns a plan for user approval; called with one ' +
+    "READ THE CURRENT VALUE AND SOURCE FIRST with `storage_list_datasets`' `properties` argument, rather " +
+    'than proposing a change to learn it. Two-phase: called without a confirmation_token it returns a plan for user approval; called with one ' +
     "it sends the change. `dataset` is the dataset's full name, as `storage_list_datasets` reports it in " +
     '`id`; a name the system does not list fails the plan, naming it. `property` is one of `compression`, ' +
     '`atime`, `recordsize`, `snapdir`, `exec` and `readonly` — properties whose change loses no data, and ' +

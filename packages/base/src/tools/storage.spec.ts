@@ -4,6 +4,7 @@ import { failingSystem, fakeSystem } from '@/testing/fake-systems';
 import { PlanStep, SystemHandle, ToolContext } from '@/catalog/tool';
 import {
   datasetPermissions,
+  datasetSetProperty,
   datasetSetQuota,
   listDatasets,
   poolStatus,
@@ -253,6 +254,85 @@ describe('storage_list_datasets', () => {
       [['pool', '=', 'tank']],
       { extra: { retrieve_children: true, properties: ['used', 'available'] } },
     );
+  });
+
+  it('answers exactly as before when no properties are asked for', async () => {
+    const { ctx } = fakeSystem({ ['pool.dataset.query']: [{ ...dataset('tank'), snapdir: { value: 'hidden' } }] });
+    expect(await listDatasets.handler(ctx, {})).toEqual([
+      { id: 'tank', pool: 'tank', type: 'FILESYSTEM', mountpoint: '/mnt/tank', used: 10, available: 90 },
+    ]);
+  });
+
+  it('asks the middleware for each property by its ZFS name, once', async () => {
+    const { ctx, query } = fakeSystem({ ['pool.dataset.query']: [] });
+    await listDatasets.handler(ctx, { properties: ['snapdir', 'deduplication', 'encryption', 'snapdir'] });
+    expect(query).toHaveBeenCalledWith('pool.dataset.query', [], {
+      extra: { retrieve_children: true, properties: ['used', 'available', 'snapdir', 'dedup', 'encryption'] },
+    });
+  });
+
+  it('reports each property asked for with its value, source and the ancestor it inherits from', async () => {
+    const { ctx } = fakeSystem({
+      ['pool.dataset.query']: [
+        {
+          ...dataset('tank/media'),
+          snapdir: { value: 'hidden', rawvalue: 'hidden', source: 'INHERITED', source_info: 'tank' },
+          compression: { value: 'lz4', source: 'LOCAL', source_info: null },
+          deduplication: { value: 'off', source: 'DEFAULT', source_info: null },
+          encryption_algorithm: { value: 'off', source: 'DEFAULT' },
+          quota: { value: '10G', source: 'LOCAL' },
+        },
+      ],
+    });
+    const [row] = (await listDatasets.handler(ctx, {
+      properties: ['snapdir', 'compression', 'deduplication', 'encryption', 'quota'],
+    })) as { properties: Record<string, unknown> }[];
+    expect(row?.properties).toEqual({
+      snapdir: { value: 'hidden', source: 'INHERITED', inherited_from: 'tank' },
+      compression: { value: 'lz4', source: 'LOCAL', inherited_from: null },
+      deduplication: { value: 'off', source: 'DEFAULT', inherited_from: null },
+      encryption: { value: 'off', source: 'DEFAULT', inherited_from: null },
+      quota: { value: '10G', source: 'LOCAL', inherited_from: null },
+    });
+  });
+
+  it('reports a property it could not read as unknown, never as a default', async () => {
+    const { ctx } = fakeSystem({
+      ['pool.dataset.query']: [
+        { ...dataset('tank'), atime: 'on', exec: { value: 7, source: 'LOCAL' }, readonly: { source: 'INHERITED' } },
+      ],
+    });
+    const [row] = (await listDatasets.handler(ctx, {
+      properties: ['snapdir', 'atime', 'exec', 'readonly'],
+    })) as { properties: Record<string, unknown> }[];
+    expect(row?.properties).toEqual({
+      snapdir: { value: null, source: null, inherited_from: null },
+      atime: { value: null, source: null, inherited_from: null },
+      exec: { value: null, source: 'LOCAL', inherited_from: null },
+      readonly: { value: null, source: 'INHERITED', inherited_from: null },
+    });
+  });
+
+  it('refuses a property it does not read, and a properties argument that is not a list', async () => {
+    const { ctx, query } = fakeSystem({ ['pool.dataset.query']: [] });
+    await expect(listDatasets.handler(ctx, { properties: ['checksum'] })).rejects.toThrow(
+      '"checksum" is not a property this tool reads; it reads compression, atime, recordsize, snapdir, exec, ' +
+        'readonly, quota, refquota, sync, deduplication, encryption',
+    );
+    await expect(listDatasets.handler(ctx, { properties: 'snapdir' })).rejects.toThrow(
+      '"properties" must be a list of property names',
+    );
+    expect(query).not.toHaveBeenCalled();
+  });
+
+  it('reads every property dataset_set_property and dataset_set_quota change', () => {
+    const schema = listDatasets.inputSchema as {
+      properties: { properties: { items: { enum: string[] } } };
+    };
+    const settable = (datasetSetProperty.inputSchema as { properties: { property: { enum: string[] } } }).properties
+      .property.enum;
+    const readable = schema.properties.properties.items.enum;
+    for (const property of [...settable, 'quota', 'refquota']) expect(readable).toContain(property);
   });
 });
 
