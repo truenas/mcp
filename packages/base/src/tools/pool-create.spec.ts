@@ -3,6 +3,10 @@ import { concat, EMPTY, NEVER, Observable, of, throwError } from 'rxjs';
 import { Role } from '@/interfaces';
 import { PlanStep, SystemHandle, ToolContext } from '@/catalog/tool';
 import { poolCreate } from '@/tools/index';
+import { ToolCatalog } from '@/catalog/catalog';
+import { ConfirmationService } from '@/execution/confirmation';
+import { ToolExecutor } from '@/execution/executor';
+import { SystemRegistry } from '@/registry/system-registry';
 
 describe('pool_create', () => {
   const GiB = 1024 ** 3;
@@ -10,10 +14,27 @@ describe('pool_create', () => {
   /** A disk as `disk.query` with `extra.pools` answers with one. */
   const disk = (name: string, over: Record<string, unknown> = {}): Record<string, unknown> => ({
     name,
+    serial: `SN-${name}`,
+    model: 'WDC WD10EFRX',
     size: 1000 * GiB,
     pool: null,
     ...over,
   });
+
+  /** A disk as the caller names it: its name and the serial `disks_list` reports for it. */
+  const named = (name: string) => ({ name, serial: `SN-${name}` });
+
+  /** Arguments whose vdevs name disks by bare name, turned into the `{ name, serial }` the tool takes. */
+  const withDisks = (args: Record<string, unknown>): Record<string, unknown> => {
+    const vdevs = args['vdevs'];
+    if (!Array.isArray(vdevs)) return args;
+    return {
+      ...args,
+      vdevs: vdevs.map((vdev: unknown) =>
+        Array.isArray(vdev) ? vdev.map((entry: unknown) => (typeof entry === 'string' ? named(entry) : entry)) : vdev,
+      ),
+    };
+  };
 
   /** A disk as `disk.details` lists it among the unused. */
   const unusedRow = (name: string, over: Record<string, unknown> = {}): Record<string, unknown> => ({
@@ -101,10 +122,10 @@ describe('pool_create', () => {
     return { ctx, query, call, start, track };
   }
 
-  const mirrorArgs = { name: 'tank', layout: 'MIRROR', vdevs: [['sdb', 'sdc']] };
+  const mirrorArgs = withDisks({ name: 'tank', layout: 'MIRROR', vdevs: [['sdb', 'sdc']] });
 
   const planSteps = async (ctx: ToolContext, args: Record<string, unknown> = mirrorArgs): Promise<PlanStep[]> => {
-    const steps = await poolCreate.plan(ctx, args);
+    const steps = await poolCreate.plan(ctx, withDisks(args));
     expect(steps).toHaveLength(5);
     return steps;
   };
@@ -113,12 +134,39 @@ describe('pool_create', () => {
   const planText = async (args: Record<string, unknown> = mirrorArgs, fixture: Fixture = {}): Promise<string> =>
     (await planSteps(poolSystem(fixture).ctx, args))[3].description;
 
-  it('is the one irreversible mutating tool, needing the full role', () => {
+  it('is the one irreversible mutating tool, needing the full role, on one system per call', () => {
     expect(poolCreate).toMatchObject({
       name: 'pool_create',
       mutating: true,
       destructiveness: 'irreversible',
       requiredRole: Role.Full,
+      singleSystem: true,
+    });
+  });
+
+  describe('through the executor', () => {
+    function twoSystems() {
+      const registry = new SystemRegistry();
+      for (const name of ['nas1', 'nas2']) {
+        registry.add({ ...poolSystem().ctx.system, name });
+      }
+      const catalog = new ToolCatalog();
+      catalog.register(poolCreate);
+      return new ToolExecutor({ catalog, registry, confirmations: new ConfirmationService() });
+    }
+
+    it.each([['all'], [['all']], [['nas1', 'nas2']], [['nas1', 'all']]])(
+      'refuses systems %j before planning anything',
+      async (systems) => {
+        await expect(twoSystems().execute('pool_create', { ...mirrorArgs, systems })).rejects.toThrow(
+          'Tool "pool_create" runs on one system per call',
+        );
+      },
+    );
+
+    it('plans on the one system named', async () => {
+      const outcome = await twoSystems().execute('pool_create', { ...mirrorArgs, systems: 'nas1' });
+      expect(outcome.type === 'PLAN' && outcome.plan.systems).toEqual(['nas1']);
     });
   });
 
@@ -156,6 +204,11 @@ describe('pool_create', () => {
       expect(poolCreate.normalizeArgs?.({ ...mirrorArgs, systems: 'all' })).toEqual(mirrorArgs);
     });
 
+    it('keeps only the name and serial of each disk, so the token binds both', () => {
+      const vdevs = [[{ ...named('sdb'), size: 1 }, named('sdc')]];
+      expect(poolCreate.normalizeArgs?.({ ...mirrorArgs, vdevs })).toEqual(mirrorArgs);
+    });
+
     it.each([{}, { name: '' }, { name: 7 }])('refuses a name it cannot read: %o', (over) => {
       expect(() => poolCreate.normalizeArgs?.({ ...mirrorArgs, name: undefined, ...over })).toThrow(
         '"name" is required',
@@ -172,12 +225,21 @@ describe('pool_create', () => {
       expect(() => poolCreate.normalizeArgs?.({ ...mirrorArgs, vdevs })).toThrow('"vdevs" is required');
     });
 
-    it('refuses a vdev that is not a list of disk names', () => {
+    it('refuses a vdev that is not a list of disks', () => {
       expect(() => poolCreate.normalizeArgs?.({ ...mirrorArgs, vdevs: ['sdb'] })).toThrow(
-        '"vdevs" entry 1 must be a list of disk names',
+        '"vdevs" entry 1 must be a list of disks',
       );
-      expect(() => poolCreate.normalizeArgs?.({ ...mirrorArgs, vdevs: [['sdb', '']] })).toThrow(
-        '"vdevs" entry 1 must hold non-empty disk names',
+    });
+
+    it.each([
+      ['a bare name', 'sdb'],
+      ['no serial', { name: 'sdb' }],
+      ['an empty serial', { name: 'sdb', serial: '' }],
+      ['an empty name', { name: '', serial: 'SN-sdb' }],
+      ['a serial that is not text', { name: 'sdb', serial: 7 }],
+    ])('refuses a disk given as %s, since the serial is what the approval binds', (_case, entry) => {
+      expect(() => poolCreate.normalizeArgs?.({ ...mirrorArgs, vdevs: [[entry, named('sdc')]] })).toThrow(
+        '"vdevs" entry 1 must hold disks as {"name", "serial"}',
       );
     });
 
@@ -188,20 +250,20 @@ describe('pool_create', () => {
       ['RAIDZ3', 5],
     ])('refuses a %s vdev narrower than %i disks', (layout, minimum) => {
       const vdev = ['sdb', 'sdc', 'sdd', 'sde', 'sdf'].slice(0, (minimum as number) - 1);
-      expect(() => poolCreate.normalizeArgs?.({ ...mirrorArgs, layout, vdevs: [vdev] })).toThrow(
+      expect(() => poolCreate.normalizeArgs?.(withDisks({ ...mirrorArgs, layout, vdevs: [vdev] }))).toThrow(
         `needs at least ${minimum}`,
       );
     });
 
     it('accepts a stripe of one disk', () => {
-      expect(poolCreate.normalizeArgs?.({ ...mirrorArgs, layout: 'STRIPE', vdevs: [['sdb']] })).toMatchObject({
-        layout: 'STRIPE',
-      });
+      expect(
+        poolCreate.normalizeArgs?.(withDisks({ ...mirrorArgs, layout: 'STRIPE', vdevs: [['sdb']] })),
+      ).toMatchObject({ layout: 'STRIPE' });
     });
 
     it('refuses a disk named twice, across vdevs too', () => {
       expect(() =>
-        poolCreate.normalizeArgs?.({ ...mirrorArgs, vdevs: [['sdb', 'sdc'], ['sdc', 'sdd']] }),
+        poolCreate.normalizeArgs?.(withDisks({ ...mirrorArgs, vdevs: [['sdb', 'sdc'], ['sdc', 'sdd']] })),
       ).toThrow('Disk "sdc" is named more than once');
     });
   });
@@ -232,8 +294,20 @@ describe('pool_create', () => {
 
     it('names every disk it will erase, plainly', async () => {
       const text = await planText({ ...mirrorArgs, vdevs: [['sdb', 'sdc'], ['sdd', 'sde']] });
-      expect(text).toContain('THIS ERASES EVERYTHING ON 4 DISKS: "sdb", "sdc", "sdd", "sde"');
+      expect(text).toContain('THIS ERASES EVERYTHING ON 4 DISKS: "sdb" (serial "SN-sdb", ');
+      expect(text).toContain('"sde" (serial "SN-sde", ');
       expect(text).toContain('Layout: 2 MIRROR vdevs (vdev 1: sdb, sdc; vdev 2: sdd, sde)');
+    });
+
+    it('identifies every disk by serial, model and size, as the approver checks it against the hardware', async () => {
+      const text = await planText(mirrorArgs, {
+        disks: [{ value: [disk('sdb'), disk('sdc', { model: null, size: null })] }],
+      });
+      expect(text).toContain(
+        '"sdb" (serial "SN-sdb", model WDC WD10EFRX, size 1073741824000 bytes (1000 GiB)), ' +
+          '"sdc" (serial "SN-sdc", model (not reported), size (not reported))',
+      );
+      expect(text).toContain('a disk whose serial no longer matches is refused and nothing is sent');
     });
 
     it('estimates the usable capacity per layout, and says ZFS overhead is not subtracted', async () => {
@@ -263,7 +337,7 @@ describe('pool_create', () => {
         const steps = await planSteps(poolSystem().ctx);
         expect(steps.map((step) => step.kind)).toEqual(['check', 'check', 'check', 'change', 'check']);
         expect(steps.map((step) => step.summary)).toEqual([
-          'Check the disks still belong to no pool, right before it runs',
+          'Check each disk still has its serial and belongs to no pool, right before it runs',
           'Check none of the disks is a boot disk, right before it runs',
           'Check the disks are still unused, right before it runs',
           'Create pool tank: MIRROR across 2 disks, about 1000 GiB usable',
@@ -278,7 +352,9 @@ describe('pool_create', () => {
           vdevs: [['sdb', 'sdc'], ['sdd', 'sde']],
         });
         expect(create.summary).toBe('Create pool tank: 2 MIRROR vdevs across 4 disks, about 2 TiB usable');
-        expect(create.caution).toBe('Erases everything on sdb, sdc, sdd and sde');
+        expect(create.caution).toBe(
+          'Erases everything on sdb (serial SN-sdb), sdc (serial SN-sdc), sdd (serial SN-sdd) and sde (serial SN-sde)',
+        );
       });
 
       it('states the size in human units, to a place below 10', async () => {
@@ -307,7 +383,9 @@ describe('pool_create', () => {
 
       it('says losing any disk loses the pool where nothing is redundant', async () => {
         const [, , , create] = await planSteps(poolSystem().ctx, { ...mirrorArgs, layout: 'STRIPE' });
-        expect(create.caution).toBe('Erases everything on sdb and sdc, and losing any one of them loses the whole pool');
+        expect(create.caution).toBe(
+          'Erases everything on sdb (serial SN-sdb) and sdc (serial SN-sdc), and losing any one of them loses the whole pool',
+        );
       });
 
       it('keeps the summary and caution free of bytes, method names and capitals', async () => {
@@ -343,11 +421,21 @@ describe('pool_create', () => {
     });
 
     it.each([
+      [
+        'a disk whose name now carries another serial',
+        { disks: [{ value: [disk('sdb', { serial: 'SN-other' }), disk('sdc')] }] },
+        '"sdb" has serial "SN-other", not "SN-sdb": that name now refers to a different disk',
+      ],
+      [
+        'a disk that reports no serial',
+        { disks: [{ value: [disk('sdb', { serial: null }), disk('sdc')] }] },
+        '"sdb" reports no serial, so it cannot be checked to be the disk with serial "SN-sdb"',
+      ],
       ['a disk in a pool', { disks: [{ value: [disk('sdb', { pool: 'data' }), disk('sdc')] }] }, '"sdb" belongs to pool "data"'],
       ['a boot-pool disk', { boot: { value: ['sdb'] } }, '"sdb" is a disk of the boot pool'],
       [
         'a disk whose membership was not reported',
-        { disks: [{ value: [{ name: 'sdb', size: GiB }, disk('sdc')] }] },
+        { disks: [{ value: [{ name: 'sdb', serial: 'SN-sdb', size: GiB }, disk('sdc')] }] },
         '"sdb" has no pool membership reported',
       ],
       [
@@ -453,6 +541,15 @@ describe('pool_create', () => {
       expect(start).not.toHaveBeenCalled();
     });
 
+    it('refuses before anything is sent where a name refers to a different disk than the one approved', async () => {
+      const { ctx, start } = poolSystem({
+        disks: [{ value: [disk('sdb', { serial: 'SN-swapped' }), disk('sdc')] }],
+        pools: executePools,
+      });
+      await expect(poolCreate.execute(ctx, mirrorArgs)).rejects.toThrow('"sdb" has serial "SN-swapped", not "SN-sdb"');
+      expect(start).not.toHaveBeenCalled();
+    });
+
     it('refuses before anything is sent where a check cannot be read', async () => {
       const { ctx, start } = poolSystem({ boot: { fails: new Error('timeout') }, pools: executePools });
       await expect(poolCreate.execute(ctx, mirrorArgs)).rejects.toThrow('could not be read (timeout)');
@@ -464,7 +561,7 @@ describe('pool_create', () => {
       expect(await poolCreate.execute(ctx, mirrorArgs)).toEqual({
         name: 'tank',
         layout: 'MIRROR',
-        vdevs: [['sdb', 'sdc']],
+        vdevs: [[named('sdb'), named('sdc')]],
         pool_lookup: 'FOUND',
         pool_read_error: null,
         pool: {
@@ -571,7 +668,9 @@ describe('pool_create', () => {
 
     it('rejects arguments it cannot read before making any call', async () => {
       const { ctx, query, start } = poolSystem();
-      await expect(poolCreate.execute(ctx, { ...mirrorArgs, vdevs: [['sdb']] })).rejects.toThrow('needs at least 2');
+      await expect(poolCreate.execute(ctx, withDisks({ ...mirrorArgs, vdevs: [['sdb']] }))).rejects.toThrow(
+        'needs at least 2',
+      );
       expect(query).not.toHaveBeenCalled();
       expect(start).not.toHaveBeenCalled();
     });

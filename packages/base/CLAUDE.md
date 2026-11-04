@@ -3658,8 +3658,21 @@ What the exception rests on, and what a change to the tool must keep:
   `disks_list` reads it); `boot.get_disks` does not name it; and `disk.details`
   with `UNUSED` lists it with a null `exported_zpool`. Every read that fails, or
   answers with something other than a list, refuses every disk. The re-check is
-  a refusal before anything is sent, since the token binds the disk names and
+  a refusal before anything is sent, since the token binds the arguments and
   not what the plan read (#181).
+- **A disk is named by its kernel name AND its serial** (truenas-mcp#67). A
+  name such as `sdb` can refer to a different disk after a reboot or a
+  hot-swap, so each disk in `vdevs` is `{ name, serial }`, and `disk.query` must
+  report that serial under that name, at plan time and again in `execute`. The
+  serial is an argument rather than something the plan read because the token
+  binds arguments: that is what ties the approval to the physical disks. A disk
+  reporting no serial cannot be checked and is refused. The plan states each
+  disk's serial, model and size for the approver to check against the hardware.
+- **One system per call.** A disk name means a different disk on every system,
+  so the tool sets `MutatingTool.singleSystem` and the executor refuses `"all"`,
+  even with one system registered, and any selector naming more than one, before
+  planning. That flag is the mechanism for any other tool that must not fan out
+  under one approval (truenas-mcp#73); a second one is not owed.
 - **Listed as unused is not free.** `disk.details`' unused list still offers a
   disk carrying an exported pool, which `disk.query` reports in no pool and
   which erasing destroys; `exported_zpool` on its row is the only thing here

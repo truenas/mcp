@@ -50,6 +50,15 @@ const systemsSchema = {
   ],
 };
 
+/** `systems` for a tool that runs on one system per call; the executor refuses anything else. */
+const singleSystemSchema = {
+  type: 'string',
+  description:
+    'The one target system, by registry name. This tool runs on one system per call: ' +
+    '"all" and a list naming more than one are refused. May be omitted when exactly one ' +
+    'system is registered.',
+};
+
 const confirmationTokenSchema = {
   type: 'string',
   description:
@@ -123,7 +132,7 @@ export class ToolCatalog {
     const schema = tool.inputSchema;
     const properties = {
       ...(schema['properties'] as Record<string, unknown> | undefined),
-      systems: systemsSchema,
+      systems: tool.mutating && tool.singleSystem ? singleSystemSchema : systemsSchema,
       ...(tool.mutating ? { confirmation_token: confirmationTokenSchema } : {}),
     };
     return { ...schema, properties };

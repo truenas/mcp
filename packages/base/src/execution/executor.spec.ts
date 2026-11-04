@@ -868,6 +868,62 @@ describe('ToolExecutor — result guidance on the mutating paths', () => {
   });
 });
 
+describe('ToolExecutor — a tool that runs on one system per call', () => {
+  function oneSystemSetup(systems: string[]) {
+    const registry = new SystemRegistry();
+    for (const name of systems) {
+      registry.add({ name, client: {} as TrueNasApiClient } as SystemHandle);
+    }
+    const plan = vi.fn(async () => [{ method: 'disk.wipe', params: {}, description: 'wipe' }]);
+    const tool: MutatingTool = {
+      name: 'disk_wipe',
+      description: 'test',
+      inputSchema: { type: 'object', properties: {} },
+      requiredRole: Role.Full,
+      mutating: true,
+      destructiveness: 'reversible',
+      singleSystem: true,
+      plan,
+      execute: async () => 'wiped',
+    };
+    const catalog = new ToolCatalog();
+    catalog.register(tool);
+    const events: AuditEvent[] = [];
+    const executor = new ToolExecutor({
+      catalog,
+      registry,
+      confirmations: new ConfirmationService(),
+      audit: { record: (e) => void events.push(e) },
+    });
+    return { executor, plan, events };
+  }
+
+  it.each([
+    ['"all"', 'all', ', not "all"'],
+    ['["all"]', ['all'], ', not "all"'],
+    ['two systems', ['a', 'b'], ' — this call named 2'],
+  ])('refuses %s before planning, and audits the refusal', async (_case, systems, reason) => {
+    const { executor, plan, events } = oneSystemSetup(['a', 'b']);
+    await expect(executor.execute('disk_wipe', { systems })).rejects.toThrow(
+      `Tool "disk_wipe" runs on one system per call: set "systems" to exactly one system's name${reason}`,
+    );
+    expect(plan).not.toHaveBeenCalled();
+    expect(events.map((e) => e.phase)).toEqual(['denied']);
+  });
+
+  it('refuses "all" even where only one system is registered', async () => {
+    const { executor, plan } = oneSystemSetup(['a']);
+    await expect(executor.execute('disk_wipe', { systems: 'all' })).rejects.toThrow('not "all"');
+    expect(plan).not.toHaveBeenCalled();
+  });
+
+  it.each([['a'], [['a']], [undefined]])('plans on one system named as %j, or the only one registered', async (systems) => {
+    const { executor } = oneSystemSetup(systems === undefined ? ['a'] : ['a', 'b']);
+    const outcome = await executor.execute('disk_wipe', systems === undefined ? {} : { systems });
+    expect(outcome.type === 'PLAN' && outcome.plan.systems).toEqual(['a']);
+  });
+});
+
 describe('ToolExecutor — a job the call started', () => {
   it('audits a job that ended FAILED as a failure with its reason, not as ok', async () => {
     const registry = new SystemRegistry();

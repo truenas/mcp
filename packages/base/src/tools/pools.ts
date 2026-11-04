@@ -2096,9 +2096,20 @@ export const poolDeviceSetOnline: MutatingTool = {
  *   (unconfirmed); a row without `exported_zpool` refuses, so a wrong guess
  *   about the shape refuses every disk and cannot admit one.
  *
- * They are made again in `execute` because the token binds the disk names and
+ * They are made again in `execute` because the token binds the arguments and
  * not what the plan read about them (#181): a disk taken into another pool
  * between plan and approval is refused before anything is sent.
+ *
+ * EACH DISK IS NAMED BY ITS KERNEL NAME AND ITS SERIAL (truenas-mcp#67). A
+ * kernel name such as `sdb` is not a stable identity: it can name a different
+ * disk after a reboot or a hot-swap. The serial is an argument so that the
+ * token binds it, and `disk.query` must report that serial under that name, at
+ * plan time and again in `execute`, or the disk is refused. The plan states
+ * each disk's serial, model and size so the approver can check them against
+ * the hardware. A disk reporting no serial cannot be checked and is refused.
+ *
+ * ONE SYSTEM PER CALL (`singleSystem`): a disk name means a different disk on
+ * every system, so one approval must not reach more than one.
  *
  * ONE TYPE FOR EVERY DATA VDEV, AND NO dRAID. dRAID takes data and spare
  * counts whose effect on capacity and fault tolerance the plan would have to
@@ -2167,22 +2178,47 @@ function isPoolLayout(value: string): value is PoolLayout {
   return Object.hasOwn(LAYOUTS, value);
 }
 
+/** One disk as `pool_create` takes it: the name the call sends and the serial it must carry. */
+interface CreateDisk {
+  name: string;
+  serial: string;
+}
+
 /** What `pool_create` was asked to do. */
 interface PoolCreateArgs {
   name: string;
   layout: PoolLayout;
-  vdevs: string[][];
+  vdevs: CreateDisk[][];
 }
 
-function parseDiskList(value: unknown, position: number): string[] {
+/** What `disk.query` reported about a disk that passed every check. */
+interface DiskIdentity {
+  serial: string;
+  model: string | null;
+  size: number | null;
+}
+
+function parseDiskList(value: unknown, position: number): CreateDisk[] {
   if (!Array.isArray(value)) {
-    throw new Error(`"vdevs" entry ${position} must be a list of disk names`);
+    throw new Error(`"vdevs" entry ${position} must be a list of disks`);
   }
   return value.map((entry) => {
-    const disk = textOrNull(entry);
-    if (disk === null) throw new Error(`"vdevs" entry ${position} must hold non-empty disk names`);
-    return disk;
+    const disk = recordOrNull(entry);
+    const name = textOrNull(disk?.['name']);
+    const serial = textOrNull(disk?.['serial']);
+    if (name === null || serial === null) {
+      throw new Error(
+        `"vdevs" entry ${position} must hold disks as {"name", "serial"}, each a non-empty string ` +
+          'as `disks_list` reports it',
+      );
+    }
+    return { name, serial };
   });
+}
+
+/** Every disk's name, in the order the vdevs list them. */
+function diskNamesOf(args: PoolCreateArgs): string[] {
+  return args.vdevs.flat().map((disk) => disk.name);
 }
 
 /**
@@ -2210,7 +2246,7 @@ function parsePoolCreateArgs(args: Record<string, unknown>): PoolCreateArgs {
     }
   });
   const seen = new Set<string>();
-  for (const disk of vdevs.flat()) {
+  for (const { name: disk } of vdevs.flat()) {
     if (seen.has(disk)) throw new Error(`Disk "${disk}" is named more than once in "vdevs"`);
     seen.add(disk);
   }
@@ -2219,7 +2255,7 @@ function parsePoolCreateArgs(args: Record<string, unknown>): PoolCreateArgs {
 
 /** The `pool.create` params for these arguments: data vdevs only, unencrypted. */
 function poolCreateParams(args: PoolCreateArgs): PoolCreateParams {
-  const data = args.vdevs.map((disks) => ({ type: args.layout, disks }));
+  const data = args.vdevs.map((disks) => ({ type: args.layout, disks: disks.map((disk) => disk.name) }));
   return [
     {
       name: args.name,
@@ -2236,8 +2272,8 @@ const DISK_CHECK_READS = [
   {
     method: 'disk.query',
     params: [[], { extra: { pools: true } }],
-    reads: 'every disk and the pool each belongs to',
-    summary: 'Check the disks still belong to no pool, right before it runs',
+    reads: 'every disk, its serial and the pool it belongs to',
+    summary: 'Check each disk still has its serial and belongs to no pool, right before it runs',
   },
   {
     method: 'boot.get_disks',
@@ -2284,15 +2320,32 @@ function detailsRefusal(details: Record<string, unknown> | undefined): string | 
     : `carries exported pool "${named}", which erasing it destroys`;
 }
 
+/**
+ * Why the disk listed under `disk.name` is not the one the call names, or null
+ * where it reports the serial given. Compared exactly, as the strings are
+ * spelled: a serial is an identity, not a value to normalise.
+ */
+function serialRefusal(disk: CreateDisk, row: Record<string, unknown>): string | null {
+  const serial = textOrNull(row['serial']);
+  if (serial === null) {
+    return `reports no serial, so it cannot be checked to be the disk with serial "${disk.serial}"`;
+  }
+  return serial === disk.serial
+    ? null
+    : `has serial "${serial}", not "${disk.serial}": that name now refers to a different disk`;
+}
+
 /** Why `disk` may not be erased, or null where every check passed. */
 function diskRefusal(
-  disk: string,
+  disk: CreateDisk,
   row: Record<string, unknown> | undefined,
   bootDisks: readonly string[],
   unused: ReadonlyMap<string, Record<string, unknown>>,
 ): string | null {
   if (row === undefined) return 'is not a disk this system lists; `disks_list` names each disk by `name`';
-  if (bootDisks.includes(disk)) return 'is a disk of the boot pool';
+  const mismatch = serialRefusal(disk, row);
+  if (mismatch !== null) return mismatch;
+  if (bootDisks.includes(disk.name)) return 'is a disk of the boot pool';
   if (!Object.hasOwn(row, 'pool')) {
     return 'has no pool membership reported, which is not the same as belonging to no pool';
   }
@@ -2301,17 +2354,17 @@ function diskRefusal(
     const named = textOrNull(pool);
     return named === null ? 'reports a pool membership this tool could not read' : `belongs to pool "${named}"`;
   }
-  return detailsRefusal(unused.get(disk));
+  return detailsRefusal(unused.get(disk.name));
 }
 
 /**
- * Every disk checked against the three reads, answering each one's size (null
- * where it reported none), or the error naming every disk refused and why.
- * Made at plan time and again by `execute`; a read that fails or answers in a
- * shape this cannot read refuses, because a check that defaults to "free"
- * erases the one disk that mattered (#193).
+ * Every disk checked against the three reads, answering each one's identity by
+ * name, or the error naming every disk refused and why. Made at plan time and
+ * again by `execute`; a read that fails or answers in a shape this cannot read
+ * refuses, because a check that defaults to "free" erases the one disk that
+ * mattered (#193).
  */
-async function checkDisksFree(ctx: ToolContext, disks: string[]): Promise<Map<string, number | null>> {
+async function checkDisksFree(ctx: ToolContext, disks: CreateDisk[]): Promise<Map<string, DiskIdentity>> {
   const api = ctx.system.client.api;
   let answers: [unknown, unknown, unknown];
   try {
@@ -2339,17 +2392,23 @@ async function checkDisksFree(ctx: ToolContext, disks: string[]): Promise<Map<st
   const listed = rowsByName(rows);
   const unused = rowsByName(details);
   const refusals: string[] = [];
-  const sizes = new Map<string, number | null>();
+  const identities = new Map<string, DiskIdentity>();
   for (const disk of disks) {
-    const row = listed.get(disk);
+    const row = listed.get(disk.name);
     const refusal = diskRefusal(disk, row, bootDisks, unused);
-    if (refusal !== null) refusals.push(`"${disk}" ${refusal}`);
-    else sizes.set(disk, numberOrNull(row?.['size']));
+    if (refusal !== null) refusals.push(`"${disk.name}" ${refusal}`);
+    else {
+      identities.set(disk.name, {
+        serial: disk.serial,
+        model: textOrNull(row?.['model']),
+        size: numberOrNull(row?.['size']),
+      });
+    }
   }
   if (refusals.length > 0) {
     throw new Error(`Refusing to erase any disk, so nothing is created: ${refusals.join('; ')}`);
   }
-  return sizes;
+  return identities;
 }
 
 /**
@@ -2375,11 +2434,23 @@ function diskNames(disks: readonly string[]): string {
   return disks.map((disk) => `"${disk}"`).join(', ');
 }
 
+/** Each disk as the approver checks it against the hardware: name, serial, model and size. */
+function diskIdentities(args: PoolCreateArgs, disks: Map<string, DiskIdentity>): string {
+  return diskNamesOf(args)
+    .map((name) => {
+      const disk = disks.get(name);
+      const model = disk?.model ?? '(not reported)';
+      const size = disk?.size == null ? '(not reported)' : bytesText(disk.size);
+      return `"${name}" (serial "${disk?.serial}", model ${model}, size ${size})`;
+    })
+    .join(', ');
+}
+
 /** The estimated usable capacity, or the disks whose size is why there is none. */
-function capacitySentence(args: PoolCreateArgs, sizes: Map<string, number | null>): string {
-  const total = usableBytes(args, sizes);
+function capacitySentence(args: PoolCreateArgs, disks: Map<string, DiskIdentity>): string {
+  const total = usableBytes(args, disks);
   if (total === null) {
-    const unsized = args.vdevs.flat().filter((disk) => sizes.get(disk) == null);
+    const unsized = diskNamesOf(args).filter((disk) => disks.get(disk)?.size == null);
     return `USABLE CAPACITY COULD NOT BE ESTIMATED: ${diskNames(unsized)} reported no size this tool could read.`;
   }
   return (
@@ -2417,16 +2488,19 @@ const POOL_CREATE_WATCH_SECONDS = POOL_CREATE_WATCH_MS / 1000;
 const POOL_CREATE_SUCCESS_STATES = new Set(['SUCCESS']);
 
 /** The plan's account of the creation step. */
-function createSentence(args: PoolCreateArgs, sizes: Map<string, number | null>): string {
-  const disks = args.vdevs.flat();
-  const layout = args.vdevs.map((vdev, index) => `vdev ${index + 1}: ${vdev.join(', ')}`).join('; ');
+function createSentence(args: PoolCreateArgs, disks: Map<string, DiskIdentity>): string {
+  const count = diskNamesOf(args).length;
+  const layout = args.vdevs
+    .map((vdev, index) => `vdev ${index + 1}: ${vdev.map((disk) => disk.name).join(', ')}`)
+    .join('; ');
   return (
-    `Create data pool "${args.name}". THIS ERASES EVERYTHING ON ${plural(disks.length, 'DISK').toUpperCase()}: ` +
-    `${diskNames(disks)}. Whatever they hold now is destroyed, and nothing in this catalog or on the ` +
-    'system brings it back. Each was read as belonging to no pool, not a boot disk, and listed as ' +
-    'unused with no exported pool on it when this plan was made, and the same three reads are made again immediately before this ' +
-    `call. Layout: ${plural(args.vdevs.length, `${args.layout} vdev`)} (${layout}). ` +
-    `${capacitySentence(args, sizes)} ${toleranceSentence(args)} The pool is created unencrypted, ` +
+    `Create data pool "${args.name}". THIS ERASES EVERYTHING ON ${plural(count, 'DISK').toUpperCase()}: ` +
+    `${diskIdentities(args, disks)}. Whatever they hold now is destroyed, and nothing in this catalog or on the ` +
+    'system brings it back. Each was read as carrying the serial named, belonging to no pool, not a boot disk, ' +
+    'and listed as unused with no exported pool on it when this plan was made, and the same three reads are made ' +
+    'again immediately before this call: a disk whose serial no longer matches is refused and nothing is sent. ' +
+    `Layout: ${plural(args.vdevs.length, `${args.layout} vdev`)} (${layout}). ` +
+    `${capacitySentence(args, disks)} ${toleranceSentence(args)} The pool is created unencrypted, ` +
     'with data vdevs only (no cache, log, special, dedup or spare devices), and with the system\'s ' +
     'own defaults for everything else, which this plan does not state. This starts a background job, ' +
     "followed through the client's own tracking, which reads `core.get_jobs` and changes nothing, for " +
@@ -2435,24 +2509,27 @@ function createSentence(args: PoolCreateArgs, sizes: Map<string, number | null>)
 }
 
 /** The usable capacity estimated from the disks' sizes, or null where a disk reported none. */
-function usableBytes(args: PoolCreateArgs, sizes: Map<string, number | null>): number | null {
-  if (args.vdevs.flat().some((disk) => sizes.get(disk) == null)) return null;
+function usableBytes(args: PoolCreateArgs, disks: Map<string, DiskIdentity>): number | null {
+  if (diskNamesOf(args).some((name) => disks.get(name)?.size == null)) return null;
   const rule = LAYOUTS[args.layout];
-  return args.vdevs.reduce((sum, disks) => sum + rule.usable(disks.map((disk) => sizes.get(disk) ?? 0)), 0);
+  return args.vdevs.reduce(
+    (sum, vdev) => sum + rule.usable(vdev.map((disk) => disks.get(disk.name)?.size ?? 0)),
+    0,
+  );
 }
 
 /** The creation step's `summary`: the pool, its layout and its estimated size. */
-function createSummary(args: PoolCreateArgs, sizes: Map<string, number | null>): string {
-  const disks = plural(args.vdevs.flat().length, 'disk');
+function createSummary(args: PoolCreateArgs, identities: Map<string, DiskIdentity>): string {
+  const disks = plural(diskNamesOf(args).length, 'disk');
   const layout =
     args.vdevs.length === 1 ? `${args.layout} across ${disks}` : `${args.vdevs.length} ${args.layout} vdevs across ${disks}`;
-  const usable = usableBytes(args, sizes);
+  const usable = usableBytes(args, identities);
   return `Create pool ${args.name}: ${layout}${usable === null ? '' : `, about ${sizeText(usable)} usable`}`;
 }
 
-/** The creation step's `caution`: every disk erased, and a layout with no redundancy. */
+/** The creation step's `caution`: every disk erased by name and serial, and a layout with no redundancy. */
 function createCaution(args: PoolCreateArgs): string {
-  const erased = `Erases everything on ${listText(args.vdevs.flat())}`;
+  const erased = `Erases everything on ${listText(args.vdevs.flat().map((disk) => `${disk.name} (serial ${disk.serial})`))}`;
   const tolerated = Math.min(...args.vdevs.map((disks) => LAYOUTS[args.layout].tolerates(disks.length)));
   return tolerated === 0 ? `${erased}, and losing any one of them loses the whole pool` : erased;
 }
@@ -2502,17 +2579,19 @@ export const poolCreate: MutatingTool = {
     '`name` is the new pool\'s name; one the system does not accept or a pool already has fails the ' +
     'plan. `layout` is the type of every data vdev — `MIRROR`, `RAIDZ1`, `RAIDZ2`, `RAIDZ3` or ' +
     '`STRIPE` (no redundancy: losing any disk loses the pool) — and `vdevs` lists each vdev\'s disks ' +
-    'by `name` as `disks_list` reports them, e.g. [["sdb","sdc"],["sdd","sde"]] for two mirrors. A ' +
-    'vdev with fewer disks than its layout needs (2 for a mirror, 3, 4 and 5 for RAIDZ1-3) and a ' +
-    'disk named twice are refused. EVERY DISK IS CHECKED AT PLAN TIME AND AGAIN IMMEDIATELY BEFORE ' +
-    'THE CALL, and refused where the system does not list it, reports it in a pool or reports no ' +
+    'by `name` AND `serial` from `disks_list`, e.g. [[{"name":"sdb","serial":"ZA1"},' +
+    '{"name":"sdc","serial":"ZA2"}]] for one mirror. A vdev with fewer disks than its layout needs ' +
+    '(2 for a mirror, 3, 4 and 5 for RAIDZ1-3) and a disk named twice are refused. EVERY DISK IS ' +
+    'CHECKED AT PLAN TIME AND AGAIN IMMEDIATELY BEFORE THE CALL, and refused where the system does ' +
+    'not list it, reports another serial or none under that name, reports it in a pool or reports no ' +
     'membership, lists it as a boot-pool disk, or does not list it as unused with no EXPORTED pool on ' +
     'it; a read that fails refuses every disk. The field naming an exported pool is (unconfirmed), and ' +
-    'a disk the system reports without that field is refused. The plan names every disk it will erase and states the ' +
+    'a disk reported without it is refused. The plan names every disk it will erase, with ' +
+    'its serial, model and size, and states the ' +
     'estimated usable capacity and how many disks can fail without losing data. dRAID, encryption ' +
     'and cache, log, special, dedup or spare vdevs are not offered; the pool takes the system\'s ' +
     'defaults otherwise. `destructiveness` is `irreversible`, the only tool in the catalog that is: ' +
-    'the destructive-action policy admits this one tool as its exception. THE RESULT IS ABOUT THE MOMENT THE ' +
+    'the destructive-action policy\'s one exception. THE RESULT IS ABOUT THE MOMENT THE ' +
     `WATCH ENDED: this tool follows the job for at most ${POOL_CREATE_WATCH_SECONDS} seconds, then ` +
     'reads the pool and returns. A failure BEFORE anything was seen of the job fails this call, and ' +
     'even then the disks MAY HAVE BEEN ERASED: read `storage_pool_status` and `disks_list` rather ' +
@@ -2530,9 +2609,23 @@ export const poolCreate: MutatingTool = {
       vdevs: {
         type: 'array',
         minItems: 1,
-        items: { type: 'array', minItems: 1, items: { type: 'string' } },
+        items: {
+          type: 'array',
+          minItems: 1,
+          items: {
+            type: 'object',
+            properties: {
+              name: { type: 'string', description: 'The disk\'s `name` in `disks_list`, e.g. "sdb".' },
+              serial: {
+                type: 'string',
+                description: 'The disk\'s `serial` in `disks_list`; a disk reporting another is refused.',
+              },
+            },
+            required: ['name', 'serial'],
+          },
+        },
         description:
-          'Each data vdev\'s disks, by `name` as `disks_list` reports them. EVERY DISK NAMED IS ERASED.',
+          'Each data vdev\'s disks, by `name` and `serial` as `disks_list` reports them. EVERY DISK NAMED IS ERASED.',
       },
     },
     required: ['name', 'layout', 'vdevs'],
@@ -2542,6 +2635,8 @@ export const poolCreate: MutatingTool = {
   // The one tool the catalog admits with this value: it chooses what is erased,
   // and `catalog/catalog.ts` names it as the policy's exception.
   destructiveness: 'irreversible',
+  // A disk name means a different disk on every system (truenas-mcp#67).
+  singleSystem: true,
   normalizeArgs(rawArgs) {
     const { name, layout, vdevs } = parsePoolCreateArgs(rawArgs);
     return { name, layout, vdevs };
@@ -2549,7 +2644,7 @@ export const poolCreate: MutatingTool = {
   async plan(ctx, rawArgs): Promise<PlanStep[]> {
     const args = parsePoolCreateArgs(rawArgs);
     await checkPoolName(ctx, args.name);
-    const sizes = await checkDisksFree(ctx, args.vdevs.flat());
+    const disks = await checkDisksFree(ctx, args.vdevs.flat());
     const reads: PlanStep[] = DISK_CHECK_READS.map(({ method, params, reads, summary }) => ({
       method,
       params,
@@ -2564,8 +2659,8 @@ export const poolCreate: MutatingTool = {
       {
         method: 'pool.create',
         params: poolCreateParams(args),
-        description: createSentence(args, sizes),
-        summary: createSummary(args, sizes),
+        description: createSentence(args, disks),
+        summary: createSummary(args, disks),
         caution: createCaution(args),
         kind: 'change',
       },

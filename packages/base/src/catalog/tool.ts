@@ -208,6 +208,14 @@ export interface MutatingTool extends ToolBase {
    * throw on invalid arguments.
    */
   normalizeArgs?(args: Record<string, unknown>): Record<string, unknown>;
+  /**
+   * Runs on exactly one system per call. The executor refuses `"all"` and any
+   * selector naming more than one system before planning, so one approval
+   * cannot apply the change across the registry (truenas-mcp#67). For a tool
+   * whose arguments mean something different on every system, such as a disk
+   * name, or whose effect is too drastic to repeat unread.
+   */
+  singleSystem?: true;
   plan(ctx: ToolContext, args: Record<string, unknown>): Promise<PlanStep[]>;
   execute(ctx: ToolContext, args: Record<string, unknown>): Promise<unknown>;
 }

@@ -1,4 +1,4 @@
-import { PlanStep, Tool } from '@/catalog/tool';
+import { MutatingTool, PlanStep, Tool } from '@/catalog/tool';
 import { ToolCatalog } from '@/catalog/catalog';
 import { ConfirmationService, planKey } from '@/execution/confirmation';
 import { fanOut, SystemResult } from '@/execution/fanout';
@@ -163,6 +163,7 @@ export class ToolExecutor {
       this.record(tool, 'denied', rawToolArgs, denied);
       throw new Error(denied.map((d) => d.error.message).join('; '));
     }
+    this.assertSingleSystem(tool, selector, targets, rawToolArgs);
 
     // Canonicalize before the key is computed, so a token minted for a plan
     // survives LLM argument reformatting (omitted vs explicit-default) on the
@@ -281,6 +282,37 @@ export class ToolExecutor {
     }
     this.guidanceDelivered.add(tool.name);
     return { ...outcome, guidance: tool.resultGuidance };
+  }
+
+  /**
+   * Refuses a {@link MutatingTool.singleSystem} tool aimed at `"all"` or at
+   * more than one system, and audits the refusal. `"all"` is refused even
+   * where it resolves to one system, so a call is never approved under a
+   * selector that would reach a system registered later.
+   */
+  private assertSingleSystem(
+    tool: MutatingTool,
+    selector: unknown,
+    targets: ResolvedSystem[],
+    rawToolArgs: Record<string, unknown>,
+  ): void {
+    if (!tool.singleSystem) return;
+    const wildcard = selector === 'all' || (Array.isArray(selector) && selector.includes('all'));
+    if (!wildcard && targets.length === 1) return;
+    const message =
+      `Tool "${tool.name}" runs on one system per call: set "systems" to exactly one system's ` +
+      `name${wildcard ? ', not "all"' : ` — this call named ${targets.length}`}`;
+    this.record(
+      tool,
+      'denied',
+      rawToolArgs,
+      targets.map((t) => ({
+        system: t.name,
+        status: 'ERROR' as const,
+        error: { message, errname: null, errno: null },
+      })),
+    );
+    throw new Error(message);
   }
 
   /** Splits targets into role-satisfying systems and structured denials. */

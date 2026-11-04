@@ -110,6 +110,18 @@ describe('ToolCatalog', () => {
     expect(props(write)).toContain('confirmation_token');
   });
 
+  it('advertises systems as one name on a tool that runs on one system per call', () => {
+    const catalog = new ToolCatalog();
+    catalog.register(mutating('write_tool'));
+    catalog.register(mutating('one_tool', { singleSystem: true }));
+    const [write, one] = catalog.list(Role.Full);
+    const systems = (tool: typeof write) =>
+      (tool.inputSchema['properties'] as Record<string, Record<string, unknown>>)['systems'];
+    expect(systems(write)).toHaveProperty('oneOf');
+    expect(systems(one)).toMatchObject({ type: 'string' });
+    expect(systems(one)['description']).toContain('"all" and a list naming more than one are refused');
+  });
+
   it('advertises schema and metadata only — never the callable handlers', () => {
     const catalog = new ToolCatalog();
     catalog.register(readOnly('read_tool'));

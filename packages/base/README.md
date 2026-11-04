@@ -482,7 +482,9 @@ confirmation UX, audit sinks) enters through injected interfaces.
   at registration.
 - **System registry** — 1..N named systems, each owning its own
   `@truenas/api-client` instance and credentials; `systems` selector
-  (name / list / `all`, defaulting when one system is registered).
+  (name / list / `all`, defaulting when one system is registered). A mutating
+  tool marked `singleSystem`, which `pool_create` is, takes exactly one system
+  per call and refuses `all` and a list naming more than one.
   `connectSystems` fails if any system fails to connect;
   `connectAvailableSystems` registers each one that fails as unavailable
   instead, with the reason (API key cut out), and a call aimed at it answers

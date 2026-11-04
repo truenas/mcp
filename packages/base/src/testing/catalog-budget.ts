@@ -99,7 +99,7 @@ export const OVER_BUDGET: Readonly<Record<string, number>> = {
  * A change that grows the list raises this number in the same diff, so growth
  * shows in review.
  */
-export const TOOLS_LIST_CHARS = 455_611;
+export const TOOLS_LIST_CHARS = 455_974;
 
 /**
  * How far the list may fall below {@link TOOLS_LIST_CHARS} before the number
