@@ -1574,7 +1574,7 @@ address means** (#120), and a null there is not evidence a port listens nowhere.
 `ups_config` reads `ups.config`, whose `UPSEntry` carries `monpwd` — the UPS
 monitor password, declared a plain `string` with nothing in the type saying it is
 a secret — and `extrausers`, free-form `upsd` user configuration, which is the
-other place a monitoring credential is written. Naming the twelve reported fields
+other place a monitoring credential is written. Naming the reported fields
 one by one is what keeps both out, and it is #97's rule rather than caution: a
 tool result is recorded verbatim in the audit trail (S3.3), so a mapping written
 by trimming would put both in one.
@@ -1587,17 +1587,22 @@ on, and **both halves of one credential outside the boundary is a line a later
 edit is less likely to widen by accident than a line drawn through the middle of
 one.**
 
-**What decides the remaining fields is whether they answer the tool's own
-question, and that cuts both ways on the same payload.** `shutdowncmd` is
-operator-supplied shell text and it IS reported — it is the most direct answer
-this tool has to "what does this system do on the way down", and the description
-warns about it. (This leaned on #97 passing a cron job's `command` through, which
-truenas-mcp#83 reversed for task commands without reaching this field.) `options` and
-`optionsupsd` are operator-supplied text too and are NOT reported: they answer no
-question this tool is asked, the surface states nothing about what goes in
-either, and an option string is where a device credential gets inlined. **Two
-free-form operator strings on one payload, opposite answers — the warning in a
-description buys a field its place only where the field is load-bearing.**
+**`shutdowncmd` is reported as whether one is configured, never as its text
+(truenas-mcp#89).** It is operator-supplied shell text, and the command run on
+the way down can hold an inlined password, key or token, which is
+truenas-mcp#83's ground for not returning a task's command. Unlike `monpwd`, its
+presence answers this tool's own question, so `shutdown_command_configured` is
+false for the explicit null or empty text the payload records for no command,
+and null where the field could not be read. `web_ui` names where a person reads
+the command: System > Services, `/ui/system/services`, the UPS row's edit
+action. That page and path were not read from the web UI's source, unlike
+`web-ui.ts`'s other steps, so the description marks them `(unconfirmed)` and
+`webUiSentence` is not used for them.
+
+`options` and `optionsupsd` are operator-supplied text too and are not reported
+at all: they answer no question this tool is asked, the surface states nothing
+about what goes in either, and an option string is where a device credential
+gets inlined.
 
 `rmonitor`, `hostsync` and `complete_identifier` are left out under #102: a bare
 boolean, a bare number, and a name that says "complete" with nothing on the
@@ -4180,8 +4185,8 @@ from `cron-list.component.ts` and `init-shutdown-list.component.ts`, on
 entry by its label and id, and says which of the two could not be read.
 
 `task-effects.ts` already kept both out of plans (#121, #71), and no other read
-returns them. `ups_config`'s `shutdown_command` is UPS configuration rather
-than a task's command, so this ticket did not reach it.
+returns them. `ups_config`'s shutdown command followed in truenas-mcp#89 (#139,
+above).
 
 ### A disruptive or id-keyed mutation runs on one system per call (truenas-mcp#73)
 

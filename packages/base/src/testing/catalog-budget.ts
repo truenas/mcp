@@ -78,7 +78,7 @@ export const OVER_BUDGET: Readonly<Record<string, number>> = {
   system_ntp_status: 3_712,
   system_reboot_info: 2_813,
   tasks_recent_runs: 3_499,
-  ups_config: 5_452,
+  ups_config: 5_302,
   user_create: 2_845,
   user_update: 2_286,
   users_list: 4_526,

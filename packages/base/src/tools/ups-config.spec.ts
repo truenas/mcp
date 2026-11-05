@@ -3,6 +3,14 @@ import { Role } from '@/interfaces';
 import { fakeSystem, failingSystem } from '@/testing/fake-systems';
 import { upsConfig } from '@/tools/index';
 
+/** The web UI step every result carries, naming where the shutdown command is shown. */
+const UPS_STEP = {
+  page: 'System > Services',
+  path: '/ui/system/services',
+  item: 'the UPS service',
+  action: 'open the edit action on its row, which shows the shutdown command',
+};
+
 /**
  * Its own spec rather than a block in `system.spec.ts`, per #87's split
  * trigger: that file was 1,348 lines and this block is around 300, so the
@@ -58,7 +66,7 @@ describe('ups_config', () => {
       mode: 'MASTER',
       shutdown: 'BATT',
       shutdown_timer: 30,
-      shutdown_command: '/sbin/shutdown -h now',
+      shutdown_command_configured: true,
       powerdown: true,
       no_communication_warn_time: 300,
       identifier: 'ups',
@@ -69,6 +77,7 @@ describe('ups_config', () => {
       // reach, so it reads as no value rather than as a host of no characters.
       remote_host: null,
       remote_port: 3493,
+      web_ui: UPS_STEP,
     });
   });
 
@@ -78,7 +87,7 @@ describe('ups_config', () => {
       'mode',
       'shutdown',
       'shutdown_timer',
-      'shutdown_command',
+      'shutdown_command_configured',
       'powerdown',
       'no_communication_warn_time',
       'identifier',
@@ -87,6 +96,7 @@ describe('ups_config', () => {
       'port',
       'remote_host',
       'remote_port',
+      'web_ui',
     ]);
   });
 
@@ -118,6 +128,27 @@ describe('ups_config', () => {
     expect(result).not.toHaveProperty('extrausers');
     expect(JSON.stringify(result)).not.toContain('upsmon');
     expect(JSON.stringify(result)).not.toContain('extrausers-secret');
+  });
+
+  it('never reports the shutdown command text, so a secret inlined in it does not appear', async () => {
+    // truenas-mcp#89, following #83: the command is whatever the operator typed,
+    // and a tool result reaches the model, the transcript and the audit trail.
+    const inlined = '/usr/bin/curl -u admin:shutdowncmd-secret https://pdu.example.invalid/off';
+    const result = await one({ shutdowncmd: inlined });
+    expect(result).not.toHaveProperty('shutdown_command');
+    expect(JSON.stringify(result)).not.toContain('shutdowncmd-secret');
+    expect(JSON.stringify(result)).not.toContain('curl');
+    expect(result).toMatchObject({ shutdown_command_configured: true, web_ui: UPS_STEP });
+  });
+
+  it('reports whether a shutdown command is configured, null where it could not be read', async () => {
+    // The payload declares the field `string | null`, so an explicit null is the
+    // system recording no command, and empty text names none either.
+    expect(await one({ shutdowncmd: null })).toMatchObject({ shutdown_command_configured: false });
+    expect(await one({ shutdowncmd: '' })).toMatchObject({ shutdown_command_configured: false });
+    for (const unreadable of [undefined, 7, {}, ['/sbin/shutdown']]) {
+      expect(await one({ shutdowncmd: unreadable })).toMatchObject({ shutdown_command_configured: null });
+    }
   });
 
   it('reports neither option string, which is where a device credential gets inlined', async () => {
@@ -169,18 +200,15 @@ describe('ups_config', () => {
   });
 
   it('collapses the explicit null the payload uses into the same unreadable answer', async () => {
-    // `nocommwarntime` and `shutdowncmd` are the two fields declared nullable,
-    // so on each the system CAN say it recorded no value — and nothing in this
-    // result separates that from a value this tool could not read. The
-    // description says so rather than offering a companion field for a
-    // distinction a caller would not act on differently (#134).
+    // `nocommwarntime` is declared nullable, so the system CAN say it recorded
+    // no value — and nothing in this result separates that from a value this
+    // tool could not read. The description says so rather than offering a
+    // companion field for a distinction a caller would not act on differently
+    // (#134).
     for (const unreadable of [null, 'soon']) {
       expect(await one({ nocommwarntime: unreadable })).toMatchObject({
         no_communication_warn_time: null,
       });
-    }
-    for (const unreadable of [null, 7]) {
-      expect(await one({ shutdowncmd: unreadable })).toMatchObject({ shutdown_command: null });
     }
   });
 
@@ -188,7 +216,6 @@ describe('ups_config', () => {
     for (const field of [
       ['mode', 'mode'],
       ['shutdown', 'shutdown'],
-      ['shutdowncmd', 'shutdown_command'],
       ['identifier', 'identifier'],
       ['description', 'description'],
       ['driver', 'driver'],
@@ -265,7 +292,7 @@ describe('ups_config', () => {
       mode: 'MASTER',
       shutdown: 'BATT',
       shutdown_timer: 30,
-      shutdown_command: null,
+      shutdown_command_configured: false,
       powerdown: false,
       no_communication_warn_time: null,
       identifier: 'ups',
@@ -274,6 +301,7 @@ describe('ups_config', () => {
       port: null,
       remote_host: null,
       remote_port: 3493,
+      web_ui: UPS_STEP,
     });
     expect(JSON.stringify(untouched)).not.toContain('fixmepass');
   });
@@ -301,14 +329,10 @@ describe('ups_config', () => {
     expect(upsConfig.description).toContain('THIS IS THE CONFIGURATION AND NOTHING ELSE');
     expect(upsConfig.description).toContain('WHETHER OR NOT A UPS HAS EVER BEEN SET UP');
     expect(upsConfig.description).toContain('THE UPS MONITOR PASSWORD IS NOT RETURNED');
-    // And that `shutdown_command` is operator-supplied text, which is the
-    // condition #97 attaches to passing such a field through at all — and that
-    // its null is not evidence the system runs no command, since the payload
-    // declares the field nullable and the two causes collapse.
-    expect(upsConfig.description).toContain('IT IS OPERATOR-SUPPLIED TEXT');
-    expect(upsConfig.description).toContain(
-      'A null `shutdown_command` is therefore NOT evidence that the system runs no command',
-    );
+    // And that the shutdown command is not returned, and that the page named
+    // for it was not read from the web UI source (truenas-mcp#89).
+    expect(upsConfig.description).toContain('THE SHUTDOWN COMMAND ITSELF IS NOT RETURNED');
+    expect(upsConfig.description).toContain('that page and path are (unconfirmed)');
   });
 
   it('asks for the configuration, and never mutates', async () => {

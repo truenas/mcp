@@ -164,6 +164,22 @@ export function initShutdownStep(comment: string | null, id: number | null): Web
   };
 }
 
+/**
+ * Seeing the UPS shutdown command, which `ups_config` does not return because
+ * it can hold an inlined secret (truenas-mcp#89). Unlike the steps above, the
+ * page and path were NOT read from the web UI's source, so `ups_config`'s
+ * description marks them unconfirmed and this step is not for `webUiSentence`,
+ * whose wording says they were.
+ */
+export function upsStep(): WebUiStep {
+  return {
+    page: 'System > Services',
+    path: '/ui/system/services',
+    item: 'the UPS service',
+    action: 'open the edit action on its row, which shows the shutdown command',
+  };
+}
+
 /** A step as one sentence, for a plan or an error. */
 export function webUiSentence(step: WebUiStep): string {
   return `In the TrueNAS web UI, open ${step.page} (${step.path}) and, for ${step.item}, ${step.action} ${WEB_UI_SOURCE}.`;
