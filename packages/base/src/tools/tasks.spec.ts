@@ -704,31 +704,35 @@ describe('tasks_recent_runs', () => {
       'yesterday',
       42,
       true,
-      // No zone: Node reads this as local time, so the window would move by
-      // the offset of whatever machine happens to run it.
-      '2023-11-10 00:00:00',
-      '2023-11-10T00:00:00',
       '2023-11-10T00:00:00+0500',
-    ]) {
-      await expect(listed([job()], { since })).rejects.toThrow('"since" must be an ISO 8601');
-    }
-    // The right shape and not a real date. The last three are the ones
-    // `Date.parse` does not catch: a day the month does not have rolls over
-    // into the next month and answers a real instant, so `2023-02-30` would
-    // otherwise bound the report at the 2nd of March without saying so.
-    for (const since of [
+      // The right shape and not a real date. A day the month does not have
+      // rolls over into the next month in `Date.UTC`, so `2023-02-30` would
+      // otherwise bound the report at the 2nd of March without saying so.
       '2023-13-01',
       '2023-11-10T25:00:00Z',
+      '2023-11-10T00:60:00Z',
+      '2023-11-10T00:00:99Z',
       '2023-11-10T00:00:00+25:00',
       '2023-02-30',
       '2023-11-31',
       '2023-02-29',
     ]) {
-      await expect(listed([job()], { since })).rejects.toThrow('is not a real date');
+      await expect(listed([job()], { since })).rejects.toThrow('"since" must be an ISO 8601');
     }
     // A leap day that exists is not caught with them — the check knows which
     // Februaries have a 29th rather than that none does.
     expect(await listed([job()], { since: '2020-02-29' })).toHaveLength(1);
+  });
+
+  it('reads a `since` with no zone as UTC, as `audit_log_query` does', async () => {
+    const at = Date.parse('2023-11-10T00:00:00Z');
+    for (const since of ['2023-11-10 00:00:00', '2023-11-10T00:00', '2023-11-10T00:00:00Z']) {
+      const rows = await listed(
+        [job({ id: 1, time_started: { $date: at - 1 } }), job({ id: 2, time_started: { $date: at } })],
+        { since },
+      );
+      expect(rows.map((row) => row['id'])).toEqual([2]);
+    }
   });
 
   it('treats an absent `since` as the default, and null as absent', async () => {

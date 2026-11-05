@@ -25,6 +25,8 @@ import {
   strictTextList,
   switchOutcome,
   textOrNull,
+  plainPathArg,
+  requiredId,
 } from '@/tools/common';
 import { AccountRef, passwordStep, smbAccessStep, webUiSentence } from '@/tools/web-ui';
 import {
@@ -802,10 +804,7 @@ function parseHome(args: Record<string, unknown>): { home?: string; home_create?
   const parsed: { home?: string; home_create?: true } = {};
   const home = args['home'];
   if (home !== undefined) {
-    if (typeof home !== 'string' || !home.startsWith('/')) {
-      throw new Error('"home" must be an absolute path, such as "/mnt/tank/homes"');
-    }
-    parsed.home = home;
+    parsed.home = plainPathArg(home, 'home', '/mnt/tank/homes');
   }
   const homeCreate = args['home_create'];
   if (homeCreate !== undefined) {
@@ -1414,11 +1413,7 @@ function parseUserSetLocked(args: Record<string, unknown>): { id: number; locked
 
 /** The account's record id argument, strictly: `3.5` is no account's record id. */
 function accountId(args: Record<string, unknown>): number {
-  const id = args['id'];
-  if (typeof id !== 'number' || !Number.isInteger(id)) {
-    throw new Error("\"id\" is required and must be a whole number: the account's `id` as `users_list` reports it");
-  }
-  return id;
+  return requiredId(args['id'], ": the account's `id` as `users_list` reports it");
 }
 
 /**

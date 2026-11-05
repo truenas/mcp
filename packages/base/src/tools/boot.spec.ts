@@ -193,7 +193,7 @@ describe('boot_pool_status', () => {
       unknown
     >;
     expect(section['entries']).toBeNull();
-    expect(section['unavailable']).toBe('the system did not answer with a list of boot environments');
+    expect(section['unavailable']).toBe('the system answered with something other than a list of boot environments');
   });
 
   it('reports the pool as unread where the system answered with no pool state', async () => {
@@ -359,7 +359,7 @@ describe('boot_environment_activate', () => {
       );
       await expect(
         bootEnvironmentActivate.plan(system({ 'boot.environment.query': { id: '25.10.0' } }).ctx, rollBack),
-      ).rejects.toThrow('(the system did not answer with a list of boot environments)');
+      ).rejects.toThrow('(the system answered with something other than a list of boot environments)');
     });
 
     it('fails on a name no listed environment has, matched exactly', async () => {

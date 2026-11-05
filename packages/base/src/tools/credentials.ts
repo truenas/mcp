@@ -1,7 +1,7 @@
 import { firstValueFrom } from 'rxjs';
 import { Role } from '@/interfaces';
 import { ReadOnlyTool } from '@/catalog/tool';
-import { textOrNull } from '@/tools/common';
+import { numberOrNull, textOrNull } from '@/tools/common';
 
 /**
  * Cloud credentials family: which stored cloud credentials this system holds,
@@ -31,20 +31,6 @@ import { textOrNull } from '@/tools/common';
  * releases before the one the pinned types describe, and is an object carrying
  * the configuration in this one.
  */
-
-/**
- * The credential's numeric id, or null where the system reported none this
- * tool could read.
- *
- * Read defensively although the client's type declares a plain `number`,
- * because this is the field `cloudsync_tasks_list` joins on and that tool reads
- * the same id off a task's `credentials` the same way. Two readings of one
- * identity that disagree about what an unreadable id looks like would make a
- * lookup that silently fails look like a credential that is simply missing.
- */
-function credentialId(value: unknown): number | null {
-  return typeof value === 'number' && Number.isFinite(value) ? value : null;
-}
 
 /**
  * The provider type as the system names it — `S3`, `AZUREBLOB`, `SFTP` — or
@@ -113,7 +99,9 @@ export const cloudCredentialsList: ReadOnlyTool = {
       system.client.api.query('cloudsync.credentials.query'),
     );
     return credentials.map((credential) => ({
-      id: credentialId(credential.id),
+      // Read through the same guard `cloudsync_tasks_list` reads a task's
+      // credential id with, since that tool joins on it.
+      id: numberOrNull(credential.id),
       name: textOrNull(credential.name),
       provider: providerType(credential),
     }));

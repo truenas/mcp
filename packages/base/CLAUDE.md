@@ -42,6 +42,7 @@ src/tools/app-form.ts  reading a catalog app's install form, for app_install and
 src/tools/app-folder-access.ts  app_install's folders weighed for the run-as user, and the ACL entry it adds; not a family
 src/tools/web-ui.ts   the web UI step a tool names where it stops at a password or a permission; not a family
 src/tools/task-effects.ts  what a task deletes each run, for the plans that enable, reschedule or run it; not a family
+src/tools/schedule.ts  a cron schedule in words, for the task and scrub task tools; not a family
 src/tools/account-admins.ts  whether a lock or a groups change leaves an account able to administer; not a family
 src/testing/          fixtures the specs import, and the plan-summary check every spec runs under; not the library, not covered
 src/index.ts          the public barrel — an export here is a contract
@@ -474,12 +475,13 @@ wrong:
 A cron job's `command`, an init/shutdown entry's `command` and its `script` path
 are not returned either; see truenas-mcp#83 below.
 
-**Everything stays in the tasks family, source and spec alike.** The cron
-rendering (`describeSchedule` and the helpers under it) and the last-run reading
-(`lastRunState`, `jobFinishedAt`, `jobError`) are this family's own vocabulary,
-not `common.ts`'s, and re-deriving a second opinion about what a cron expression
-means was the failure mode most worth avoiding — so the tool is written beside
-them and calls them in place. The tests are in `tasks.spec.ts` under #87's
+**Everything stays in the tasks family, source and spec alike.** The last-run
+reading (`lastRunState`, `jobFinishedAt`, `jobError`) is this family's own
+vocabulary, not `common.ts`'s, and re-deriving a second opinion about it, or
+about what a cron expression means, was the failure mode most worth avoiding —
+so the tool is written beside it and calls it in place. The cron rendering
+(`describeSchedule`) was here too and is in `schedule.ts` since truenas-mcp#74,
+below. The tests are in `tasks.spec.ts` under #87's
 default; the merged file is about 1,311 lines, so the split exception there does
 not apply and was not taken.
 
@@ -1706,9 +1708,9 @@ can.
 and the ticket asked for the numbering `tasks.ts` already settled for cron
 day-of-week fields. Two things were in tension: #95 refuses to copy a family's
 vocabulary into a second family — the cron rendering (`dayName`,
-`describeSchedule`) is the tasks family's own — while a second, disagreeing
-account of what day `1` is would be exactly the drift `common.ts` was cut to
-stop.
+`describeSchedule`, in `schedule.ts` since truenas-mcp#74) is a cron
+vocabulary — while a second, disagreeing account of what day `1` is would be
+exactly the drift `common.ts` was cut to stop.
 
 **The way out was that there was nothing to choose between.** The surface
 declares `weekday?: number[]` and states no numbering, so the reading is a
@@ -1717,8 +1719,8 @@ numberings AGREE ON EVERY VALUE BOTH DEFINE. Cron runs 0 and 7 for Sunday with
 1 Monday through 6 Saturday (`dayName` maps `n % 7` over a Sunday-first list);
 ISO-8601 runs 1 Monday through 7 Sunday and has no 0. So 1–7 name the same day
 under both, and 0 is cron's alone. The description states that agreement and
-stops there — it does not claim the field IS cron-numbered — and `pools.ts`
-imports nothing from `tasks.ts`. **Matching a convention is stating it; it is
+stops there — it does not claim the field IS cron-numbered — and `weekday` is
+not put through the cron rendering. **Matching a convention is stating it; it is
 not re-siting the code that implements it**, and where two readings coincide,
 saying so is a stronger claim than picking one (#102's reduction that both
 shapes satisfy, reached from the numbering instead of from the payload).
@@ -2757,14 +2759,11 @@ fails before anything is created**; that is a refusal, not a branch to a
 different call. The task the plan approved is "a scrub task on the pool named
 X", and that is what runs.
 
-The scrub schedules are **stated as their five cron fields, quoted, and never
-put into words.** `describeSchedule` is the tasks family's rendering (#95), and
-importing it into `pools.ts` would be re-siting another family's code rather
-than matching its convention (#141). The fields are the same five, spelled as
-cron spells them and as `automated_tasks_list` reports them, and the plan
-quotes exactly what will be sent. If a later ticket wants scrub schedules in
-words, that is the moment to promote the rendering deliberately, not to add a
-second one here.
+The scrub schedules are **stated as their five cron fields, quoted**, spelled
+as cron spells them and as `automated_tasks_list` reports them, so the plan
+quotes exactly what will be sent. Since truenas-mcp#74 the rows and the plans
+also put them into words through `describeSchedule` in `schedule.ts`, the one
+rendering the task listings use.
 
 ### A path belongs to the dataset whose mountpoint it sits under (#183)
 
@@ -4128,9 +4127,10 @@ that is, or is beneath, a `RESERVED_DATASET_NAMES` name directly under a pool.
 `readonly` ON or a quota on the apps or system dataset stops it writing, and
 middleware's own `has_internal_path` guard is called by `pool.dataset.delete`
 but not by `pool.dataset.update` (read from `truenas/middleware` master, not a
-live system). `dataset_create` and `dataset_rename` read the same list for the
-new name's last part, as before. **Add a name to that one list, never to a
-tool**, so the four cannot drift apart. The apps dataset is `.ix-apps` on
+live system). `checkNewDatasetName` in `common.ts`, which holds the list, reads
+it for a new name's last part, for `dataset_create`, `dataset_rename`,
+`vm_create` and `vm_disk_image_import`. **Add a name to that one list, never to
+a tool**, so they cannot drift apart. The apps dataset is `.ix-apps` on
 current releases; middleware's `INTERNAL_PATHS` spells it `ix-apps`, so the
 list carries both, and the older `ix-applications`.
 
@@ -4214,6 +4214,32 @@ changes a fleet approval is for. The exact set is pinned in
 plan `message` names the count and the systems, and the server's `renderPlan`
 lists each system's calls under an `On <system>:` header. A one-system plan is
 rendered as before.
+
+### Where copies disagreed, the stricter one is now everyone's (truenas-mcp#74)
+
+Several helpers had been rewritten per file, and the copies had drifted into
+accepting and describing the same input differently. Each now has one
+implementation, and where copies disagreed the stricter behaviour won:
+
+- **Timestamp arguments** go through `timestampMillis` and `requestedInstant`
+  in `common.ts`. A time with no zone is read as UTC everywhere, as
+  `audit_log_query` and the reporting tools already did; `tasks_recent_runs`
+  used to refuse one. Every tool gives the same refusal text.
+- **A new dataset or zvol name** goes through `checkNewDatasetName`: `.` and
+  `..` and the reserved names are refused by all four tools that name one.
+- **An absolute path argument** goes through `plainPathArg`, which refuses an
+  empty, `.` or `..` segment and a trailing slash. A user's `home` and a VM's
+  `iso_path` and `image_path` were not checked for these before.
+- **A cron schedule in words** is `describeSchedule` in `schedule.ts`, so the
+  scrub tasks report `schedule_description` as the task listings do.
+- `requiredId` and `notAList` replace the copied whole-number id check and the
+  six wordings of a read that answered with something that was not a list.
+
+The per-family `attempt` helpers, their result shapes (`value`/`rows`/
+`entries`, `error`/`failure`/`unavailable`), the ZFS property readers, the
+job-watch plan sentence and the error-to-text expression in `src/execution`
+and the server are not merged yet. #86's bullet on `attempt` describes how
+they stand today, not a reason to add another copy.
 
 ## Conventions
 

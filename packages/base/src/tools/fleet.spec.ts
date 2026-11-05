@@ -153,7 +153,7 @@ describe('ha_status', () => {
     expect(await reported({ ['failover.disabled.reasons']: { reasons: [] } })).toMatchObject({
       failover_possible: null,
       failover_disabled_reasons: null,
-      reasons_error: 'the system did not answer with a list of reasons',
+      reasons_error: 'the system answered with something other than a list of reasons',
     });
   });
 

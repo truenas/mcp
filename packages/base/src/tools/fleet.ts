@@ -8,7 +8,7 @@ import { ReadOnlyTool, SystemHandle } from '@/catalog/tool';
 // this one, so there is no cycle.
 import { directoryServicesStatus } from '@/tools/accounts';
 import { certificatesList } from '@/tools/certificates';
-import { booleanOrNull, errorText, numberOrNull, plural, textOrNull } from '@/tools/common';
+import { booleanOrNull, errorText, numberOrNull, plural, textOrNull, notAList } from '@/tools/common';
 import { HEALTH_SECTIONS, systemHealthReport } from '@/tools/reporting';
 import { sharesList } from '@/tools/shares';
 import { auditLogQuery, updateStatus } from '@/tools/system';
@@ -80,7 +80,7 @@ interface ReasonsAttempt {
 }
 
 /** What a system answering with something other than a list is reported as. */
-const NOT_A_LIST = 'the system did not answer with a list of reasons';
+const NOT_A_LIST = notAList('reasons');
 
 /**
  * Everything the system says would stop a failover working, with a failure

@@ -9,6 +9,7 @@ import {
   recordOrNull,
   textOrNull,
   unreportedKeys,
+  notAList,
 } from '@/tools/common';
 
 /**
@@ -48,7 +49,7 @@ import {
  */
 
 /** What a read that answered with something other than a list is reported as. */
-const NOT_A_LIST = 'the system answered with something other than a list of rows';
+const NOT_A_LIST = notAList('rows');
 
 /** What the service section says where `services_status` listed no SMB service. */
 const NO_SMB_SERVICE = 'the system listed no `cifs` service';

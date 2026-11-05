@@ -635,7 +635,7 @@ describe('apps_update_summary', () => {
   it('reads an answer that is not a list as unreadable rather than as no apps', async () => {
     const { ctx } = fakeSystem({ ['app.query']: { plex: {} } });
     expect(await appsUpdateSummary.handler(ctx, {})).toEqual({
-      unavailable: 'the system did not answer with a list of applications',
+      unavailable: 'the system answered with something other than a list of applications',
       entries: null,
     });
   });
@@ -750,7 +750,7 @@ describe.each([
     const { ctx } = appJobSystem({ rows: { fails: new Error('socket closed') } });
     await expect(tool.plan(ctx, args)).rejects.toThrow('app.query failed: socket closed');
     await expect(tool.plan(appJobSystem({ rows: { value: null } }).ctx, args)).rejects.toThrow(
-      'the system did not answer with a list of applications',
+      'the system answered with something other than a list of applications',
     );
   });
 

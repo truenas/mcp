@@ -6,7 +6,6 @@ import {
   booleanOrNull,
   errorText,
   isMissingMethod,
-  isPlainPath,
   NONE_REPORTED,
   numberOrNull,
   optionalCaution,
@@ -19,6 +18,8 @@ import {
   switchOutcome,
   switchSentence,
   textOrNull,
+  plainPathArg,
+  requiredId,
 } from '@/tools/common';
 import {
   type AccountAccess,
@@ -1164,10 +1165,7 @@ function parseShareSwitch(args: Record<string, unknown>): {
   // Strict on both for `scheduled_task_set_enabled`'s reason: a coerced
   // `"false"` would switch ON a share the caller asked to switch off, and `3.5`
   // is no share's primary key.
-  const id = args['id'];
-  if (typeof id !== 'number' || !Number.isInteger(id)) {
-    throw new Error('"id" is required and must be a whole number');
-  }
+  const id = requiredId(args['id']);
   const enabled = args['enabled'];
   if (typeof enabled !== 'boolean') {
     throw new Error('"enabled" is required and must be a boolean');
@@ -1403,15 +1401,7 @@ const OPTIONS_REFUSED =
  * was compared — and what `confirmed` compares the stored path against.
  */
 function plainPath(path: unknown): string {
-  if (typeof path !== 'string' || !path.startsWith('/')) {
-    throw new Error('"path" must be an absolute path, such as "/mnt/tank/projects"');
-  }
-  if (!isPlainPath(path)) {
-    throw new Error(
-      '"path" must be written plainly: no empty, "." or ".." segment and no trailing slash',
-    );
-  }
-  return path;
+  return plainPathArg(path, 'path', '/mnt/tank/projects');
 }
 
 /**
@@ -1521,10 +1511,7 @@ interface SmbUpdate {
 function parseSmbUpdate(args: Record<string, unknown>): SmbUpdate {
   refuseArgs(args, ['options', 'audit'], OPTIONS_REFUSED);
   refuseArgs(args, ['purpose'], "this tool leaves an existing share's purpose as it is");
-  const id = args['id'];
-  if (typeof id !== 'number' || !Number.isInteger(id)) {
-    throw new Error('"id" is required and must be a whole number');
-  }
+  const id = requiredId(args['id']);
   const fields = parseSmbFields(args);
   if (Object.keys(fields).length === 0) {
     throw new Error(`Nothing to change: pass at least one of ${SMB_SHARE_FIELDS.join(', ')}`);
@@ -2428,10 +2415,7 @@ interface NfsUpdate {
 
 function parseNfsUpdate(args: Record<string, unknown>): NfsUpdate {
   refuseArgs(args, ['aliases', 'expose_snapshots'], NFS_REFUSED);
-  const id = args['id'];
-  if (typeof id !== 'number' || !Number.isInteger(id)) {
-    throw new Error('"id" is required and must be a whole number');
-  }
+  const id = requiredId(args['id']);
   const fields = parseNfsFields(args);
   if (Object.keys(fields).length === 0) {
     throw new Error(`Nothing to change: pass at least one of ${NFS_SHARE_FIELDS.join(', ')}`);

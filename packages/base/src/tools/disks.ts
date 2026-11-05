@@ -9,6 +9,7 @@ import {
   recordOrNull,
   textOrNull,
   unreportedKeys,
+  notAList,
 } from '@/tools/common';
 
 /** Hardware inventory: the physical disks under the pools.
@@ -165,7 +166,7 @@ const MAX_HISTORY_DAYS = 90;
 const NOT_A_RECORD = 'the system answered with something other than a record of temperatures';
 
 /** What a listing that answered with something other than a list is reported as. */
-const NOT_A_LIST = 'the system answered with something other than a list of disks';
+const NOT_A_LIST = notAList('disks');
 
 /** One disk's temperature, the thresholds it is judged against, and its history. */
 interface DiskTemperature {

@@ -8,6 +8,7 @@ import {
   numberOrNull,
   recordOrNull,
   textOrNull,
+  notAList,
 } from '@/tools/common';
 
 /**
@@ -34,7 +35,7 @@ import {
 const NOT_A_POOL_STATE = 'the system did not answer with a boot pool state';
 
 /** What a system answering `boot.environment.query` with something else is reported as. */
-const NOT_A_LIST = 'the system did not answer with a list of boot environments';
+const NOT_A_LIST = notAList('boot environments');
 
 /** The boot pool as this tool reports it. */
 interface BootPool {

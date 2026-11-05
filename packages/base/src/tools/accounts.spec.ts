@@ -1001,6 +1001,7 @@ describe('user_create', () => {
 
     it('takes home as an absolute path, and home_create only beside it', () => {
       reject({ ...args, home: 'homes' }, /"home" must be an absolute path/);
+      reject({ ...args, home: '/mnt/tank/../etc' }, /"home" must be written plainly/);
       reject({ ...args, home_create: true }, /"home_create" needs "home"/);
       reject({ ...args, home: '/mnt/tank/homes', home_create: 'yes' }, /"home_create" must be a boolean/);
       expect(userCreate.normalizeArgs?.({ ...args, home: '/mnt/tank/homes', home_create: false })).not.toHaveProperty(

@@ -16,7 +16,9 @@ import {
   textOrNull,
   WATCH_ERROR_GUIDANCE,
   watchJob,
+  requiredId,
 } from '@/tools/common';
+import { describeSchedule } from '@/tools/schedule';
 
 /** Pool internals: the vdev tree beneath each pool, the state of every device
  * in it, and the outcome of the last scrub that verified it — and, since #181,
@@ -314,16 +316,14 @@ export const scrubHistory: ReadOnlyTool = {
  * The surface declares `weekday?: number[]` and states no numbering for it. Two
  * numberings are in ordinary use for such a field and THEY AGREE ON EVERY VALUE
  * BOTH DEFINE: cron's — which this catalog already reads a `dow` field under,
- * in `tasks.ts` — runs 0 and 7 for Sunday with 1 Monday through 6 Saturday, and
- * ISO-8601's runs 1 Monday through 7 Sunday with no 0. So a number in this
+ * in `schedule.ts` — runs 0 and 7 for Sunday with 1 Monday through 6 Saturday,
+ * and ISO-8601's runs 1 Monday through 7 Sunday with no 0. So a number in this
  * range names one day whichever of the two the middleware means, and a number
  * outside it names none under either.
  *
- * That agreement is the whole of what is established here, and it is why this
- * file states the numbering without reaching into the tasks family for its
- * rendering: the cron vocabulary — `dayName`, `describeSchedule` and the
- * helpers under them — is that family's own (#95), and matching a convention is
- * not the same act as re-siting the code that implements it.
+ * That agreement is the whole of what is established here, which is why the
+ * numbers are reported and not named through the cron rendering: naming them
+ * as cron days would claim the field IS cron-numbered.
  */
 const WEEKDAY_RANGE = { min: 0, max: 7 } as const;
 
@@ -336,7 +336,7 @@ const WEEKDAY_RANGE = { min: 0, max: 7 } as const;
  * silently. Nulling the whole list refuses it. An entry outside
  * {@link WEEKDAY_RANGE} is not a day this file can name under either numbering,
  * so it is a list this tool has misread rather than a day to report, which is
- * the same reading `numberList` gives an out-of-range cron field in `tasks.ts`.
+ * the same reading `numberList` gives an out-of-range cron field in `schedule.ts`.
  *
  * An EMPTY list is not that answer and is returned as itself: the system
  * reported a list and it names no day.
@@ -519,15 +519,11 @@ export const poolResilverConfig: ReadOnlyTool = {
  * deliberately does not read, and nothing else in the catalog reports a scrub
  * task's id.
  *
- * THE SCHEDULE IS STATED AS ITS FIVE CRON FIELDS AND IS NOT PUT INTO WORDS. The
- * cron rendering — `describeSchedule` and the helpers under it — is the tasks
- * family's own vocabulary (#95), and importing it here is re-siting another
- * family's code rather than matching its convention (#141). What is matched
- * instead is the reading: these are the same five fields, spelled the way cron
- * spells them and the way `automated_tasks_list` reports them, and every plan
- * here quotes them exactly as they will be sent. A plan that said "every
- * Sunday at 00:00" through a second rendering would be a second opinion about
- * what a cron expression means, which is the drift worth avoiding most.
+ * THE SCHEDULE IS STATED AS ITS FIVE CRON FIELDS AND IN WORDS, through
+ * `describeSchedule` in `schedule.ts`, the rendering every task listing uses
+ * (truenas-mcp#74). The fields are spelled the way cron spells them and the way
+ * `automated_tasks_list` reports them, and every plan here quotes them exactly
+ * as they will be sent, with the words beside them.
  *
  * `threshold` HAS NO DECLARED UNIT (#96). It keeps the middleware's name, is
  * passed through as the number sent, and no description here puts a unit on
@@ -559,6 +555,7 @@ interface ScrubTaskRow {
   threshold: number | null;
   description: string | null;
   schedule: ScrubScheduleReading | null;
+  schedule_description: string | null;
 }
 
 /**
@@ -587,6 +584,7 @@ function scrubScheduleOf(value: unknown): ScrubScheduleReading | null {
  */
 function scrubTaskRow(value: unknown): ScrubTaskRow {
   const row = recordOrNull(value) ?? {};
+  const schedule = scrubScheduleOf(row['schedule']);
   return {
     id: numberOrNull(row['id']),
     pool_id: numberOrNull(row['pool']),
@@ -594,19 +592,25 @@ function scrubTaskRow(value: unknown): ScrubTaskRow {
     enabled: booleanOrNull(row['enabled']),
     threshold: numberOrNull(row['threshold']),
     description: textOrNull(row['description']),
-    schedule: scrubScheduleOf(row['schedule']),
+    schedule,
+    schedule_description: schedule === null ? null : describeSchedule(schedule),
   };
 }
 
 /** What a field the system reported no readable value for is stated as, in a plan. */
 const NOT_READ = '(not readable)';
 
-/** A schedule as the plan states it: the five fields, quoted exactly. */
+/**
+ * A schedule as the plan states it: the five fields, quoted exactly, and the
+ * same schedule in words where `describeSchedule` can put it into words.
+ */
 function scheduleText(schedule: ScrubSchedule | ScrubScheduleReading | null): string {
   if (schedule === null) return `schedule ${NOT_READ}`;
-  return `schedule ${SCRUB_CRON_FIELDS.map(
+  const fields = SCRUB_CRON_FIELDS.map(
     (name) => `${name} ${schedule[name] === null ? NOT_READ : `"${schedule[name]}"`}`,
-  ).join(', ')}`;
+  ).join(', ');
+  const words = describeSchedule(schedule);
+  return `schedule ${fields}${words === null ? '' : ` (${words})`}`;
 }
 
 /** `enabled`, `disabled`, or the stated absence of a reading. */
@@ -644,7 +648,9 @@ const SCRUB_TASK_FIELDS =
   'IT IS NOT TO BE CONVERTED; `description`; and `schedule`, the five cron fields ' +
   '`minute`, `hour`, `dom`, `month` and `dow` exactly as stored, read the way cron ' +
   'reads them and the way `automated_tasks_list` reports them (0 and 7 are both ' +
-  'Sunday in `dow`), and not rendered in words here. Each is null where the system ' +
+  'Sunday in `dow`); and `schedule_description`, the same schedule in the words the ' +
+  'task listings use, null where the schedule is in a shape not rendered in words, ' +
+  'which is a limit of this tool and not a task without a schedule. Each is null where the system ' +
   'reported no value this tool could read — a null `enabled` IS NOT `false`, and a ' +
   'null `description` is either none set or one that could not be read, which are ' +
   'not separated. `schedule` is null where the row carried no schedule record at ' +
@@ -1097,10 +1103,7 @@ interface ScrubUpdate {
 }
 
 function parseScrubUpdate(args: Record<string, unknown>): ScrubUpdate {
-  const id = args['id'];
-  if (typeof id !== 'number' || !Number.isInteger(id)) {
-    throw new Error('"id" is required and must be a whole number');
-  }
+  const id = requiredId(args['id']);
   const fields = parseScrubFields(args);
   if (Object.keys(fields).length === 0) {
     throw new Error('Nothing to change: pass at least one of schedule, threshold, enabled, description');

@@ -11,6 +11,7 @@ import {
   errorText,
   numberOrNull,
   plural,
+  requestedInstant,
   textOrNull,
 } from '@/tools/common';
 import { poolTopology } from '@/tools/pools';
@@ -134,96 +135,6 @@ const NO_DIMENSION = 'the system reported no series this metric can be derived f
  * failed with no text of its own.
  */
 
-/**
- * A date, or a date and a time, in the forms this tool reads: `2026-08-29`,
- * `2026-08-29T09:00:00Z`, `2026-08-29T09:00:00+02:00`, and the same with a
- * space instead of the `T` and with no zone at all.
- *
- * Groups: year, month, day, hour, minute, second, fractional second, zone.
- */
-const RANGE_TIME =
-  /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,6}))?)?(Z|[+-]\d{2}:\d{2})?)?$/;
-
-/**
- * The instant a timestamp names, in milliseconds since the epoch, or null where
- * it is not one of the forms above or does not name a real instant.
- *
- * The same grammar and the same reading as `audit_log_query`'s `since`, restated
- * here deliberately rather than shared: the two tools are read on their own, and
- * a caller who has learned one timestamp grammar for this catalog should not
- * meet a second. Built from the components rather than handed to `Date.parse`,
- * because `Date.parse('2026-08-29 09:00:00')` is implementation-defined and Node
- * reads it as LOCAL time — the same range would then cover different instants on
- * two machines, silently and by hours. Composed here it is read as UTC,
- * explicitly and identically everywhere.
- *
- * The result is checked back against the components it was built from, which
- * settles what nothing else here would: a day the month does not have ROLLS OVER
- * rather than failing — `2026-02-30` composes as the 2nd of March — and so does
- * an hour of 25.
- */
-function utcMillis(text: string): number | null {
-  const match = RANGE_TIME.exec(text);
-  if (match === null) return null;
-  const [, year, month, day, hour, minute, second, fraction, zone] = match;
-  // A `Date` holds milliseconds and a timestamp may carry microseconds, so the
-  // digits past the third are dropped rather than rounded: that moves an instant
-  // by less than a millisecond and never across a bucket boundary of any range
-  // this tool can be asked for.
-  const millis = fraction === undefined ? 0 : Number(fraction.slice(0, 3).padEnd(3, '0'));
-  const at = Date.UTC(
-    Number(year),
-    Number(month) - 1,
-    Number(day),
-    hour === undefined ? 0 : Number(hour),
-    minute === undefined ? 0 : Number(minute),
-    second === undefined ? 0 : Number(second),
-    millis,
-  );
-  const composed = new Date(at);
-  if (
-    composed.getUTCFullYear() !== Number(year) ||
-    composed.getUTCMonth() !== Number(month) - 1 ||
-    composed.getUTCDate() !== Number(day) ||
-    (hour !== undefined && composed.getUTCHours() !== Number(hour)) ||
-    (minute !== undefined && composed.getUTCMinutes() !== Number(minute))
-  ) {
-    return null;
-  }
-  if (zone === undefined || zone === 'Z') return at;
-  const zoneHours = Number(zone.slice(1, 3));
-  const zoneMinutes = Number(zone.slice(4, 6));
-  // An offset outside the range a zone can have is a malformed one, and reading
-  // it would shift the instant by the amount it is wrong by.
-  if (zoneHours > 23 || zoneMinutes > 59) return null;
-  // Ahead of UTC is earlier in UTC, so the offset is subtracted.
-  const offset = (zoneHours * 60 + zoneMinutes) * 60_000;
-  return zone.startsWith('-') ? at + offset : at - offset;
-}
-
-/**
- * One end of the range the caller named, in milliseconds since the epoch, or
- * null where the caller named none.
- *
- * Strict rather than lenient, as `audit_log_query` is about its own `since`: a
- * bound that cannot be read is not a request for the default one. Ignoring it
- * would answer about the last hour while the caller believes it answered about
- * last Tuesday, and the numbers would look exactly as real either way. Null and
- * undefined are the argument being absent, which is not the same as unreadable
- * and is what the default is for.
- */
-function rangeBound(raw: unknown, name: string): number | null {
-  if (raw == null) return null;
-  const millis = typeof raw === 'string' ? utcMillis(raw) : null;
-  if (millis === null) {
-    throw new Error(
-      `"${name}" must be an ISO 8601 timestamp such as "2026-08-29T09:00:00Z", or a date ` +
-        'such as "2026-08-29". A time given without a timezone is read as UTC.',
-    );
-  }
-  return millis;
-}
-
 /** The range a call covers, in milliseconds since the epoch. */
 interface Range {
   start: number;
@@ -238,8 +149,8 @@ interface Range {
  * entirely outside the range they asked about.
  */
 function resolveRange(args: Record<string, unknown>, now: number): Range {
-  const end = rangeBound(args['end'], 'end') ?? now;
-  const start = rangeBound(args['start'], 'start') ?? end - DEFAULT_RANGE_MS;
+  const end = requestedInstant(args['end'], 'end') ?? now;
+  const start = requestedInstant(args['start'], 'start') ?? end - DEFAULT_RANGE_MS;
   if (start >= end) {
     throw new Error('"start" must be before "end"');
   }

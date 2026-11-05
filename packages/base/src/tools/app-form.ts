@@ -1,4 +1,4 @@
-import { recordOrNull, textOrNull } from '@/tools/common';
+import { numberOrNull, recordOrNull, textOrNull } from '@/tools/common';
 
 /**
  * Reading a catalog application's install form, the questions the web UI's
@@ -137,10 +137,6 @@ function field(parent: Question | undefined, variable: string): { q: Question; v
   return applying(parent.schema['attrs'], null).find((entry) => entry.q.variable === variable);
 }
 
-function numberValue(value: unknown): number | null {
-  return typeof value === 'number' && Number.isFinite(value) ? value : null;
-}
-
 /**
  * The port the form publishes the app's web interface on by default, or null
  * where it states none this reads. The apps catalog spells it two ways:
@@ -151,15 +147,15 @@ function numberValue(value: unknown): number | null {
 export function defaultWebPort(questions: unknown): number | null {
   const port = field(topLevel(questions, 'network'), 'web_port');
   if (port === undefined) return null;
-  if (port.q.schema['type'] !== 'dict') return numberValue(port.value);
-  return numberValue(field(port.q, 'port_number')?.value);
+  if (port.q.schema['type'] !== 'dict') return numberOrNull(port.value);
+  return numberOrNull(field(port.q, 'port_number')?.value);
 }
 
 /** The user and group ids the form runs the app as by default, where it states them. */
 export function defaultRunAs(questions: unknown): { user: number | null; group: number | null } | null {
   const runAs = topLevel(questions, 'run_as');
   if (runAs === undefined) return null;
-  return { user: numberValue(field(runAs, 'user')?.value), group: numberValue(field(runAs, 'group')?.value) };
+  return { user: numberOrNull(field(runAs, 'user')?.value), group: numberOrNull(field(runAs, 'group')?.value) };
 }
 
 function enumValues(schema: Record<string, unknown>): unknown[] {

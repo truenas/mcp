@@ -803,17 +803,26 @@ const scrubRow = (over: Record<string, unknown> = {}) => ({
   ...over,
 });
 
+/** The two schedules above, in the words every task listing uses. */
+const IN_WORDS = new Map<unknown, string>([
+  [SUNDAYS, 'at 00:00, on Sunday'],
+  [MONTHLY, 'at 03:00, on day 1 of each month'],
+]);
+
 /** The row as the tools report it. */
-const reported = (over: Record<string, unknown> = {}) => ({
-  id: 1,
-  pool_id: 7,
-  pool_name: 'tank',
-  enabled: true,
-  threshold: 35,
-  description: 'weekly',
-  schedule: SUNDAYS,
-  ...over,
-});
+const reported = (over: Record<string, unknown> = {}) => {
+  const row = {
+    id: 1,
+    pool_id: 7,
+    pool_name: 'tank',
+    enabled: true,
+    threshold: 35,
+    description: 'weekly',
+    schedule: SUNDAYS as unknown,
+    ...over,
+  };
+  return { schedule_description: IN_WORDS.get(row.schedule) ?? null, ...row };
+};
 
 const TANK = { id: 7, name: 'tank', status: 'ONLINE' };
 
@@ -863,8 +872,16 @@ describe('pool_scrub_tasks_list', () => {
         threshold: null,
         description: null,
         schedule: null,
+        schedule_description: null,
       },
     ]);
+  });
+
+  it('states the schedule in the words the task listings use, as tasks.ts does', async () => {
+    const [row] = (await list([scrubRow()])) as Record<string, unknown>[];
+    expect(row['schedule_description']).toBe('at 00:00, on Sunday');
+    const [odd] = (await list([scrubRow({ schedule: { ...SUNDAYS, month: '2' } })])) as Record<string, unknown>[];
+    expect(odd['schedule_description']).toBeNull();
   });
 
   it('reads an unreadable field as null and never as a default', async () => {
@@ -1028,7 +1045,7 @@ describe('pool_scrub_task_create', () => {
     ]);
     expect(steps[1].description).toContain(
       'Create a scrub task for pool "tank" with schedule minute "0", hour "3", dom "1", ' +
-        'month "*", dow "*", threshold 20, enabled, description "monthly".',
+        'month "*", dow "*" (at 03:00, on day 1 of each month), threshold 20, enabled, description "monthly".',
     );
   });
 
@@ -1046,7 +1063,8 @@ describe('pool_scrub_task_create', () => {
     expect(query).toHaveBeenCalledWith('pool.scrub.query', [['pool', '=', 7]]);
     expect(create.description).toContain('Pool "tank" already has 2 scrub tasks: ');
     expect(create.description).toContain(
-      'id 1 (enabled, schedule minute "0", hour "0", dom "*", month "*", dow "0", threshold 35, description "weekly")',
+      'id 1 (enabled, schedule minute "0", hour "0", dom "*", month "*", dow "0" (at 00:00, on Sunday), ' +
+        'threshold 35, description "weekly")',
     );
     expect(create.description).toContain('id 2 (disabled,');
     expect(create.description).not.toContain('id 3');
@@ -1216,7 +1234,8 @@ describe('pool_scrub_task_update', () => {
     expect(steps[1].params).toEqual([1, { schedule: MONTHLY, threshold: 6 }]);
     expect(steps[1].description).toContain(
       'Change the scrub task with id 1 on pool "tank": schedule minute "0", hour "3", dom "1", month "*", ' +
-        'dow "*" (now schedule minute "0", hour "0", dom "*", month "*", dow "0"); threshold 6 (now threshold 35).',
+        'dow "*" (at 03:00, on day 1 of each month) (now schedule minute "0", hour "0", dom "*", month "*", ' +
+        'dow "0" (at 00:00, on Sunday)); threshold 6 (now threshold 35).',
     );
   });
 

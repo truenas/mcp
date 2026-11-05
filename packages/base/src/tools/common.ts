@@ -301,6 +301,28 @@ export function refuseArgs(args: Record<string, unknown>, keys: readonly string[
   }
 }
 
+/**
+ * The `id` argument of a tool that acts on one row, refused unless it is a
+ * whole number. `where` is the tool's own pointer to where the id comes from,
+ * appended to the refusal. One check and one wording for every such tool
+ * (truenas-mcp#74), where each had its own copy.
+ */
+export function requiredId(raw: unknown, where?: string): number {
+  if (typeof raw !== 'number' || !Number.isInteger(raw)) {
+    throw new Error(`"id" is required and must be a whole number${where === undefined ? '' : where}`);
+  }
+  return raw;
+}
+
+/**
+ * What a read is reported as where the system answered with something other
+ * than a list: `noun` is what the list was of. One sentence for every family
+ * (truenas-mcp#74), where six files had their own wording of it.
+ */
+export function notAList(noun: string): string {
+  return `the system answered with something other than a list of ${noun}`;
+}
+
 /** `1 alert` / `2 alerts`, so a rendered reason reads as English at either count. */
 export function plural(count: number, noun: string): string {
   return `${count} ${noun}${count === 1 ? '' : 's'}`;
@@ -360,6 +382,51 @@ export function listText(names: readonly string[]): string {
 export const DATASET_NAME_CHARS = /^[A-Za-z0-9_.: -]+$/;
 
 /**
+ * Names TrueNAS keeps for its own datasets directly under a pool: the apps
+ * dataset (`.ix-apps`, and `ix-apps` and `ix-applications` on older releases)
+ * and the system dataset. Every tool that names a dataset to change it, or
+ * names a new one, reads this one list, so they cannot drift apart. Whether the
+ * middleware refuses a new one is (unconfirmed), and `pool.dataset.update` does
+ * not refuse a change to one, so these tools refuse them regardless.
+ */
+export const RESERVED_DATASET_NAMES: readonly string[] = ['.ix-apps', 'ix-apps', 'ix-applications', '.system'];
+
+/**
+ * Refuses a name for a NEW dataset or zvol unless it is a full name under a
+ * parent with no empty part, and its last part is in ZFS's character set, is
+ * not `.` or `..`, and is not a {@link RESERVED_DATASET_NAMES} name. Returns
+ * that last part.
+ *
+ * One check for every tool that names a new dataset (truenas-mcp#74):
+ * `dataset_create`, `dataset_rename`, `vm_create` and `vm_disk_image_import`
+ * each had a copy, and they accepted different names. `kind` and `example` are
+ * the tool's own words for what it names.
+ */
+export function checkNewDatasetName(name: string, kind: 'dataset' | 'zvol', example: string): string {
+  const segments = name.split('/');
+  if (segments.length < 2 || segments.includes('')) {
+    throw new Error(
+      `"${name}" is not a ${kind} name under a parent: write the parent's full name, a slash and the new name, ` +
+        `with no empty part, such as "${example}"`,
+    );
+  }
+  const leaf = segments[segments.length - 1] as string;
+  if (!DATASET_NAME_CHARS.test(leaf)) {
+    throw new Error(
+      `"${leaf}" has a character ZFS does not accept in a dataset name; it accepts letters, digits, "_", "-", ` +
+        '".", ":" and space',
+    );
+  }
+  if (leaf === '.' || leaf === '..') {
+    throw new Error(`"${leaf}" names a directory, not a dataset, and ZFS does not accept it as a dataset name`);
+  }
+  if (RESERVED_DATASET_NAMES.includes(leaf)) {
+    throw new Error(`"${leaf}" is a name TrueNAS reserves for its own datasets, so this tool does not use it`);
+  }
+  return leaf;
+}
+
+/**
  * Whether a path is absolute and written one way only: no empty, `.` or `..`
  * segment and no trailing slash, so `/` itself is not plain. A path compared
  * as a string needs this, since `/mnt//` is `/mnt` and `/mnt/tank/../x` is not
@@ -368,6 +435,23 @@ export const DATASET_NAME_CHARS = /^[A-Za-z0-9_.: -]+$/;
  */
 export function isPlainPath(path: string): boolean {
   return path.startsWith('/') && !path.slice(1).split('/').some((s) => s === '' || s === '.' || s === '..');
+}
+
+/**
+ * An absolute-path argument, refused unless {@link isPlainPath} holds, so what
+ * is sent is the path a person reads. Every tool taking a path on the system
+ * checks it here (truenas-mcp#74): share paths did and a home directory or a
+ * VM's ISO did not, so `/mnt/tank/../etc` was refused as one and sent as the
+ * other.
+ */
+export function plainPathArg(raw: unknown, name: string, example: string): string {
+  if (typeof raw !== 'string' || !raw.startsWith('/')) {
+    throw new Error(`"${name}" must be an absolute path, such as "${example}"`);
+  }
+  if (!isPlainPath(raw)) {
+    throw new Error(`"${name}" must be written plainly: no empty, "." or ".." segment and no trailing slash`);
+  }
+  return raw;
 }
 
 /**
@@ -419,6 +503,92 @@ export function jobMillis(value: unknown): number | null {
 /** An instant as an ISO 8601 UTC timestamp, or null where there is no instant. */
 export function isoOrNull(millis: number | null): string | null {
   return millis === null ? null : new Date(millis).toISOString();
+}
+
+/**
+ * A date, or a date and a time, in the forms every tool taking a timestamp
+ * reads: `2026-08-29`, `2026-08-29T09:00:00Z`, `2026-08-29T09:00:00+02:00`, and
+ * the same with a space instead of the `T` and with no zone at all.
+ *
+ * Groups: year, month, day, hour, minute, second, fractional second, zone.
+ */
+const TIMESTAMP =
+  /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,6}))?)?(Z|[+-]\d{2}:\d{2})?)?$/;
+
+/**
+ * The instant a timestamp names, in milliseconds since the epoch, or null where
+ * it is not one of the forms above or does not name a real instant.
+ *
+ * One grammar for the whole catalog (truenas-mcp#74): `audit_log_query`,
+ * `tasks_recent_runs` and the reporting tools each had their own, and they
+ * accepted different strings. Built from the components rather than handed to
+ * `Date.parse`, because `Date.parse('2026-08-29 09:00:00')` is
+ * implementation-defined and Node reads it as LOCAL time, so the same text would
+ * name different instants on two machines, silently and by hours. Composed here,
+ * a time with no zone is read as UTC, explicitly and identically everywhere.
+ *
+ * The result is checked back against the components it was built from, because
+ * a day the month does not have ROLLS OVER rather than failing — `2026-02-30`
+ * composes as the 2nd of March — and so does an hour of 25 or a second of 99.
+ */
+export function timestampMillis(text: string): number | null {
+  const match = TIMESTAMP.exec(text);
+  if (match === null) return null;
+  const [, year, month, day, hour, minute, second, fraction, zone] = match;
+  // A `Date` holds milliseconds and a timestamp may carry microseconds, so the
+  // digits past the third are dropped rather than rounded: that moves an instant
+  // by less than a millisecond.
+  const millis = fraction === undefined ? 0 : Number(fraction.slice(0, 3).padEnd(3, '0'));
+  const at = Date.UTC(
+    Number(year),
+    Number(month) - 1,
+    Number(day),
+    hour === undefined ? 0 : Number(hour),
+    minute === undefined ? 0 : Number(minute),
+    second === undefined ? 0 : Number(second),
+    millis,
+  );
+  const composed = new Date(at);
+  if (
+    composed.getUTCFullYear() !== Number(year) ||
+    composed.getUTCMonth() !== Number(month) - 1 ||
+    composed.getUTCDate() !== Number(day) ||
+    (hour !== undefined && composed.getUTCHours() !== Number(hour)) ||
+    (minute !== undefined && composed.getUTCMinutes() !== Number(minute)) ||
+    (second !== undefined && composed.getUTCSeconds() !== Number(second))
+  ) {
+    return null;
+  }
+  if (zone === undefined || zone === 'Z') return at;
+  const zoneHours = Number(zone.slice(1, 3));
+  const zoneMinutes = Number(zone.slice(4, 6));
+  // An offset outside the range a zone can have is a malformed one, and reading
+  // it would shift the instant by the amount it is wrong by.
+  if (zoneHours > 23 || zoneMinutes > 59) return null;
+  // Ahead of UTC is earlier in UTC, so the offset is subtracted.
+  const offset = (zoneHours * 60 + zoneMinutes) * 60_000;
+  return zone.startsWith('-') ? at + offset : at - offset;
+}
+
+/**
+ * A timestamp argument the caller named, in milliseconds since the epoch, or
+ * null where it named none.
+ *
+ * Strict: a bound that cannot be read is not a request for the default one.
+ * Ignoring it would answer about the default window while the caller believes
+ * it answered about the one it named. Null and undefined are the argument being
+ * absent, which is what the default is for.
+ */
+export function requestedInstant(raw: unknown, name: string): number | null {
+  if (raw == null) return null;
+  const millis = typeof raw === 'string' ? timestampMillis(raw) : null;
+  if (millis === null) {
+    throw new Error(
+      `"${name}" must be an ISO 8601 timestamp such as "2026-08-29T09:00:00Z", or a date ` +
+        'such as "2026-08-29". A time given without a timezone is read as UTC.',
+    );
+  }
+  return millis;
 }
 
 /**

@@ -25,6 +25,7 @@ import {
   WATCH_ERROR_GUIDANCE,
   watchJob,
   type WatchedJob,
+  notAList,
 } from '@/tools/common';
 import { appInstallStep, webUiSentence } from '@/tools/web-ui';
 
@@ -276,7 +277,7 @@ const ENGINE_RUNNING: Record<EngineStatus, boolean> = {
 const NOT_A_STATUS = 'the system did not answer with an app engine status';
 
 /** What a system answering `app.query` with something else is reported as. */
-const NOT_A_LIST = 'the system did not answer with a list of applications';
+const NOT_A_LIST = notAList('applications');
 
 /** What an application the system named nothing is reported as. */
 const NO_APP_NAME =

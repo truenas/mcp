@@ -89,6 +89,14 @@ describe('dataset_create', () => {
       }
     });
 
+    it('refuses . and .. as the new name, as dataset_rename does', () => {
+      for (const leaf of ['.', '..']) {
+        expect(() => datasetCreate.normalizeArgs?.({ name: `tank/${leaf}` })).toThrow(
+          `"${leaf}" names a directory, not a dataset`,
+        );
+      }
+    });
+
     it('checks compression and atime against the declared values', () => {
       expect(() => normalize({ compression: 'lz4' })).toThrow('"lz4" is not a value of `compression`');
       expect(() => normalize({ atime: 'YES' })).toThrow('"YES" is not a value of `atime`; it accepts ON, OFF, INHERIT');

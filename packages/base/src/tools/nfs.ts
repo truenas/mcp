@@ -7,6 +7,7 @@ import {
   recordOrNull,
   textOrNull,
   unreportedKeys,
+  notAList,
 } from '@/tools/common';
 
 /**
@@ -73,7 +74,7 @@ interface Attempt<T> {
 }
 
 /** What a read that answered with something other than a list is reported as. */
-const NOT_A_LIST = 'the system answered with something other than a list of clients';
+const NOT_A_LIST = notAList('clients');
 
 /**
  * One read, with a failure caught and named rather than thrown.

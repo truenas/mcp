@@ -1,0 +1,5 @@
+---
+"@truenas/mcp-base": patch
+---
+
+Tools that took the same kind of input now accept and refuse it the same way. `tasks_recent_runs` reads a `since` with no timezone as UTC, as `audit_log_query` and the reporting tools already did, and all of them refuse an unreadable timestamp with the same message. `dataset_create`, `vm_create` and `vm_disk_image_import` now refuse `.` and `..` as a new dataset or zvol name, and the last two also refuse the names TrueNAS reserves for its own datasets, as `dataset_rename` did. A user's `home` (`user_create`, `user_update`) and a VM's `iso_path` and `image_path` are refused when they hold an empty, `.` or `..` segment or a trailing slash, as share paths were. `pool_scrub_tasks_list`, `pool_scrub_task_create` and `pool_scrub_task_update` report `schedule_description`, the schedule in the words the task listings use, and their plans state it too. A read that answered with something other than a list is reported in one wording across `apps_update_summary`, `boot_pool_status`, `ha_status` and the other tools that report one.

@@ -11,12 +11,15 @@ import {
   NO_REASON,
   booleanOrNull,
   errorText,
+  isoOrNull,
   numberOrNull,
   plural,
   recordOrNull,
   refuseArgs,
+  requestedInstant,
   strictTextList,
   textOrNull,
+  timestampMillis,
   WATCH_ERROR_GUIDANCE,
   watchJob,
 } from '@/tools/common';
@@ -221,75 +224,6 @@ const AUDIT_LIMIT = 100;
  */
 
 /**
- * A date, or a date and a time, in the forms this tool reads: `2026-08-29`,
- * `2026-08-29T09:00:00Z`, `2026-08-29T09:00:00+02:00`, and the same with a
- * space instead of the `T` and with no zone at all.
- *
- * Groups: year, month, day, hour, minute, second, fractional second, zone.
- */
-const AUDIT_TIME =
-  /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,6}))?)?(Z|[+-]\d{2}:\d{2})?)?$/;
-
-/**
- * The instant a timestamp names, in milliseconds since the epoch, or null where
- * it is not one of the forms above or does not name a real instant.
- *
- * Built from the components rather than handed to `Date.parse`, and that is the
- * whole reason a zoneless time is read at all here where `tasks.ts` refuses one.
- * `Date.parse('2026-08-29 09:00:00')` is implementation-defined and Node reads
- * it as LOCAL time, so the same recorded instant would come back different on
- * two machines — silently, and by hours. Composed here it is read as UTC,
- * explicitly and identically everywhere, which is (unconfirmed) how the
- * middleware records audit times; the cost of that reading being wrong is a
- * timestamp offset by the middleware's own zone, against a certainty of one
- * offset by whatever zone this process happens to run in.
- *
- * The result is checked back against the components it was built from, which
- * settles two things at once that nothing else here would: a day the month does
- * not have ROLLS OVER rather than failing — `2026-02-30` composes as the 2nd of
- * March — and so does an hour of 25, while a year below 100 would be read as
- * 19xx by `Date.UTC`'s two-digit-year rule.
- */
-function utcMillis(text: string): number | null {
-  const match = AUDIT_TIME.exec(text);
-  if (match === null) return null;
-  const [, year, month, day, hour, minute, second, fraction, zone] = match;
-  // A `Date` holds milliseconds and the audit table records microseconds, so
-  // the digits past the third are dropped rather than rounded: that moves an
-  // instant by less than a millisecond and never across the bound it is
-  // compared at.
-  const millis = fraction === undefined ? 0 : Number(fraction.slice(0, 3).padEnd(3, '0'));
-  const at = Date.UTC(
-    Number(year),
-    Number(month) - 1,
-    Number(day),
-    hour === undefined ? 0 : Number(hour),
-    minute === undefined ? 0 : Number(minute),
-    second === undefined ? 0 : Number(second),
-    millis,
-  );
-  const composed = new Date(at);
-  if (
-    composed.getUTCFullYear() !== Number(year) ||
-    composed.getUTCMonth() !== Number(month) - 1 ||
-    composed.getUTCDate() !== Number(day) ||
-    (hour !== undefined && composed.getUTCHours() !== Number(hour)) ||
-    (minute !== undefined && composed.getUTCMinutes() !== Number(minute))
-  ) {
-    return null;
-  }
-  if (zone === undefined || zone === 'Z') return at;
-  const zoneHours = Number(zone.slice(1, 3));
-  const zoneMinutes = Number(zone.slice(4, 6));
-  // An offset outside the range a zone can have is a malformed one, and reading
-  // it would shift the instant by the amount it is wrong by.
-  if (zoneHours > 23 || zoneMinutes > 59) return null;
-  // Ahead of UTC is earlier in UTC, so the offset is subtracted.
-  const offset = (zoneHours * 60 + zoneMinutes) * 60_000;
-  return zone.startsWith('-') ? at + offset : at - offset;
-}
-
-/**
  * When an audit entry was recorded, in milliseconds since the epoch, or null
  * where the system reported no time this tool can read.
  *
@@ -299,7 +233,8 @@ function utcMillis(text: string): number | null {
  * `timestamp` as a string. A bare number is accepted beside the
  * `{ "$date": … }` envelope for the reason `tasks.ts` accepts one — the
  * envelope exists to tag a number as a date in transit, and both are epoch
- * milliseconds.
+ * milliseconds. A string is read through `timestampMillis`, so one with no zone
+ * is read as UTC, which is (unconfirmed) how the middleware records audit times.
  *
  * `message_timestamp` is deliberately not read as a fallback. It is the column
  * this tool asks the system to order by, and it is a number whose unit the
@@ -311,31 +246,15 @@ function entryMillis(value: unknown): number | null {
   if (typeof raw === 'number') {
     return Number.isFinite(raw) && Math.abs(raw) <= MAX_TIME_MS ? raw : null;
   }
-  return typeof raw === 'string' ? utcMillis(raw) : null;
+  return typeof raw === 'string' ? timestampMillis(raw) : null;
 }
 
 /**
  * The instant the window starts at, in milliseconds since the epoch — the
  * default window back from `now` where the caller named none.
- *
- * Strict rather than lenient, as `tasks_recent_runs` is about its own `since`
- * and for the same reason: a bound that cannot be read is not a request for the
- * default one. Ignoring it would answer about the last day while the caller
- * believes it answered about the last month, and an empty result would then
- * read as "nobody did anything" rather than as "the bound was not applied".
- * Null and undefined are the argument being absent, which is not the same as
- * unreadable and is what the default is for.
  */
 function windowStart(raw: unknown, now: number): number {
-  if (raw == null) return now - AUDIT_WINDOW_MS;
-  const millis = typeof raw === 'string' ? utcMillis(raw) : null;
-  if (millis === null) {
-    throw new Error(
-      '"since" must be an ISO 8601 timestamp such as "2026-08-29T09:00:00Z", or a date ' +
-        'such as "2026-08-29". A time given without a timezone is read as UTC.',
-    );
-  }
-  return millis;
+  return requestedInstant(raw, 'since') ?? now - AUDIT_WINDOW_MS;
 }
 
 /**
@@ -552,7 +471,7 @@ export const auditLogQuery: ReadOnlyTool = {
       // was unreadable is the failure worth avoiding here.
       if (at !== null && at < since) continue;
       const entry = {
-        timestamp: at === null ? null : new Date(at).toISOString(),
+        timestamp: isoOrNull(at),
         user: textOrNull(row['username']),
         service: textOrNull(row['service']),
         event: textOrNull(row['event']),

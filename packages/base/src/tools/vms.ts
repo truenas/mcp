@@ -14,15 +14,17 @@ import {
   agreement,
   booleanOrNull,
   bytesText,
-  DATASET_NAME_CHARS,
+  checkNewDatasetName,
   errorText,
   numberOrNull,
+  plainPathArg,
   plural,
   recordOrNull,
   refuseArgs,
   textOrNull,
   WATCH_ERROR_GUIDANCE,
   watchJob,
+  requiredId,
 } from '@/tools/common';
 
 /**
@@ -1157,15 +1159,12 @@ const VM_IDS_FROM =
  * reason about types.
  */
 function parseVmId(args: Record<string, unknown>): number {
-  const id = args['id'];
-  if (typeof id !== 'number' || !Number.isInteger(id)) {
-    throw new Error(
-      '"id" is required and must be a whole number — the numeric `id` `vms_list` reports for an ' +
-        'entry whose `source` is `vm`. An entry whose `source` is `virt_instance` carries a ' +
-        'STRING id and is the other stack, which these tools cannot reach at all.',
-    );
-  }
-  return id;
+  return requiredId(
+    args['id'],
+    ' — the numeric `id` `vms_list` reports for an entry whose `source` is `vm`. An entry whose ' +
+      '`source` is `virt_instance` carries a STRING id and is the other stack, which these tools ' +
+      'cannot reach at all.',
+  );
 }
 
 /** What one read of a virtual machine's power state established. */
@@ -3062,28 +3061,13 @@ function parseVmCreateArgs(args: Record<string, unknown>): VmCreateArgs {
   const name = textArg(args, 'name', true) as string;
   const description = textArg(args, 'description', false);
   const zvolName = textArg(args, 'zvol_name', true) as string;
-  const segments = zvolName.split('/');
-  if (segments.length < 2 || segments.includes('')) {
-    throw new Error(
-      `"${zvolName}" is not a zvol name under a parent: write the parent dataset's full name, a slash and the ` +
-        'new name, with no empty part, such as "tank/vms/runner-disk"',
-    );
-  }
-  const leaf = segments[segments.length - 1] as string;
-  if (!DATASET_NAME_CHARS.test(leaf)) {
-    throw new Error(
-      `"${leaf}" has a character ZFS does not accept in a dataset name; it accepts letters, digits, "_", "-", ` +
-        '".", ":" and space',
-    );
-  }
+  checkNewDatasetName(zvolName, 'zvol', 'tank/vms/runner-disk');
   const bootloader = args['bootloader'];
   if (bootloader != null && (typeof bootloader !== 'string' || !Object.hasOwn(VM_BOOTLOADERS, bootloader))) {
     throw new Error(`"bootloader" must be one of ${Object.keys(VM_BOOTLOADERS).join(', ')}`);
   }
-  const isoPath = textArg(args, 'iso_path', false);
-  if (isoPath !== null && !isoPath.startsWith('/')) {
-    throw new Error(`"iso_path" must be an absolute path on the system, such as "/mnt/tank/isos/installer.iso"`);
-  }
+  const rawIsoPath = textArg(args, 'iso_path', false);
+  const isoPath = rawIsoPath === null ? null : plainPathArg(rawIsoPath, 'iso_path', '/mnt/tank/isos/installer.iso');
   return {
     name,
     description,
@@ -3670,7 +3654,7 @@ function parseVmDiskImageImportArgs(args: Record<string, unknown>): VmDiskImageI
     ['source', 'destination'],
     'this tool builds both from `image_path` and `zvol`, so the direction cannot be reversed',
   );
-  const imagePath = textArg(args, 'image_path', true) as string;
+  const imagePath = plainPathArg(textArg(args, 'image_path', true), 'image_path', '/mnt/tank/images/disk.qcow2');
   const under = imagePath.startsWith('/mnt/') ? imagePath.slice('/mnt/'.length) : null;
   if (under === null || !under.includes('/') || under.startsWith('/')) {
     throw new Error(
@@ -3685,20 +3669,7 @@ function parseVmDiskImageImportArgs(args: Record<string, unknown>): VmDiskImageI
     );
   }
   const zvol = textArg(args, 'zvol', true) as string;
-  const segments = zvol.split('/');
-  if (segments.length < 2 || segments.includes('')) {
-    throw new Error(
-      `"${zvol}" is not a zvol name under a parent: write the parent dataset's full name, a slash and the new ` +
-        'name, with no empty part, such as "tank/vms/imported-disk"',
-    );
-  }
-  const leaf = segments[segments.length - 1] as string;
-  if (!DATASET_NAME_CHARS.test(leaf)) {
-    throw new Error(
-      `"${leaf}" has a character ZFS does not accept in a dataset name; it accepts letters, digits, "_", "-", ` +
-        '".", ":" and space',
-    );
-  }
+  checkNewDatasetName(zvol, 'zvol', 'tank/vms/imported-disk');
   if (DISK_IMAGE_FORMATS.some((format) => zvol.toLowerCase().endsWith(`.${format}`))) {
     throw new Error(
       `"${zvol}" ends like a disk image file, so the middleware would read both sides as images and refuse the ` +

@@ -7,6 +7,7 @@ import {
   MiddlewareDate,
   effectiveLimit,
   errorText,
+  isoOrNull,
   numberOrNull,
   recordOrNull,
   textOrNull,
@@ -367,7 +368,7 @@ function scheduledRemovalOf(value: unknown): ScheduledRemoval | null {
   if (retention === null) return null;
   const millis = removalMillis(retention['datetime']);
   return {
-    at: millis === null ? null : new Date(millis).toISOString(),
+    at: isoOrNull(millis),
     // `textOrNull` rather than this file's `stringOrNull`: a source is a name,
     // and an empty one has told the caller nothing.
     source: textOrNull(retention['source']),
@@ -600,7 +601,7 @@ export const snapshotsList: ReadOnlyTool = {
         row: {
           name: stringOrNull(snapshot['name']),
           dataset: stringOrNull(snapshot['dataset']),
-          created: created === null ? null : new Date(created).toISOString(),
+          created: isoOrNull(created),
           referenced_bytes: propertyBytes(snapshotProperty(properties, 'referenced')),
           // Null where the caller did not ask, rather than absent: a key that
           // is not there serializes to no key at all, and the description

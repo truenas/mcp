@@ -125,6 +125,7 @@ describe('user_update', () => {
       reject({ id: 41, full_name: '' }, /"full_name" must be a non-empty string/);
       reject({ id: 41, shell: 3 }, /"shell" must be a non-empty string/);
       reject({ id: 41, home: 'homes/sam' }, /"home" must be an absolute path/);
+      reject({ id: 41, home: '/mnt/tank/homes/' }, /"home" must be written plainly/);
       reject({ id: 41, home_create: true }, /"home_create" needs "home"/);
       reject({ id: 41, home: '/mnt/tank/homes', home_create: 'yes' }, /"home_create" must be a boolean/);
       reject({ id: 41, groups: 'staff' }, /"groups" must be a list of group names/);

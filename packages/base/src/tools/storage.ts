@@ -6,7 +6,7 @@ import {
   agreement,
   booleanOrNull,
   bytesText,
-  DATASET_NAME_CHARS,
+  checkNewDatasetName,
   errorText,
   numberOrNull,
   optionalCaution,
@@ -14,6 +14,7 @@ import {
   recordOrNull,
   refuseArgs,
   strictTextList,
+  RESERVED_DATASET_NAMES,
   textList,
   textOrNull,
 } from '@/tools/common';
@@ -1101,16 +1102,6 @@ export const datasetPermissions: ReadOnlyTool = {
   },
 };
 
-/**
- * Names TrueNAS keeps for its own datasets directly under a pool: the apps
- * dataset (`.ix-apps`, and `ix-apps` and `ix-applications` on older releases)
- * and the system dataset. Every tool that names a dataset to change it reads
- * this one list, so they cannot drift apart. Whether the middleware refuses a
- * new one is (unconfirmed), and `pool.dataset.update` does not refuse a change
- * to one, so these tools refuse them regardless.
- */
-const RESERVED_DATASET_NAMES: readonly string[] = ['.ix-apps', 'ix-apps', 'ix-applications', '.system'];
-
 /** The pools TrueNAS boots from; every dataset in one is the system's. */
 const BOOT_POOLS: readonly string[] = ['boot-pool', 'freenas-boot'];
 
@@ -2048,23 +2039,7 @@ function parseCreateRequest(args: Record<string, unknown>): CreateRequest {
   if (typeof name !== 'string' || name === '') {
     throw new Error('"name" is required and must be the new dataset\'s full name, such as "tank/projects/new"');
   }
-  const segments = name.split('/');
-  if (segments.length < 2 || segments.includes('')) {
-    throw new Error(
-      `"${name}" is not a dataset name under a parent: write the parent's full name, a slash and the new name, ` +
-        'with no empty part, such as "tank/projects/new"',
-    );
-  }
-  const leaf = segments[segments.length - 1] as string;
-  if (!DATASET_NAME_CHARS.test(leaf)) {
-    throw new Error(
-      `"${leaf}" has a character ZFS does not accept in a dataset name; it accepts letters, digits, "_", "-", ` +
-        '".", ":" and space',
-    );
-  }
-  if (RESERVED_DATASET_NAMES.includes(leaf)) {
-    throw new Error(`"${leaf}" is a name TrueNAS reserves for its own datasets, so this tool does not create one`);
-  }
+  checkNewDatasetName(name, 'dataset', 'tank/projects/new');
   const settings: CreateRequest['settings'] = {};
   const comments = args['comments'];
   if (comments !== undefined) {
@@ -2108,7 +2083,7 @@ function parseCreateRequest(args: Record<string, unknown>): CreateRequest {
   }
   return {
     name,
-    parent: segments.slice(0, -1).join('/'),
+    parent: name.split('/').slice(0, -1).join('/'),
     settings,
     shareType: (shareType as ShareType | undefined) ?? null,
   };
@@ -2499,13 +2474,8 @@ function parseRenameRequest(args: Record<string, unknown>): RenameRequest {
   if (typeof newName !== 'string' || newName === '') {
     throw new Error('"new_name" is required and must be the dataset\'s new full name, such as "tank/archive"');
   }
+  checkNewDatasetName(newName, 'dataset', 'tank/archive');
   const newSegments = newName.split('/');
-  if (newSegments.length < 2 || newSegments.includes('')) {
-    throw new Error(
-      `"${newName}" is not a dataset name under a parent: write the parent's full name, a slash and the new name, ` +
-        'with no empty part, such as "tank/archive"',
-    );
-  }
   if (newSegments[0] !== segments[0]) {
     throw new Error(
       `"${newName}" is in pool "${newSegments[0]}" and "${dataset}" is in pool "${segments[0]}"; a rename stays ` +
@@ -2515,19 +2485,6 @@ function parseRenameRequest(args: Record<string, unknown>): RenameRequest {
   if (newName === dataset) throw new Error(`"${newName}" is already the dataset's name`);
   if (newName.startsWith(`${dataset}/`)) {
     throw new Error(`"${newName}" is beneath "${dataset}" itself, and ZFS does not move a dataset beneath itself`);
-  }
-  const leaf = newSegments[newSegments.length - 1] as string;
-  if (!DATASET_NAME_CHARS.test(leaf)) {
-    throw new Error(
-      `"${leaf}" has a character ZFS does not accept in a dataset name; it accepts letters, digits, "_", "-", ` +
-        '".", ":" and space',
-    );
-  }
-  if (leaf === '.' || leaf === '..') {
-    throw new Error(`"${leaf}" names a directory, not a dataset, and ZFS does not accept it as a dataset name`);
-  }
-  if (RESERVED_DATASET_NAMES.includes(leaf)) {
-    throw new Error(`"${leaf}" is a name TrueNAS reserves for its own datasets, so this tool does not rename to it`);
   }
   return { dataset, newName, newParent: newSegments.slice(0, -1).join('/') };
 }

@@ -3,11 +3,11 @@ import { firstValueFrom } from 'rxjs';
 import { Role } from '@/interfaces';
 import { ApiSurface, MutatingTool, PlanStep, ReadOnlyTool, SystemHandle } from '@/catalog/tool';
 import {
-  MAX_TIME_MS,
-  MiddlewareDate,
   NONE_REPORTED,
   booleanOrNull,
-  errorText as failureText,
+  errorText,
+  isoOrNull,
+  jobMillis,
   numberOrNull,
   recordOrNull,
   rowWithId,
@@ -15,6 +15,7 @@ import {
   textOrNull,
   WATCH_ERROR_GUIDANCE,
   watchJob,
+  requiredId,
 } from '@/tools/common';
 import { replicationEffect } from '@/tools/task-effects';
 
@@ -86,25 +87,6 @@ function runState(state: unknown): RunState | null {
 }
 
 /**
- * The instant a state was recorded, in milliseconds since the epoch, or null
- * where the system reported no time this tool can read.
- *
- * A bare number is accepted beside the `{ "$date": … }` envelope because the
- * envelope exists only to tag a number as a date in transit; both are epoch
- * milliseconds. Anything else — a formatted string, a date in another shape —
- * is not read rather than guessed at, because guessing wrong about a timezone
- * produces a timestamp that is confidently off by hours.
- */
-function stateMillis(datetime: unknown): number | null {
-  const raw =
-    typeof datetime === 'object' && datetime !== null
-      ? (datetime as MiddlewareDate).$date
-      : datetime;
-  if (typeof raw !== 'number' || !Number.isFinite(raw)) return null;
-  return Math.abs(raw) <= MAX_TIME_MS ? raw : null;
-}
-
-/**
  * The state of the task's last run: the system's own state string, or
  * `NEVER_RUN`, or null.
  *
@@ -141,20 +123,7 @@ function lastRunState(state: RunState | null): string | null {
  */
 function finishedAt(state: RunState | null, reported: string | null): string | null {
   if (state === null || reported === null || !ENDED_STATES.has(reported)) return null;
-  const millis = stateMillis(state.datetime);
-  return millis === null ? null : new Date(millis).toISOString();
-}
-
-/**
- * The error text recorded with the state, or null where none was recorded.
- *
- * An empty string is read as no text rather than as an error message of no
- * characters: it names nothing a caller could act on, and reporting it beside
- * an `ERROR` state would suggest the reason is available when it is not.
- */
-function errorText(state: RunState | null): string | null {
-  const error = state?.error;
-  return typeof error === 'string' && error.length > 0 ? error : null;
+  return isoOrNull(jobMillis(state.datetime));
 }
 
 /**
@@ -232,7 +201,9 @@ export const replicationStatus: ReadOnlyTool = {
         target_dataset: task.target_dataset,
         state: reported,
         finished_at: finishedAt(state, reported),
-        error: errorText(state),
+        // The text recorded with the state, never `errorText`'s stated absence:
+        // a run that recorded no error reports null.
+        error: textOrNull(state?.error),
       };
     });
   },
@@ -417,7 +388,7 @@ async function readCredentials(system: SystemHandle): Promise<CredentialLookup> 
     }
     return { peers, error: null };
   } catch (reason) {
-    return { peers: null, error: failureText(reason) };
+    return { peers: null, error: errorText(reason) };
   }
 }
 
@@ -575,10 +546,7 @@ const REPLICATION_TASK_SWITCH = '`scheduled_task_set_enabled` with `kind` `repli
  * and a coerced `"4"` or a `4.5` names no task.
  */
 function parseReplicationTaskId(args: Record<string, unknown>): number {
-  const id = args['id'];
-  if (typeof id !== 'number' || !Number.isInteger(id)) {
-    throw new Error('"id" is required and must be a whole number');
-  }
+  const id = requiredId(args['id']);
   return id;
 }
 

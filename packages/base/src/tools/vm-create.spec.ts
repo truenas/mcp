@@ -145,6 +145,9 @@ describe('vm_create', () => {
     [{ zvol_name: 'tank/vms/runner@disk' }, 'has a character ZFS does not accept'],
     [{ bootloader: 'BIOS' }, '"bootloader" must be one of UEFI, UEFI_CSM'],
     [{ iso_path: 'isos/installer.iso' }, '"iso_path" must be an absolute path'],
+    [{ iso_path: '/mnt/tank/../isos/installer.iso' }, '"iso_path" must be written plainly'],
+    [{ zvol_name: 'tank/vms/..' }, 'names a directory, not a dataset'],
+    [{ zvol_name: 'tank/ix-applications' }, 'a name TrueNAS reserves for its own datasets'],
   ])('refuses %o', (over, message) => {
     expect(() => vmCreate.normalizeArgs?.(args(over))).toThrow(message);
   });
