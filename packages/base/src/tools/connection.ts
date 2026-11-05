@@ -2,9 +2,9 @@ import { ReadOnlyTool } from '@/catalog/tool';
 import { Role } from '@/interfaces';
 
 /**
- * Answers from the registry rather than from the system: a connected system's
- * handler runs and reports so, and an unavailable one never reaches it — the
- * fan-out answers for it with the reason it could not connect (#4).
+ * Answers from the registry rather than from the system: only a connected
+ * system reaches the handler, and the fan-out answers for an unavailable one
+ * with the reason it could not connect.
  */
 export const systemsConnectionStatus: ReadOnlyTool = {
   name: 'systems_connection_status',

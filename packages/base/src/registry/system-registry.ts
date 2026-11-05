@@ -16,15 +16,7 @@ import { CredentialProvider, FileContentReader, SystemSpec } from '@/interfaces'
 /** How a tool call addresses systems: one name, a list of names, or `all`. */
 export type SystemSelector = string | string[] | undefined;
 
-/**
- * Holds 1..N named systems. Each entry owns its own client instance and
- * credentials — no shared state between systems (S3.6).
- */
-/**
- * Rejects names the registry cannot accept. Shared by add() and the
- * connectSystems pre-connect validation so both enforce identical rules —
- * a name that passes pre-flight can never fail registration later.
- */
+/** Rejects names the registry cannot accept; shared by add() and the pre-connect validation. */
 export function assertValidSystemName(name: string): void {
   if (name === 'all') {
     throw new Error('"all" is a reserved system name (the fan-out wildcard)');
@@ -56,6 +48,7 @@ export function unavailableMessage(system: UnavailableSystem): string {
   );
 }
 
+/** Holds 1..N named systems, each with its own client and credentials and no shared state. */
 export class SystemRegistry {
   private systems = new Map<string, ResolvedSystem>();
 
@@ -100,14 +93,10 @@ export class SystemRegistry {
   }
 
   /**
-   * Resolves a tool call's `systems` argument to registry entries. With a
-   * single registered system the selector may be omitted; adapters that know
-   * only one system is registered may drop `systems` from the advertised
-   * schemas entirely. Accepts `unknown` because the value arrives
-   * straight from the LLM; anything that is not a name, a list of names, or
-   * `all` is rejected with a message the LLM can act on. Never resolves to
-   * zero systems. An unavailable system resolves like any other, so a fan-out
-   * reports it rather than silently leaving it out.
+   * Resolves a tool call's `systems` argument, straight from the LLM, to
+   * registry entries. May be omitted with one system registered. Never
+   * resolves to zero systems. An unavailable system resolves like any other,
+   * so a fan-out reports it rather than leaving it out.
    */
   resolve(selector: unknown): ResolvedSystem[] {
     if (
@@ -132,14 +121,11 @@ export class SystemRegistry {
           'specify "systems" as a name, a list of names, or "all"',
       );
     }
-    // The wildcard also matches inside the array form — LLMs reasonably emit
-    // ["all"] since the schema advertises both shapes. "all" can never be a
-    // real system name (add() reserves it).
+    // LLMs emit ["all"] too, since the schema advertises both shapes.
     if (selector === 'all' || (Array.isArray(selector) && selector.includes('all'))) {
       return [...this.systems.values()];
     }
-    // Dedupe so `["a", "a"]` cannot make a mutating tool execute twice
-    // against the same system.
+    // Deduped so `["a", "a"]` cannot execute a mutation twice on one system.
     const names = [...new Set(Array.isArray(selector) ? selector : [selector])];
     if (names.length === 0) {
       throw new Error('"systems" must name at least one system');
@@ -205,8 +191,8 @@ const RELOGIN_INTERVAL_MS = 30_000;
  * until it is, or the socket closes, or the client is closed.
  *
  * The client relogs once when a socket reopens and swallows a rejection, so a
- * system that refuses that one login while it is still starting after a reboot
- * would answer every later call `ENOTAUTHENTICATED` (truenas-mcp#28).
+ * system that refuses that login while still starting after a reboot would
+ * otherwise answer every later call `ENOTAUTHENTICATED`.
  */
 function keepAuthenticated(client: TrueNasApiClient<ApiSurface>, spec: SystemSpec): void {
   const { connection, authenticator } = client;
@@ -234,14 +220,9 @@ function keepAuthenticated(client: TrueNasApiClient<ApiSurface>, spec: SystemSpe
 export type SystemTarget = Pick<SystemSpec, 'name' | 'hostnames'>;
 
 /**
- * Builds the bounded-content seam for one connected system, or answers
- * `undefined` to leave that system without one.
- *
- * Optional, and absent by default, because the seam needs an HTTP fetch and
- * the core will not choose one (see `ContentFetcher`). It is handed the
- * hostnames rather than the whole {@link SystemSpec} deliberately: the content
- * seam has no business holding the API key, and the download URL it works from
- * carries its own single-use token.
+ * Builds the bounded-content seam for one connected system, or `undefined` to
+ * leave it without one. Handed the hostnames and not the {@link SystemSpec},
+ * so the content seam never holds the API key.
  */
 export type ContentReaderFactory = (
   target: SystemTarget,
@@ -249,8 +230,7 @@ export type ContentReaderFactory = (
 ) => FileContentReader | undefined;
 
 /**
- * Populates a registry from a {@link CredentialProvider} — the Connect adapter
- * calls this at session start, and `init` to verify a config. Systems connect
+ * Populates a registry from a {@link CredentialProvider}. Systems connect
  * concurrently; one failure aborts the whole call and closes the clients that
  * did connect.
  */
@@ -293,10 +273,8 @@ export async function connectSystems(
 
 /**
  * Like {@link connectSystems}, but a system that fails to connect is
- * registered as unavailable instead of aborting the rest: the standalone
- * server calls this at startup so one unreachable system does not take the
- * others down with it. A failed system is not retried. Answers the systems
- * that failed, in provider order.
+ * registered as unavailable instead of aborting the rest, and is not retried.
+ * Answers the systems that failed, in provider order.
  */
 export async function connectAvailableSystems(
   registry: SystemRegistry,
@@ -321,10 +299,7 @@ export async function connectAvailableSystems(
   return unavailable;
 }
 
-/**
- * Both checks run before anything connects, so registering the results
- * cannot throw and leave connected-but-unregistered clients leaking.
- */
+/** Runs before anything connects, so registering cannot throw and leak connected clients. */
 function validateSpecs(registry: SystemRegistry, specs: SystemSpec[]): void {
   const seen = new Set<string>(registry.names());
   for (const spec of specs) {
@@ -354,10 +329,8 @@ async function connectEach(
     specs.map(async (spec) => {
       const client = await clientFactory(spec);
       try {
-        // Built here rather than in the callers' add loops, so that a factory
-        // which throws becomes an ordinary connect failure — the add loop
-        // still cannot throw part-way through and strand the clients it has
-        // not reached yet.
+        // Built here so a throwing factory is a connect failure, not a throw
+        // part-way through the add loop.
         const files = contentReaderFactory?.({ name: spec.name, hostnames: spec.hostnames }, client);
         return { spec, client, files };
       } catch (error) {

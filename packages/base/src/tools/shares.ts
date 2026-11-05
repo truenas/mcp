@@ -42,25 +42,13 @@ import { SMB_SERVICE_GUIDANCE, smbServiceAfterCreate, smbServicePlan } from '@/t
 import { smbAccessStep, webUiSentence } from '@/tools/web-ui';
 
 /**
- * Shares family: what the system offers to the network, and where from.
- *
- * SMB and NFS are two independent middleware namespaces — `sharing.smb.query`
- * and `sharing.nfs.query` — and nothing in either mentions the other. A person
- * asking what a NAS shares is not asking a question about protocols, though, so
- * the two are read together and merged into one list with a `protocol` field on
- * each entry. iSCSI and NVMe-oF are deliberately not here: they export block
- * devices rather than filesystem paths, and their vocabulary of targets,
- * extents and namespaces answers a different question.
+ * Shares family. SMB and NFS are independent middleware namespaces, merged here
+ * into one list with a `protocol` field. iSCSI and NVMe-oF export block devices
+ * rather than paths and are not here.
  */
 
-/** The protocols this tool reads. */
 type Protocol = 'SMB' | 'NFS';
 
-/**
- * One share, however it is shared. Every field is named explicitly rather than
- * spread from the row, so a field a later TrueNAS release adds to either
- * namespace does not reach the caller without a change here.
- */
 interface Share {
   protocol: Protocol;
   id: number;
@@ -71,45 +59,22 @@ interface Share {
 }
 
 /**
- * One protocol whose shares could not be listed, and why.
- *
- * The point of reporting rather than throwing is that the two queries fail
- * independently: an SMB service that is not running says nothing about the NFS
- * exports, and losing those as well would answer half a question as none.
+ * A protocol whose shares could not be listed. Reported rather than thrown: the
+ * two queries fail independently, and one failing must not hide the other.
  */
 interface Failure {
   protocol: Protocol;
   error: string;
 }
 
-/** One protocol's shares, or the failure that stopped them being read. */
 interface Attempt {
   rows: AccessTarget[];
   failure: Failure | null;
 }
 
 /**
- * `textOrNull` from `common.ts` reads a share's comment, which the middleware
- * sends as `""` when it is unset.
- *
- * `errorText` is `common.ts`'s too, and taking it changed what this file
- * reports. The copy that lived here read an `Error` and a bare string and
- * nothing else, so a rejection that arrived as a middleware error object — the
- * `{ reason }` and `{ message }` carriers the client documents, and what a
- * failed `sharing.smb.query` actually rejects with — reported as having said
- * nothing. Every sibling file read those two carriers; this one had lost the
- * branch. A `failures` entry here now names the reason where the system gave
- * one, which is what it always claimed to do.
- */
-
-/**
- * What an NFS export says about who may reach it, beyond the ACL on its path.
- *
- * These are read from the export row rather than from a second call, and they
- * are here because each of them can make the path's ACL overstate what someone
- * actually gets: the restrictions decide which machines may mount it at all,
- * and the map fields replace the id that arrives before the ACL is ever
- * consulted.
+ * What an NFS export restricts beyond its path's ACL: which machines may mount
+ * it, and the map fields that replace the id before the ACL is consulted.
  */
 export interface NfsExport {
   hosts: string[] | null;
@@ -121,15 +86,10 @@ export interface NfsExport {
 }
 
 /**
- * What an SMB share says about which machines may reach it, beyond its ACLs.
- *
- * The SMB service applies these before either ACL is consulted, so a share
- * whose ACLs grant everyone can still be reachable by almost nobody. They live
- * under the share's `options`, whose shape differs by what the share is for —
- * the client's directory declares them on the legacy shape alone, while the
- * middleware accepts them on the others — so `options` is read as an untyped
- * record for the same reason an ACL entry is: a key one variant lacks would
- * need narrowing that the row itself is what decides.
+ * An SMB share's host rules, applied before either ACL. They live under
+ * `options`, whose shape differs by share purpose: the client declares them on
+ * the legacy shape only, the middleware accepts them on all, so `options` is
+ * read as an untyped record.
  */
 interface SmbShare {
   hosts_allow: string[] | null;
@@ -137,12 +97,8 @@ interface SmbShare {
 }
 
 /**
- * One share, with everything the share record itself says about reaching it.
- *
- * Both tools in this family read the same two queries, so this is what those
- * queries produce and `shares_list` takes the `share` half of it. One mapping
- * per protocol rather than two: two would drift, and the drift would show as
- * one tool naming a share differently from the other.
+ * One share and what its record says about reaching it. `shares_list` and
+ * `share_access` share this one mapping so they cannot name a share differently.
  */
 interface AccessTarget {
   share: Share;
@@ -153,20 +109,10 @@ interface AccessTarget {
 }
 
 /**
- * One host, network or address-pattern restriction list, on either protocol.
- *
- * Only a list the share actually carries is reported. `[]` says the share
- * restricts nothing of that kind and ANY machine may reach it, which is the
- * strongest claim this function makes — so it is made only where the system
- * sent an empty list and said so. An absent field is not that: the field is
- * optional on the client's own types, so its absence is a middleware that did
- * not report the restriction rather than a share that has none, and reading
- * the two as one would fail open in the direction that matters here.
- *
- * The list is also reported whole or not at all: dropping the entries that
- * could not be read would answer with a narrower restriction than the share
- * carries, and dropping all of them would answer `[]`, which again means the
- * opposite.
+ * A host or network restriction list, whole or null. `[]` means ANY machine may
+ * reach the share, so it is reported only where the system sent an empty list;
+ * an absent field or an unreadable entry is null, never a shorter list, which
+ * would fail open.
  */
 function restrictionList(value: unknown): string[] | null {
   if (!Array.isArray(value)) return null;
@@ -176,14 +122,7 @@ function restrictionList(value: unknown): string[] | null {
   return restrictions.length === value.length ? restrictions : null;
 }
 
-/**
- * The host rules on an SMB share, read out of its `options`.
- *
- * A share whose options could not be read reports both lists null, which by
- * the rule above is "no list this tool could read" rather than a share that
- * restricts nothing — the same reading an absent field gets, and the only one
- * that does not turn an unread gate into an open one.
- */
+/** Unreadable `options` give both lists null, never an open share. */
 function smbHostRules(options: unknown): SmbShare {
   const record =
     options !== null && typeof options === 'object' ? (options as Record<string, unknown>) : {};
@@ -193,63 +132,39 @@ function smbHostRules(options: unknown): SmbShare {
   };
 }
 
-/** Every SMB share the system holds. */
 async function smbTargets(system: SystemHandle): Promise<AccessTarget[]> {
-  // No filters and no options: a system holds tens of shares at most, and every
-  // field this tool reads is part of a share row as it stands. No `select`
-  // either — unlike a job row, a share row carries no credential and nothing
-  // unbounded, and the mapping below is what decides what a caller sees.
   const shares = await firstValueFrom(system.client.api.query('sharing.smb.query'));
   return shares.map((share) => ({
     share: {
       protocol: 'SMB' as const,
       id: share.id,
       name: textOrNull(share.name),
-      // `EXTERNAL` is passed through as the system spelled it: an external share
-      // is a redirection to another server rather than a path on this one, and
-      // reporting null there would read as a path that could not be found.
+      // An external share's path is the literal `EXTERNAL` (a redirect to
+      // another server), passed through rather than nulled.
       path: textOrNull(share.path),
-      // Optional on the client's own type, so a middleware that omits it reports
-      // null rather than a default. Not defaulted either way: a share whose
-      // switch cannot be read must not be presented as definitely on or off.
+      // Optional on the client type; an unread switch is null, never a default.
       enabled: share.enabled ?? null,
       comment: textOrNull(share.comment),
     },
     readOnly: share.readonly ?? null,
-    // `options` is where the SMB share's host rules moved: the row the client
-    // returns declares `hostsallow`/`hostsdeny` on the legacy option shape, and
-    // the middleware takes them on the others too, so they are read from the
-    // object whatever the share is for rather than only where a type says to
-    // expect them. Naming `options` here is what makes a rename of that field a
-    // compile error; the keys inside it differ by variant and are read as data.
     smb: smbHostRules(share.options),
-    // Null rather than an empty set: an NFS export's restrictions and id
-    // mapping are a different protocol's record, and there is nothing on an SMB
-    // share to fill them with.
     nfs: null,
   }));
 }
 
-/** Every NFS export the system holds. */
 async function nfsTargets(system: SystemHandle): Promise<AccessTarget[]> {
   const shares = await firstValueFrom(system.client.api.query('sharing.nfs.query'));
   return shares.map((share) => ({
     share: {
       protocol: 'NFS' as const,
       id: share.id,
-      // An NFS export has no name. The middleware identifies one by the path it
-      // exports and carries no name field at all, so this is null on every NFS
-      // share — a fact about the protocol rather than about this system. Not the
-      // path repeated under a second key, which would read as a name somebody
-      // chose.
+      // An NFS export has no name field; the path is not repeated as one.
       name: null,
       path: textOrNull(share.path),
       enabled: share.enabled ?? null,
       comment: textOrNull(share.comment),
     },
     readOnly: share.ro ?? null,
-    // An NFS export is not served by the SMB service, so it has no host rules
-    // of that kind rather than unread ones.
     smb: null,
     nfs: {
       hosts: restrictionList(share.hosts),
@@ -262,14 +177,7 @@ async function nfsTargets(system: SystemHandle): Promise<AccessTarget[]> {
   }));
 }
 
-/**
- * One protocol's shares, with a failure caught and named rather than thrown.
- *
- * The read is passed as a thunk so that the call is made inside the `try`,
- * which keeps this correct for a read that throws before it returns a promise
- * at all. Neither caller can: both are `async`, so a throw anywhere inside them
- * arrives as a rejection.
- */
+/** One protocol's shares, with a failure caught and named rather than thrown. */
 async function attempt(
   protocol: Protocol,
   read: () => Promise<AccessTarget[]>,
@@ -321,8 +229,6 @@ export const sharesList: ReadOnlyTool = {
   requiredRole: Role.ReadOnly,
   mutating: false,
   async handler({ system }) {
-    // Both queries are issued before either is awaited, so the second is not
-    // waiting on the first, and neither can take the other down.
     const attempts = await Promise.all([
       attempt('SMB', () => smbTargets(system)),
       attempt('NFS', () => nfsTargets(system)),
@@ -330,17 +236,11 @@ export const sharesList: ReadOnlyTool = {
     const shares: Share[] = [];
     const failures: Failure[] = [];
     for (const attempted of attempts) {
-      // The share half only. What an export restricts and whom it maps is read
-      // by the same query and belongs to `share_access`; this tool's own
-      // description says those fields are not among the ones it returns.
+      // The share half only; restrictions and mappings belong to `share_access`.
       shares.push(...attempted.rows.map((target) => target.share));
       if (attempted.failure !== null) failures.push(attempted.failure);
     }
-    // Nothing was read, so there is no partial answer to preserve. An empty
-    // `shares` beside a `failures` a caller did not check reads as a system
-    // that shares nothing, which is the one wrong answer here that a model
-    // would repeat as fact — and every other tool in this catalog raises when
-    // its own query fails.
+    // With nothing read, an empty `shares` would read as a system sharing nothing.
     if (failures.length === attempts.length) {
       throw new Error(
         `no share could be listed: ${failures
@@ -352,10 +252,7 @@ export const sharesList: ReadOnlyTool = {
   },
 };
 
-/**
- * Each share with the addresses a computer opens it on (truenas-mcp#56). The
- * system's name is read only for a protocol that has a share to name.
- */
+/** The system's name is read only for a protocol that has a share to name. */
 async function withAddresses(
   system: SystemHandle,
   shares: Share[],
@@ -376,34 +273,19 @@ async function withAddresses(
 }
 
 /**
- * Who may reach one share, and with what rights.
- *
- * `shares_list` says what is shared and from where. This says who can get at
- * it, and the answer is in several places depending on the protocol — none of
- * them the share record on its own:
- *
- *     SMB   the share's own host rules, which decide which MACHINES may
- *           connect; the share-level ACL, a second gate on who may; and the
- *           filesystem ACL on the shared path, which is what decides what each
- *           user may do once a client has connected
- *     NFS   the export's own host and network restrictions, which decide which
- *           MACHINES may mount it at all, and then that same filesystem ACL,
- *           which decides what the ids arriving over the mount may do
- *
- * So the filesystem ACL is read for both, the share-level ACL and host rules
- * for SMB, and the restrictions for NFS. No half is presented as the whole
- * answer: access is the narrowest of all of them.
+ * `share_access`: who may reach one share. SMB has host rules, a share-level
+ * ACL and the path's filesystem ACL; NFS has host and network restrictions and
+ * the same filesystem ACL. Access is the narrowest of them, so none is
+ * presented as the whole answer.
  */
 
-/** Which share the caller asked about. */
 interface Selector {
   share: string;
   protocol: Protocol | null;
-  /** The account to weigh every layer for, or null where none was named. */
   account: string | null;
 }
 
-/** One entry of the ACL on a share's path: a principal, and what it grants. */
+/** One entry of the ACL on a share's path. */
 export interface AccessEntry {
   tag: string | null;
   name: string | null;
@@ -413,7 +295,6 @@ export interface AccessEntry {
   children_only: boolean | null;
 }
 
-/** The ACL on a share's path, as this tool presents it. */
 export interface Acl {
   type: string | null;
   trivial: boolean | null;
@@ -425,13 +306,8 @@ export interface Acl {
 }
 
 /**
- * The numeric id of an ACL entry's principal, or null where the entry names no
- * principal by id.
- *
- * TrueNAS writes `-1` on an entry whose tag IS the principal — `owner@`,
- * `group@`, `everyone@` — so a negative id is an absent one rather than an
- * account nobody could resolve. Reporting it verbatim would put a uid in the
- * result that no user has.
+ * TrueNAS writes `-1` on an entry whose tag is the principal (`owner@`,
+ * `group@`, `everyone@`), so a negative id is reported as no id.
  */
 function principalId(value: unknown): number | null {
   const id = numberOrNull(value);
@@ -439,53 +315,28 @@ function principalId(value: unknown): number | null {
 }
 
 /**
- * The permissions one ACL entry grants, by name, or null where the entry's
- * permissions could not be read.
- *
- * Three shapes reach here and all three are the middleware's own vocabulary
- * rather than one invented in this file: an NFS4 preset (`{ BASIC:
- * 'FULL_CONTROL' }`), an NFS4 permission set (`{ READ_DATA: true, … }`), and a
- * POSIX one (`{ READ: true, WRITE: false, EXECUTE: true }`). The last two are
- * the same shape, so one pass over the true keys covers both.
- *
- * An empty list is an entry that names permissions and holds none of them —
- * `{ READ: false, WRITE: false, EXECUTE: false }`, which a POSIX `OTHER` entry
- * really does carry. That is not the same as a permission set that could not be
- * read, and a caller reviewing access must not see the second as the first and
- * conclude the entry grants nothing. So a set naming no permission this tool
- * can read AT ALL — an empty object, or one whose every value is something
- * other than a boolean — is unreadable rather than empty.
+ * An entry's permissions by name. Shapes: an NFS4 preset (`{ BASIC:
+ * 'FULL_CONTROL' }`), or a boolean set (NFS4 or POSIX). An empty list is a set
+ * holding nothing (a POSIX `OTHER` can be `{ READ: false, ... }`); a set this
+ * cannot read, even in part, is null, never empty or shorter.
  */
 function permissionNames(perms: unknown): string[] | null {
   if (perms === null || typeof perms !== 'object') return null;
   const record = perms as Record<string, unknown>;
-  // A preset names one permission rather than a set of them, and a preset whose
-  // name cannot be read leaves the entry unreadable rather than empty: it is
-  // known to grant something, and what it grants is exactly what was lost.
   if ('BASIC' in record) {
     const basic = textOrNull(record['BASIC']);
     return basic === null ? null : [basic];
   }
   const names = Object.keys(record);
   if (names.length === 0) return null;
-  // Whole or nothing, as a restriction list is: reporting the readable ones
-  // alone would answer with a definite, narrower set of rights than the entry
-  // carries, and a caller cannot tell that from an entry that really holds
-  // only those.
   if (!names.every((name) => typeof record[name] === 'boolean')) return null;
   return names.filter((name) => record[name] === true);
 }
 
 /**
- * Whether an entry grants nothing on the path itself and exists only to be
- * inherited by what is created inside it, or null where that could not be read.
- *
- * Both ACL types have this and spell it differently: POSIX marks the entry
- * `default`, NFS4 sets `INHERIT_ONLY` among its flags. It is reported because
- * such an entry looks exactly like access to the share and is not — listing its
- * principal without saying so would answer "who can reach this" with a name
- * that cannot. An NFS4 preset flag is `INHERIT` or `NOINHERIT`, and neither is
- * inherit-only, so a preset always reads false.
+ * Whether an entry only applies to what is created inside the path: POSIX
+ * `default`, NFS4 `INHERIT_ONLY`. An NFS4 preset flag (`INHERIT`/`NOINHERIT`) is
+ * never inherit-only.
  */
 function childrenOnly(ace: Record<string, unknown>): boolean | null {
   if (typeof ace['default'] === 'boolean') return ace['default'];
@@ -494,24 +345,14 @@ function childrenOnly(ace: Record<string, unknown>): boolean | null {
   const record = flags as Record<string, unknown>;
   if ('BASIC' in record) return textOrNull(record['BASIC']) === null ? null : false;
   const inheritOnly = record['INHERIT_ONLY'];
-  // Absent is a flag that is not set, which the middleware states by omission.
-  // Present but not a boolean is a flag that could not be read, and answering
-  // false there would assert the entry grants access on the path — the claim
-  // this field exists to avoid making by accident.
+  // Absent means unset; present but not a boolean is unread, not false.
   if (inheritOnly === undefined) return false;
   return typeof inheritOnly === 'boolean' ? inheritOnly : null;
 }
 
 /**
- * One ACL entry, mapped field by field.
- *
- * The row is read as an untyped record rather than through the client's
- * `NFS4ACE | POSIXACE` union: the two differ in which keys they carry, so every
- * read of a key one of them lacks would need narrowing that the entry itself is
- * what decides. An entry that is not an object at all is reported with every
- * field null rather than dropped — a principal this tool cannot read is still a
- * principal on the path, and dropping it would answer with a shorter list that
- * reads as complete.
+ * Read as an untyped record rather than the `NFS4ACE | POSIXACE` union, whose
+ * arms carry different keys. An unreadable entry is kept as nulls, not dropped.
  */
 function accessEntry(ace: unknown): AccessEntry {
   const row = ace !== null && typeof ace === 'object' ? (ace as Record<string, unknown>) : {};
@@ -526,15 +367,7 @@ function accessEntry(ace: unknown): AccessEntry {
   };
 }
 
-/**
- * The ACL response, mapped to the fields this tool names.
- *
- * The parameter names the fields it reads rather than taking a record, so that
- * a client-directory bump renaming one of them is a compile error here. The
- * three ACL result shapes the call can answer with all carry these, and the
- * runtime guards below stay because the response is still data: the type says
- * the field is there, not that the system filled it sensibly.
- */
+/** The fields are named in the parameter type so a client rename fails to compile. */
 function mapAcl(row: {
   acltype: string;
   trivial: boolean;
@@ -551,13 +384,8 @@ function mapAcl(row: {
     owner_uid: numberOrNull(row.uid),
     owner_group: textOrNull(row.group),
     owner_gid: numberOrNull(row.gid),
-    // Keyed on the type, not on the shape of `acl`, because the two say
-    // different things and only the type is authoritative about which. A
-    // `DISABLED` path has no ACL in force whatever list arrives beside it, so
-    // reporting the `[]` the middleware answers empty lists with would read as
-    // an ACL that grants nobody anything when access is really governed by the
-    // mode bits this tool does not read. Otherwise null is a list that could
-    // not be read, and an empty list is an ACL that holds no entry.
+    // A `DISABLED` path has no ACL in force (the unread mode bits govern), so
+    // the `[]` beside it is not reported as an ACL granting nobody.
     entries:
       row.acltype === 'DISABLED' || !Array.isArray(row.acl)
         ? null
@@ -566,13 +394,8 @@ function mapAcl(row: {
 }
 
 /**
- * The ACL on a share's path, or the reason there is none to report.
- *
- * A failure is returned rather than thrown because for an NFS export the host
- * and network restrictions still answer half the question, and for an SMB share
- * the share's own identity is still worth returning beside a stated reason. The
- * one thing that must not happen is an empty entry list standing in for an
- * unread one.
+ * The ACL on a share's path, or why not. A failure is returned rather than
+ * thrown: the rest of the answer is still worth having.
  */
 export async function readAcl(
   system: SystemHandle,
@@ -590,11 +413,8 @@ export async function readAcl(
     };
   }
   try {
-    // `simplified` collapses a permission set the middleware can name as a
-    // preset into that preset, which is the same fact in one word instead of
-    // fourteen booleans; `resolve_ids` is what turns a uid into the name the
-    // result reports, and an id it cannot resolve is left for this tool to
-    // report raw rather than being dropped.
+    // [path, simplified, resolve_ids]: `simplified` collapses a set into its
+    // preset name where one exists; `resolve_ids` names uids and gids.
     const acl = await firstValueFrom(
       system.client.api.call('filesystem.getacl', [path, true, true]),
     );
@@ -605,14 +425,8 @@ export async function readAcl(
 }
 
 /**
- * One entry of an SMB share-level ACL: who it names, and what it does to them.
- *
- * A principal here can be named three ways and the middleware fills whichever
- * it has, so all three are reported and none stands in for another: `name` is
- * the resolved account, `id` with `kind` is the local uid or gid, and `sid` is
- * the Windows security identifier a domain principal arrives as. An entry that
- * resolved to none of them is still an entry, and is reported empty rather than
- * dropped.
+ * One SMB share-level ACL entry. The middleware fills whichever of `name`,
+ * `id`/`kind` and `sid` it has; an entry with none is kept, not dropped.
  */
 export interface ShareAclEntry {
   name: string | null;
@@ -623,7 +437,6 @@ export interface ShareAclEntry {
   permission: string | null;
 }
 
-/** One share-level ACL entry, mapped field by field. */
 function shareAclEntry(entry: unknown): ShareAclEntry {
   const row = entry !== null && typeof entry === 'object' ? (entry as Record<string, unknown>) : {};
   const who = row['ae_who_id'];
@@ -641,13 +454,8 @@ function shareAclEntry(entry: unknown): ShareAclEntry {
 }
 
 /**
- * The SMB share-level ACL, which is a second gate in front of the filesystem
- * one and can deny what the path grants.
- *
- * Read for SMB only, because it is an SMB concept: an NFS export has no such
- * layer, so both halves of the answer are null there rather than empty. As with
- * the filesystem ACL, a failure is returned rather than thrown — the rest of
- * the answer is still worth having beside a stated reason.
+ * The SMB share-level ACL, a gate in front of the filesystem ACL. Both halves
+ * are null on an NFS export, which has no such layer.
  */
 async function readShareAcl(
   system: SystemHandle,
@@ -664,13 +472,9 @@ async function readShareAcl(
     const acl = await firstValueFrom(
       system.client.api.call('sharing.smb.getacl', [{ share_name: share.name }]),
     );
-    // Named rather than read out of a record, so that a client-directory bump
-    // renaming this field is a compile error rather than an answer of nulls.
     const entries: unknown = acl.share_acl;
     if (!Array.isArray(entries)) {
-      // Not reported as an empty ACL: at share level an empty list of entries
-      // would read as a share nobody is allowed to reach, which is the opposite
-      // of what a share carrying no share-level ACL means.
+      // An empty share-level ACL allows nobody, so a missing one is not `[]`.
       return {
         entries: null,
         error: 'the system reported no share-level ACL, so what it allows is not known here',
@@ -682,7 +486,6 @@ async function readShareAcl(
   }
 }
 
-/** The caller's arguments, or an error naming what is wrong with them. */
 function parseSelector(args: Record<string, unknown>): Selector {
   const share = textOrNull(args['share']);
   if (share === null) {
@@ -703,27 +506,13 @@ function parseSelector(args: Record<string, unknown>): Selector {
   return { share, protocol, account };
 }
 
-/**
- * Whether one share is the one asked for.
- *
- * Name or path, because the two protocols are named differently and a caller
- * asking about "the backups share" has one string either way: SMB shares carry
- * a name, and an NFS export has none at all and is identified by what it
- * exports.
- */
+/** By name or path: an NFS export has no name and is identified by its path. */
 function selects(selector: Selector, share: Share): boolean {
   if (selector.protocol !== null && share.protocol !== selector.protocol) return false;
   return share.name === selector.share || share.path === selector.share;
 }
 
-/**
- * Why nothing matched.
- *
- * A protocol whose list could not be read is named in the message, because
- * "there is no such share" and "the share list this would have matched could
- * not be read" are different answers and only the first is a fact about the
- * system.
- */
+/** Names any protocol whose list could not be read, so "not found" is not overstated. */
 function noMatch(selector: Selector, failures: Failure[]): Error {
   const scope = selector.protocol === null ? '' : ` ${selector.protocol}`;
   const notFound = `no${scope} share is named "${selector.share}" or exports that path`;
@@ -735,7 +524,6 @@ function noMatch(selector: Selector, failures: Failure[]): Error {
   );
 }
 
-/** Why more than one share matched, and what would narrow it. */
 function ambiguous(selector: Selector, matches: AccessTarget[]): Error {
   return new Error(
     `"${selector.share}" matches ${matches.length} shares — ` +
@@ -744,11 +532,7 @@ function ambiguous(selector: Selector, matches: AccessTarget[]): Error {
   );
 }
 
-/**
- * What `share_access` does not read, so that its answer is an upper bound on
- * access. A caller needs this before choosing the tool as well as when reading
- * its result, so it ends both the description and the guidance.
- */
+/** Ends both the description and the guidance: it matters before and after the call. */
 const SHARE_ACCESS_LIMITS =
   'This tool reads access and changes none of it. It does not report Unix mode ' +
   'bits, the SMB service\'s own bind addresses, which users are members of a ' +
@@ -759,7 +543,6 @@ const SHARE_ACCESS_LIMITS =
   'stopped by something outside these fields, and this is an upper bound on ' +
   'access rather than a proof of it.';
 
-/** How to read a `share_access` result, delivered with it and not advertised (#131, truenas-mcp#66). */
 const SHARE_ACCESS_RESULT_GUIDANCE =
   '`failures` reports a protocol whose ' +
   'share list could not be read, as `protocol` and `error`, and is empty ' +
@@ -943,11 +726,8 @@ export const shareAccess: ReadOnlyTool = {
   mutating: false,
   async handler({ system }, args) {
     const selector = parseSelector(args);
-    // Both protocols are read even when one is asked for, and `selects` then
-    // discards the excluded one. The saving from skipping it is one query
-    // against a list of tens of rows, and it would buy a second code path
-    // through the matching and failure handling below — where the cost of a
-    // mistake is a share reported as not existing.
+    // Both protocols are read even when one is asked for, to keep one path
+    // through the matching below.
     const attempts = await Promise.all([
       attempt('SMB', () => smbTargets(system)),
       attempt('NFS', () => nfsTargets(system)),
@@ -958,8 +738,6 @@ export const shareAccess: ReadOnlyTool = {
       for (const target of attempted.rows) {
         if (selects(selector, target.share)) matches.push(target);
       }
-      // A failure of a protocol the caller excluded says nothing about their
-      // question, so it is not carried into the message they would read.
       if (
         attempted.failure !== null &&
         (selector.protocol === null || selector.protocol === attempted.failure.protocol)
@@ -970,8 +748,6 @@ export const shareAccess: ReadOnlyTool = {
     if (matches.length === 0) throw noMatch(selector, failures);
     if (matches.length > 1) throw ambiguous(selector, matches);
     const target = matches[0];
-    // Neither read waits on the other: they are separate gates in front of the
-    // same share and one failing must not cost the other.
     const [{ acl, error }, shareAcl, accountRead] = await Promise.all([
       readAcl(system, target.share.path),
       readShareAcl(system, target.share),
@@ -1007,97 +783,51 @@ export const shareAccess: ReadOnlyTool = {
       acl,
       acl_error: error,
       account,
-      // A protocol that could not be listed is reported even though one share
-      // was found, because the check for a second match ran over a list that
-      // was never read: the ambiguity this tool raises rather than guesses at
-      // is exactly the thing it could not see. Dropping this would present a
-      // half-searched answer as the unique one.
+      // Reported even with a match: a second match could be in an unread list.
       failures,
     };
   },
 };
 
 /**
- * `share_set_enabled`: switching one SMB share or one NFS export on or off.
+ * `share_set_enabled`. One tool over both protocols because the two updates are
+ * the same `(id, { enabled })` call. `protocol` is required: SMB and NFS ids are
+ * separate tables, so id 3 names a different share under each.
  *
- * ONE TOOL WITH A DISCRIMINATOR, NOT TWO, on #121's test: `sharing.smb.update`
- * and `sharing.nfs.update` are the same call — `(id, { enabled })` in, the
- * updated share out — so two tools would be two copies of one `plan`/`execute`
- * pair differing in a method name. The switching half that every such tool
- * shares (the read step, the per-table id check, the outcome) is `common.ts`'s.
- *
- * `protocol` IS REQUIRED, and that is a safety property. SMB shares and NFS
- * exports are separate tables, so id 3 names a different share under each, and
- * `shares_list` already says a share is identified by the two together.
- *
- * THE PLAN NAMES THE SHARE IN HUMAN TERMS, because an approver who typed the
- * wrong id can only refuse what they can recognise (#126): an SMB share by its
- * name and path, an NFS export — which has no name — by its path and aliases.
- *
- * DISABLING CUTS OFF WHOEVER IS CONNECTED NOW, and the plan says so. What it
- * can point at differs by protocol: `nfs_clients` reports who has an NFS export
- * mounted and `smb_clients` who is connected over SMB. Neither is read here, which
- * the plan states rather than letting the silence read as nobody connected.
- *
- * `locked` IS REPORTED BESIDE THE OUTCOME, read off the update's response. A
- * share on a locked encrypted dataset can be switched on and still serve
- * nothing, and a result saying only `enabled: true` would read as reachable.
- *
- * THE ROLE IS `Role.Sharing`, the first mutating tool at that tier. That
- * TrueNAS's sharing-admin role grants `sharing.smb.update` and
- * `sharing.nfs.update` is the middleware's role definitions as read from its
- * source — `SHARING_ADMIN` includes the SMB and NFS write roles those methods
- * require — and is (unconfirmed) against a live system's `privilege.roles`.
+ * That `Role.Sharing` (TrueNAS `SHARING_ADMIN`) grants both update methods is
+ * read from the middleware's role definitions, unconfirmed on a live system.
  */
 
-/** One protocol this tool switches a share of, and everything that differs by it. */
 interface ShareSwitchKind {
   protocol: Protocol;
-  /** What a share of this protocol is called in a plan or a failure. */
   noun: string;
   readMethod: 'sharing.smb.query' | 'sharing.nfs.query';
   updateMethod: 'sharing.smb.update' | 'sharing.nfs.update';
   /**
-   * Whatever the query answered with for this id, unread. The filter is
-   * bandwidth and not the control: {@link rowWithId} checks the id on the
-   * response. Written inline per protocol because a filter hoisted to a `const`
-   * widens out of the filter tuple (#153).
+   * The raw query answer. {@link rowWithId} checks the id on the response, since
+   * a dropped filter returns every row. The filter is inline per protocol because
+   * a hoisted `const` widens out of the filter tuple.
    */
   read(ctx: ToolContext, id: number): Promise<unknown>;
   update(ctx: ToolContext, id: number, enabled: boolean): Promise<unknown>;
-  /** The share as the plan names it, beside the id. */
   identify(row: Record<string, unknown>): string;
-  /** What the plan says about who disabling it cuts off. */
   connectedClients: string;
 }
 
-/** A label stated as the system spelled it, or as reported absent. */
 function labelled(name: string, value: string | null): string {
   return `${name} ${value === null ? NONE_REPORTED : `"${value}"`}`;
 }
 
-/**
- * An SMB share as a plan names it: by its name and path. Shared with
- * `smb_share_update`, whose plan has to make the same share recognisable.
- */
+/** An SMB share as a plan names it, so an approver can recognise it. */
 function identifySmbShare(row: Record<string, unknown>): string {
   return `${labelled('name', textOrNull(row['name']))}, ${labelled('path', textOrNull(row['path']))}`;
 }
 
-/**
- * What a plan that can switch an SMB share off says about who that cuts off.
- * One text for `share_set_enabled` and `smb_share_update`, which can both send
- * `enabled: false`.
- */
 const SMB_CONNECTED_CLIENTS =
   'Disabling it cuts off every client connected to it now. SMB sessions are NOT read here, so ' +
   'whether anyone is connected is NOT established; `smb_clients` lists them.';
 
-/**
- * An NFS export's aliases as the plan states them. An empty list is an export
- * with none, and is said so; a list that could not be read is stated as absent
- * rather than as empty, which would be a claim the read did not make.
- */
+/** An unreadable alias list is stated as unreported, never as none. */
 function aliasesPhrase(value: unknown): string {
   const aliases = strictTextList(value);
   if (aliases === null) return `aliases ${NONE_REPORTED}`;
@@ -1105,19 +835,11 @@ function aliasesPhrase(value: unknown): string {
   return `aliases ${aliases.map((alias) => `"${alias}"`).join(', ')}`;
 }
 
-/**
- * An NFS export as a plan names it: by its path and aliases, since it has no
- * name. Shared with `nfs_share_update`, whose plan has to make the same export
- * recognisable.
- */
+/** An NFS export has no name, so a plan names it by path and aliases. */
 function identifyNfsExport(row: Record<string, unknown>): string {
   return `${labelled('path', textOrNull(row['path']))}, ${aliasesPhrase(row['aliases'])}`;
 }
 
-/**
- * What a plan that can switch an NFS export off says about who that cuts off.
- * One text for `share_set_enabled` and `nfs_share_update`.
- */
 const NFS_CONNECTED_CLIENTS =
   'Disabling it cuts off every client that has it mounted now; `nfs_clients` reports the ' +
   "clients connected to this system's NFS server.";
@@ -1149,22 +871,17 @@ const SHARE_SWITCH_KINDS: readonly ShareSwitchKind[] = [
   },
 ];
 
-/** The caller's arguments, or the error naming what is wrong with them. */
 function parseShareSwitch(args: Record<string, unknown>): {
   kind: ShareSwitchKind;
   id: number;
   enabled: boolean;
 } {
-  // The protocol first, because one read loosely would act on the other
-  // table's id — and it is the argument a caller is most likely to have wrong.
   const protocol = args['protocol'];
   const kind = SHARE_SWITCH_KINDS.find((one) => one.protocol === protocol);
   if (kind === undefined) {
     throw new Error('"protocol" is required and must be "SMB" or "NFS"');
   }
-  // Strict on both for `scheduled_task_set_enabled`'s reason: a coerced
-  // `"false"` would switch ON a share the caller asked to switch off, and `3.5`
-  // is no share's primary key.
+  // Strict: a coerced `"false"` would switch the share ON.
   const id = requiredId(args['id']);
   const enabled = args['enabled'];
   if (typeof enabled !== 'boolean') {
@@ -1173,7 +890,6 @@ function parseShareSwitch(args: Record<string, unknown>): {
   return { kind, id, enabled };
 }
 
-/** What the plan says about the share's dataset being locked, where it is. */
 function lockedSentence(row: Record<string, unknown>): string {
   return booleanOrNull(row['locked']) === true
     ? ' THE DATASET IT SHARES IS LOCKED, so it serves nothing until that dataset is unlocked, ' +
@@ -1269,11 +985,8 @@ export const shareSetEnabled: MutatingTool = {
   },
   requiredRole: Role.Sharing,
   mutating: true,
-  // A boolean on one row, and the inverse call puts it back. The clients it
-  // cuts off reconnect on their own terms once it is back on, which is a cost
-  // the plan states rather than a destruction this tool authors.
   destructiveness: 'reversible',
-  // An id means a different share on every system (truenas-mcp#73).
+  // An id means a different share on every system.
   singleSystem: true,
   normalizeArgs(rawArgs) {
     const { kind, id, enabled } = parseShareSwitch(rawArgs);
@@ -1289,8 +1002,7 @@ export const shareSetEnabled: MutatingTool = {
       );
     }
     const current = booleanOrNull(row['enabled']);
-    // Only where the call can actually switch it off: a share already read as
-    // disabled has nobody connected to cut off.
+    // A share already read as disabled has nobody connected to cut off.
     const cutsOff = !enabled && current !== false ? ` ${kind.connectedClients}` : '';
     return [
       readStep(kind.readMethod, kind.noun, id),
@@ -1306,8 +1018,7 @@ export const shareSetEnabled: MutatingTool = {
   },
   async execute(ctx, rawArgs) {
     const { kind, id, enabled } = parseShareSwitch(rawArgs);
-    // The response is kept for `locked` as well as handed to the shared
-    // outcome, so the two are read off the one answer rather than two calls.
+    // Kept so `locked` is read off the same response as the outcome.
     let updated: unknown = null;
     const outcome = await switchOutcome(
       () => kind.read(ctx, id),
@@ -1326,50 +1037,21 @@ export const shareSetEnabled: MutatingTool = {
 };
 
 /**
- * `smb_share_create` and `smb_share_update`: making one SMB share over a path
- * on this system, and changing an existing one's basic settings.
+ * `smb_share_create` and `smb_share_update`: two tools because their plans
+ * tell the caller different things. Only `DEFAULT_SHARE` is created; the other
+ * presets each change behaviour and need their own account. `options` and
+ * `audit` are refused by name, not dropped.
  *
- * TWO TOOLS AND NOT ONE, on #121's test read the other way: the two calls
- * differ in what the caller is TOLD, not only in which method is dialled. A
- * create names the dataset a path belongs to and every share already answering
- * to the name; an update names what each field holds now beside what it is
- * about to hold. One tool with a discriminator would carry two plans.
+ * The path is matched against dataset mountpoints, never parsed: `/mnt/<pool>`
+ * is a convention. Whether creating a share changes the dataset's ACL is not
+ * established, so the plan only says this tool asks for no change.
  *
- * THE BASIC SETTINGS AND NOTHING ELSE. `purpose` is fixed to `DEFAULT_SHARE` on
- * create and never sent on update, because each of the other seven presets
- * changes behaviour in its own way and needs its own account; `options` and
- * `audit` are refused by name rather than dropped, so a caller who passed one
- * is told it was not applied instead of finding out later.
- *
- * THE PATH MUST BELONG TO A DATASET, checked at plan time against the
- * mountpoints `pool.dataset.query` reports and never against the shape of the
- * string: `/mnt/<pool>/…` is a convention, and a dataset is what decides. A
- * directory inside a dataset is legal in TrueNAS, so the plan says which of the
- * two the path is rather than refusing the second. `EXTERNAL` is refused — it
- * belongs to the `EXTERNAL_SHARE` preset.
- *
- * WHETHER CREATING A SHARE CHANGES THE DATASET'S ACL IS NOT ESTABLISHED. The
- * webui prompts for an ACL after creating one, which suggests the method does
- * not, and that is a suggestion. So nothing here says the ACL is left
- * unchanged; what is said is that this tool does not ASK for any change (#120).
- *
- * THE ROLE IS `Role.Sharing`, with `share_set_enabled`'s caveat: that the
- * sharing-admin role grants `sharing.smb.create` and `sharing.smb.update` is
- * read from the middleware's role definitions and is (unconfirmed) against a
- * live system's `privilege.roles`. Whether it also grants the create's two
- * service calls is (unconfirmed) too, and a refusal of either is data in the
- * result rather than a failed create.
- *
- * A CREATED SHARE IS NOT A REACHABLE ONE while the SMB service is stopped, so
- * the create starts it and sets it to start at boot unless told not to, and
- * reports the service as read afterwards (truenas-mcp#55). That half is in
- * `smb-share-service.ts`.
+ * That `Role.Sharing` grants the SMB create/update and the create's service
+ * calls is unconfirmed; a refused service call is data, not a failed create.
+ * The service half is in `smb-share-service.ts`.
  */
 
-/**
- * The settings both tools send. Every one is optional on update. A `type` and
- * not an `interface` so that it can be handed to {@link agreement} as a record.
- */
+/** A `type`, not an `interface`, so it can be handed to {@link agreement} as a record. */
 type SmbShareFields = {
   name?: string;
   path?: string;
@@ -1379,38 +1061,22 @@ type SmbShareFields = {
   enabled?: boolean;
 };
 
-/** The order the plan states the fields in, which is the schema's. */
 const SMB_SHARE_FIELDS = ['name', 'path', 'comment', 'readonly', 'browsable', 'enabled'] as const;
 
-/** The only `purpose` this catalog creates a share with. */
 const DEFAULT_SHARE = 'DEFAULT_SHARE' as const;
 
-/** Why `options` and `audit` are refused, worded once for both tools. */
 const OPTIONS_REFUSED =
   "the share's preset options and its audit settings are out of this tool's scope";
 
 /**
- * A share path, refused unless it is absolute and written plainly. Shared by
- * the SMB and NFS mutations, which both check it against dataset mountpoints.
- *
- * The dataset check compares the path to mountpoints as a string, so only a
- * path spelled one way per directory may reach it: a `..` segment would let
- * `/mnt/tank/../../etc` read as inside `tank`, and an empty one would read
- * `/mnt/tank//projects` as a directory inside `tank` when it is the mountpoint
- * of `tank/projects`. Refused rather than normalised, so what is sent is what
- * was compared — and what `confirmed` compares the stored path against.
+ * Mountpoints are compared as strings, so `..` or empty segments are refused
+ * (not normalised): what is sent is what was compared.
  */
 function plainPath(path: unknown): string {
   return plainPathArg(path, 'path', '/mnt/tank/projects');
 }
 
-/**
- * The basic settings, each validated where it was passed and left out where it
- * was not, in the order the schema lists them — so the record this returns is
- * exactly what is sent, and is what the plan states. Strict on every type: a
- * coerced `"false"` would make a share read-only, or browsable, that the caller
- * asked to be neither.
- */
+/** Exactly what is sent and what the plan states; strict types, no coercion. */
 function parseSmbFields(args: Record<string, unknown>): SmbShareFields {
   const fields: SmbShareFields = {};
   const name = args['name'];
@@ -1442,17 +1108,12 @@ function parseSmbFields(args: Record<string, unknown>): SmbShareFields {
   return fields;
 }
 
-/** What `smb_share_create` sends. */
 type SmbCreate = SmbShareFields & { name: string; path: string };
 
 /** The most accounts one plan weighs, since each is two reads. */
 const MAX_INTENDED_ACCOUNTS = 20;
 
-/**
- * The accounts the share is meant for, or null where none were named. Never
- * sent: the plan weighs them and the create does not take them. A name given
- * twice is refused rather than weighed twice.
- */
+/** The accounts the plan weighs; never sent. */
 function parseIntendedAccounts(value: unknown): string[] | null {
   if (value === undefined) return null;
   const message = `"accounts" must be a list of 1 to ${MAX_INTENDED_ACCOUNTS} distinct usernames`;
@@ -1465,17 +1126,12 @@ function parseIntendedAccounts(value: unknown): string[] | null {
   return value as string[];
 }
 
-/**
- * Whether the SMB service is started and set to start at boot after the create:
- * true unless passed false (truenas-mcp#55). Never sent to the create.
- */
 function parseStartService(value: unknown): boolean {
   if (value === undefined) return true;
   if (typeof value !== 'boolean') throw new Error('"start_service" must be a boolean');
   return value;
 }
 
-/** What `smb_share_create` was asked: what it sends, whom the plan weighs, and the service. */
 function parseSmbCreateArgs(args: Record<string, unknown>): {
   fields: SmbCreate;
   accounts: string[] | null;
@@ -1502,7 +1158,6 @@ function parseSmbCreate(args: Record<string, unknown>): SmbCreate {
   return parseSmbFields(args) as SmbCreate;
 }
 
-/** What `smb_share_update` was asked to do. */
 interface SmbUpdate {
   id: number;
   fields: SmbShareFields;
@@ -1519,16 +1174,13 @@ function parseSmbUpdate(args: Record<string, unknown>): SmbUpdate {
   return { id, fields };
 }
 
-/** One value as a plan states it: quoted as it will be sent, so nothing is paraphrased. */
 function sentValue(value: string | boolean | null): string {
   return value === null ? NONE_REPORTED : JSON.stringify(value);
 }
 
 /**
- * An SMB share as these tools report it, field by field. `comment` keeps an
- * empty string as itself rather than null, unlike `shares_list`: an update can
- * clear a comment by sending `""`, and reading that back as null would make the
- * call read as unconfirmed when it did exactly what was asked.
+ * `comment` keeps `""` rather than nulling it as `shares_list` does: an update
+ * clears a comment by sending `""`, and must be able to confirm that.
  */
 interface SmbShareRow {
   id: number | null;
@@ -1557,40 +1209,28 @@ function smbShareRow(row: Record<string, unknown>): SmbShareRow {
   };
 }
 
-/** A row's values on the fields a request sent, for {@link agreement}. */
 function comparableOf(row: SmbShareRow, fields: SmbShareFields): Record<string, string | boolean | null> {
   return Object.fromEntries(Object.keys(fields).map((key) => [key, row[key as keyof SmbShareFields]]));
 }
 
-/** The dataset a share path belongs to, as the plan names it. */
 interface PathOwner {
   dataset: string;
   mountpoint: string;
-  /** True where the path IS the dataset's mountpoint, false where it is inside it. */
+  /** False where the path is a directory inside the dataset. */
   exact: boolean;
   /** Dataset rows whose id or mountpoint could not be read, and so were not compared. */
   unreadable: number;
 }
 
-/** A path compared without trailing slashes, which name the same directory. */
 function trimmedPath(path: string): string {
   const trimmed = path.replace(/\/+$/, '');
   return trimmed.length === 0 ? '/' : trimmed;
 }
 
 /**
- * The dataset whose mountpoint is the path, or the deepest one the path lies
- * inside, or the error naming the path.
- *
- * Every dataset is read, because the question is which mountpoint the path sits
- * under and a filter on the dataset id would have to guess that from the path.
- * `retrieve_children` is what lists every dataset as its own row — the walk the
- * three listings in `storage.ts` take for the same reason — and `properties` is
- * empty because `id` and `mountpoint` are fields of the entry itself.
- *
- * A row whose id or mountpoint cannot be read is COUNTED rather than silently
- * skipped: if it is the deepest mountpoint over the path, the dataset named here
- * is its parent, and the plan has to say that this may be so (#93).
+ * The dataset whose mountpoint is the path, or the deepest one it lies inside.
+ * `retrieve_children` makes the middleware list every dataset as its own row.
+ * An unreadable row is counted, since it could be the deeper owner.
  */
 async function datasetOfPath(ctx: ToolContext, path: string): Promise<PathOwner> {
   let rows: unknown;
@@ -1622,10 +1262,8 @@ async function datasetOfPath(ctx: ToolContext, path: string): Promise<PathOwner>
       unreadable += 1;
       continue;
     }
-    // A volume has no mountpoint and a filesystem can name `none` or `legacy`:
-    // neither is a directory a share could sit under. A filesystem reporting
-    // NO mountpoint is another matter — the client declares the field nullable,
-    // and a locked dataset is the likely case — so it is counted as unread.
+    // A volume, `none` or `legacy` is no directory. A filesystem with a null
+    // mountpoint (plausibly a locked dataset) is counted as unread.
     const mountpoint = textOrNull(held?.['mountpoint']);
     if (mountpoint === null) {
       if (textOrNull(held?.['type']) !== 'VOLUME') unreadable += 1;
@@ -1649,7 +1287,6 @@ async function datasetOfPath(ctx: ToolContext, path: string): Promise<PathOwner>
   return { ...owner, unreadable };
 }
 
-/** What the plan says about which dataset a path belongs to. */
 function pathSentence(path: string, owner: PathOwner): string {
   const where = owner.exact
     ? `Path "${path}" is the mountpoint of dataset "${owner.dataset}".`
@@ -1665,17 +1302,10 @@ function pathSentence(path: string, owner: PathOwner): string {
 }
 
 /**
- * What the plan says about SMB shares that already answer to a name.
- *
- * Compared IGNORING LETTER CASE, because Windows clients do not tell share
- * names apart by case — whether the middleware refuses such a name is
- * (unconfirmed), so a match is named and not refused. Plan-time only and not a
- * step, since `execute` does not make this read (#119); its failure does not
- * fail the plan (#154), and is stated instead. A share whose name could not be
- * read is COUNTED, by #93's direction: leaving it out moves the sentence towards
- * "no other share has this name", which is the claim that makes a clash look
- * safe. `exceptId` is the share an update is renaming, which trivially matches
- * itself.
+ * SMB shares already answering to a name, ignoring case as Windows clients do.
+ * Whether the middleware refuses a clash is unconfirmed, so it is named, not
+ * refused. Plan-time only; a failed read is stated, and an unnamed share is
+ * counted. `exceptId` is the share an update renames.
  */
 async function nameClashSentence(ctx: ToolContext, name: string, exceptId: number | null): Promise<string> {
   let rows: unknown;
@@ -1718,18 +1348,9 @@ async function nameClashSentence(ctx: ToolContext, name: string, exceptId: numbe
 }
 
 /**
- * The middleware's own pre-check for a new share, run at plan time.
- *
- * What it validates is (unconfirmed): it takes a share name and answers
- * `null`, and nothing on the surface says more. So a REJECTION fails the plan
- * with the system's reason — it is the system saying it would not take this
- * share — and a system with NO SUCH METHOD gets a plan saying the check was not
- * run, rather than a refusal on the strength of a check that does not exist
- * there. Any other failure is read as the check having run and refused: the
- * cost of getting that wrong is a plan to retry, where the opposite reading
- * would let a refused share through to approval.
- *
- * Plan-time only and not a step: `execute` does not call it (#119).
+ * The middleware's share pre-check, plan-time only. What it validates is
+ * unconfirmed. A missing method is stated; any other rejection fails the plan,
+ * since a wrong refusal costs a retry and a wrong pass reaches approval.
  */
 async function precheckSentence(ctx: ToolContext, name: string, accounts: string[] | null): Promise<string> {
   try {
@@ -1755,20 +1376,11 @@ async function precheckSentence(ctx: ToolContext, name: string, accounts: string
 }
 
 /**
- * What to tell a caller whose share was refused for want of an SMB user, or
- * null where that is not what happened — the refusal then reaches the caller as
- * the system worded it.
- *
- * Both halves must hold: the refusal itself names an SMB user, and this system
- * lists no local account with SMB access. The first keeps an unrelated refusal
- * (a taken name, a bad path) on a system joined to a directory service, which
- * needs no local SMB user, from being reworded; the middleware's wording is
- * (unconfirmed), and a wording it does not match passes through unchanged. The
- * second is read here, and the filter is bandwidth: every row answered must be
- * a record that is definitely not a local SMB account, or nothing is claimed.
- * The way out is the web UI because no tool here sets a password and none turns
- * SMB on; the step names each account the share is meant for, where `accounts`
- * named any, and otherwise leaves the account to the person.
+ * A plain-words refusal for want of an SMB user, or null to pass the system's
+ * wording through. Both must hold: the refusal names an SMB user (wording
+ * unconfirmed), and every row read is definitely not a local SMB account, so a
+ * directory-joined system's other refusals are not reworded. Points at the web
+ * UI, since no tool here sets a password or turns SMB on.
  */
 async function noSmbUserText(
   ctx: ToolContext,
@@ -1803,7 +1415,6 @@ async function noSmbUserText(
   );
 }
 
-/** The plan's account of one intended account: an answer, or why there is none. */
 function admissionPhrase(username: string, access: AccountAccess): string {
   const { read, write } = access;
   const why = (reasons: string[]) => reasons.join('; ');
@@ -1821,13 +1432,9 @@ function admissionPhrase(username: string, access: AccountAccess): string {
 }
 
 /**
- * What the plan says about the accounts the share is meant for (truenas-mcp#35).
- *
- * Plan-time only and not a step, since `execute` makes none of these reads
- * (#119), and a read that fails leaves that account's answer unestablished
- * rather than failing the plan (#154). An account the system does not list is
- * stated as not weighed rather than refused or failing the plan: it may be a
- * directory-service account, which `readAccount` does not search.
+ * Plan-time only, so not a step; a failed read leaves that account
+ * unestablished. An unlisted account is stated as not weighed, not refused: it
+ * may be a directory-service account, which `readAccount` does not search.
  */
 async function intendedAccountsSentence(
   ctx: ToolContext,
@@ -1866,11 +1473,6 @@ async function intendedAccountsSentence(
   );
 }
 
-/**
- * What both plans say about the path becoming reachable. A share is an
- * EXPOSURE rather than a destruction, and the approver is told so plainly
- * rather than left to infer it from "create".
- */
 function exposureSentence(path: string): string {
   return (
     ` Path "${path}" becomes reachable over SMB by whoever the dataset's ACL admits, within ` +
@@ -1880,7 +1482,6 @@ function exposureSentence(path: string): string {
   );
 }
 
-/** The fields a create did NOT send, which the system then decides. */
 function defaultsSentence(fields: SmbShareFields): string {
   const unsent = (['comment', 'readonly', 'browsable', 'enabled'] as const).filter(
     (key) => fields[key] === undefined,
@@ -2003,12 +1604,9 @@ export const smbShareCreate: MutatingTool = {
   },
   requiredRole: Role.Sharing,
   mutating: true,
-  // Additive: the share is a new row and nothing existing is removed. What it
-  // exposes is stated in the plan rather than recorded here.
   destructiveness: 'reversible',
   normalizeArgs(rawArgs) {
     const { fields, accounts, startService } = parseSmbCreateArgs(rawArgs);
-    // Omitted and true are one request, so both normalize to the same args.
     return {
       ...fields,
       ...(accounts === null ? {} : { accounts }),
@@ -2042,17 +1640,14 @@ export const smbShareCreate: MutatingTool = {
   },
   async execute(ctx, rawArgs) {
     const { fields, accounts, startService } = parseSmbCreateArgs(rawArgs);
-    // The path check is the plan's and is not made again here, as
-    // `snapshots_create`'s dataset check is not: `execute` stays a function of
-    // the arguments, and a dataset gone since the plan is the middleware's to
-    // refuse. The intended accounts are the plan's alone too.
+    // The path check is plan-time only; a dataset gone since is the
+    // middleware's to refuse.
     const requested = { purpose: DEFAULT_SHARE, ...fields };
     let created: unknown;
     try {
       created = await firstValueFrom(ctx.system.client.api.call('sharing.smb.create', [requested]));
     } catch (reason) {
-      // A system with no pre-check method refuses here instead, and the caller
-      // is owed the same plain account the plan would have given.
+      // A system with no pre-check method refuses here instead.
       const plain = await noSmbUserText(ctx, reason, accounts);
       if (plain === null) throw reason;
       throw new Error(`The system refused to create the SMB share. ${plain}`);
@@ -2067,14 +1662,12 @@ export const smbShareCreate: MutatingTool = {
           ? null
           : agreement(requested, { purpose: share.purpose, ...comparableOf(share, fields) }),
       smb_service: await smbServiceAfterCreate(ctx, startService),
-      // Built from the name read back, never the one requested: a null `share`
-      // establishes no share to open.
+      // From the name read back, never the one requested.
       addresses: smbAddresses(share?.name ?? null, await shareHost(ctx.system), await netbiosName(ctx.system)),
     };
   },
 };
 
-/** Each field sent, beside what the share holds for it now. */
 function smbChangesText(fields: SmbShareFields, share: SmbShareRow): string {
   return Object.entries(fields)
     .map(
@@ -2161,11 +1754,8 @@ export const smbShareUpdate: MutatingTool = {
   },
   requiredRole: Role.Sharing,
   mutating: true,
-  // Every field it sends can be sent back, and the plan states the value each
-  // held. What a rename or a new path does to connected clients is stated in
-  // the plan rather than recorded here.
+  // The plan states each field's current value, so the change can be sent back.
   destructiveness: 'reversible',
-  // An id means a different share on every system (truenas-mcp#73).
   singleSystem: true,
   normalizeArgs(rawArgs) {
     const { id, fields } = parseSmbUpdate(rawArgs);
@@ -2223,9 +1813,7 @@ export const smbShareUpdate: MutatingTool = {
     } catch (reason) {
       lookupError = errorText(reason);
     }
-    // Issued whatever the read said: skipping it for a share the read no longer
-    // lists would be `execute` branching on state the confirmation token cannot
-    // bind.
+    // Sent whatever the read said: the token cannot bind what the read found.
     const requested = fields;
     const updated: unknown = await firstValueFrom(
       ctx.system.client.api.call('sharing.smb.update', [id, requested]),
@@ -2240,9 +1828,7 @@ export const smbShareUpdate: MutatingTool = {
         { requested: value, before: before?.[key] ?? null, after: after?.[key] ?? null },
       ]),
     );
-    // `changed` compares the two READINGS on the fields that were sent, never
-    // the request: a response still holding the old value is a call that did
-    // not apply, not one that changed nothing.
+    // `changed` compares the two readings, never the request.
     const same = before === null || after === null ? null : agreement(before, after);
     return {
       id,
@@ -2259,47 +1845,18 @@ export const smbShareUpdate: MutatingTool = {
 };
 
 /**
- * `nfs_share_create` and `nfs_share_update`: exporting one path on this system
- * over NFS, and changing an existing export's access settings.
- *
- * TWO TOOLS AND NOT ONE, for the reason the SMB pair is two (#183): a create
- * names the dataset the path belongs to and every export already overlapping
- * it; an update names each value beside the one it replaces.
- *
- * WHO MAY MOUNT IT IS STATED IN WORDS, NEVER LEFT TO THE LISTS. An empty
- * `networks` beside an empty `hosts` is an export any client that can reach the
- * system may mount — the NFS convention and how TrueNAS presents it, though
- * (unconfirmed) from the client's types — and an empty list reads as "nobody"
- * to an approver who does not know that. The reassuring misreading is the
- * costly one (#154), so the plan says it outright.
- *
- * SO IS THE IDENTITY MAPPING. `maproot_user: root` turns root squashing off and
- * `mapall_user` replaces every client's identity; passing the field names
- * through would leave the approver to know what each one does.
- *
- * `aliases` AND `expose_snapshots` ARE REFUSED BY NAME, as the SMB tools refuse
- * `options` and `audit`: out of scope, and an argument silently dropped reads
- * as applied.
- *
- * EXPORTS OF THE SAME, A PARENT OR A CHILD PATH ARE NAMED, NOT REFUSED: whether
- * the middleware refuses an overlap is (unconfirmed), and naming it lets the
- * approver see it either way. Plan-time only and not a step, since `execute`
- * does not make that read (#119) — the SMB name clash's position.
- *
- * THE ROLE IS `Role.Sharing`, with `share_set_enabled`'s caveat: that the
- * sharing-admin role grants `sharing.nfs.create` and `sharing.nfs.update` is
- * read from the middleware's role definitions and is (unconfirmed) against a
- * live system's `privilege.roles`.
+ * `nfs_share_create` and `nfs_share_update`. Who may mount the export and the
+ * identity mapping are stated in words: two empty lists mean ANY client, which
+ * reads as nobody, and `maproot_user: root` turns root squashing off.
+ * `aliases` and `expose_snapshots` are refused by name. Overlapping exports
+ * are named, not refused: whether the middleware refuses them is unconfirmed.
+ * That `Role.Sharing` grants the NFS create/update is unconfirmed.
  */
 
-/** The security flavours the API accepts for an export. */
 const NFS_SECURITY = ['SYS', 'KRB5', 'KRB5I', 'KRB5P'] as const;
 type NfsSecurity = (typeof NFS_SECURITY)[number];
 
-/**
- * The settings both tools send. Every one is optional on update. A mapping
- * field sent as null clears that mapping.
- */
+/** A mapping field sent as null clears that mapping. */
 type NfsShareFields = {
   path?: string;
   comment?: string;
@@ -2314,7 +1871,6 @@ type NfsShareFields = {
   enabled?: boolean;
 };
 
-/** The order the plan states the fields in, which is the schema's. */
 const NFS_SHARE_FIELDS = [
   'path',
   'comment',
@@ -2329,7 +1885,6 @@ const NFS_SHARE_FIELDS = [
   'enabled',
 ] as const;
 
-/** The identity-mapping fields: each a user or group name, or null for none. */
 const NFS_MAP_FIELDS = ['maproot_user', 'maproot_group', 'mapall_user', 'mapall_group'] as const;
 type NfsMapField = (typeof NFS_MAP_FIELDS)[number];
 
@@ -2337,10 +1892,8 @@ function isMapField(key: string): key is NfsMapField {
   return (NFS_MAP_FIELDS as readonly string[]).includes(key);
 }
 
-/** Why `aliases` and `expose_snapshots` are refused, worded once for both tools. */
 const NFS_REFUSED = "an export's aliases and its snapshot directory are out of this tool's scope";
 
-/** A list of non-empty strings, refused whole if one entry is anything else. */
 function nameList(key: string, value: unknown): string[] {
   if (!Array.isArray(value) || !value.every((entry) => typeof entry === 'string' && entry.length > 0)) {
     throw new Error(`"${key}" must be a list of non-empty strings`);
@@ -2348,12 +1901,7 @@ function nameList(key: string, value: unknown): string[] {
   return value as string[];
 }
 
-/**
- * The export settings, each validated where it was passed and left out where it
- * was not, in the schema's order — so the record is exactly what is sent and is
- * what the plan states. Strict on every type, as the SMB fields are: a coerced
- * `"false"` would serve read-write an export the caller asked to be read-only.
- */
+/** Exactly what is sent and what the plan states; strict types, no coercion. */
 function parseNfsFields(args: Record<string, unknown>): NfsShareFields {
   const fields: NfsShareFields = {};
   if (args['path'] !== undefined) fields.path = plainPath(args['path']);
@@ -2373,8 +1921,7 @@ function parseNfsFields(args: Record<string, unknown>): NfsShareFields {
   for (const key of NFS_MAP_FIELDS) {
     const value = args[key];
     if (value === undefined) continue;
-    // Null is how a mapping is cleared; an empty name is refused rather than
-    // read as null, so a caller who meant one is not told the other happened.
+    // Null clears a mapping; an empty name is refused, not read as null.
     if (value !== null && textOrNull(value) === null) {
       throw new Error(`"${key}" must be a non-empty name, or null for no mapping`);
     }
@@ -2398,7 +1945,6 @@ function parseNfsFields(args: Record<string, unknown>): NfsShareFields {
   return fields;
 }
 
-/** What `nfs_share_create` was asked to do. */
 type NfsCreate = NfsShareFields & { path: string };
 
 function parseNfsCreate(args: Record<string, unknown>): NfsCreate {
@@ -2407,7 +1953,6 @@ function parseNfsCreate(args: Record<string, unknown>): NfsCreate {
   return parseNfsFields(args) as NfsCreate;
 }
 
-/** What `nfs_share_update` was asked to do. */
 interface NfsUpdate {
   id: number;
   fields: NfsShareFields;
@@ -2423,12 +1968,7 @@ function parseNfsUpdate(args: Record<string, unknown>): NfsUpdate {
   return { id, fields };
 }
 
-/**
- * An NFS export as these tools report it, field by field. `networks` and
- * `hosts` are read whole or not at all, as `share_access` reads them — a list
- * reported in part is a different restriction. A mapping field is null where
- * the export has no such mapping, and also where its value could not be read.
- */
+/** A mapping field is null both where none is set and where it was unreadable. */
 interface NfsShareRow {
   id: number | null;
   path: string | null;
@@ -2465,20 +2005,15 @@ function nfsShareRow(row: Record<string, unknown>): NfsShareRow {
 }
 
 /**
- * A mapping field as stored: the name, `''` where the export has none — which
- * the system may spell as null or as an empty string — and null where the value
- * could not be read. The row reports the first two cases alike; comparing a
- * cleared mapping needs them apart, or clearing one could never be confirmed.
+ * A mapping as compared: the name, `''` for none (the system may send null or
+ * `''`), or null where unreadable, so a sent null clear can be confirmed.
  */
 function storedMapping(value: unknown): string | null {
   if (value === null || value === '') return '';
   return typeof value === 'string' ? value : null;
 }
 
-/**
- * The fields a request sent, as {@link agreement} compares them: a list by its
- * exact spelling, a mapping as {@link storedMapping} reads it.
- */
+/** A list compares by its JSON spelling, since {@link agreement} takes scalars. */
 function nfsComparable(
   raw: Record<string, unknown>,
   keys: readonly string[],
@@ -2493,7 +2028,6 @@ function nfsComparable(
   );
 }
 
-/** What a request sent, in the terms {@link nfsComparable} reads a row in. */
 function nfsSent(fields: NfsShareFields): Record<string, string | boolean | null> {
   return Object.fromEntries(
     Object.entries(fields).map(([key, value]) => [
@@ -2503,7 +2037,6 @@ function nfsSent(fields: NfsShareFields): Record<string, string | boolean | null
   );
 }
 
-/** One field as the export holds it now, as a plan states it. */
 function storedValue(raw: Record<string, unknown>, key: string): string {
   if (isMapField(key)) {
     const mapping = storedMapping(raw[key]);
@@ -2514,13 +2047,8 @@ function storedValue(raw: Record<string, unknown>, key: string): string {
 }
 
 /**
- * Which clients may mount the export, in words.
- *
- * TWO EMPTY LISTS ARE STATED AS UNRESTRICTED, because that is what they are and
- * an empty list reads as "nobody" (#154). A list that could not be read leaves
- * the answer unestablished, and is said so rather than read as either.
- * `assumed` is a create that did not send one of the lists, whose stored value
- * is then the system's default.
+ * Two empty lists are stated as unrestricted, since an empty list reads as
+ * nobody. `assumed`: a create did not send a list, so the default applies.
  */
 function accessSentence(networks: string[] | null, hosts: string[] | null, assumed: boolean): string {
   if (networks === null || hosts === null) {
@@ -2543,10 +2071,7 @@ function accessSentence(networks: string[] | null, hosts: string[] | null, assum
   return ` Only clients these name may mount it — networks ${listed(networks)}; hosts ${listed(hosts)}.${defaulted}`;
 }
 
-/**
- * The identity mapping in words, given each field as {@link storedMapping}
- * reads it. Empty where no mapping is set and none was unreadable.
- */
+/** Empty where no mapping is set and none was unreadable. */
 function mappingSentence(map: Record<NfsMapField, string | null>): string {
   const named = (key: NfsMapField) => map[key] !== null && map[key] !== '';
   const identity = (user: NfsMapField, group: NfsMapField) =>
@@ -2577,14 +2102,9 @@ function mappingSentence(map: Record<NfsMapField, string | null>): string {
 }
 
 /**
- * What the plan says about exports already covering the path, its parents or a
- * directory inside it.
- *
- * Plan-time only and not a step (#119); its failure is stated rather than
- * failing the plan (#154). An export whose path could not be read is COUNTED,
- * by #93's direction: leaving it out moves the sentence towards "nothing else
- * exports this", which is the claim that makes an overlap look absent.
- * `exceptId` is the export an update is moving, which trivially overlaps itself.
+ * Exports covering the path, a parent or a child. Plan-time only; a failed read
+ * is stated, and an export with an unreadable path is counted. `exceptId` is
+ * the export an update moves.
  */
 async function overlapSentence(ctx: ToolContext, path: string, exceptId: number | null): Promise<string> {
   let rows: unknown;
@@ -2636,12 +2156,7 @@ async function overlapSentence(ctx: ToolContext, path: string, exceptId: number 
   );
 }
 
-/**
- * What both plans say about an export that will be disabled, ahead of who may
- * mount it: the access and exposure sentences describe who could reach it, and
- * a disabled export is reached by nobody until it is switched on. Empty where
- * it will be enabled or the plan does not know, which the default list states.
- */
+/** Precedes the access sentence, which then describes the export once switched on. */
 function disabledSentence(enabled: boolean | null): string {
   return enabled === false
     ? ' THE EXPORT WILL BE DISABLED, so no client can mount it until it is switched on; who may ' +
@@ -2649,7 +2164,6 @@ function disabledSentence(enabled: boolean | null): string {
     : '';
 }
 
-/** What both plans say about the path becoming mountable. */
 function nfsExposureSentence(path: string, enabled: boolean | null): string {
   const when = enabled === false ? ', once the export is switched on,' : '';
   return (
@@ -2664,7 +2178,6 @@ function readNfsShare(ctx: ToolContext, id: number): Promise<unknown> {
   return firstValueFrom(ctx.system.client.api.query('sharing.nfs.query', [['id', '=', id]]));
 }
 
-/** The JSON schema for each export setting, shared by both tools. */
 const NFS_FIELD_SCHEMA = {
   comment: { type: 'string', description: 'A description of the export; "" clears it on update.' },
   networks: {
@@ -2771,8 +2284,6 @@ export const nfsShareCreate: MutatingTool = {
   },
   requiredRole: Role.Sharing,
   mutating: true,
-  // Additive: the export is a new row and nothing existing is removed. What it
-  // exposes is stated in the plan rather than recorded here.
   destructiveness: 'reversible',
   normalizeArgs(rawArgs) {
     return parseNfsCreate(rawArgs);
@@ -2812,8 +2323,6 @@ export const nfsShareCreate: MutatingTool = {
   },
   async execute(ctx, rawArgs) {
     const fields = parseNfsCreate(rawArgs);
-    // The path check is the plan's and is not made again here, as
-    // `smb_share_create`'s is not.
     const created: unknown = await firstValueFrom(
       ctx.system.client.api.call('sharing.nfs.create', [fields]),
     );
@@ -2823,8 +2332,7 @@ export const nfsShareCreate: MutatingTool = {
       requested: fields,
       share,
       confirmed: held === null ? null : agreement(nfsSent(fields), nfsComparable(held, Object.keys(fields))),
-      // Built from the path read back, never the one requested, as
-      // `smb_share_create`'s are from the name.
+      // From the path read back, never the one requested.
       addresses: nfsAddresses(share?.path ?? null, await shareHost(ctx.system), await systemHostname(ctx.system)),
     };
   },
@@ -2893,11 +2401,8 @@ export const nfsShareUpdate: MutatingTool = {
   },
   requiredRole: Role.Sharing,
   mutating: true,
-  // Every field it sends can be sent back, and the plan states the value each
-  // held. What a new path or a narrower restriction does to clients that have
-  // it mounted is stated in the plan rather than recorded here.
+  // The plan states each field's current value, so the change can be sent back.
   destructiveness: 'reversible',
-  // An id means a different share on every system (truenas-mcp#73).
   singleSystem: true,
   normalizeArgs(rawArgs) {
     const { id, fields } = parseNfsUpdate(rawArgs);
@@ -2964,9 +2469,7 @@ export const nfsShareUpdate: MutatingTool = {
     } catch (reason) {
       lookupError = errorText(reason);
     }
-    // Issued whatever the read said: skipping it for an export the read no
-    // longer lists would be `execute` branching on state the confirmation
-    // token cannot bind.
+    // Sent whatever the read said: the token cannot bind what the read found.
     const updated: unknown = await firstValueFrom(
       ctx.system.client.api.call('sharing.nfs.update', [id, fields]),
     );
@@ -2984,9 +2487,7 @@ export const nfsShareUpdate: MutatingTool = {
         },
       ]),
     );
-    // `changed` compares the two READINGS on the fields that were sent, never
-    // the request: a response still holding the old value is a call that did
-    // not apply, not one that changed nothing.
+    // `changed` compares the two readings, never the request.
     const same =
       previous === null || resulting === null
         ? null

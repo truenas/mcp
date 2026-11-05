@@ -4,21 +4,16 @@ import { poolCreate } from '@/tools/pools';
 
 /**
  * The tools the destructive-action policy admits although they compose an
- * irreversibly destructive operation, each by its own ticket's decision. Held
- * by identity rather than by name, so a different tool registered under the
- * same name is rejected like any other.
- *
- * `pool_create` (truenas-mcp#30) erases the disks it builds a pool from. It is
- * admitted because it refuses every disk that belongs to a pool, the boot pool
- * included, and its plan names each disk it will erase; `tools/pools.ts` holds
- * what the exception rests on.
+ * irreversibly destructive operation, each by its own decision. Held by
+ * identity, so another tool registered under the same name is still rejected.
+ * `pool_create` erases its disks; it refuses any disk in a pool, the boot pool
+ * included, and its plan names each disk it erases.
  */
 const ADMITTED_IRREVERSIBLE: ReadonlySet<Tool> = new Set([poolCreate]);
 
 /**
- * What `list` advertises: schema and metadata only, no callable handlers.
- * Handing adapters the handlers would invite calling them directly, bypassing
- * the executor's role and confirmation gates.
+ * What `list` advertises: schema and metadata only, so an adapter cannot call a
+ * handler around the executor's role and confirmation gates.
  */
 export interface AdvertisedTool {
   name: string;
@@ -26,13 +21,10 @@ export interface AdvertisedTool {
   inputSchema: Record<string, unknown>;
   mutating: boolean;
   /**
-   * Present on a mutating tool: `reversible`, save for the one tool the
-   * destructive-action policy admits as `irreversible`, `pool_create`, which
-   * erases the disks it is given. {@link Destructiveness} states what that does and
-   * does not record: it is about the tool's OWN operation, never about the data
-   * that operation acts on. **An adapter deciding how loudly to warn must not
-   * read this field alone**; what an operation does to the data is in
-   * `description`, which is where a tool triggering one is required to state it.
+   * Present on a mutating tool: `reversible`, except `pool_create`. It records
+   * the tool's OWN operation, not its effect on data (see
+   * {@link Destructiveness}), so an adapter must not decide how loudly to warn
+   * from this field alone: the effect is in `description` and each step's `caution`.
    */
   destructiveness?: Destructiveness;
 }
@@ -77,14 +69,9 @@ export class ToolCatalog {
     if (this.tools.has(tool.name)) {
       throw new Error(`Tool "${tool.name}" is already registered`);
     }
-    // What this rejects is a tool that COMPOSES an irreversibly destructive
-    // operation — one that chooses what is destroyed. It is not the wider
-    // promise that nothing in the catalog can trigger such an operation someone
-    // else authored: `cloudsync_run` registers as `reversible` and starts a task
-    // whose own `transfer_mode` may delete data for good. {@link Destructiveness}
-    // is where that distinction is stated; this check enforces one side of it,
-    // and the message says which so a reader does not take it for both. The
-    // tools in `ADMITTED_IRREVERSIBLE` are the policy's exceptions.
+    // Rejects a tool that COMPOSES an irreversibly destructive operation, not
+    // one that triggers an operation someone else configured (see
+    // Destructiveness); the message says so, and must not promise more.
     if (tool.mutating && tool.destructiveness === 'irreversible' && !ADMITTED_IRREVERSIBLE.has(tool)) {
       throw new Error(
         `Tool "${tool.name}" composes an irreversibly destructive operation; the ` +
@@ -111,10 +98,8 @@ export class ToolCatalog {
 
   /**
    * Tools visible to a credential with the given role, with the reserved
-   * executor arguments merged into each advertised schema. This is the list an
-   * adapter converts 1:1 into MCP `Tool` objects — the LLM never sees a tool
-   * the role cannot use (S3.2). The role is deliberately required: this is a
-   * safety filter, and a permissive default would fail open.
+   * executor arguments merged into each schema. The role is required because a
+   * permissive default would fail open. Never carries `resultGuidance`.
    */
   list(role: Role): AdvertisedTool[] {
     return [...this.tools.values()]

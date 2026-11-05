@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Standalone TrueNAS MCP server — stdio entrypoint (ER-172 C1.1–C1.3).
+ * Standalone TrueNAS MCP server — stdio entrypoint.
  * Launched by an MCP host (Claude Desktop, MCP Inspector, ...); stdout is the
  * MCP channel, so every human-facing message goes to stderr.
  */
@@ -54,10 +54,8 @@ async function main(): Promise<void> {
   const configPath = resolveConfigPath(values.config);
   if (command === 'init') {
     const ok = await runInit({ path: configPath, force: values.force });
-    // Exit explicitly: a verification timeout abandons an in-flight connect
-    // whose retrying sockets would otherwise keep the event loop alive
-    // forever. Flush stdout first — process.exit can drop buffered pipe
-    // writes.
+    // Exit explicitly: an abandoned connect's retrying sockets would keep the
+    // event loop alive. Flush stdout first, since process.exit can drop pipe writes.
     await new Promise((resolve) => process.stdout.write('', () => resolve(undefined)));
     process.exit(ok ? 0 : 1);
   }
@@ -65,8 +63,6 @@ async function main(): Promise<void> {
   const config = loadConfig(configPath);
   const traceOption = values.trace ?? process.env['TRUENAS_MCP_TRACE'];
   const tracePath = traceOption === undefined ? undefined : expandTilde(traceOption);
-  // Everything from TLS policy through connect and serve lives in runServer,
-  // so the tier-2 fixture and this binary drive identical wiring.
   await runServer(config, {
     configPath,
     ...(tracePath !== undefined ? { tracePath } : {}),
@@ -74,15 +70,10 @@ async function main(): Promise<void> {
 }
 
 main().catch((error: unknown) => {
-  // Printed verbatim on the assumption that core/api-client errors never
-  // embed credentials (keys live only in the config file).
-  //
-  // Expected failures — ours today, and any future core subclasses
-  // (ConfigError, AuthError, ...) — are Error-derived with curated messages
-  // and print message-only. Bugs are overwhelmingly native error types
-  // (TypeError & co.) or messageless, and get their stack. parseArgs signals
-  // CLI misuse via TypeErrors with ERR_PARSE_ARGS codes — user error, not a
-  // bug. TRUENAS_MCP_DEBUG forces the stack for everything.
+  // Printed verbatim, assuming no error embeds a credential (keys live only in
+  // the config file). A native error type or an empty message is treated as a
+  // bug and gets its stack, except parseArgs' ERR_PARSE_ARGS TypeErrors, which
+  // are misuse. TRUENAS_MCP_DEBUG forces the stack for everything.
   if (error instanceof Error) {
     const code = (error as NodeJS.ErrnoException).code;
     const parseArgsError = typeof code === 'string' && code.startsWith('ERR_PARSE_ARGS');

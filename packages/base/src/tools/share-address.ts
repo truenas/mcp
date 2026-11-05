@@ -5,27 +5,16 @@ import { localHostname } from '@/tools/network';
 
 /**
  * The addresses a computer opens a share on, for `shares_list`,
- * `smb_share_create` and `nfs_share_create` (truenas-mcp#56). Internal like
- * `common.ts`, and not a family.
+ * `smb_share_create` and `nfs_share_create`.
  *
- * Without them a model makes an address up, and the name it reaches for is
- * the system's name in the registry or in TrueNAS Connect, which no network
- * resolves. So every address here is built from the host this catalog is
- * connected over, as `apps_list` builds a web interface's (truenas-mcp#37), and
- * is null where that host could not be read. Nothing here falls back to the
- * system's name.
+ * Built only from the host this catalog is connected over, never from the
+ * system's registry or TrueNAS Connect name, which no network resolves. The
+ * NetBIOS name or hostname goes under `by_name`, beside the address, never
+ * instead of it.
  *
- * The NetBIOS name (SMB) or hostname (NFS) the system holds is reported beside
- * the address under `by_name`, never instead of it: it works only where the
- * person's network resolves it.
- *
- * A loopback host (`localhost`, 127.0.0.0/8, `::1`, and 127.0.0.0/8 mapped into
- * IPv6) is the one case where this code can tell the connected host is not the
- * system: the catalog reaches it through a tunnel or proxy on its own machine.
- * The unspecified address names no machine at all. Either way the address is
- * null and `unavailable` says why, rather than an address that looks right and
- * opens nothing. A relay on any other host cannot be told apart here, and the
- * guidance says so.
+ * A loopback host is a tunnel or proxy on the catalog's own machine, and the
+ * unspecified address names no machine; both give a null address. A relay on
+ * any other host cannot be detected here.
  */
 
 /** The connected host, or why no address is built from it. */
@@ -34,7 +23,6 @@ export interface ShareHost {
   unavailable: string | null;
 }
 
-/** An SMB share's addresses, as `shares_list` and `smb_share_create` report them. */
 export interface SmbAddresses {
   windows: string | null;
   url: string | null;
@@ -42,7 +30,6 @@ export interface SmbAddresses {
   by_name: { name: string; windows: string; url: string } | null;
 }
 
-/** An NFS export's address, as `shares_list` and `nfs_share_create` report it. */
 export interface NfsAddresses {
   address: string | null;
   unavailable: string | null;
@@ -57,10 +44,8 @@ export interface NfsAddresses {
  */
 const LOOPBACK = /^(?:localhost|.+\.localhost|127\.\d+\.\d+\.\d+|\[::1\]|\[::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}\])$/;
 
-/** The unspecified address, which names no machine at all. */
 const UNSPECIFIED = new Set(['0.0.0.0', '[::]', '[::ffff:0:0]']);
 
-/** The host to build addresses from, read once per call. */
 export async function shareHost(system: SystemHandle): Promise<ShareHost> {
   const host = await connectedHost(system);
   if (host === null) {
@@ -94,7 +79,6 @@ function smbPair(host: string, share: string): { windows: string; url: string } 
   return { windows: `\\\\${uncHost(host)}\\${share}`, url: `smb://${host}/${encodeURIComponent(share)}` };
 }
 
-/** One SMB share's addresses, from its name as the system reported it. */
 export function smbAddresses(share: string | null, host: ShareHost, netbios: string | null): SmbAddresses {
   if (share === null) {
     return { windows: null, url: null, unavailable: 'the system reported no share name', by_name: null };
@@ -104,7 +88,6 @@ export function smbAddresses(share: string | null, host: ShareHost, netbios: str
   return { ...smbPair(host.host, share), unavailable: null, by_name: byName };
 }
 
-/** One NFS export's address, from its path as the system reported it. */
 export function nfsAddresses(path: string | null, host: ShareHost, hostname: string | null): NfsAddresses {
   if (path === null || !path.startsWith('/')) {
     return { address: null, unavailable: 'the system reported no path to mount', by_name: null };
@@ -114,7 +97,6 @@ export function nfsAddresses(path: string | null, host: ShareHost, hostname: str
   return { address: `${host.host}:${path}`, unavailable: null, by_name: byName };
 }
 
-/** The system's NetBIOS name, or null where it could not be read. */
 export async function netbiosName(system: SystemHandle): Promise<string | null> {
   try {
     return textOrNull(recordOrNull(await firstValueFrom(system.client.api.call('smb.config')))?.['netbiosname']);
@@ -124,9 +106,8 @@ export async function netbiosName(system: SystemHandle): Promise<string | null> 
 }
 
 /**
- * The system's hostname, or null where it could not be read. On an HA pair it
- * is `hostname_virtual`, the name that follows a failover; anywhere else it is
- * the node's own, read as `network_config` reads it.
+ * On an HA pair this is `hostname_virtual`, the name that follows a failover;
+ * anywhere else the node's own.
  */
 export async function systemHostname(system: SystemHandle): Promise<string | null> {
   try {
@@ -154,11 +135,6 @@ export function nameReadStep(protocol: 'SMB' | 'NFS'): PlanStep {
   };
 }
 
-/**
- * How to read `addresses`, delivered with each result that carries one. The
- * opening sentence is the instruction the ticket is about: give these, and
- * never build one.
- */
 export const SHARE_ADDRESS_GUIDANCE =
   'WHEN TELLING A PERSON HOW TO OPEN A SHARE, GIVE THEM `addresses` AND NEVER BUILD AN ADDRESS ' +
   "YOURSELF from the system's name in this catalog or in TrueNAS Connect, which their network " +

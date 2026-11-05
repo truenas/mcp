@@ -10,37 +10,18 @@ import {
 } from '@/tools/common';
 
 /**
- * The security posture SETTINGS of a system: FIPS and STIG mode, the password
- * policy, and whether two-factor authentication is switched on.
+ * The security posture settings of a system: FIPS and STIG mode, the password
+ * policy, and two-factor authentication.
  *
- * `fleet_compliance_report` is asked about compliance and reports auditing,
- * certificates, directory services, shares and updates — not the settings an
- * auditor asks about first, because until this tool nothing in the catalog read
- * them. This is the settings half only. Folding it into that composite is a
- * separate deliverable and is not done here.
- *
- * THIS TOOL STATES NO VERDICT, per the #47 decision in `CLAUDE.md`. "Secure" is
- * a claim against a standard that lives outside this repository — a framework,
- * a policy, a customer's contract — and nobody has told this tool which one. It
- * reports the settings and names what it could not read; any pass/fail reading
- * of them is the caller's.
- *
- * The two calls are SEPARATE READS on unrelated middleware namespaces
- * (`system.security` and `auth.twofactor`) and either can fail on its own, so
- * each is a section carrying its own `unavailable` — the same shape `boot.ts`
- * uses, and for the same reason: half an answer about a system's posture is
- * worth more than an error. Nothing here mutates; `system.security.update` and
- * `auth.twofactor.update` both exist on the middleware and neither is in this
- * catalog.
+ * No verdict: "secure" is a claim against a standard defined outside this
+ * repository. The two reads are separate sections, each with its own
+ * `unavailable`, because either can fail on its own.
  */
 
-/** What a system answering `system.security.config` with something else is reported as. */
 const NOT_A_SECURITY_CONFIG = 'the system did not answer with a security configuration';
 
-/** What a system answering `auth.twofactor.config` with something else is reported as. */
 const NOT_A_TWO_FACTOR_CONFIG = 'the system did not answer with a two-factor configuration';
 
-/** The security settings as this tool reports them. */
 interface SecuritySettings {
   fips_enabled: boolean | null;
   stig_enabled: boolean | null;
@@ -51,56 +32,28 @@ interface SecuritySettings {
   password_complexity_ruleset: string[] | null;
 }
 
-/** One service the two-factor configuration named, and what it said about it. */
 interface TwoFactorService {
   service: string;
   enabled: boolean | null;
 }
 
-/** The two-factor settings as this tool reports them. */
 interface TwoFactorSettings {
   enabled: boolean | null;
   services: TwoFactorService[] | null;
   window: number | null;
 }
 
-/**
- * One section read, or the reason it could not be — the per-family attempt pair
- * `boot.ts`, `system.ts` and `fleet.ts` each keep, generic over this family's
- * own two payloads and no further. It stays in this file for the reason
- * `CLAUDE.md` records: what those files share is the shape, not the function,
- * and generalising over the failure type would couple every family to one
- * signature for no gain.
- */
 interface Attempt<T> {
   value: T | null;
   error: string | null;
 }
 
 /**
- * The services the two-factor configuration named, with what it said about
- * each — or null where the system sent no service configuration this tool could
- * read.
- *
- * Read from the payload's own keys rather than from the one field the client
- * declares, the same way `audit_config` reads `enabled_services`: a service a
- * later TrueNAS release begins covering is then answerable without a change
- * here, because these are values rather than fields and the allowlist this file
- * keeps is over the fields of the result.
- *
- * An entry whose value is not a boolean is KEPT, with `enabled` null, rather
- * than dropped. That is the other half of #93: keeping it asserts nothing —
- * the service was named and nothing was established about it — while dropping
- * it would say the system does not cover that service at all.
- *
- * A key that is not a name nulls the whole list, on the all-or-nothing reading
- * `audit_config`'s `configuredServices` takes and for the same reason: a
- * service that cannot be named cannot be reported, and a list quietly one
- * service shorter reads as a service two-factor does not cover.
- *
- * Sorted by name, because the middleware sends a keyed object and the order of
- * its keys means nothing; leaving it alone would make the result differ between
- * two reads of the same unchanged configuration.
+ * Read from the payload's own keys rather than the one declared field (`ssh`),
+ * so a service a later release adds is still reported. A non-boolean value is
+ * kept with `enabled` null, since dropping it would say the service is not
+ * covered; an empty key nulls the whole list for the same reason. Sorted,
+ * since key order means nothing.
  */
 function twoFactorServices(value: unknown): TwoFactorService[] | null {
   const services = recordOrNull(value);
@@ -111,57 +64,27 @@ function twoFactorServices(value: unknown): TwoFactorService[] | null {
 }
 
 /**
- * The security settings, with a failure named rather than thrown.
- *
- * `enable_fips` and `enable_gpos_stig` are declared required booleans and are
- * still read through `booleanOrNull`: a declared type is a claim about what the
- * middleware sends and not the value received, which is the #91 decision, and
- * on this subject a wrong `false` is the expensive direction — it reads as "FIPS
- * is off" rather than as "nothing was established".
- *
- * Every password-policy field is optional AND nullable in the payload, so it
- * arrives in three states: a value, an explicit null, and no key at all on a
- * version that does not report it. The last two collapse to null here, and that
- * is deliberate — both say the system stated no value, which is one answer to a
- * caller, and the distinction that matters is against a value of ZERO. A
- * `min_password_length` of null is not a minimum length of zero, and the
- * description says so per field.
- *
- * `id` is read by nothing and is deliberately absent from the result: it is a
- * middleware row id and means nothing outside the middleware.
+ * A wrong `false` on FIPS or STIG is the expensive direction, so the declared
+ * booleans are still read through a guard. An absent and a null policy field
+ * both become null; the distinction that matters is null against zero.
  */
 async function readSecurity(system: SystemHandle): Promise<Attempt<SecuritySettings>> {
   try {
     const answer = await firstValueFrom(system.client.api.call('system.security.config'));
-    // Read through `recordOrNull` rather than reached into, for the reason
-    // `audit_config` gives: a system answering the call with something that is
-    // not a configuration would otherwise throw naming a property, and the
-    // caller would see the name of a field rather than the read that failed.
     const settings = recordOrNull(answer);
     if (settings === null) return { value: null, error: NOT_A_SECURITY_CONFIG };
     return {
       value: {
-        // Renamed off the imperative the middleware spells them with:
-        // `enable_fips` reads as an instruction to turn FIPS on, and this is a
-        // report of whether it is SET. Not of whether the system is running
-        // that way: `system.security.info.fips_enabled` is a separate call and
-        // this tool does not make it, which the description says outright.
+        // The configured setting, not the running state, which is the separate
+        // `system.security.info.fips_enabled` that no tool here reads.
         fips_enabled: booleanOrNull(settings['enable_fips']),
         stig_enabled: booleanOrNull(settings['enable_gpos_stig']),
-        // These keep the middleware's own names, unit and all — which is to say
-        // without one. The pinned surface declares them bare numbers and states
-        // no unit, so a `_days` or `_seconds` suffix here would be this tool
-        // asserting something it never read. See the decision in `CLAUDE.md`.
+        // The surface states no unit, so none is put in the names.
         min_password_age: numberOrNull(settings['min_password_age']),
         max_password_age: numberOrNull(settings['max_password_age']),
         min_password_length: numberOrNull(settings['min_password_length']),
         password_history_length: numberOrNull(settings['password_history_length']),
-        // `strictTextList` rather than `textList`, which drops what it cannot
-        // read: a ruleset one class shorter says the policy requires LESS than
-        // it does, and "this system does not require special characters" is a
-        // claim a dropped entry would make on no evidence. That is the #93
-        // direction rule. An EMPTY list is kept and is a different answer — the
-        // system reported the ruleset and it names no classes.
+        // Strict: a ruleset one class shorter would say the policy requires less.
         password_complexity_ruleset: strictTextList(settings['password_complexity_ruleset']),
       },
       error: null,
@@ -172,16 +95,8 @@ async function readSecurity(system: SystemHandle): Promise<Attempt<SecuritySetti
 }
 
 /**
- * The two-factor settings, with a failure named rather than thrown.
- *
- * `window` keeps the middleware's own name and carries no unit, for the reason
- * given above: the pinned surface declares it a bare number and documents no
- * unit for it, so it is passed through as the number the system reported.
- * (unconfirmed) It is the validity window of a one-time password, read off the
- * field's name and its place in the two-factor configuration rather than off
- * anything the surface states.
- *
- * `id` is dropped here too, on the same terms as in {@link readSecurity}.
+ * `window` is (unconfirmed) a one-time password's validity window, read off its
+ * name; the surface states no unit.
  */
 async function readTwoFactor(system: SystemHandle): Promise<Attempt<TwoFactorSettings>> {
   try {
@@ -201,14 +116,7 @@ async function readTwoFactor(system: SystemHandle): Promise<Attempt<TwoFactorSet
   }
 }
 
-/**
- * The `security` section's fields on a read that did not happen.
- *
- * Spelled out rather than left off, because `undefined` serializes to no key at
- * all: a caller would receive an object missing fields the description promises
- * — a shape it has not been told about — rather than nulls it can see are
- * absent.
- */
+/** Spelled out because `undefined` would serialize to no key at all. */
 const UNREAD_SECURITY: SecuritySettings = {
   fips_enabled: null,
   stig_enabled: null,
@@ -219,7 +127,6 @@ const UNREAD_SECURITY: SecuritySettings = {
   password_complexity_ruleset: null,
 };
 
-/** The `two_factor` section's fields on a read that did not happen. */
 const UNREAD_TWO_FACTOR: TwoFactorSettings = {
   enabled: null,
   services: null,
@@ -334,10 +241,7 @@ export const securityConfig: ReadOnlyTool = {
   requiredRole: Role.ReadOnly,
   mutating: false,
   async handler({ system }) {
-    // Both reads are issued before either is awaited, so neither waits on the
-    // other, and neither can fail the tool: "is this box hardened" and "is
-    // two-factor on" are separately useful answers, and losing one must not
-    // lose the other.
+    // Neither read can fail the tool.
     const [security, twoFactor] = await Promise.all([
       readSecurity(system),
       readTwoFactor(system),

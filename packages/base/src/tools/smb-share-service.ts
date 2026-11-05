@@ -13,57 +13,33 @@ import {
 import { SMB_SERVICE } from '@/tools/smb';
 
 /**
- * The SMB service behind a new share: what `smb_share_create`'s plan says about
- * it, the two calls that start it and keep it starting at boot, and the read
- * after them (truenas-mcp#55). Internal like `common.ts`, and not a family.
+ * The SMB service behind a new share: `smb_share_create`'s plan sentence about
+ * it, the start and start-at-boot calls, and the read after them. A share
+ * created while `cifs` is stopped reads as a success and nobody can connect.
  *
- * A share created while `cifs` is stopped reads as a success and nobody can
- * connect to it. So by default the create is followed by `service.control`
- * START and `service.update` with `enable: true`, each its own plan step, and
- * `start_service: false` leaves the service alone for an administrator staging
- * shares. The two calls are the ones `service_control` and
- * `service_set_start_on_boot` make, and the service is read through
- * `services.ts`'s own `attemptService`, so a service has one reading (#44).
- *
- * THE TWO CALLS ARE SENT WHATEVER THE SERVICE READ AS. The plan reads the
- * service and states what it found, and `execute` does not read it before the
- * calls or skip one: the token binds the arguments and not the plan, so a call
- * skipped on a fresh reading would be `execute` branching on state the token
- * cannot bind (#119). Whether the middleware treats a START of a running
- * service as a no-op is `(unconfirmed)`, as `service_control` says, and the plan
- * says so where the service read as running.
- *
- * Both calls come after the create, so the create's failure is still the
- * tool's, and theirs are data in the result (#198): the share exists by then.
+ * The two calls are sent whatever the service read as: `execute` may not
+ * branch on state the confirmation token cannot bind. Both come after the
+ * create, so their failures are data in the result, not thrown.
  */
 
-/** How long the start's job is watched before the result reports what it has. */
 const SMB_START_WATCH_MS = 30_000;
 
-/** Seconds, for the plan and the result, so the bound is stated in one unit. */
 export const SMB_START_WATCH_SECONDS = SMB_START_WATCH_MS / 1000;
 
-/** The params of the start, typed off the JOB directory as `service_control`'s are. */
+/** Typed off the job directory: `service.control` is a job method. */
 const START_PARAMS: JobParams<ApiSurface, 'service.control'> = ['START', SMB_SERVICE];
 
-/** The params of the boot setting, the one field `service_set_start_on_boot` sends. */
 const START_ON_BOOT_PARAMS: CallParams<ApiSurface, 'service.update'> = [SMB_SERVICE, { enable: true }];
 
-/** Whether the service is running, as the plan and the result both read a state. */
 type Running = 'YES' | 'NO' | 'UNKNOWN';
 
-/**
- * YES only for `RUNNING` and NO only for `STOPPED`, the two words
- * `services_status` names; any other word, and a state not read, is UNKNOWN and
- * never read as running.
- */
+/** Any word other than `RUNNING` or `STOPPED`, or none, is UNKNOWN. */
 function runningOf(state: string | null): Running {
   if (state === 'RUNNING') return 'YES';
   if (state === 'STOPPED') return 'NO';
   return 'UNKNOWN';
 }
 
-/** What the plan says the service is, from one read made when the plan is made. */
 function readingSentence(attempt: ServiceAttempt): string {
   if (attempt.error !== null) {
     return (
@@ -93,11 +69,7 @@ function readingSentence(attempt: ServiceAttempt): string {
   return `When this plan was made the SMB service (\`${SMB_SERVICE}\`) ${running}, and ${atBoot}.`;
 }
 
-/**
- * What the create step says about the service, for either value of
- * `start_service`. Leaving it alone is stated in terms of whether anyone can
- * connect, because that is the reading the share's own success hides.
- */
+/** Leaving the service alone is stated as whether anyone can connect. */
 function createServiceSentence(attempt: ServiceAttempt, start: boolean): string {
   const reading = readingSentence(attempt);
   if (start) {
@@ -123,7 +95,6 @@ function createServiceSentence(attempt: ServiceAttempt, start: boolean): string 
   );
 }
 
-/** The start step, which says it is sent whatever the plan-time reading said. */
 function startStep(attempt: ServiceAttempt): PlanStep {
   const already =
     attempt.reading?.state === 'RUNNING'
@@ -145,7 +116,6 @@ function startStep(attempt: ServiceAttempt): PlanStep {
   };
 }
 
-/** The boot step: the one field `service_set_start_on_boot` sends. */
 function startOnBootStep(attempt: ServiceAttempt): PlanStep {
   const already =
     attempt.reading?.start_on_boot === true
@@ -163,7 +133,6 @@ function startOnBootStep(attempt: ServiceAttempt): PlanStep {
   };
 }
 
-/** The read after every call, which is what the result's `smb_service` reports. */
 function serviceReadStep(): PlanStep {
   return {
     method: 'service.query',
@@ -178,10 +147,8 @@ function serviceReadStep(): PlanStep {
 }
 
 /**
- * The create step's `caution` where the service is left alone: whether anyone
- * can connect, which the share's own success hides. Absent where it starts the
- * service, and where it read as running and not read as off at boot: a boot
- * setting that could not be read is the description's to state, not a claim.
+ * Absent where the service is started, and where it read as running and not
+ * as off at boot: an unread boot setting is the description's to state.
  */
 function createServiceCaution(attempt: ServiceAttempt, start: boolean): string | undefined {
   if (start) return undefined;
@@ -197,10 +164,9 @@ function createServiceCaution(attempt: ServiceAttempt, start: boolean): string |
 }
 
 /**
- * The service half of `smb_share_create`'s plan: a sentence and a caution for
- * the create step, and the steps after it. The plan-time read is not a step,
- * since `execute` does not make it (#119), and its failure is stated rather
- * than failing the plan (#154).
+ * The service half of `smb_share_create`'s plan. The plan-time read is not a
+ * step, since `execute` does not make it, and its failure is stated rather
+ * than failing the plan.
  */
 export async function smbServicePlan(
   ctx: ToolContext,
@@ -215,15 +181,13 @@ export async function smbServicePlan(
   };
 }
 
-/** How the start went: its rejection before any job was seen, or the watch. */
+/** `call_error` is a rejection before any job was seen. */
 type StartOutcome = { call_error: string | null } & WatchedJob;
 
-/** What the boot setting call did. */
 interface StartOnBootOutcome {
   call_error: string | null;
 }
 
-/** The result's account of the service. */
 export interface SmbServiceOutcome {
   service: string;
   start_service: boolean;
@@ -236,7 +200,6 @@ export interface SmbServiceOutcome {
   running: Running;
 }
 
-/** A start whose call failed before any job was seen, in the watch's own fields. */
 function failedStart(reason: unknown): StartOutcome {
   return {
     call_error: errorText(reason),
@@ -274,10 +237,7 @@ async function setStartOnBoot(ctx: ToolContext): Promise<StartOnBootOutcome> {
   }
 }
 
-/**
- * The calls after the create, made or not by `start` alone, and the read after
- * them. Nothing here throws: the share already exists.
- */
+/** Nothing here throws: the share already exists. */
 export async function smbServiceAfterCreate(ctx: ToolContext, start: boolean): Promise<SmbServiceOutcome> {
   const started = start ? await startService(ctx) : null;
   const booted = start ? await setStartOnBoot(ctx) : null;
@@ -296,7 +256,7 @@ export async function smbServiceAfterCreate(ctx: ToolContext, start: boolean): P
   };
 }
 
-/** How to read `smb_service`; part of `smb_share_create`'s result guidance. */
+/** Part of `smb_share_create`'s result guidance. */
 export const SMB_SERVICE_GUIDANCE =
   '`smb_service` says whether the share can be reached, which `share` does not: ' +
   'A SHARE THAT EXISTS IS NOT A SHARE ANYONE CAN CONNECT TO. `start_service` is ' +

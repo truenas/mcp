@@ -12,23 +12,12 @@ import {
   notAList,
 } from '@/tools/common';
 
-/** Hardware inventory: the physical disks under the pools.
+/**
+ * Hardware inventory: the physical disks under the pools.
  *
- * `storage_pool_status` reports pools as units and says nothing about the
- * devices beneath them, so "which disks are there", "what is unassigned" and
- * "which model and size is each" have no inventory to reason over without this.
- *
- * Physical placement is not among them: `enclosure` (the shelf and slot a disk
- * sits in) is dropped, so this cannot answer "do I have a spare bay". It
- * answers the weaker "do I have an unassigned disk", via `pool`.
- *
- * The mapping below is an allowlist rather than a trim, which matters more here
- * than for the other read-only tools: a `disk.query` row carries the SED
- * passphrase (`passwd`) and its KMIP key id, and naming the output fields
- * explicitly is what keeps them out of the tool result and so out of the
- * conversation. Serial numbers are identifying but not secret, and are response
- * data rather than arguments, so the "no secrets as arguments" rule in
- * `catalog/tool.ts` is not in play.
+ * A `disk.query` row carries the SED passphrase (`passwd`) and its KMIP key id,
+ * so the allowlist below is a credential boundary. Serial numbers are
+ * identifying but not secret.
  */
 
 export const disksList: ReadOnlyTool = {
@@ -44,12 +33,8 @@ export const disksList: ReadOnlyTool = {
   mutating: false,
   async handler({ system }) {
     const disks = await firstValueFrom(
-      // Filters and options are inlined so the call's own parameter types
-      // apply, as in storage.ts. `extra.pools` is what makes the middleware
-      // attach each disk's owning pool; the client types `extra` as an open
-      // `Record<string, unknown>`, so it carries the key without confirming
-      // it — which is why the mapping below treats an absent `pool` as its
-      // own state rather than assuming the request was honoured.
+      // `extra.pools` attaches each disk's pool. `extra` is an open record, so
+      // the key is unconfirmed and an absent `pool` is its own state below.
       system.client.api.query('disk.query', [], { extra: { pools: true } }),
     );
     return disks.map((disk) => ({
@@ -57,90 +42,33 @@ export const disksList: ReadOnlyTool = {
       model: disk['model'],
       serial: disk['serial'],
       size_bytes: disk['size'],
-      // Two distinct fields the middleware happens to name similarly: `type`
-      // is the medium (HDD/SSD), `transfermode` is the link mode (e.g. Auto,
-      // SATA300).
       type: disk['type'],
       transfermode: disk['transfermode'],
-      // Spread rather than assigned: `pool: undefined` and no `pool` key are
-      // the same after JSON serialization but not to a caller reading the
-      // object, and the two states this has to keep apart are "in no pool"
-      // (null) and "membership not reported" (absent).
+      // Null is "in no pool"; an absent key is "membership not reported".
       ...('pool' in disk ? { pool: disk['pool'] } : {}),
     }));
   },
 };
 
 /**
- * How hot the disks are running, and how that has moved.
+ * Disk temperatures, and optionally how they have moved.
  *
- * `storage_pool_status` reports a pool as DEGRADED once a device has already
- * failed, and `alerts_list` reports a temperature threshold that has already
- * been crossed. Neither answers "which disk is running hot but has not tripped
- * anything yet", which is the question with time still on it and is the whole
- * of why this tool exists.
+ * Only temperature: the client declares no `smart.*` method, so test results,
+ * error counts and power-on hours are unreachable.
  *
- * IT REPORTS TEMPERATURE AND NOTHING ELSE FROM SMART. No test results, no error
- * history, no power-on hours: there is no `smart.*` method anywhere in the eight
- * version directories the pinned client ships, so those are not reachable from
- * this repository at all. The name says `temperature` for that reason — a
- * `disks_smart_status` reporting only a temperature would be a name promising
- * what the data cannot hold, which is `storage_scrub_history`'s review finding
- * (#97's first bullet) made on purpose rather than by accident.
+ * Unconfirmed, and stated in the description rather than assumed:
+ * - `disk.temperatures` is declared `Record<string, unknown>`, so both value
+ *   shapes are read: a bare number is the temperature, a record is read through
+ *   `TEMPERATURE_KEYS`.
+ * - Whether reading a temperature wakes a spun-down disk. The default of every
+ *   disk is kept; the description tells a caller with parked disks to name them.
  *
- * THREE THINGS ABOUT THE CURRENT-TEMPERATURE READ ARE UNCONFIRMED, and each is
- * handled by saying so rather than by assuming:
- *
- * - **The per-disk value shape.** `disk.temperatures` is declared
- *   `Record<string, unknown>` — once, in the oldest directory, with no later
- *   one narrowing it — so the client says a record keyed by something is there
- *   and nothing whatever about what the values are. Both plausible shapes are
- *   read: a bare number is the temperature, and a record is read through
- *   `TEMPERATURE_KEYS`. Neither is forwarded.
- * - **The key names inside that record**, which are a considered guess in the
- *   #98 sense. `unreported_fields` names every key a record actually carried
- *   whose value is not reported, built from the keys that produced a value and
- *   never from the allowlist, so a caller seeing three nulls beside a full list
- *   is looking at an allowlist that does not fit this system rather than at a
- *   disk reporting nothing.
- * - **Whether reading a temperature wakes a spun-down disk.** THIS COULD NOT BE
- *   ESTABLISHED. The client's types say nothing about it — `standby`,
- *   `smartctl` and `powermode` appear nowhere near these methods — and no live
- *   system was available to watch. It is stated as unestablished in the
- *   description, with the consequence named, rather than settled by a guess in
- *   either direction: asserting "this does not wake disks" is exactly the
- *   description-promising-more-than-the-read-delivers defect, and asserting the
- *   opposite would be it too. The unbounded default (no `disks`, every disk)
- *   is kept because the ticket's scope names it and the risk is unestablished
- *   rather than established; a caller that has deliberately parked disks is
- *   told to name the ones it wants.
- *
- * THE AGGREGATE IS THE OPPOSITE CASE and is behind an argument for it. Its keys
- * ARE declared (`DiskTemperatureAggEntry` is `{ min, max, avg }`), so nothing
- * about it is guessed — but it is a second call per invocation for history most
- * callers do not want, all three of its fields are nullable, and it answers a
- * different question from the rest of the tool: how a temperature has MOVED, out
- * of the recorded metrics, rather than what it IS right now, off the device. So
- * it is read only when `history_days` asks for it, and `history` says whether it
- * was asked for and whether it could be read. Leaving it out of this tool was
- * the other defensible answer; it is in because the question "is this disk
- * getting hotter" is the one a current reading cannot answer on its own.
- *
- * `disk.temperature_alerts` is deliberately not read. It answers `Alert[]`,
- * which `alerts_list` already normalizes, and reading it here would be a second
- * drifting opinion about an alert's shape. The description points at that tool.
+ * `disk.temperature_alerts` is not read; `alerts_list` already reads alerts.
  */
 
 /**
- * The keys this tool reads out of one disk's temperature record, in one place
- * because they are used twice — once to read the value, once to work out which
- * keys were left unreported.
- *
- * THESE NAMES ARE THE UNCONFIRMED PART OF THIS TOOL, in the same way and for
- * the same reason as `nfs.ts`'s `INFO_KEYS`: the record's contents are not
- * described anywhere in the client, and no live system was available to read
- * them off. Guessing wrong costs nulls rather than wrong answers, and
- * `unreported_fields` is what makes the guess visible from outside.
+ * Key names inside one disk's temperature record. A guess: the client does not
+ * describe the record. `unreported_fields` makes a wrong guess visible.
  */
 const TEMPERATURE_KEYS = {
   temperature: 'temp',
@@ -148,27 +76,19 @@ const TEMPERATURE_KEYS = {
   critical: 'crit',
 } as const;
 
-/** The keys of one aggregate entry. Declared by the client, so not a guess. */
+/** Declared by the client (`DiskTemperatureAggEntry`), so not a guess. */
 const AGGREGATE_KEYS = { min: 'min', max: 'max', avg: 'avg' } as const;
 
-/** How many days of history a bare `history_days` that could not be read asks for. */
+/** Used where `history_days` was passed but could not be read. */
 const DEFAULT_HISTORY_DAYS = 7;
 
-/**
- * The longest history this tool will ask for.
- *
- * The aggregate is three numbers however wide the window is, so the bound is
- * about what the system is asked to scan rather than about the response size.
- */
+/** Bounds what the system is asked to scan; the response is three numbers either way. */
 const MAX_HISTORY_DAYS = 90;
 
-/** What a read that answered with something other than a record is reported as. */
 const NOT_A_RECORD = 'the system answered with something other than a record of temperatures';
 
-/** What a listing that answered with something other than a list is reported as. */
 const NOT_A_LIST = notAList('disks');
 
-/** One disk's temperature, the thresholds it is judged against, and its history. */
 interface DiskTemperature {
   name: string;
   temperature_reported: boolean;
@@ -183,20 +103,14 @@ interface DiskTemperature {
   } | null;
 }
 
-/** A record the system answered with, or the reason there is none. */
 interface Read {
   record: Record<string, unknown> | null;
   error: string | null;
 }
 
 /**
- * The disks the caller asked about, or null for "every disk on the system".
- *
- * A malformed argument throws rather than being read past, as `vm_logs` and
- * `audit_log_query` do with theirs: silently dropping an unreadable entry would
- * answer about fewer disks than were asked for while looking like a complete
- * answer, and a caller naming devices is making a claim about which ones it
- * wants rather than describing what it found.
+ * The disks the caller asked about, or null for every disk. A malformed entry
+ * throws rather than being dropped, which would answer about fewer disks.
  */
 function requestedDisks(raw: unknown): string[] | null {
   if (raw == null) return null;
@@ -208,34 +122,15 @@ function requestedDisks(raw: unknown): string[] | null {
   });
 }
 
-/** How many days of history to read, or null where none was asked for. */
 function requestedHistoryDays(raw: unknown): number | null {
   if (raw == null) return null;
   return effectiveLimit(raw, DEFAULT_HISTORY_DAYS, MAX_HISTORY_DAYS);
 }
 
 /**
- * Every disk the system lists, by the name `disks_list` reports.
- *
- * The call is inlined rather than shared with `disks_list` above, for the reason
- * `reporting.ts` gives for inlining its two: the client types `query` per
- * method, so a method name reaching it through a variable widens to `string` and
- * no longer selects an overload.
- *
- * `extra.pools` is not asked for here — pool membership is `disks_list`'s
- * answer and this tool reports none of it, so asking would be asking the
- * middleware to do work whose result is dropped.
- *
- * A listing that cannot be read is fatal rather than reported beside an answer:
- * both reads below need the names, so there is no partial answer left to give.
- *
- * A rejection is not the only way it can fail to produce names. `query` types
- * its answer as a plain array of rows, and that is a claim about what the
- * middleware sends rather than the value received — the call directory declares
- * `disk.query` as answering a union that also admits a bare row and a count. So
- * a non-list answer is raised exactly like a rejection, and NOT read as a system
- * that lists no disks: an empty result is defined as "the system lists none",
- * which is a claim this read did not establish.
+ * Every disk name the system lists. Fatal where it cannot be read, since both
+ * later reads need the names; a non-list answer is raised too, never read as
+ * "no disks".
  */
 async function allDiskNames(system: SystemHandle): Promise<string[]> {
   const rows: unknown = await firstValueFrom(system.client.api.query('disk.query'));
@@ -246,7 +141,6 @@ async function allDiskNames(system: SystemHandle): Promise<string[]> {
   });
 }
 
-/** One read that answers with a record, with a failure caught and named. */
 async function readRecord(read: () => Promise<unknown>): Promise<Read> {
   try {
     const answer = await read();
@@ -258,7 +152,6 @@ async function readRecord(read: () => Promise<unknown>): Promise<Read> {
   }
 }
 
-/** What one disk's aggregate entry says, or null where there was none to read. */
 function readRecent(value: unknown): DiskTemperature['recent'] {
   const entry = recordOrNull(value);
   if (entry === null) return null;
@@ -270,10 +163,8 @@ function readRecent(value: unknown): DiskTemperature['recent'] {
 }
 
 /**
- * One disk's row, read out of whatever the two records held under its name.
- *
- * `Object.hasOwn` rather than `in`, which walks the prototype: a disk named
- * `constructor` would otherwise report as present in every response.
+ * One disk's row. `Object.hasOwn` rather than `in`, which walks the prototype
+ * and would report a disk named `constructor` as present.
  */
 function readDiskTemperature(
   name: string,
@@ -295,10 +186,8 @@ function readDiskTemperature(
 
   const value = temperatures[name];
   const record = recordOrNull(value);
-  // A value that is not a record is read as the temperature itself, which is
-  // the shape a system carrying no thresholds is expected to answer with. It
-  // names no keys, so there is nothing for `unreported_fields` to hold — null
-  // there says "this entry was not a record", not "every key is reported".
+  // A non-record is read as the temperature itself; `unreported_fields` is
+  // null because the entry named no keys.
   if (record === null) {
     return {
       name,
@@ -311,11 +200,8 @@ function readDiskTemperature(
     };
   }
 
-  // Which allowlisted keys the record actually answered with a value for,
-  // accumulated as the fields are read rather than restated from
-  // `TEMPERATURE_KEYS`: a key whose value the guard rejected is not reported and
-  // has to reach `unreportedKeys` as such, which is what covers the second way
-  // an unconfirmed allowlist is wrong.
+  // Built from the keys that produced a value, not from `TEMPERATURE_KEYS`, so
+  // a right key with a value of the wrong type is still named as unreported.
   const reported: string[] = [];
   const fromRecord = (key: string): number | null => {
     const read = numberOrNull(record[key]);
@@ -441,18 +327,12 @@ export const disksTemperature: ReadOnlyTool = {
   requiredRole: Role.ReadOnly,
   mutating: false,
   async handler({ system }, args) {
-    // Both arguments are resolved before anything is read, so a malformed one
-    // is an error rather than a read issued over the wrong devices.
     const requested = requestedDisks(args['disks']);
     const days = requestedHistoryDays(args['history_days']);
 
-    // `disk.temperature_agg` requires names where `disk.temperatures` takes
-    // them optionally, so the "all disks" path needs the listing first. Both
-    // reads are then issued together rather than one after the other.
+    // `disk.temperature_agg` requires names, so "all disks" lists them first.
     const names = requested ?? (await allDiskNames(system));
-    // Nothing to ask about, so nothing is asked: a system with no disks answers
-    // with an empty list rather than with a read over every disk, which is what
-    // an empty `names` would otherwise become.
+    // An empty `names` would otherwise be read as every disk.
     if (names.length === 0) {
       return {
         disks: [],
@@ -461,9 +341,6 @@ export const disksTemperature: ReadOnlyTool = {
       };
     }
 
-    // The names are passed explicitly even where the caller asked for all of
-    // them, so the disks reported on are the ones this tool resolved rather
-    // than whatever the middleware would have chosen for an omitted argument.
     const [temperatures, aggregates] = await Promise.all([
       readRecord(() =>
         firstValueFrom(system.client.api.call('disk.temperatures', [names, true])),
@@ -491,42 +368,22 @@ export const disksTemperature: ReadOnlyTool = {
 };
 
 /**
- * `disk_identify`: turning one disk's enclosure locate light on or off.
+ * `disk_identify`: one disk's enclosure locate light.
  *
- * THE SLOT IS FOUND BY THE DISK'S DEVICE NAME IN `enclosure2.query`, NOT
- * THROUGH `disk.query`'s `enclosure`. The ticket's route was `disk.query`'s
- * `enclosure: { number, slot }` mapped to an enclosure id. That route does not
- * exist, read from the middleware source (`truenas/middleware` master,
- * 2026-10-22). `enclosure` is computed from a database column,
- * `disk_enclosure_slot`, as `number * 1000 + slot`, and neither `disk.py` nor
- * `disk_/sync.py` writes that column. And no `enclosure2.query` entry has a
- * `number`: its top-level keys are `id`, `name`, `model`, `controller`,
- * `elements` and `label`. So there is no number to map from. `set_slot_status`
- * looks the enclosure up by `id` and the slot by its key under
- * `elements['Array Device Slot']`, and every slot element there carries `dev`,
- * the device name sysfs maps into it. Finding that `dev` gives the two values
- * the call takes, read from the same record it validates against.
+ * The slot is found by matching the disk's name to a slot's `dev` in
+ * `enclosure2.query`, not through `disk.query`'s `enclosure`: in the middleware
+ * source nothing writes the column that field is computed from, and no
+ * enclosure entry has the `number` it would map to. `set_slot_status` takes the
+ * enclosure `id` and the slot key under `elements['Array Device Slot']`.
  *
- * KEYS READ, ALL CONFIRMED FROM THE SAME SOURCE rather than guessed, so this
- * is a plain allowlist and not #98's form: the enclosure's `id` and `label`
- * (the middleware sets `label` to the user's label or else `name`), and per
- * slot `dev`, `supports_identify_light` and `drive_bay_light_status`. The last
- * is `"ON"`, `"OFF"` or null, read from the slot's sysfs `locate` attribute,
- * and is null where the slot does not support reading it. Not checked against a
- * live system with a shelf.
- *
- * WHAT CAN BE READ BACK IS THE KERNEL'S `locate` STATE, NOT THE LED. A result
- * reading `ON` is sysfs saying the slot's locate bit is set. No read says the
- * light is physically lit, and the guidance says so.
+ * The keys read were confirmed from the middleware source, not a live system.
+ * `drive_bay_light_status` is the slot's sysfs `locate` bit, not the LED.
  */
 
-/** The element type, under an enclosure's `elements`, that holds disk slots. */
 const DISK_SLOT_ELEMENT = 'Array Device Slot';
 
-/** Where a caller gets a disk name from. */
 const DISK_NAMES_FROM = 'names come from `disks_list`';
 
-/** What `disk_identify` was asked to do. */
 interface IdentifyArgs {
   disk: string;
   on: boolean;
@@ -546,16 +403,13 @@ function parseIdentifyArgs(args: Record<string, unknown>): IdentifyArgs {
 interface IdentifiedDisk {
   serial: string | null;
   model: string | null;
-  /** The pool's name, null for "in no pool", undefined for "membership not reported". */
+  /** Null for "in no pool", undefined for "membership not reported". */
   pool: string | null | undefined;
 }
 
 /**
- * Reads the disk by name, or fails naming it. Plan-time only and not a step:
- * `execute` does not make this call (#192).
- *
- * The row is found by `name` rather than taken first, because a filter that did
- * not apply comes back as every disk (#121).
+ * Reads the disk by name, or fails naming it. Plan-time only, so not a step.
+ * The row is matched by `name`, since a dropped filter returns every disk.
  */
 async function readIdentifiedDisk(ctx: ToolContext, disk: string): Promise<IdentifiedDisk> {
   const rows: unknown = await firstValueFrom(
@@ -571,18 +425,15 @@ async function readIdentifiedDisk(ctx: ToolContext, disk: string): Promise<Ident
   };
 }
 
-/** The slot a disk sits in, as one `enclosure2.query` entry reports it. */
 interface DiskSlot {
   enclosureId: string;
   enclosureLabel: string | null;
   slot: number;
-  /** `supports_identify_light`, or null where it could not be read. */
   supportsIdentify: boolean | null;
   /** `drive_bay_light_status`: `ON`, `OFF`, or null where none was reported. */
   light: string | null;
 }
 
-/** Every slot element in one enclosure entry, with its key, or null where they could not be read. */
 function slotElements(enclosure: Record<string, unknown>): [string, Record<string, unknown> | null][] | null {
   const elements = recordOrNull(enclosure['elements']);
   const slots = elements === null ? null : recordOrNull(elements[DISK_SLOT_ELEMENT]);
@@ -590,7 +441,6 @@ function slotElements(enclosure: Record<string, unknown>): [string, Record<strin
   return Object.entries(slots).map(([key, value]) => [key, recordOrNull(value)]);
 }
 
-/** A slot key read as the number `set_slot_status` takes, or null where it is not one. */
 function slotNumber(key: string): number | null {
   return /^\d+$/.test(key) ? Number(key) : null;
 }
@@ -611,9 +461,8 @@ function slotOf(enclosure: Record<string, unknown>, key: string, element: Record
 }
 
 /**
- * The enclosure entries the system listed, null for one that was not a record,
- * or a throw where the answer was not a list. An unreadable entry is kept as a
- * null so that it is counted: it could be the one holding the disk (#93).
+ * The enclosure entries, null for one that was not a record. An unreadable
+ * entry is kept so it is counted: it could be the one holding the disk.
  */
 async function readEnclosures(ctx: ToolContext): Promise<(Record<string, unknown> | null)[]> {
   const rows: unknown = await firstValueFrom(ctx.system.client.api.query('enclosure2.query'));
@@ -624,12 +473,9 @@ async function readEnclosures(ctx: ToolContext): Promise<(Record<string, unknown
 }
 
 /**
- * Finds the one slot whose `dev` is the disk, or fails saying why there is none
- * to send. Made at plan time AND again by `execute`, because the token binds the
- * disk's name and not the enclosure and slot the plan found it in (#181).
- *
- * A disk listed in two slots is refused, not resolved: lighting one of them
- * could light the wrong bay, which is the outcome this tool exists to prevent.
+ * The one slot whose `dev` is the disk, or a refusal. Made again by `execute`,
+ * because the token binds the disk's name and not the slot the plan found. A
+ * disk listed in two slots is refused: either could be the wrong bay.
  */
 async function findDiskSlot(ctx: ToolContext, disk: string): Promise<DiskSlot> {
   const enclosures = await readEnclosures(ctx);
@@ -668,7 +514,7 @@ async function findDiskSlot(ctx: ToolContext, disk: string): Promise<DiskSlot> {
   return slot;
 }
 
-/** The middleware refuses a slot that does not support identification, so the plan refuses first (#161). */
+/** The middleware refuses a slot that does not support identification, so the plan refuses first. */
 function identifyRefusal(disk: string, slot: DiskSlot): string | null {
   if (slot.supportsIdentify !== false) return null;
   return (
@@ -761,7 +607,7 @@ export const diskIdentify: MutatingTool = {
   requiredRole: Role.Full,
   mutating: true,
   destructiveness: 'reversible',
-  // A disk name means a different disk on every system (truenas-mcp#73).
+  // A disk name means a different disk on every system.
   singleSystem: true,
   normalizeArgs(rawArgs) {
     const { disk, on } = parseIdentifyArgs(rawArgs);
@@ -799,8 +645,8 @@ export const diskIdentify: MutatingTool = {
   },
   async execute(ctx, rawArgs) {
     const args = parseIdentifyArgs(rawArgs);
-    // Not caught: this read is what the call's params come from, so where it
-    // fails there is nothing to send — a refusal, not a branch (#181).
+    // Not caught: the call's params come from this read, so a failure here is
+    // a refusal before anything is sent.
     const slot = await findDiskSlot(ctx, args.disk);
     const refusal = identifyRefusal(args.disk, slot);
     if (refusal !== null) throw new Error(refusal);

@@ -563,7 +563,7 @@ describe('system_dataset_config', () => {
 
   it("drops middleware's internal naming and surfaces no field a later release adds", async () => {
     // `id`, `uuid` and `basename` are declared on the payload and deliberately
-    // absent from the result (#102), and the allowlist is what keeps a field a
+    // absent from the result, and the allowlist is what keeps a field a
     // later TrueNAS release adds out of it.
     const row = await readFrom(config({ dataset_quota: 'added by a later TrueNAS release' }));
     expect(Object.keys(row)).toEqual(['pool', 'pool_set', 'path']);
@@ -837,7 +837,7 @@ describe('dataset_permissions', () => {
 
   it("ignores the stat payload's own acl boolean and the ACL read's own owner", async () => {
     // Neither reaches the result: the first has no stated meaning on the
-    // surface (#102), the second is the ownership section's one derivation.
+    // surface, the second is the ownership section's one derivation.
     const { ownership, acl: section } = await sectionsOf({
       stats: { ['/mnt/tank/apps']: stat({ acl: true, uid: 3100 }) },
       acls: { ['/mnt/tank/apps']: acl({ uid: 0, user: 'root', trivial: true }) },
@@ -1020,9 +1020,8 @@ describe('dataset_permissions', () => {
     ]);
     expect(result['children_truncated']).toBe(false);
     expect(result['children_limit']).toBe(50);
-    // Every dataset, since the descendants are matched on the response — and
-    // `retrieve_children` is what makes the middleware walk the tree that
-    // produces that flat listing, as the two tools above pass it for.
+    // Every dataset, since the descendants are matched on the response; a
+    // listing of every dataset needs `retrieve_children`, the walk.
     expect(query).toHaveBeenCalledWith('pool.dataset.query', [], {
       extra: { retrieve_children: true, properties: [] },
     });

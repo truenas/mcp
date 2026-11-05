@@ -2,11 +2,7 @@ import { appendFileSync, chmodSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 
-/**
- * Creates the trace file (and parent directories) up front, so an unusable
- * path fails loudly at startup — before anything is serving — instead of
- * killing an already-connected server when the first frame arrives.
- */
+/** Creates the trace file up front, so an unusable path fails at startup, not at the first frame. */
 export function prepareTraceFile(path: string): void {
   mkdirSync(dirname(path), { recursive: true });
   // Frames include confirmation tokens and tool arguments — created 0600.
@@ -18,17 +14,11 @@ export function prepareTraceFile(path: string): void {
 }
 
 /**
- * Debug facility: appends every JSON-RPC frame crossing the transport — both
- * directions — as JSONL, so a session driven by an MCP host (Claude Desktop)
- * can be observed with `tail -f trace.jsonl | jq`.
+ * Debug facility: appends every JSON-RPC frame, both directions, as JSONL.
+ * Synchronous appends keep the frame order exact.
  *
  * Must be called AFTER the server is connected: the SDK assigns
  * `transport.onmessage` during connect, and this wraps whatever is there.
- * Frames delivered before the wrap is installed would be missed — in practice
- * none are, because connect resolves before the event loop reads the first
- * stdin bytes, so even the initialize handshake is captured.
- * Synchronous appends keep frame ordering exact; this is a debug tool, not a
- * production path.
  */
 export function enableTracing(transport: Transport, path: string): void {
   const record = (dir: 'recv' | 'send', message: unknown): void => {

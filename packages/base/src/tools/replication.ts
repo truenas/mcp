@@ -20,92 +20,28 @@ import {
 import { replicationEffect } from '@/tools/task-effects';
 
 /**
- * Replication family: the replication tasks that exist, how their last run went,
- * and which peer each of them replicates with.
- *
- * `snapshots_list` shows the snapshots a system holds, which is what a task
- * replicates and not whether it did. Replication is the difference between a
- * snapshot and a backup, and a task that has been failing quietly for weeks
- * looks, from the source system alone, exactly like one that is working — the
- * snapshots are all there either way. The task's own state record is the only
- * place that difference is visible.
- *
- * `replication_topology` answers the other half: WHO the other end is. A task's
- * state says a replication is working and never says what it is working
- * towards, so "is anything still replicating to the decommissioned box" and
- * "which node holds the offsite copy" are questions neither this system's
- * snapshots nor its task states can answer.
- *
- * `replication_run` is the family's one mutation: it runs an existing task now,
- * outside its schedule, so "back this up before I change something" does not
- * wait for the next window.
- */
-
-/**
- * The two states that describe a run that has ENDED, and so the only two under
- * which the recorded time is a finish time.
- *
- * The system holds one state record per task, carrying the state and the
- * instant that state was recorded. Under `RUNNING` that instant is when the
- * current run began, and under `PENDING` or `HOLD` it is when the task entered
- * that state — reporting any of them as `finished_at` would name a real
- * timestamp as something it is not, which is worse than reporting none.
+ * The only states under which the recorded time is a finish time. Under
+ * `RUNNING` it is when the run began, and under `PENDING` or `HOLD` when the
+ * task entered that state.
  */
 const ENDED_STATES = new Set(['FINISHED', 'ERROR']);
 
-/**
- * {@link MAX_TIME_MS} from `common.ts` is what keeps one absurd recorded time
- * from taking the whole listing down with it, applied here to the instant a
- * task's state was recorded.
- */
-
-/**
- * The state record a replication task carries, restated with every field
- * optional and untyped.
- *
- * The client declares `state` as `{ [k: string]: unknown }` — an open record
- * naming nothing — so every field of it arrives as `unknown`, the same way a
- * ZFS property does in `storage.ts` and a scan record does in `pools.ts`. Only
- * the three fields read here are named.
- */
+/** The client declares `state` an open record, so every field arrives `unknown`. */
 interface RunState {
   state?: unknown;
   datetime?: unknown;
   error?: unknown;
 }
 
-/**
- * The task's state record, or null where the row carries nothing to read it
- * from.
- *
- * Guarded rather than asserted: the record arrives as `unknown`, and a row that
- * sends something other than an object is exactly the case an assertion would
- * have got wrong.
- */
 function runState(state: unknown): RunState | null {
   return typeof state === 'object' && state !== null ? (state as RunState) : null;
 }
 
 /**
- * The state of the task's last run: the system's own state string, or
- * `NEVER_RUN`, or null.
- *
- * `NEVER_RUN` is what the tool exists to keep separate from a failure. A task
- * the system has never run reports `PENDING` with no time recorded against it,
- * because the state record is created with the task and nothing has replaced it
- * — so the absence of a recorded time is the evidence, and a task that is
- * pending *again* after running carries the time it entered that state. That is
- * a reading of what the system sends rather than a guarantee it makes: the
- * field is untyped, so `PENDING` with a time is reported as plain `PENDING`,
- * which is true either way.
- *
- * Null is neither of those. It is a task whose state could not be read at all —
- * no record, or a record naming no state — and it must not read as a task that
- * has never run, which is a fact about the task rather than about this tool.
- *
- * Any other state is passed through as the system spelled it, so a state a
- * later TrueNAS release adds reaches the caller rather than being flattened
- * into one of these.
+ * A never-run task reports `PENDING` with no recorded time (the record is
+ * created with the task), while a task pending again after a run carries one.
+ * That is a reading of what the system sends, not a guarantee. Null is a state
+ * that could not be read, never `NEVER_RUN`. Unknown states pass through.
  */
 function lastRunState(state: RunState | null): string | null {
   if (state === null) return null;
@@ -114,27 +50,11 @@ function lastRunState(state: RunState | null): string | null {
   return reported === 'PENDING' && state.datetime == null ? 'NEVER_RUN' : reported;
 }
 
-/**
- * When the last run ended, as an ISO 8601 UTC timestamp, or null where nothing
- * this tool can read says a run ended.
- *
- * The state must be one that describes an ended run — see {@link ENDED_STATES}
- * — before the recorded time is read as a finish time at all.
- */
 function finishedAt(state: RunState | null, reported: string | null): string | null {
   if (state === null || reported === null || !ENDED_STATES.has(reported)) return null;
   return isoOrNull(jobMillis(state.datetime));
 }
 
-/**
- * The datasets a task replicates from, as the strings among whatever the system
- * sent.
- *
- * The client types this a non-empty tuple of strings, which the middleware
- * enforces on creation; the guard is for a row that does not honour it, where
- * an entry that is not a dataset name is not a dataset and an absent list
- * leaves nothing to report rather than taking the listing down.
- */
 function sourceDatasets(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((entry) => typeof entry === 'string') : [];
 }
@@ -174,64 +94,33 @@ export const replicationStatus: ReadOnlyTool = {
   requiredRole: Role.ReadOnly,
   mutating: false,
   async handler({ system }) {
-    // No filters and no options: a system holds tens of replication tasks at
-    // most, and the state record this tool reads is part of a task row as it
-    // stands — there is no option that changes how it is nested and no volume
-    // to bound.
     const tasks = await firstValueFrom(system.client.api.query('replication.query'));
     return tasks.map((task) => {
       const state = runState(task.state);
-      // Read once and passed to `finishedAt`, so that the state reported and
-      // the decision about whether the recorded time is a finish time cannot
-      // be made from two different readings of the same record.
       const reported = lastRunState(state);
       return {
         id: task.id,
         name: task.name,
         direction: task.direction,
         transport: task.transport,
-        // Optional on the client's own type, so a middleware that omits it
-        // reports null rather than handing the caller an object missing a
-        // field the description promises — as `orNull` does in `pools.ts`.
-        // Not defaulted to true or false: a task whose switch cannot be read
-        // must not be presented as one that is definitely on or definitely
-        // off.
         enabled: task.enabled ?? null,
         source_datasets: sourceDatasets(task.source_datasets),
         target_dataset: task.target_dataset,
         state: reported,
         finished_at: finishedAt(state, reported),
-        // The text recorded with the state, never `errorText`'s stated absence:
-        // a run that recorded no error reports null.
+        // Null where none was recorded, never `errorText`'s stated absence.
         error: textOrNull(state?.error),
       };
     });
   },
 };
 
-/**
- * The one transport that has no peer: the task replicates within this system,
- * so there is no remote end to name and no credential to look one up with.
- *
- * Matched against what the system actually spelled, never defaulted to. A task
- * whose transport could not be read is NOT reported as local — that would be
- * the claim "this task has no peer", made from a field that said nothing.
- */
+/** Matched as spelled, never defaulted to: an unread transport is not "no peer". */
 const LOCAL_TRANSPORT = 'LOCAL';
 
-/** What a system answering `keychaincredential.query` with something else is reported as. */
 const NOT_A_CREDENTIAL_LIST = 'the system did not answer with a list of credentials';
 
-/**
- * Why a task's peer is named, or which of the ways it could not be.
- *
- * These are five separate causes rather than one absence, and the caller acts
- * differently on each: a task replicating locally has no peer to find, a task
- * whose credential was deleted has one nobody can name any more, and a task
- * this tool could not look up has one that is probably fine. Collapsing them
- * into a null `peer_host` would make "there is no remote end" and "this tool
- * did not manage to say" the same answer.
- */
+/** Separate causes because the caller acts differently on each, not one null `peer_host`. */
 type PeerStatus =
   /** `transport` is `LOCAL`: the task replicates within this system. */
   | 'LOCAL'
@@ -247,21 +136,11 @@ type PeerStatus =
   | 'HOST_NOT_REPORTED';
 
 /**
- * A stored SSH credential reduced to the peer it names, AND NOTHING ELSE.
- *
- * THIS IS THE CREDENTIAL BOUNDARY, and it is an allowlist for a sharper reason
- * than most in this repository. The client types a keychain credential's
- * `attributes` as `SSHKeyPair | SSHCredentials` — an UNTAGGED union, so the
- * compiler cannot tell which arm a row is, and one of the two arms is
- * `{ private_key?: string, public_key?: string }`. On the arm a replication
- * task actually uses, `private_key` is a NUMBER: the id of the separate
- * `SSH_KEY_PAIR` credential holding the key, so naming `host` and `port` never
- * brings key material with it. Reading the two fields BY NAME is what makes
- * that true whichever arm arrives, and what keeps the key out if a release ever
- * moves it. Tool results are recorded verbatim in the audit trail (S3.3);
- * forwarding `attributes`, or trimming known secrets out of it, would put an
- * SSH private key in one. `username`, `connect_timeout` and `remote_host_key`
- * are not read either — they are not the peer, and the description says so.
+ * THE CREDENTIAL BOUNDARY: a stored SSH credential reduced to the peer it
+ * names. `attributes` is an untagged union whose other arm carries
+ * `private_key`, so the compiler cannot tell the arms apart; reading `host`
+ * and `port` by name is what keeps key material out of results whichever arm
+ * arrives. Never forward or trim `attributes`.
  */
 interface Peer {
   name: string | null;
@@ -269,7 +148,6 @@ interface Peer {
   port: number | null;
 }
 
-/** The peer half of a reported task: the status and the four fields under it. */
 interface PeerReading {
   peer_status: PeerStatus;
   peer_host: string | null;
@@ -278,22 +156,16 @@ interface PeerReading {
   credential_name: string | null;
 }
 
-/** A stored credential row, reduced to the peer it names the moment it is read. */
 function peerOf(record: Record<string, unknown>): Peer {
   const attributes = recordOrNull(record['attributes']);
   return {
     name: textOrNull(record['name']),
     host: attributes === null ? null : textOrNull(attributes['host']),
-    // Reported as the credential records it, with no comparison against 22.
-    // The pinned surface declares `port?: number` and states no default, so
-    // "the port differs from the default" is not a fact this tool has read —
-    // asserting one would be a unit-suffix on a number nobody named (#96),
-    // one field over.
+    // No comparison against 22: the surface states no default port.
     port: attributes === null ? null : numberOrNull(attributes['port']),
   };
 }
 
-/** A peer that could not be named, under the status saying which way. */
 function unnamed(status: PeerStatus, credentialId: number | null = null): PeerReading {
   return {
     peer_status: status,
@@ -304,14 +176,7 @@ function unnamed(status: PeerStatus, credentialId: number | null = null): PeerRe
   };
 }
 
-/**
- * A credential that was reached, read as the task's peer.
- *
- * `NAMED` is the narrow claim that a host was read — a credential reached with
- * no readable host is `HOST_NOT_REPORTED` and not a peer named as nothing.
- * `peer_port` is reported either way, because the port is a fact the credential
- * recorded and dropping it would not make the missing host any clearer.
- */
+/** `NAMED` claims only that a host was read; the port is reported either way. */
 function named(peer: Peer, credentialId: number | null): PeerReading {
   return {
     peer_status: peer.host === null ? 'HOST_NOT_REPORTED' : 'NAMED',
@@ -323,18 +188,9 @@ function named(peer: Peer, credentialId: number | null): PeerReading {
 }
 
 /**
- * What a task's own row already says about its peer, or the id a second read
- * has to resolve.
- *
- * `ssh_credentials` arrives in two shapes and the difference decides whether a
- * second call is needed at all. The pinned client declares it as a whole
- * `KeychainCredentialEntry` — so the common case carries the host inside the
- * task row and NOTHING needs looking up — while the middleware also sends the
- * id-only form, which `tasks.ts` reads for a cloud sync task's `credentials`
- * and an rsync task's `ssh_credentials` for the same reason. Reading both is
- * the move `system_general_config` makes for `ui_certificate` (#102): where a
- * payload can arrive in more than one shape, a reading both shapes satisfy is
- * worth more than a guard written to the pinned one.
+ * The client declares `ssh_credentials` as the whole credential entry, but the
+ * middleware also sends a bare id, which needs a second read to resolve. Both
+ * shapes are read.
  */
 type PeerSource = { kind: 'read'; reading: PeerReading } | { kind: 'lookup'; id: number };
 
@@ -349,34 +205,18 @@ function peerSource(transport: string | null, credentials: unknown): PeerSource 
   return { kind: 'lookup', id };
 }
 
-/** The credential listing, by id — or the reason it could not be read. */
 interface CredentialLookup {
   peers: Map<number, Peer> | null;
   error: string | null;
 }
 
 /**
- * Every stored credential, reduced to a peer and keyed by id, with a failure
- * named rather than thrown.
- *
- * Caught because this is the SECOND read: the tasks were listed successfully,
- * and a credential listing that fails must leave every task still reported —
- * including the ones whose peer the task row already named. That is the section
- * seam `boot.ts` and `automated_tasks_list` use, with one supporting read
- * rather than several independent ones, so the reason is reported once beside
- * the list instead of repeated on every row.
- *
- * A row whose id cannot be read is dropped: it can never be the answer to a
- * lookup by id, and keeping it under some substitute key would make a task
- * match a credential that is not its own.
+ * A supporting read, so a failure is returned rather than thrown and every task
+ * is still reported. A row with no readable id is dropped, so no task matches a
+ * credential that is not its own.
  */
 async function readCredentials(system: SystemHandle): Promise<CredentialLookup> {
   try {
-    // No filters: a system holds a handful of stored credentials, and a filter
-    // is bandwidth rather than a control — an unrecognised query parameter is
-    // dropped rather than refused, so a filter that did not apply comes back as
-    // the whole table and is indistinguishable from one that matched
-    // everything (#121). The match by id below is what decides either way.
     const answer = await firstValueFrom(system.client.api.query('keychaincredential.query'));
     if (!Array.isArray(answer)) return { peers: null, error: NOT_A_CREDENTIAL_LIST };
     const peers = new Map<number, Peer>();
@@ -392,15 +232,11 @@ async function readCredentials(system: SystemHandle): Promise<CredentialLookup> 
   }
 }
 
-/** One task's peer, once the lookup (where one was needed) has been made. */
 function resolvePeer(source: PeerSource, lookup: CredentialLookup): PeerReading {
   if (source.kind === 'read') return source.reading;
   if (lookup.peers === null) return unnamed('CREDENTIAL_UNREADABLE', source.id);
   const found = lookup.peers.get(source.id);
-  // Absent from a listing that WAS read is the deleted credential: the task
-  // still references an id, and nothing on the system answers to it. That is a
-  // different answer from the listing being unreadable, and the task is
-  // reported under either rather than dropped.
+  // Absent from a listing that was read: a deleted credential.
   return found === undefined ? unnamed('CREDENTIAL_MISSING', source.id) : named(found, source.id);
 }
 
@@ -477,14 +313,8 @@ export const replicationTopology: ReadOnlyTool = {
   requiredRole: Role.ReadOnly,
   mutating: false,
   async handler({ system }) {
-    // No filters and no options, as `replication_status` reads the same method:
-    // a system holds tens of replication tasks at most, and every field read
-    // here is part of a task row as it stands.
     const tasks = await firstValueFrom(system.client.api.query('replication.query'));
     const sources = tasks.map((task) => {
-      // Read once and passed to `peerSource`, so that the transport reported
-      // and the decision that a task is local cannot be two different readings
-      // of the same field.
       const transport = textOrNull(task.transport);
       return {
         task: {
@@ -498,10 +328,7 @@ export const replicationTopology: ReadOnlyTool = {
         peer: peerSource(transport, task.ssh_credentials),
       };
     });
-    // The second read is made only where a task actually needs it. The pinned
-    // client embeds the whole credential in the task row, so on most systems
-    // there is nothing to look up and this tool is one call — and a listing
-    // that was never read reports no reason for not having been.
+    // Read only where a task names its credential by id alone.
     const lookup: CredentialLookup = sources.some((source) => source.peer.kind === 'lookup')
       ? await readCredentials(system)
       : { peers: new Map(), error: null };
@@ -512,64 +339,34 @@ export const replicationTopology: ReadOnlyTool = {
   },
 };
 
-/**
- * How long {@link replicationRun} watches the job it started before reporting
- * what it has and returning.
- *
- * Its own number, as every job-backed tool's is: the bound is a ceiling on one
- * tool's patience and not an estimate of its job (#122, #154). A replication is
- * unbounded — seconds for an incremental send, hours for a first one — so this
- * is the case the bound exists for.
- */
+/** A ceiling on this tool's patience, not an estimate of a replication, which is unbounded. */
 const REPLICATION_RUN_WATCH_MS = 30_000;
 
-/** Seconds, for the result, so the bound is reported in the unit it is stated in. */
 const REPLICATION_RUN_WATCH_SECONDS = REPLICATION_RUN_WATCH_MS / 1000;
 
-/**
- * The job states this family reads as a run that succeeded. A state
- * vocabulary is a family's own (#86, #161), so it is written here rather than
- * borrowed from `tasks.ts`; it is the same two words `tasks_recent_runs` uses.
- */
+/** This family's own success vocabulary; the same words `tasks_recent_runs` uses. */
 const SUCCEEDED_RUN_STATES: ReadonlySet<string> = new Set(['SUCCESS', 'FINISHED']);
 
-/** Where the ids this tool takes come from, in the one wording used throughout. */
 const REPLICATION_TASK_IDS_FROM = 'the ids this tool takes come from `replication_status`';
 
-/** The tool that switches a replication task on, named the one way. */
 const REPLICATION_TASK_SWITCH = '`scheduled_task_set_enabled` with `kind` `replication`';
 
-/**
- * The one argument this tool takes, or the error naming what is wrong with it.
- *
- * Strict: the middleware holds replication tasks under integer primary keys,
- * and a coerced `"4"` or a `4.5` names no task.
- */
+/** Strict: a coerced `"4"` or a `4.5` names no task. */
 function parseReplicationTaskId(args: Record<string, unknown>): number {
   const id = requiredId(args['id']);
   return id;
 }
 
-/**
- * The params the job is started with, typed off the job directory — a disjoint
- * key space from the call directory, so `CallParams` cannot name them.
- */
+/** Typed off the job directory, which `CallParams` cannot name. */
 function replicationRunParams(id: number): JobParams<ApiSurface, 'replication.run'> {
   return [id];
 }
 
-/** A dataset name quoted for the plan, or the stated absence. */
 function quoted(name: string | null): string {
   return name === null ? NONE_REPORTED : `"${name}"`;
 }
 
-/**
- * The far end as the plan names it.
- *
- * A peer that could not be named is stated under the status
- * `replication_topology` reports for it, never left out: an approver told
- * nothing about where the data goes reads the silence as "somewhere known".
- */
+/** A peer that could not be named is stated under its status, never left out. */
 function peerPhrase(peer: PeerReading): string {
   if (peer.peer_host !== null) {
     const port = peer.peer_port === null ? '' : ` port ${peer.peer_port}`;
@@ -579,12 +376,8 @@ function peerPhrase(peer: PeerReading): string {
 }
 
 /**
- * What the task replicates and where it sends it, read the way
- * `replication_topology` reads the same row.
- *
- * `direction` decides which end the peer is, so a direction that could not be
- * read is stated as that rather than defaulted to `PUSH`: guessing would name
- * this system as the source of data it may be receiving.
+ * An unread `direction` is stated as such, not defaulted to `PUSH`, which would
+ * name this system as the source of data it may be receiving.
  */
 function endpointsSentence(task: Record<string, unknown>, peer: PeerReading): string {
   const sources = strictTextList(task['source_datasets']);
@@ -612,7 +405,6 @@ function endpointsSentence(task: Record<string, unknown>, peer: PeerReading): st
   }
 }
 
-/** How much of the tree this run sends, or that it could not be read. */
 function replicationRecursionSentence(task: Record<string, unknown>): string {
   const recursive = booleanOrNull(task['recursive']);
   if (recursive === null) {
@@ -626,10 +418,7 @@ function replicationRecursionSentence(task: Record<string, unknown>): string {
     : 'It replicates those datasets only, not their children.';
 }
 
-/**
- * What the plan says about the switch, given that an explicit `false` has
- * already failed the plan — `snapshot_task_run`'s two cases.
- */
+/** An explicit `false` has already failed the plan, so two cases remain. */
 function replicationEnabledSentence(task: Record<string, unknown>): string {
   return booleanOrNull(task['enabled']) === null
     ? 'Whether the task is enabled could not be read, and the middleware REFUSES to run a ' +
@@ -638,21 +427,13 @@ function replicationEnabledSentence(task: Record<string, unknown>): string {
     : 'The task was enabled when this plan was made.';
 }
 
-/**
- * How a run still going is followed after the watch. Selection class as well
- * as result guidance, so it ends `replication_run`'s description and sits in
- * its guidance.
- */
+/** In both the description and the guidance: it bears on choosing the tool too. */
 const REPLICATION_FOLLOW_UP =
   'A RUN STILL GOING IS FOLLOWED BY THAT `job_id`, WHICH MATCHES `id` IN ' +
   "`tasks_recent_runs` — that tool reports the job's progress and state — " +
   'and by `task_id` in `replication_status`, which reports the task\'s own ' +
   'last-run state under the same `id`. ';
 
-/**
- * How to read the result, delivered with it and not advertised (#131,
- * truenas-mcp#66).
- */
 const REPLICATION_RUN_GUIDANCE =
   'THE WATCH ALSO ENDS IF FOLLOWING THE JOB FAILS — a dropped connection, a failed read of the job ' +
   'list — and that is reported as what was established rather than as the ' +
@@ -737,23 +518,17 @@ export const replicationRun: MutatingTool = {
   },
   requiredRole: Role.Full,
   mutating: true,
-  // THIS TOOL TRIGGERS AN OPERATION IT DOES NOT AUTHOR, the reading
-  // `snapshot_task_run` and `cloudsync_run` take. The datasets, the peer, the
-  // retention policy and whether the task may start from scratch were all
-  // decided by whoever configured it, and the system does the same thing at the
-  // next scheduled window; this changes WHEN, not WHAT. What the run can destroy
-  // at the destination is in the description and the plan, where the
-  // declaration of `Destructiveness` says it belongs.
+  // It triggers what an operator configured and changes when it runs, not what
+  // it does; what a run can destroy is in the description and the plan.
   destructiveness: 'reversible',
-  // An id means a different task on every system (truenas-mcp#73).
+  // An id means a different task on every system.
   singleSystem: true,
   normalizeArgs(rawArgs) {
     return { id: parseReplicationTaskId(rawArgs) };
   },
   async plan(ctx, rawArgs): Promise<PlanStep[]> {
     const id = parseReplicationTaskId(rawArgs);
-    // Checked on the response, not only asked for in the filter: a filter that
-    // did not apply comes back as the whole table (#121).
+    // Matched on the response: a filter that did not apply returns every row.
     const rows = await firstValueFrom(
       ctx.system.client.api.query('replication.query', [['id', '=', id]]),
     );
@@ -761,17 +536,14 @@ export const replicationRun: MutatingTool = {
     if (task === null) {
       throw new Error(`No replication task with id ${id} on this system — ${REPLICATION_TASK_IDS_FROM}`);
     }
-    // Only an explicit false; null is "the system reported no value", and the
-    // step states that uncertainty instead (#154).
+    // Only an explicit false refuses; an unread switch is stated in the step.
     if (booleanOrNull(task['enabled']) === false) {
       throw new Error(
         `The replication task with id ${id} on this system is disabled, and the middleware ` +
           `refuses to run a disabled task — switch it on with ${REPLICATION_TASK_SWITCH} first`,
       );
     }
-    // The peer is read as `replication_topology` reads it, including the
-    // credential lookup an id-only `ssh_credentials` needs. A lookup that fails
-    // leaves the peer unnamed under its status rather than failing the plan.
+    // A failed credential lookup leaves the peer unnamed rather than failing the plan.
     const source = peerSource(textOrNull(task['transport']), task['ssh_credentials']);
     const lookup: CredentialLookup =
       source.kind === 'lookup' ? await readCredentials(ctx.system) : { peers: new Map(), error: null };
@@ -796,8 +568,6 @@ export const replicationRun: MutatingTool = {
   async execute(ctx, rawArgs) {
     const id = parseReplicationTaskId(rawArgs);
     const api = ctx.system.client.api;
-    // `watchJob`'s pipe, as every job-backed tool's is (#166). The states and
-    // the bound stay here, because they are this family's and this tool's.
     const job = await watchJob(
       api,
       api.callAndGetJobId('replication.run', replicationRunParams(id)),
@@ -808,8 +578,7 @@ export const replicationRun: MutatingTool = {
       job_id: job.job_id,
       watched_seconds: REPLICATION_RUN_WATCH_SECONDS,
       ended: job.ended,
-      // `replication.run` declares `response: null`, so the state is the only
-      // thing there is to read and no `extra` is passed.
+      // `replication.run` declares `response: null`, so no `extra` is passed.
       succeeded: job.succeeded,
       state: job.job_state,
       error: job.error,

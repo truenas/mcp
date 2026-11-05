@@ -1,16 +1,9 @@
 /**
- * Where in the TrueNAS web UI a person does a step this catalog will not do
- * because it needs a password or other secret (truenas-mcp#38), or sees text
- * this catalog will not return because it can hold one (truenas-mcp#83). Not a family
- * and not exported from `src/index.ts`, like `common.ts`.
- *
- * A step names the page, the path that opens it and the item on it, so an
- * assistant that can link into the web UI goes straight there. The page and
- * the `username` query parameter were read from the web UI's source on
- * `master` (`credentials.routes.ts`, `all-users.component.ts`), and the `/ui/`
- * prefix from the middleware's nginx configuration (`nginx.conf.mako`), not checked
- * against a live system, and an earlier release may lay them out differently.
- * Nothing here takes, asks for or returns the secret itself.
+ * Where in the TrueNAS web UI a person does a step that needs a secret, or sees
+ * text this catalog will not return because it can hold one. Internal; not a
+ * family. Pages, paths and query parameters were read from the web UI's source
+ * on `master` and the `/ui/` prefix from the middleware's `nginx.conf.mako`,
+ * not checked against a live system. Nothing here handles the secret itself.
  */
 
 /** One step a person does in the web UI, and where. */
@@ -19,25 +12,19 @@ export interface WebUiStep {
   page: string;
   /** The path on the system that opens the page, selecting the item where the page can. */
   path: string;
-  /** The account or item the step is about, as this catalog names it. */
   item: string;
-  /** What the person does there. */
   action: string;
 }
 
-/** Why a page and path may not match the system, said once wherever a step is. */
 export const WEB_UI_SOURCE =
   "(the page and path are read from TrueNAS's current source; an earlier TrueNAS release may lay them out " +
   'differently)';
 
 const USERS_PAGE = 'Credentials > Users';
-/** The web UI is served under `/ui/`, so a route's path on the system carries that prefix. */
+/** The web UI's own routes start at `/`; the system serves it under `/ui/`. */
 const USERS_PATH = '/ui/credentials/users';
 
-/**
- * An account as a step names it: by username, which the users page selects on,
- * or by record id where that is all a refusal has, or not at all.
- */
+/** By username (which the users page selects on), by record id, or unknown. */
 export type AccountRef = string | { id: number } | null;
 
 function accountItem(account: AccountRef): Pick<WebUiStep, 'path' | 'item'> {
@@ -55,7 +42,6 @@ function accountItem(account: AccountRef): Pick<WebUiStep, 'path' | 'item'> {
 
 const SET_PASSWORD = 'set a password under Authentication ("Password", or "Change Password" on an existing account)';
 
-/** Setting an account's password, or giving it an SSH public key instead. */
 export function passwordStep(account: AccountRef): WebUiStep {
   return {
     page: USERS_PAGE,
@@ -64,7 +50,6 @@ export function passwordStep(account: AccountRef): WebUiStep {
   };
 }
 
-/** Setting an account's password and turning its SMB access on, the step SMB needs. */
 export function smbAccessStep(account: AccountRef): WebUiStep {
   return {
     page: USERS_PAGE,
@@ -73,12 +58,7 @@ export function smbAccessStep(account: AccountRef): WebUiStep {
   };
 }
 
-/**
- * Installing a catalog app through the web UI's install form, the step where
- * the form needs a secret or a field `app_install` does not fill
- * (truenas-mcp#40). The route was read from the web UI's `apps.routes.ts` on
- * `master`; `title` is the catalog's name for the app.
- */
+/** The install form, for a secret or field `app_install` does not fill. Route from `apps.routes.ts`. */
 export function appInstallStep(train: string, app: string, title: string, action: string): WebUiStep {
   return {
     page: 'the install form under Apps > Discover Apps',
@@ -88,12 +68,7 @@ export function appInstallStep(train: string, app: string, title: string, action
   };
 }
 
-/**
- * Giving an account access to a folder in the web UI's ACL editor, the step
- * `app_install` names where it will not grant access itself (truenas-mcp#52).
- * The route and its `path` query parameter were read from the web UI's
- * `datasets.routes.ts` and `dataset-acl-editor.component.ts` on `master`.
- */
+/** The ACL editor. Route and `path` parameter from `datasets.routes.ts`, `dataset-acl-editor.component.ts`. */
 export function folderAclStep(path: string, action: string): WebUiStep {
   return {
     page: 'Datasets > Edit ACL',
@@ -104,9 +79,8 @@ export function folderAclStep(path: string, action: string): WebUiStep {
 }
 
 /**
- * The same where the folder's ACLs are switched off, so its Unix permissions
- * decide. That editor's route is keyed by dataset, which a folder's path does
- * not name, so the step opens the datasets page and names the card.
+ * For a folder whose ACLs are off. That editor's route is keyed by dataset,
+ * which a folder's path does not name, so the step opens the datasets page.
  */
 export function folderPermissionsStep(path: string, action: string): WebUiStep {
   return {
@@ -117,11 +91,7 @@ export function folderPermissionsStep(path: string, action: string): WebUiStep {
   };
 }
 
-/**
- * An entry as a step names it: by its label and id, by whichever of the two
- * could be read, or as unidentified. The task pages select nothing by query
- * parameter, so the label is what a person finds the row by.
- */
+/** The task pages select nothing by query parameter, so the label is how a person finds the row. */
 function taskItem(
   noun: string,
   article: 'a' | 'an',
@@ -136,12 +106,7 @@ function taskItem(
   return `${article} ${noun} whose id and ${labelName} could not be read`;
 }
 
-/**
- * Seeing a cron job's command, which `automated_tasks_list` does not return
- * because it can hold an inlined secret (truenas-mcp#83). The route and the
- * list's command column were read from the web UI's `system.routes.ts` and
- * `cron-list.component.ts` on `master`.
- */
+/** A cron job's command, withheld because it can hold an inlined secret. From `cron-list.component.ts`. */
 export function cronJobStep(description: string | null, id: number | null): WebUiStep {
   return {
     page: 'System > Advanced Settings > Cron Jobs',
@@ -151,10 +116,7 @@ export function cronJobStep(description: string | null, id: number | null): WebU
   };
 }
 
-/**
- * The same for an init/shutdown entry's command or script path, from
- * `system.routes.ts` and `init-shutdown-list.component.ts` on `master`.
- */
+/** The same for an init/shutdown entry, from `init-shutdown-list.component.ts`. */
 export function initShutdownStep(comment: string | null, id: number | null): WebUiStep {
   return {
     page: 'System > Advanced Settings > Init/Shutdown Scripts',
@@ -165,11 +127,8 @@ export function initShutdownStep(comment: string | null, id: number | null): Web
 }
 
 /**
- * Seeing the UPS shutdown command, which `ups_config` does not return because
- * it can hold an inlined secret (truenas-mcp#89). Unlike the steps above, the
- * page and path were NOT read from the web UI's source, so `ups_config`'s
- * description marks them unconfirmed and this step is not for `webUiSentence`,
- * whose wording says they were.
+ * The UPS shutdown command. This page and path were NOT read from the web UI's
+ * source, so do not pass this step to `webUiSentence`, whose wording says so.
  */
 export function upsStep(): WebUiStep {
   return {
@@ -180,7 +139,6 @@ export function upsStep(): WebUiStep {
   };
 }
 
-/** A step as one sentence, for a plan or an error. */
 export function webUiSentence(step: WebUiStep): string {
   return `In the TrueNAS web UI, open ${step.page} (${step.path}) and, for ${step.item}, ${step.action} ${WEB_UI_SOURCE}.`;
 }

@@ -74,10 +74,8 @@ export async function runInit(options: InitOptions): Promise<boolean> {
   const output = options.output ?? process.stdout;
   const write = (text: string): void => void output.write(text);
 
-  // Echo goes through this gate so secrets are masked while typed. When
-  // `masked` holds the prompt, every readline echo (a typed character, a
-  // backspace redraw, ...) is replaced by redrawing the whole line as
-  // prompt + one '*' per character in the buffer — editing stays consistent.
+  // While `masked` holds the prompt, every readline echo is replaced by
+  // redrawing the line as prompt + one '*' per character, so secrets are masked.
   let masked: string | null = null;
   const rl = createInterface({
     input,
@@ -86,8 +84,6 @@ export async function runInit(options: InitOptions): Promise<boolean> {
         if (masked === null) {
           output.write(chunk);
         } else {
-          // One '*' per character: the length stays visible — the standard
-          // password-field trade-off, accepted for typo feedback.
           output.write(`\u001B[2K\r${masked}${'*'.repeat(rl.line.length)}`);
         }
         done();
@@ -181,8 +177,7 @@ export async function runInit(options: InitOptions): Promise<boolean> {
         return false;
       }
     }
-    // An unwritable destination must fail here, before any questions — not at
-    // the write that happens after the API key has already been typed in.
+    // Fail on an unwritable destination before the API key is typed in.
     try {
       mkdirSync(dirname(options.path), { recursive: true });
       if (existsSync(options.path) && statSync(options.path).isDirectory()) {
@@ -218,9 +213,7 @@ export async function runInit(options: InitOptions): Promise<boolean> {
           .split(',')
           .map((host) => host.trim())
           .filter((host) => host !== '');
-      // The client interpolates each host straight into "wss://<host>/…", so
-      // only a bare host[:port] can work — catch URLs and unparseable values
-      // at the prompt instead of at connect time.
+      // The client builds "wss://<host>/…", so only a bare host[:port] works.
       const hostProblem = (host: string): string | undefined => {
         if (/^[a-z][a-z0-9+.-]*:\/\//i.test(host)) {
           return `"${host}" must be a bare host, without the URL scheme`;
@@ -242,9 +235,7 @@ export async function runInit(options: InitOptions): Promise<boolean> {
         }
         return undefined;
       };
-      // Validated here, not left to the final parseConfig round-trip: an
-      // answer like "," would otherwise crash after every remaining question
-      // has been answered instead of re-prompting this one field.
+      // Validated here so an answer like "," re-prompts rather than failing at the end.
       const hostnames = splitHosts(
         await ask('  Host (comma-separate fallback hosts)', {
           validate: (value) => {
@@ -299,8 +290,7 @@ export async function runInit(options: InitOptions): Promise<boolean> {
       null,
       2,
     )}\n`;
-    // Round-trip through the real parser so init can never write a config the
-    // server would then refuse to load.
+    // Through the real parser, so init never writes a config the server refuses.
     const config = parseConfig(text, options.path);
 
     mkdirSync(dirname(options.path), { recursive: true });
@@ -312,16 +302,12 @@ export async function runInit(options: InitOptions): Promise<boolean> {
     write(`\nWrote ${options.path} (mode 600 — it contains API keys)\n`);
 
     if (config.auditLog !== undefined) {
-      // The runtime sink reports write failures without altering tool flow,
-      // so a bad target would otherwise fail quietly on every action — probe
-      // it now, the same way the sink will write to it.
+      // The runtime sink fails quietly, so probe the target now as it will write.
       try {
         mkdirSync(dirname(config.auditLog), { recursive: true });
         appendFileSync(config.auditLog, '', { mode: 0o600 });
         if (process.platform !== 'win32') {
-          // As with the config file above: the creation mode does not apply
-          // to a pre-existing file, and the ✓ must not bless one that other
-          // users can read.
+          // The creation mode does not apply to a pre-existing file.
           chmodSync(config.auditLog, 0o600);
         }
         write(`✓ Audit log ${config.auditLog} is writable\n`);
@@ -338,9 +324,8 @@ export async function runInit(options: InitOptions): Promise<boolean> {
       const timeoutMs = options.verifyTimeoutMs ?? 10_000;
       const registry = new SystemRegistry();
       const restoreTls = applyTlsPolicy(config);
-      // Track every client the factory hands back: on timeout connectSystems
-      // is abandoned mid-flight, and those clients are not yet in the registry
-      // — but their retrying sockets would keep the event loop alive.
+      // Tracked so a timeout can close clients not yet in the registry, whose
+      // retrying sockets would keep the event loop alive.
       const created: Awaited<ReturnType<ClientFactory>>[] = [];
       const factory = options.clientFactory ?? defaultClientFactory;
       const trackingFactory: ClientFactory = async (spec) => {
@@ -380,10 +365,8 @@ export async function runInit(options: InitOptions): Promise<boolean> {
       } finally {
         clearTimeout(timer);
         restoreTls();
-        // Everything registered came through the tracking factory, so closing
-        // `created` covers registered and still-unregistered clients alike.
-        // (A client stuck INSIDE its factory remains unreachable — the CLI's
-        // explicit exit after init is the backstop for that case.)
+        // A client stuck inside its factory is unreachable here; the CLI's
+        // explicit exit after init covers it.
         for (const client of created) {
           try {
             client.close();
@@ -398,8 +381,6 @@ export async function runInit(options: InitOptions): Promise<boolean> {
     return true;
   } catch (error) {
     if (error instanceof InputEndedError) {
-      // Piped stdin ran out of answers, or the user hit Ctrl-D: an expected
-      // way to leave, not a crash.
       write('\nInput ended before setup finished — aborting.\n');
       return false;
     }

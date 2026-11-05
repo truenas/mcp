@@ -11,87 +11,38 @@ import {
 } from '@/tools/common';
 
 /**
- * NFS family: who is reaching the system over NFS right now.
+ * NFS family: who is reaching the system over NFS right now, from the running
+ * service rather than configuration.
  *
- * This is live state from the running service, not configuration. `shares_list`
- * says an NFS export exists and `share_access` says who is permitted to reach
- * it; neither can say whether anything is actually mounted. That asymmetry is
- * the reason this file exists: `iscsi_list` reads `iscsi.global.sessions` and
- * reports the initiators connected to each target, and NFS had no equivalent —
- * "is anyone using this?" was answerable for one protocol and not the other.
- *
- * It is its own family rather than a third tool in `shares.ts` because the
- * subject is different. `shares.ts` merges SMB and NFS into one list of what is
- * offered, on the ground that a person asking what a NAS shares is not asking a
- * question about protocols. This asks the opposite kind of question, and the
- * protocol is the whole of the answer: the two NFS versions do not share a row
- * shape, do not mean the same thing by "client", and are read from two separate
- * middleware calls that fail independently.
- *
- * THE TWO VERSIONS ANSWER DIFFERENT QUESTIONS, AND THAT IS NOT A DEFECT IN THE
- * MAPPING. NFSv3 is stateless: the server holds no session, so the most it can
- * report is which host has which export, and `NFSGetNfs3ClientsEntry` is
- * exactly `{ ip, export }`. NFSv4 is not: a client registers with the server,
- * is given an identity, and holds open state against it, which is what
- * `NFSGetNfs4ClientsEntry`'s `id`, `info` and `states` describe. Merging them
- * into one row type would have to drop one side's vocabulary or invent the
- * other's, so they are two lists.
- *
- * WHAT THIS FAMILY DELIBERATELY DOES NOT DO:
- *
- * - **It states no verdict.** A live-session list states facts and draws no
- *   conclusion (#47): "safe to take this share offline" is a reading of these
- *   rows, not a field in them.
- * - **It does not read whether the NFS service is running.** `service.query` is
- *   `services_status`, and reading it here would be a second opinion about a
- *   subject another tool already owns. The description points a caller at it,
- *   which is what the null/empty distinction below cannot settle on its own.
- * - **It does not read `nfs.config`, `nfs.client_count` or the exports.** The
- *   settings are a different question, a total is not attributable to a client,
- *   and the exports are `shares_list`.
- * - **It does not disconnect anything.** No tool here is mutating.
+ * NFSv3 and NFSv4 are two lists because they mean different things by
+ * "client": v3 is stateless and reports only `{ ip, export }` mounts, while a
+ * v4 client registers and holds open state. Merging them would drop one side's
+ * vocabulary or invent the other's.
  */
 
-/** Which of the two independent reads a failure came from. */
 type Source = 'nfsv3' | 'nfsv4';
 
 /**
- * One read that failed, and why.
- *
- * Reported rather than thrown because the two reads fail independently: a
- * system serving NFSv4 alone can reject the v3 call, and losing the v4 clients
- * with it would answer half a question as none.
+ * Reported rather than thrown: a system serving NFSv4 alone can reject the v3
+ * call, and that must not lose the v4 answer.
  */
 interface Failure {
   source: Source;
   error: string;
 }
 
-/** A read that produced rows, or the failure that stopped it. */
 interface Attempt<T> {
   value: T[] | null;
   failure: Failure | null;
 }
 
-/** What a read that answered with something other than a list is reported as. */
 const NOT_A_LIST = notAList('clients');
 
 /**
- * One read, with a failure caught and named rather than thrown.
- *
- * The read is passed as a thunk so the call is made inside the `try`, which
- * keeps this correct for a read that throws before it returns a promise at all.
- *
- * A rejection is not the only way a read can fail to produce clients. `query`
- * types its answer as a plain array of rows, and that is a claim about what the
- * middleware sends rather than the value received — the same ground every field
- * guard in this file stands on. The claim is a weaker one here than usual: the
- * call directory declares both of these methods as answering a union that also
- * admits a bare row and a count, so a non-list answer is a shape the client's
- * own types say the middleware has. So one is caught here and reported exactly
- * like a rejection — the alternative is a `.map` throwing out of the handler,
- * which would take THE OTHER VERSION'S ANSWER DOWN WITH IT and is the one thing
- * the two reads being independent is meant to prevent.
+ * The read is a thunk so a synchronous throw is caught too. The directory
+ * declares both methods as answering a union that also admits a bare row and a
+ * count, so a non-list answer is reported like a rejection rather than letting
+ * a `.map` throw and take the other version's answer down with it.
  */
 async function readClients<T>(source: Source, read: () => Promise<T[]>): Promise<Attempt<T>> {
   try {
@@ -104,42 +55,24 @@ async function readClients<T>(source: Source, read: () => Promise<T[]>): Promise
 }
 
 /**
- * One NFSv3 mount the server reported: a host, and the export it has.
- *
- * One entry per pair rather than one grouped entry per host. `iscsi_list`
- * groups its sessions because multipath reports one logical initiator several
- * times and the duplicates are an artefact; here they are not duplicates — a
- * host with three exports mounted has three separate facts about it, each of
- * which a caller acting on one export needs on its own.
- *
- * Both fields are declared `string` and required by the client, and both are
- * read through a guard anyway — as is the row itself, which is why this reads
- * an `unknown` rather than the declared entity: a declared type is a claim
- * about what the middleware sends, not the value received, and a row that is
- * not an object at all would otherwise throw on the first field and take the
- * NFSv4 answer with it. Neither field is dropped when the other is unreadable,
- * because a row leaving this list entirely would shorten it towards "nobody has
- * this mounted", which is more than the read established (#93).
+ * One NFSv3 mount: one entry per host and export, not grouped per host. The
+ * row is read as `unknown` so a non-object row cannot throw and take the NFSv4
+ * answer with it, and an unreadable row stays as nulls: dropping it would
+ * shorten the list towards "nobody has this mounted".
  */
 interface Nfsv3Client {
   ip: string | null;
   export: string | null;
 }
 
-/** One NFSv3 row, read through the same guards its NFSv4 sibling uses. */
 function readNfsv3Client(client: unknown): Nfsv3Client {
   const record = recordOrNull(client) ?? {};
   return { ip: textOrNull(record['ip']), export: textOrNull(record['export']) };
 }
 
 /**
- * One NFSv4 client the server has registered, and what it is holding.
- *
- * `id` is the server's own identifier for the client, and is the only field
- * whose CONTENT the client's types describe: `info` and `states` are declared
- * too, as a record of unknown content and a list of them, which says a shape
- * and nothing about what is inside. Everything below `id` is read out of those
- * two — see `INFO_KEYS` for why the key names are the risk in this file.
+ * One registered NFSv4 client. Only `id` has a declared content; everything
+ * else is read out of the open `info` and `states` records (see `INFO_KEYS`).
  */
 interface Nfsv4Client {
   id: string | null;
@@ -154,26 +87,9 @@ interface Nfsv4Client {
 }
 
 /**
- * The `info` keys this tool reads, in one place because they are used twice —
- * once to read the value, once to work out which keys were left unreported.
- *
- * THESE KEY NAMES ARE THE UNCONFIRMED PART OF THIS FILE. `info` arrives as
- * `Record<string, unknown>`: the client's types say a record is there and
- * nothing whatever about what is in it, and no live system was available to
- * read one off. The names below are the labels the Linux NFS server publishes
- * per client, which is where the middleware's record comes from, spaces and
- * all — they are a considered guess and not an observation.
- *
- * Guessing wrong costs nulls rather than wrong answers, and it is visible:
- * every key the record actually carried whose value is not reported above is
- * named in `unreported_info_fields`, so a caller seeing four nulls beside a
- * full list of unreported names is looking at an allowlist that does not fit
- * this system, not at a client the server knows nothing about. That covers both
- * ways the guess can be wrong — a key spelled differently, and a key spelled as
- * expected whose value is not of the type read here — because the list is built
- * from what was read rather than from the names below. It is what makes this
- * safe to ship without a live system to check it against, and correcting the
- * names later is a change here and in nothing else.
+ * (unconfirmed) `info` is `Record<string, unknown>`; these are the per-client
+ * labels the Linux NFS server publishes, spaces and all, not checked on a live
+ * system. A wrong guess shows as nulls beside a full `unreported_info_fields`.
  */
 const INFO_KEYS = {
   address: 'address',
@@ -182,20 +98,12 @@ const INFO_KEYS = {
   minorVersion: 'minor version',
 } as const;
 
-/** The one key of a state entry this tool reads, held for the same two uses. */
 const STATE_TYPE_KEY = 'type';
 
 /**
- * The `states` half of one client: how much state it holds, of what kinds, and
- * which keys of a state entry went unread.
- *
- * `count` is every entry, including one this tool could not read at all —
- * dropping such an entry would run the count towards zero, and zero is the one
- * positive claim this side makes ("registered, holding nothing"), so an entry
- * that could not be read still counts (#93). `types` is the other way round: it
- * is descriptive rather than the claim, so an entry whose type could not be
- * read simply does not name a type, and a non-zero `count` beside an empty
- * `types` is a client holding state this tool could not name.
+ * `count` includes entries that could not be read: a count of zero claims
+ * "holding nothing", so an unreadable entry must not lower it. `types` simply
+ * omits a type it could not read.
  */
 interface States {
   count: number | null;
@@ -203,7 +111,6 @@ interface States {
   unreported: string[] | null;
 }
 
-/** What a client's `states` field says, or three nulls where it was not a list. */
 function readStates(value: unknown): States {
   if (!Array.isArray(value)) return { count: null, types: null, unreported: null };
   const types = new Set<string>();
@@ -213,9 +120,7 @@ function readStates(value: unknown): States {
     if (record === null) continue;
     const type = textOrNull(record[STATE_TYPE_KEY]);
     if (type !== null) types.add(type);
-    // The type key counts as reported only where its value survived the guard.
-    // An entry carrying `type: 7` names no type above, so the key belongs in
-    // the unreported list rather than being filtered out of it by name.
+    // `type: 7` names no type, so the key counts as reported only when it read.
     const reported = type === null ? [] : [STATE_TYPE_KEY];
     for (const key of unreportedKeys(record, reported)) unreported.add(key);
   }
@@ -226,17 +131,13 @@ function readStates(value: unknown): States {
   };
 }
 
-/** One NFSv4 row, with both open records read through the allowlist above. */
 function readNfsv4Client(client: unknown): Nfsv4Client {
   const record = recordOrNull(client) ?? {};
   const info = recordOrNull(record['info']);
   const states = readStates(record['states']);
 
-  // Which of the allowlisted keys `info` actually answered with a value for.
-  // Accumulated as the fields are read rather than restated from `INFO_KEYS`,
-  // because a key whose value a guard rejected is not reported and has to reach
-  // `unreportedKeys` as such — see that function for why the distinction is the
-  // point rather than a detail.
+  // Built from the keys that produced a value, not from `INFO_KEYS`, so a key
+  // whose value a guard rejected is still named as unreported.
   const reported: string[] = [];
   const fromInfo = <T>(key: string, guard: (value: unknown) => T | null): T | null => {
     const value = guard(info?.[key]);
@@ -245,12 +146,9 @@ function readNfsv4Client(client: unknown): Nfsv4Client {
   };
 
   const address = fromInfo(INFO_KEYS.address, textOrNull);
-  // Reported as the word the server used. The vocabulary is the NFS server's
-  // and is not closed, so it is not coerced into a set this file invented.
+  // The server's word verbatim; its vocabulary is not closed.
   const status = fromInfo(INFO_KEYS.status, textOrNull);
-  // The unit is in the field name because the server's own key states it (#96);
-  // where that key is absent this is null and no unit is asserted about
-  // anything.
+  // Seconds because the server's own key names the unit.
   const renew = fromInfo(INFO_KEYS.renew, numberOrNull);
   const minorVersion = fromInfo(INFO_KEYS.minorVersion, numberOrNull);
 
@@ -262,9 +160,7 @@ function readNfsv4Client(client: unknown): Nfsv4Client {
     minor_version: minorVersion,
     state_count: states.count,
     state_types: states.types,
-    // Null rather than empty where `info` was not a record at all: empty says
-    // the record was read and every key it carried is reported above, which is
-    // a different answer from not having read it.
+    // Null, not empty, where `info` was not a record: empty means read in full.
     unreported_info_fields: info === null ? null : unreportedKeys(info, reported),
     unreported_state_fields: states.unreported,
   };
@@ -366,11 +262,7 @@ export const nfsClients: ReadOnlyTool = {
   requiredRole: Role.ReadOnly,
   mutating: false,
   async handler({ system }) {
-    // Both reads are issued before either is awaited, so neither waits on the
-    // other, and neither is allowed to fail the tool: they are two independent
-    // answers rather than one answer and its detail, so a system that reports
-    // its NFSv4 clients and rejects the NFSv3 call has half an answer worth
-    // returning — which is what `failures` names.
+    // Neither read may fail the tool; a failure is named in `failures`.
     const [v3, v4] = await Promise.all([
       readClients('nfsv3', () => firstValueFrom(system.client.api.query('nfs.get_nfs3_clients'))),
       readClients('nfsv4', () => firstValueFrom(system.client.api.query('nfs.get_nfs4_clients'))),

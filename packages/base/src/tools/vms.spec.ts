@@ -637,7 +637,7 @@ describe('vm_devices', () => {
       create_zvol: false,
       zvol_name: 'tank/buildbox',
       // Reported under the name the system uses, with no unit asserted: this
-      // API declares it as a bare number (#96).
+      // API declares it as a bare number.
       zvol_volsize: 42949672960,
     });
   });
@@ -776,7 +776,7 @@ describe('vm_devices', () => {
 
   it('lists a device it could not read at all rather than dropping it', async () => {
     // A shorter list would say the machine does not have that device, which is
-    // the wrong answer to give about a VM that will not start (#93).
+    // the wrong answer to give about a VM that will not start.
     expect(await rows([device(null), device(['DISK']), device({}), 'not a row'])).toEqual([
       { id: 7, vm: 1, order: 1002, dtype: null, attributes: null },
       { id: 7, vm: 1, order: 1002, dtype: null, attributes: null },

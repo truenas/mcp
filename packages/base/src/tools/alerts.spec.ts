@@ -442,8 +442,9 @@ describe('alerts_dismiss and alerts_restore', () => {
     });
 
     it('does not accept the id alerts_list also reports', async () => {
-      // `id` is stable across systems for one condition, so a tool keyed on it
-      // would be ambiguous under the fan-out. Planning on one has to fail.
+      // `id` may be the same across systems for one condition (unconfirmed), so
+      // a tool keyed on it would be ambiguous under the fan-out. Planning on one
+      // has to fail.
       await expect(tool.plan(system().ctx, { uuid: 'a1' })).rejects.toThrow(
         'No alert with uuid "a1" on this system',
       );

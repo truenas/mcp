@@ -23,11 +23,7 @@ export interface ServerDeps {
   confirmations: ConfirmationService;
   /** Cap on waiting for an elicitation answer; default 5 minutes (token TTL). */
   elicitationTimeoutMs?: number;
-  /**
-   * Refuse mutating calls from clients without elicitation instead of using
-   * the plan+token fallback. Defaults to true — set it to false explicitly to
-   * opt back into the fallback.
-   */
+  /** Refuse mutating calls from clients without elicitation; only an explicit false allows the plan+token fallback. */
   requireElicitation?: boolean;
 }
 
@@ -41,9 +37,8 @@ function toMcpTool(tool: AdvertisedTool): McpTool {
     inputSchema: tool.inputSchema as McpTool['inputSchema'],
     annotations: {
       readOnlyHint: !tool.mutating,
-      // Reversible is not the same as non-destructive: hosts use this hint to
-      // calibrate their native confirmation prompt — the fallback path's human
-      // gate — so every mutating tool advertises destructive.
+      // Every mutating tool, reversible or not: hosts calibrate their native
+      // confirmation prompt on it, the fallback path's human gate.
       destructiveHint: tool.mutating,
     },
   };
@@ -60,17 +55,10 @@ function resultsResult(outcome: ResultsOutcome, prefix?: string): CallToolResult
 }
 
 /**
- * Renders a RESULTS outcome: an optional human-facing prefix, the per-system
- * results as a JSON block, and — when the core attached it — the tool's
- * result guidance after the data it is about.
- *
- * The guidance is how to read a tool's result (null / empty / unreadable
- * conventions, what a field does not establish), which the core delivers with
- * the first data-bearing result per tool per session instead of advertising it
- * in every `tools/list`. No description carries that text, so this is the only
- * place a caller sees it and the field must never be dropped: its absence on a
- * later call means "already delivered", and a caller that never saw it would be
- * left without the caveats.
+ * Renders a RESULTS outcome: an optional prefix, the per-system results as
+ * JSON, and the tool's result guidance where the core attached it. This is the
+ * only place a caller sees that guidance, which the core sends once per
+ * session, so it must never be dropped.
  */
 function resultsText(outcome: ResultsOutcome, prefix?: string): string {
   const body = JSON.stringify(outcome.results, null, 2);
@@ -86,19 +74,14 @@ function resultsText(outcome: ResultsOutcome, prefix?: string): string {
 }
 
 /**
- * Wires the core to a stdio-hosted MCP server. Two confirmation paths for
- * mutating tools (A2.3):
+ * Wires the core to a stdio-hosted MCP server. A mutating tool is confirmed:
  *
- * - Client supports elicitation → the plan is approved by the user in the host
- *   UI within the same tool call; the token never enters the LLM's context.
- * - Otherwise → refused. The fallback below is weaker than it looks, so it is
- *   off unless asked for: `requireElicitation` defaults to true and only an
- *   explicit `false` re-enables it. Read-only calls are unaffected either way.
- * - Fallback, opted into with `requireElicitation: false` → the plan and a
- *   token are returned to the LLM with instructions to re-call only after the
- *   user approves in chat. The token is minted before any approval, so it
- *   binds the plan but does not gate it; the host's native per-tool-call
- *   permission prompt is the actual human gate (documented in README).
+ * - by elicitation where the client supports it: the user approves the plan in
+ *   the host UI within the same call, and the token never reaches the LLM;
+ * - otherwise it is refused, unless `requireElicitation` is explicitly false;
+ * - in that fallback the plan and a token go to the LLM to re-call after the
+ *   user approves in chat. The token is minted before any approval, so it binds
+ *   the plan but does not gate it; the host's per-call prompt is the real gate.
  */
 export function createServer({
   catalog,
@@ -114,8 +97,7 @@ export function createServer({
   const gate = new ElicitationGate(server, confirmations, elicitationTimeoutMs);
 
   server.setRequestHandler(ListToolsRequestSchema, () => ({
-    // Role mapping is the core's always-Full stub for now (proposal open
-    // question 4); once real, this becomes the effective role per credential.
+    // Every credential is treated as Full until a real role mapper exists.
     tools: catalog.list(Role.Full).map(toMcpTool),
   }));
 
@@ -130,7 +112,6 @@ export function createServer({
       if (server.getClientCapabilities()?.elicitation) {
         return await approveAndExecute(outcome);
       }
-      // Default-deny: only an explicit `false` opts into the weaker fallback.
       if (requireElicitation !== false) {
         return textResult(
           `Mutating tools are disabled for this client: it does not support elicitation, so ` +
@@ -152,11 +133,8 @@ export function createServer({
           'auto-approved, the in-chat approval above is the only safeguard.)',
       );
     } catch (error) {
-      // Normalized, LLM-interpretable errors (V5.3): unknown tool, bad
-      // selector, role denial, rejected confirmation token. Forwarded
-      // verbatim on the assumption that core/api-client messages never embed
-      // credentials — API keys live only in config and are never accepted as
-      // tool arguments.
+      // Forwarded verbatim, assuming no message embeds a credential: API keys
+      // live only in config and are never tool arguments.
       return textResult(error instanceof Error ? error.message : String(error), true);
     }
   });
@@ -166,15 +144,9 @@ export function createServer({
     if (token === null) {
       return textResult('The user declined the plan (or did not respond) — nothing was executed.');
     }
-    // The key (and therefore the token) binds only the successfully planned
-    // systems, so the confirmed call must target exactly those. Never empty:
-    // the core returns RESULTS instead of a PLAN when planning fails on every
-    // system.
-    //
-    // Note: the confirmed call does NOT re-plan — the executor runs plan()
-    // only when no token is present, and the key covers tool + args + systems
-    // (never plan output). State drift between approval and execution
-    // therefore surfaces as per-system execute errors, not a token mismatch.
+    // The token binds only the successfully planned systems, so the confirmed
+    // call targets exactly those. It does not re-plan, so state drift since
+    // approval surfaces as per-system execute errors, not a token mismatch.
     const planned = outcome.plan.steps
       .filter((step) => step.status === 'SUCCESS')
       .map((step) => step.system);

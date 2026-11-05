@@ -540,9 +540,8 @@ describe('createDownloadContentReader', () => {
 
   describe('through a read-only tool', () => {
     /**
-     * Not a shipped tool — `vm_logs` is #36 and out of scope here. This is the
-     * acceptance criterion itself: given a path and a line count, a read-only
-     * handler holding nothing but a {@link SystemHandle} can obtain the tail.
+     * Not a shipped tool: given a path and a line count, a read-only handler
+     * holding nothing but a {@link SystemHandle} can obtain the tail.
      */
     const logTail: ReadOnlyTool = {
       name: 'file_log_tail',

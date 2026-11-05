@@ -3,13 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { failingSystem } from '@/testing/fake-systems';
 import { fcList, nvmeofList } from '@/tools/index';
 
-/**
- * `iscsi_list` was split out to `iscsi-list.spec.ts` under #87's exception when
- * #138 grew two of this module's three tools past the 1,500-line trigger this
- * file already sat three lines under. The two below stay here: the split is by
- * tool, and the module's own spec keeping the tools a split did not have to
- * move is #121's shape rather than a half-finished state to tidy.
- */
+/** `iscsi_list`'s tests are in `iscsi-list.spec.ts`, which keeps this file under 1,500 lines. */
 describe('nvmeof_list', () => {
   /**
    * A subsystem as `nvmet.subsys.query` reports one. `serial`, `pi_enable`,
@@ -184,7 +178,7 @@ describe('nvmeof_list', () => {
         portJoin({
           future_field: 'added by a later release',
           // Both embedded entities carry one, and forwarding either is what
-          // this assertion exists to catch (#100).
+          // this assertion exists to catch.
           port: port({ future_field: 'added by a later release' }),
           subsys: subsystem({ future_field: 'added by a later release' }),
         }),
@@ -721,7 +715,7 @@ describe('nvmeof_list', () => {
     });
 
     it('reports a transport this catalog does not recognise as null', async () => {
-      // The three values are read off the OLDEST supported directory (#101), so
+      // The three values are read off the OLDEST supported directory, so
       // a later TrueNAS can send a fourth. Passing it through would put a word
       // in a field whose type holds three, and a caller switching on it would
       // fall through every arm.
@@ -746,7 +740,7 @@ describe('nvmeof_list', () => {
     it('keeps a publication naming a subsystem it could not identify', async () => {
       // Dropping it would say the port publishes less than it does; keeping it
       // costs a row that cannot be joined against the listing, which the
-      // description states (#93).
+      // description states.
       const only = await onlyPort({
         ['nvmet.port_subsys.query']: [
           portJoin({ subsys: { id: 'one', name: 42 } }),
@@ -842,9 +836,6 @@ describe('nvmeof_list', () => {
 
   describe('its description', () => {
     it('says where a subsystem\'s ports are read from, now that they are reported', () => {
-      // The tool used to say outright that it did not report this. A caller
-      // reading that sentence beside the field it denies is the failure the
-      // reconciliation prevents.
       expect(nvmeofList.description).toContain('READ FROM `ports[].subsystems`');
       expect(nvmeofList.description).not.toContain('does not report which ports');
     });
@@ -855,15 +846,6 @@ describe('nvmeof_list', () => {
   });
 });
 
-/**
- * Here rather than in a spec of its own, under #87's default: the split
- * exception is checked each time this file grows, and the margin it recorded —
- * three lines — is what #138 spent. That ticket grew `iscsi_list` and
- * `nvmeof_list`, so `iscsi_list` took the spec named for it and this block did
- * not move: the trigger is a file size, and moving either of the two blocks
- * that ticket had open brought this one back under it. A tool added to this family now
- * measures again against what is left rather than against the old number.
- */
 describe('fc_list', () => {
   /**
    * A host adapter as `fc.fc_host.query` reports one. `npiv` is optional on the
@@ -995,8 +977,7 @@ describe('fc_list', () => {
       expect((await onlyHost({ id: 'first' }))['id']).toBeNull();
     });
 
-    // The companion field #134 established over the same `field?: T` signature:
-    // one null, two causes, and only this separates them.
+    // `npiv` is optional: one null, two causes, and only this separates them.
     it('reports npiv_reported false where the system omitted the field', async () => {
       const { ctx } = failingSystem({
         ['fc.fc_host.query']: [{ id: 1, alias: 'fc0', wwpn: null, wwpn_b: null }],
@@ -1018,7 +999,7 @@ describe('fc_list', () => {
       expect(await onlyHost({ npiv: 0 })).toMatchObject({ npiv: 0, npiv_reported: true });
     });
 
-    // `Object.hasOwn` rather than `in`, which walks the prototype (#101). Only
+    // `Object.hasOwn` rather than `in`, which walks the prototype. Only
     // the flag is asserted: reading `host.npiv` walks the chain like any
     // property access, so an inherited key still produces a value — what must
     // not happen is that value being ADVERTISED as one the system reported.

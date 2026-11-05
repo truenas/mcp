@@ -20,41 +20,22 @@ import {
 } from '@/tools/common';
 import { describeSchedule } from '@/tools/schedule';
 
-/** Pool internals: the vdev tree beneath each pool, the state of every device
- * in it, and the outcome of the last scrub that verified it — and, since #181,
- * the periodic scrub tasks that decide when the next one runs, since
- * truenas-mcp#14 a scrub started, paused or stopped now, and since
- * truenas-mcp#30 a data pool created from unused disks.
+/** Pool internals: the vdev tree, device states, scrubs and scrub tasks, the
+ * resilver window, and pool creation.
  *
- * `storage_pool_status` reports a pool as one unit, so it can say a pool is
- * DEGRADED and not which device made it so. The vdev tree is where that answer
- * lives, and it is the difference between "your pool is unhealthy" and "disk
- * sdf in mirror-1 has faulted".
- *
- * The mapping is an allowlist rather than a trim, as in `disks.ts` and
- * `apps.ts`, and here the volume is the reason: a raw topology node carries per
- * vdev I/O statistics, a GUID, device paths and the middleware's own
- * `unavail_disk` block, on every node of a tree that has one leaf per disk in
- * the system. Passed through, a 24-bay system's topology would dwarf every
- * other response in the catalog.
+ * Topology nodes go through an allowlist: a raw node carries I/O statistics,
+ * a GUID and device paths on every node, so a 24-bay system's tree passed
+ * through would dwarf every other response in the catalog.
  */
 
 /**
- * The vdev roles a pool's topology is divided into, ordered for a reader
- * rather than after the payload: `PoolTopology` declares them data, log,
- * cache, spare, special, dedup, and the two storage roles are grouped up
- * beside `data` here because they hold pool data and the other three do not.
- * Iterating a fixed list rather than the payload's own keys is what
- * keeps a category a later TrueNAS release adds out of the response — the same
- * guarantee the per-node field list gives, one level up.
+ * Ordered for a reader, the pool-data roles first. Iterating a fixed list
+ * rather than the payload's keys keeps a category a later release adds out of
+ * the response.
  */
 const VDEV_CATEGORIES = ['data', 'special', 'dedup', 'log', 'cache', 'spare'] as const;
 
-/**
- * A node of the vdev tree as the middleware reports it. The generated types
- * erase every topology category to `unknown[]`, so the fields read here are
- * re-stated, the same way `storage.ts` re-states a ZFS property.
- */
+/** The client types every topology category `unknown[]`, so the fields read are restated. */
 interface TopologyNode {
   name?: string;
   type?: string;
@@ -63,7 +44,6 @@ interface TopologyNode {
   children?: TopologyNode[];
 }
 
-/** One vdev, or one device beneath it: the same shape at every depth. */
 interface TopologyDevice {
   name: string | null;
   type: string | null;
@@ -73,50 +53,37 @@ interface TopologyDevice {
 }
 
 /**
- * A field the middleware did not send, reported as null rather than dropped.
- *
- * `undefined` serializes to no key at all, so a middleware that omits a field
- * would hand the caller an object missing one the description promises — a
- * shape it has not been told about, rather than a value it can see is absent.
- * Unlike `pool` in `disks.ts`, absent and null have nothing to keep apart on a
- * topology node or a scan record: each field has one intended meaning, and
- * "not reported" is it.
+ * A field the middleware did not send, as null: `undefined` serializes to no
+ * key, which would drop a field the description promises. On a topology node
+ * or scan record absent and null mean the same thing.
  */
 const orNull = (value: string | null | undefined): string | null => value ?? null;
 
 function mapNode(node: TopologyNode): TopologyDevice {
   return {
     name: orNull(node.name),
-    // The vdev kind — MIRROR, RAIDZ1, DISK, and so on — not the medium. A leaf
-    // is reported as type DISK, which is how a single-disk (stripe) vdev and a
-    // member of a mirror end up looking alike; their depth is what separates
-    // them.
+    // A stripe vdev and a mirror member are both type DISK; depth separates them.
     type: orNull(node.type),
     status: orNull(node.status),
-    // Null on a node that groups other devices, and null again on a leaf whose
-    // disk the middleware could not resolve — a pulled or dead device, for
-    // which it sends `unavail_disk` in place of a disk. That block is dropped
-    // with the rest of the per-node detail, so a device in that state is
-    // located by its position in the tree rather than named.
+    // Also null on a pulled or dead leaf, for which the middleware sends
+    // `unavail_disk` instead; that block is dropped, so such a device is
+    // located by its position in the tree.
     disk: orNull(node.disk),
-    // Nested rather than flattened. A disk being replaced is reported as a
-    // `replacing` vdev holding the outgoing and incoming disks, and a draid's
-    // distributed spare nests the same way; flattening would present both
-    // members as peers of the mirror they sit under.
+    // Nested: a `replacing` vdev holds the outgoing and incoming disks, and
+    // flattening would present them as peers of the mirror they sit under.
     devices: (node.children ?? []).map(mapNode),
   };
 }
 
 /**
- * A pool's vdevs, each tagged with its category, as `storage_pool_topology`
- * reports them. `pool_create` reports the pool it made through this too, so the
- * two cannot describe one layout differently (#44).
+ * A pool's vdevs, each tagged with its category. `pool_create` reports through
+ * this too, so the two tools cannot describe one layout differently.
  */
 function vdevsOf(topology: unknown) {
   const categories = recordOrNull(topology);
   return VDEV_CATEGORIES.flatMap((category) =>
-    // A pool that has never been imported reports `topology: null`, and an
-    // older middleware may not carry every category.
+    // An unimported pool reports `topology: null`, and an older middleware may
+    // not carry every category.
     ((categories?.[category] ?? []) as TopologyNode[]).map((vdev) => ({
       category,
       ...mapNode(vdev),
@@ -151,14 +118,9 @@ export const poolTopology: ReadOnlyTool = {
   requiredRole: Role.ReadOnly,
   mutating: false,
   async handler({ system }) {
-    // No filters and no options: `topology` is part of a pool row as it stands,
-    // and the client exposes no option that changes how it is nested.
     const pools = await firstValueFrom(system.client.api.query('pool.query'));
     return pools.map((pool) => ({
       name: pool.name,
-      // The pool's own verdict, repeated from `storage_pool_status` so that a
-      // caller reaching for the tree does not have to make a second call to
-      // learn whether the tree is worth reading.
       status: pool.status,
       vdevs: vdevsOf(pool.topology),
     }));
@@ -166,14 +128,9 @@ export const poolTopology: ReadOnlyTool = {
 };
 
 /**
- * The scan record a pool row carries, restated with every field optional.
- *
- * ZFS records one scan per pool — the last one that ran, of either kind — and
- * the middleware reports it as `scan` on the pool row. The generated types
- * declare its fields required, which is what the current middleware sends; an
- * older one that omits a key would then hand the mapping an `undefined` typed
- * as present, which is precisely the case the normalization below exists for.
- * Only the fields read here are named.
+ * A pool's `scan`: the last scan of either kind. Restated with every field
+ * optional, because an older middleware may omit a key the client declares
+ * required.
  */
 interface ScanRecord {
   function?: string;
@@ -185,26 +142,10 @@ interface ScanRecord {
 }
 
 /**
- * The state of a pool's last scrub: ZFS's own state for it, or one of the two
- * states ZFS does not have, or null.
- *
- * Those two are what the tool is for. A pool the system can read and holds no
- * scan for has never been scanned, and "never verified" is an answer rather
- * than a gap to leave blank. `UNKNOWN` is every way the last scrub cannot be
- * read at all: a pool whose last scan was a RESILVER, which overwrote the
- * record of whatever scrub preceded it, and a pool the system reports no
- * layout for — one it is not currently reading, whose scan record is absent
- * because there is nothing to read it from rather than because none was ever
- * made. Neither may report as a pool that has never been scrubbed, and neither
- * may report as a clean one.
- *
- * Null is the third case and is not one of those: a scrub IS on record and the
- * system reported no state for it, so its times and error count still stand.
- * `orNull` is what says that, here as everywhere else in this file.
- *
- * `scrub` is the scan once it is known to be one — the single place that
- * decision is made is the handler, so that a row's state and its fields cannot
- * disagree about whether they are describing a scrub.
+ * ZFS's state for the last scrub, or `NEVER_SCRUBBED` (readable pool, no
+ * scan), or `UNKNOWN` (last scan was a resilver, which overwrote the scrub
+ * record, or the pool is not being read). Neither of the last two may read as
+ * never scrubbed or as clean. Null is a scrub on record with no state.
  */
 function scrubState(
   readable: boolean,
@@ -220,11 +161,7 @@ function scrubState(
   return orNull(scrub.state);
 }
 
-/**
- * How long the scrub took, in seconds, or null if that cannot be said: a scrub
- * still running has no end time, and a timestamp in a format `Date.parse` does
- * not accept yields no duration rather than a `NaN` the caller has to detect.
- */
+/** Seconds, or null for a running scrub or a timestamp `Date.parse` rejects. */
 function scrubDuration(scan: ScanRecord | null): number | null {
   if (!scan?.start_time || !scan.end_time) return null;
   const started = Date.parse(scan.start_time);
@@ -233,7 +170,6 @@ function scrubDuration(scan: ScanRecord | null): number | null {
   return Math.round((finished - started) / 1000);
 }
 
-/** One pool's last scrub, in `storage_scrub_history`'s fields less the pool's name. */
 interface ScrubReport {
   state: string | null;
   started_at: string | null;
@@ -243,23 +179,15 @@ interface ScrubReport {
 }
 
 /**
- * A pool's last scrub, read off the `topology` and `scan` its row carries.
- *
- * ONE NORMALIZATION PER SUBJECT (#44): `storage_scrub_history` reports every
- * pool through this and `pool_scrub_run` reports the pool it acted on through
- * it, so the two cannot disagree about what state a scrub is in.
+ * A pool's last scrub. `storage_scrub_history` and `pool_scrub_run` both report
+ * through this, so they cannot disagree about a scrub's state.
  */
 function scrubReportOf(topology: unknown, scanValue: unknown): ScrubReport {
-  // `topology` is what says the system is reading this pool at all: it is
-  // null on one that is not imported, whose absent scan record is then an
-  // absence of evidence rather than evidence of no scrub. Whatever such a
-  // pool does carry is dropped here rather than below, so that the state
-  // and the four fields under it cannot tell different stories.
+  // A null `topology` is an unimported pool, whose missing scan is no evidence
+  // of no scrub; its scan is dropped so the state and fields agree.
   const readable = Boolean(topology);
   const scan = (readable ? (scanValue as ScanRecord | null | undefined) : null) ?? null;
-  // The scan is only this tool's subject when it is a scrub. A resilver's
-  // times and error count are read through `null` rather than reported,
-  // so that no field of a resilver is ever presented as one of a scrub.
+  // A resilver's fields are never presented as a scrub's.
   const scrub = scan?.function === 'SCRUB' ? scan : null;
   return {
     state: scrubState(readable, scan, scrub),
@@ -302,44 +230,23 @@ export const scrubHistory: ReadOnlyTool = {
   requiredRole: Role.ReadOnly,
   mutating: false,
   async handler({ system }) {
-    // `scan` is part of a pool row as it stands. `pool.scrub.query` is a
-    // neighbouring verb and not this one: it lists the periodic scrub tasks a
-    // pool is scheduled under, and carries no outcome, no time and no errors.
+    // Not `pool.scrub.query`, which lists scrub tasks and carries no outcome.
     const pools = await firstValueFrom(system.client.api.query('pool.query'));
     return pools.map((pool) => ({ pool: pool.name, ...scrubReportOf(pool.topology, pool.scan) }));
   },
 };
 
 /**
- * The days a `weekday` list can name, as numbers.
- *
- * The surface declares `weekday?: number[]` and states no numbering for it. Two
- * numberings are in ordinary use for such a field and THEY AGREE ON EVERY VALUE
- * BOTH DEFINE: cron's — which this catalog already reads a `dow` field under,
- * in `schedule.ts` — runs 0 and 7 for Sunday with 1 Monday through 6 Saturday,
- * and ISO-8601's runs 1 Monday through 7 Sunday with no 0. So a number in this
- * range names one day whichever of the two the middleware means, and a number
- * outside it names none under either.
- *
- * That agreement is the whole of what is established here, which is why the
- * numbers are reported and not named through the cron rendering: naming them
- * as cron days would claim the field IS cron-numbered.
+ * The surface states no numbering for `weekday`. Cron (0 and 7 Sunday, 1-6
+ * Monday-Saturday) and ISO-8601 (1-7 Monday-Sunday) agree on every value both
+ * define, so the numbers are reported as numbers and not named as cron days.
  */
 const WEEKDAY_RANGE = { min: 0, max: 7 } as const;
 
 /**
- * The days a resilver window applies on, all of them or none.
- *
- * All-or-nothing for #93's reason rather than for symmetry with any sibling:
- * this list is read for which days the window is in force, so a list one entry
- * shorter says the window does not apply on that day — a CLAIM, and one made
- * silently. Nulling the whole list refuses it. An entry outside
- * {@link WEEKDAY_RANGE} is not a day this file can name under either numbering,
- * so it is a list this tool has misread rather than a day to report, which is
- * the same reading `numberList` gives an out-of-range cron field in `schedule.ts`.
- *
- * An EMPTY list is not that answer and is returned as itself: the system
- * reported a list and it names no day.
+ * All or nothing: a list one day short says the window does not apply that
+ * day, which is a claim. An out-of-range entry means the list was misread.
+ * An empty list is returned as itself.
  */
 function weekdayList(value: unknown): number[] | null {
   if (!Array.isArray(value)) return null;
@@ -360,50 +267,11 @@ function weekdayList(value: unknown): number[] | null {
 }
 
 /**
- * When ZFS resilvering is given priority over other I/O, which is one
- * system-wide setting rather than a per-pool one.
- *
- * `pool.resilver.config` takes no parameters and answers with one entity, so
- * there is nothing here to key on a pool — unlike every other tool in this
- * file, which maps `pool.query` one row at a time. The middleware row `id` is
- * dropped: there is one such configuration, and an id names nothing outside the
- * middleware, the same omission `ups_config` and `system_ntp_status` make.
- *
- * WHAT `enabled: false` MEANS IS THE WHOLE RISK IN THIS TOOL. It says the
- * priority window is not in force; it does not say resilvering is off, and a
- * system reporting it still rebuilds redundancy after a disk is replaced, at
- * its ordinary priority. A name promising more than the data holds is this
- * repository's most common review finding — `storage_scrub_history` promising
- * history one scan record cannot hold is the same shape — and here the field
- * name is the middleware's, so the description carries the correction rather
- * than the name.
- *
- * EVERY FIELD IS OPTIONAL ON THE DECLARED ENTRY, and that is what the
- * normalization is for: `enabled` absent is not `enabled: false`, and a window
- * with no `begin` is not one starting at midnight. Each is read through a guard
- * and answers null where the system reported no value this file could read,
- * which keeps "unreported" distinct from "configured off" per field — for
- * `weekday` that distinction is null against `[]`, and for `enabled` it is null
- * against `false`.
- *
- * WHAT THIS TOOL DELIBERATELY DOES NOT DO:
- *
- * - **It does not say whether a resilver is running, ever ran, or how far
- *   along one is.** That is the measured half of the question and this read is
- *   the configured half (#133). A device being replaced is visible in
- *   `storage_pool_topology`, which nests the outgoing and incoming disks
- *   beneath the member being replaced.
- * - **It does not parse, compare or convert `begin` and `end`.** They are
- *   passed through as the system spelled them. A window whose `end` is earlier
- *   than its `begin` spans midnight and is a real window; anything here that
- *   subtracted one from the other would have to decide that, and deciding it
- *   would assert a time format the surface does not state (#96).
- * - **It does not resolve `enabled: true` beside an empty `weekday`.** Nothing
- *   on this surface says what the middleware does with a window that names no
- *   day, so the combination is reported as the combination it is rather than
- *   smoothed into either reading (#120).
- * - **It does not change the window.** `pool.resilver.update` is mutating and
- *   is not in this catalog.
+ * `enabled: false` means the priority window is off, not that resilvering is;
+ * the field name is the middleware's, so the description carries the
+ * correction. Every field is optional on the declared entry, so each reads
+ * null where unreported, distinct from `false` or `[]`. `begin` and `end` are
+ * passed through unparsed: the surface states no time format.
  */
 export const poolResilverConfig: ReadOnlyTool = {
   name: 'pool_resilver_config',
@@ -485,20 +353,12 @@ export const poolResilverConfig: ReadOnlyTool = {
   mutating: false,
   async handler({ system }) {
     const config = await firstValueFrom(system.client.api.call('pool.resilver.config'));
-    // Guarded rather than reached into, for the reason `ups_config` gives: a
-    // system answering with something that is not a configuration would
-    // otherwise throw naming a property, and the caller would see the name of a
-    // field rather than the read that failed. Fatal rather than mapped to
-    // nulls, because a result of nulls is indistinguishable from a system that
-    // has configured no window and only one of the two was read.
+    // Fatal rather than nulls: a result of nulls would be indistinguishable
+    // from a system with no window configured.
     const settings = recordOrNull(config);
     if (settings === null) {
       throw new Error('pool.resilver.config did not answer with a resilver configuration');
     }
-    // Named one at a time rather than trimmed, and read through a guard even
-    // where the client declares the field, which is #91: a declared type is a
-    // claim about what the middleware sends and not the value received. Every
-    // one of these is optional on the declared entry besides.
     return {
       enabled: booleanOrNull(settings['enabled']),
       begin: textOrNull(settings['begin']),
@@ -509,33 +369,12 @@ export const poolResilverConfig: ReadOnlyTool = {
 };
 
 /**
- * The periodic scrub tasks: `pool_scrub_tasks_list`, `pool_scrub_task_create`
- * and `pool_scrub_task_update` (#181).
- *
- * `storage_scrub_history` says when a pool last scrubbed; these say when it
- * will scrub next, and change that. The listing ships with the two mutations
- * because a mutating tool keyed on an id nothing lists is unreachable (#119) —
- * `pool.scrub.query` is the neighbouring verb `storage_scrub_history`
- * deliberately does not read, and nothing else in the catalog reports a scrub
- * task's id.
- *
- * THE SCHEDULE IS STATED AS ITS FIVE CRON FIELDS AND IN WORDS, through
- * `describeSchedule` in `schedule.ts`, the rendering every task listing uses
- * (truenas-mcp#74). The fields are spelled the way cron spells them and the way
- * `automated_tasks_list` reports them, and every plan here quotes them exactly
- * as they will be sent, with the words beside them.
- *
- * `threshold` HAS NO DECLARED UNIT (#96). It keeps the middleware's name, is
- * passed through as the number sent, and no description here puts a unit on
- * it.
- *
- * `pool` IS THE POOL'S NUMERIC ID on this API, and every other tool names a
- * pool by its name. So the listing reports both, the id as `pool_id` — a field
- * named `pool` holding a number would read as a name in a catalog where `pool`
- * always is one — and creation takes the name and resolves it.
+ * The periodic scrub tasks. `threshold` has no declared unit, so none is put on
+ * it. The API's `pool` is the numeric id, reported as `pool_id` because every
+ * other tool's `pool` is a name; creation takes the name and resolves it.
  */
 
-/** The five cron fields a scrub task's schedule carries, in crontab order. */
+/** In crontab order. */
 const SCRUB_CRON_FIELDS = ['minute', 'hour', 'dom', 'month', 'dow'] as const;
 
 type ScrubCronField = (typeof SCRUB_CRON_FIELDS)[number];
@@ -546,7 +385,6 @@ type ScrubSchedule = Record<ScrubCronField, string>;
 /** A schedule as read off a row: each field a string, or null where none was readable. */
 type ScrubScheduleReading = Record<ScrubCronField, string | null>;
 
-/** One scrub task, through the allowlist. */
 interface ScrubTaskRow {
   id: number | null;
   pool_id: number | null;
@@ -558,12 +396,7 @@ interface ScrubTaskRow {
   schedule_description: string | null;
 }
 
-/**
- * The five cron fields of a stored schedule, named one by one so a field a
- * later release adds to `PoolScrubCron` does not reach a caller. Null where
- * the row's `schedule` is not a record at all, which is a different answer
- * from a record with a field missing.
- */
+/** Null where `schedule` is not a record, unlike a record missing a field. */
 function scrubScheduleOf(value: unknown): ScrubScheduleReading | null {
   const held = recordOrNull(value);
   if (held === null) return null;
@@ -577,10 +410,8 @@ function scrubScheduleOf(value: unknown): ScrubScheduleReading | null {
 }
 
 /**
- * One `pool.scrub.query` row, or a create/update response, through the
- * allowlist. A row that is not a record becomes a row of nulls rather than
- * being dropped: under #93 a list one task shorter says a pool scrubs less
- * often than it does, which is a claim this read did not establish.
+ * A row that is not a record becomes nulls rather than being dropped: a list
+ * one task short says a pool scrubs less often than it does.
  */
 function scrubTaskRow(value: unknown): ScrubTaskRow {
   const row = recordOrNull(value) ?? {};
@@ -597,13 +428,9 @@ function scrubTaskRow(value: unknown): ScrubTaskRow {
   };
 }
 
-/** What a field the system reported no readable value for is stated as, in a plan. */
 const NOT_READ = '(not readable)';
 
-/**
- * A schedule as the plan states it: the five fields, quoted exactly, and the
- * same schedule in words where `describeSchedule` can put it into words.
- */
+/** The five fields quoted exactly, with the words where `describeSchedule` has them. */
 function scheduleText(schedule: ScrubSchedule | ScrubScheduleReading | null): string {
   if (schedule === null) return `schedule ${NOT_READ}`;
   const fields = SCRUB_CRON_FIELDS.map(
@@ -613,17 +440,14 @@ function scheduleText(schedule: ScrubSchedule | ScrubScheduleReading | null): st
   return `schedule ${fields}${words === null ? '' : ` (${words})`}`;
 }
 
-/** `enabled`, `disabled`, or the stated absence of a reading. */
 function enabledText(enabled: boolean | null): string {
   return enabled === null ? `enabled ${NOT_READ}` : enabled ? 'enabled' : 'disabled';
 }
 
-/** A threshold as the plan states it: the number, with no unit, because none is reported. */
 function thresholdText(threshold: number | null): string {
   return `threshold ${threshold === null ? NOT_READ : threshold}`;
 }
 
-/** One existing task, in the plan's words. */
 function describeScrubTask(task: ScrubTaskRow): string {
   return (
     `id ${task.id ?? NOT_READ} (${enabledText(task.enabled)}, ${scheduleText(task.schedule)}, ` +
@@ -632,13 +456,9 @@ function describeScrubTask(task: ScrubTaskRow): string {
   );
 }
 
-/** Where the ids `pool_scrub_task_update` takes come from, worded once. */
 const SCRUB_TASK_IDS_FROM = '`pool_scrub_tasks_list`';
 
-/**
- * The account of a scrub task row, shared by all three tools' results because
- * all three report rows through {@link scrubTaskRow}.
- */
+/** Shared by all three tools, which all report rows through {@link scrubTaskRow}. */
 const SCRUB_TASK_FIELDS =
   'A scrub task row carries `id`, the task\'s own id, which is what ' +
   '`pool_scrub_task_update` takes; `pool_id`, the numeric id the system holds the ' +
@@ -694,9 +514,8 @@ export const poolScrubTasksList: ReadOnlyTool = {
   mutating: false,
   async handler({ system }) {
     const rows: unknown = await firstValueFrom(system.client.api.query('pool.scrub.query'));
-    // Fatal rather than `[]`: an empty list is this tool's one positive finding
-    // — no pool is scrubbed on a schedule — and a read that answered with
-    // anything else has established nothing of the kind (#133).
+    // Fatal rather than `[]`: an empty list is the finding that no pool is
+    // scrubbed on a schedule, and a malformed answer established nothing.
     if (!Array.isArray(rows)) {
       throw new Error('pool.scrub.query did not answer with a list of scrub tasks');
     }
@@ -705,15 +524,9 @@ export const poolScrubTasksList: ReadOnlyTool = {
 };
 
 /**
- * The `schedule` argument as it will be sent, or the error naming what is
- * wrong with it.
- *
- * ALL FIVE FIELDS ARE REQUIRED, for #180's reason: whether the middleware
- * fills a partial schedule with defaults or merges it with the stored one is
- * not established, and either way a caller who said "2am" and sent only
- * `hour` gets a schedule nobody showed them. An unknown key is refused rather
- * than dropped, which is what the schema's `additionalProperties: false`
- * advertises.
+ * All five fields are required: whether the middleware fills a partial
+ * schedule with defaults or merges it with the stored one is not established,
+ * and either way the caller gets a schedule nobody showed them.
  */
 function parseScrubSchedule(raw: unknown): ScrubSchedule {
   const given = recordOrNull(raw);
@@ -743,7 +556,7 @@ function parseScrubSchedule(raw: unknown): ScrubSchedule {
   return schedule as ScrubSchedule;
 }
 
-/** A threshold as sent: any finite number, passed through, since no unit or range is declared. */
+/** Any finite number, since no unit or range is declared. */
 function parseThreshold(raw: unknown): number {
   if (numberOrNull(raw) === null) {
     throw new Error('"threshold" must be a number');
@@ -751,7 +564,7 @@ function parseThreshold(raw: unknown): number {
   return raw as number;
 }
 
-/** Strict, as `scheduled_task_set_enabled` is: coercing `"false"` would enable a task asked to be off. */
+/** Strict: coercing `"false"` would enable a task asked to be off. */
 function parseEnabled(raw: unknown): boolean {
   if (typeof raw !== 'boolean') {
     throw new Error('"enabled" must be a boolean');
@@ -759,7 +572,6 @@ function parseEnabled(raw: unknown): boolean {
   return raw;
 }
 
-/** A non-empty description; an empty one would be stored as a description of nothing. */
 function parseDescription(raw: unknown): string {
   if (textOrNull(raw) === null) {
     throw new Error('"description" must be a non-empty string');
@@ -767,7 +579,6 @@ function parseDescription(raw: unknown): string {
   return raw as string;
 }
 
-/** The fields a create or an update sends, besides the pool. */
 interface ScrubTaskFields {
   schedule?: ScrubSchedule;
   threshold?: number;
@@ -776,9 +587,8 @@ interface ScrubTaskFields {
 }
 
 /**
- * The optional fields of either mutation, parsed, with an absent one left out
- * entirely — so the object is both what is sent and what the confirmation key
- * is computed over, and an omitted field cannot reach either as `undefined`.
+ * An absent field is left out entirely: the object is both what is sent and
+ * what the confirmation key is computed over.
  */
 function parseScrubFields(args: Record<string, unknown>): ScrubTaskFields {
   const fields: ScrubTaskFields = {};
@@ -789,12 +599,7 @@ function parseScrubFields(args: Record<string, unknown>): ScrubTaskFields {
   return fields;
 }
 
-/**
- * The flat set of values a row or a request is compared on: the five cron
- * fields, threshold, enabled and description. Only the keys a request SENT are
- * ever compared, so a field nobody asked about cannot make a call read as
- * unconfirmed.
- */
+/** Only the keys a request sent are compared, so an unasked field cannot unconfirm a call. */
 type ScrubComparable = Record<string, string | number | boolean | null>;
 
 function comparableOfRow(row: ScrubTaskRow): ScrubComparable {
@@ -815,7 +620,6 @@ function comparableOfFields(fields: ScrubTaskFields): ScrubComparable {
   };
 }
 
-/** The fields sent, in the plan's words, in the order the schema lists them. */
 function fieldsText(fields: ScrubTaskFields): string[] {
   return [
     ...(fields.schedule === undefined ? [] : [scheduleText(fields.schedule)]),
@@ -825,7 +629,6 @@ function fieldsText(fields: ScrubTaskFields): string[] {
   ];
 }
 
-/** The input schema's `schedule`, written once for both mutations. */
 const SCHEDULE_SCHEMA = {
   type: 'object',
   description:
@@ -857,18 +660,14 @@ function queryParams(filters: unknown): unknown {
   return [filters, {}];
 }
 
-/** A pool `pool.query` listed under the name asked for, with the id the middleware holds it under. */
 interface ResolvedPool {
   name: string;
   id: number;
 }
 
 /**
- * The row `pool.query` listed under `name`, or null where it listed none.
- *
- * The match is made on the RESPONSE, by name, and never on the row count: an
- * unrecognised filter is dropped rather than refused, and the first row of a
- * filter that did not apply is a different pool (#121, #153).
+ * Matched on the response by name, never by row count: an unrecognised filter
+ * is dropped, and the first row of a filter that did not apply is another pool.
  */
 function poolRowNamed(rows: unknown, name: string): Record<string, unknown> | null {
   const match = (Array.isArray(rows) ? rows : [])
@@ -877,7 +676,6 @@ function poolRowNamed(rows: unknown, name: string): Record<string, unknown> | nu
   return match ?? null;
 }
 
-/** The data pool named `name` as `pool.query` lists it, or the error naming it. */
 async function readPoolNamed(ctx: ToolContext, name: string): Promise<Record<string, unknown>> {
   const rows: unknown = await firstValueFrom(
     ctx.system.client.api.query('pool.query', [['name', '=', name]]),
@@ -892,11 +690,7 @@ async function readPoolNamed(ctx: ToolContext, name: string): Promise<Record<str
   return match;
 }
 
-/**
- * The data pool named `name`, or the error naming it. A pool listed under that
- * name with no id this tool can read is refused too — creating a task needs
- * the id, and guessing one is not an option.
- */
+/** A pool with no readable id is refused: creating a task needs the id. */
 async function resolvePool(ctx: ToolContext, name: string): Promise<ResolvedPool> {
   const match = await readPoolNamed(ctx, name);
   const id = numberOrNull(match['id']);
@@ -906,28 +700,16 @@ async function resolvePool(ctx: ToolContext, name: string): Promise<ResolvedPool
   return { name, id };
 }
 
-/** The sentence {@link existingTasksSentence} ends on wherever a task may already exist, worded once. */
 const SECOND_TASK_UNCONFIRMED =
   'Whether the system accepts a second scrub task on one pool is (unconfirmed); if it ' +
   'refuses, nothing is created and `pool_scrub_task_update` changes the task that is there.';
 
 /**
- * What the create plan says about the scrub tasks the pool already has.
- *
- * Plan-time only and not a step, because `execute` does not make this read
- * (#119), and its failure does not fail the plan (#154): not knowing whether
- * there is a first task is something to state rather than a reason to refuse.
- *
- * WHETHER THE SYSTEM ACCEPTS A SECOND TASK ON ONE POOL IS NOT ESTABLISHED. The
- * ticket calls it legal; nothing on the client surface says either way, and the
- * middleware may refuse it. So the plan names what is there and states the
- * question as `(unconfirmed)` rather than calling the duplicate allowed — and
- * does not refuse on the strength of a rule it cannot read either (#120).
- *
- * Every task whose `pool` reads as this pool's id is named. A row whose pool
- * could not be read at all is COUNTED and said to be unattributed rather than
- * left out, by #93's direction — leaving it out moves the sentence towards
- * "this pool has no task", which is the claim that makes a duplicate look safe.
+ * The tasks the pool already has. Plan-time only, so not a step, and its
+ * failure is stated rather than failing the plan. Whether a second task on one
+ * pool is accepted is not established, so it is neither refused nor promised.
+ * A row whose pool could not be read is counted, since leaving it out says
+ * "this pool has no task".
  */
 async function existingTasksSentence(ctx: ToolContext, pool: ResolvedPool): Promise<string> {
   let rows: unknown;
@@ -963,7 +745,6 @@ async function existingTasksSentence(ctx: ToolContext, pool: ResolvedPool): Prom
   );
 }
 
-/** What `pool_scrub_task_create` was asked to do. */
 interface ScrubCreate {
   pool: string;
   fields: Required<Pick<ScrubTaskFields, 'schedule' | 'threshold' | 'enabled'>> &
@@ -1070,11 +851,8 @@ export const poolScrubTaskCreate: MutatingTool = {
   },
   async execute(ctx, rawArgs) {
     const { pool: name, fields } = parseScrubCreate(rawArgs);
-    // Read again rather than taken from the plan: the confirmation token binds
-    // the arguments and not the plan, and the argument is a NAME. A pool that
-    // is gone fails here, before anything is created; one exported and
-    // re-imported under the same name is the pool that was approved, under the
-    // id it now has.
+    // Resolved again: the token binds the name, not the plan's id. A pool that
+    // is gone fails here, before anything is created.
     const pool = await resolvePool(ctx, name);
     const created: unknown = await firstValueFrom(
       ctx.system.client.api.call('pool.scrub.create', [{ pool: pool.id, ...fields }]),
@@ -1096,7 +874,6 @@ export const poolScrubTaskCreate: MutatingTool = {
   },
 };
 
-/** What `pool_scrub_task_update` was asked to do. */
 interface ScrubUpdate {
   id: number;
   fields: ScrubTaskFields;
@@ -1112,9 +889,8 @@ function parseScrubUpdate(args: Record<string, unknown>): ScrubUpdate {
 }
 
 /**
- * The task the system listed under this id, or null where it listed none that
- * did. The id is compared on the RESPONSE and the first row is never taken,
- * because a filter that did not apply comes back as the whole table (#121).
+ * The id is compared on the response and the first row is never taken: a
+ * filter that did not apply comes back as the whole table.
  */
 function scrubTaskWithId(rows: unknown, id: number): ScrubTaskRow | null {
   if (!Array.isArray(rows)) return null;
@@ -1129,7 +905,6 @@ function readScrubTask(ctx: ToolContext, id: number): Promise<unknown> {
   return firstValueFrom(ctx.system.client.api.query('pool.scrub.query', [['id', '=', id]]));
 }
 
-/** Each field sent, beside what the task holds for it now. */
 function changesText(fields: ScrubTaskFields, task: ScrubTaskRow): string[] {
   return [
     ...(fields.schedule === undefined
@@ -1212,7 +987,7 @@ export const poolScrubTaskUpdate: MutatingTool = {
   requiredRole: Role.Full,
   mutating: true,
   destructiveness: 'reversible',
-  // An id means a different task on every system (truenas-mcp#73).
+  // An id means a different task on every system.
   singleSystem: true,
   normalizeArgs(rawArgs) {
     const { id, fields } = parseScrubUpdate(rawArgs);
@@ -1264,9 +1039,8 @@ export const poolScrubTaskUpdate: MutatingTool = {
     );
     const resulting = recordOrNull(updated) === null ? null : scrubTaskRow(updated);
     const wanted = comparableOfFields(fields);
-    // `changed` compares the two READINGS on the fields that were sent, never
-    // the request: a response still holding the old value is a call that did
-    // not apply, not one that changed nothing.
+    // Compares the two readings, never the request: a response still holding
+    // the old value is a call that did not apply.
     let same: boolean | null = null;
     if (previous !== null && resulting !== null) {
       const before = comparableOfRow(previous);
@@ -1289,47 +1063,21 @@ export const poolScrubTaskUpdate: MutatingTool = {
 };
 
 /**
- * `pool_scrub_run`: starting, pausing or stopping a scrub on one pool now
- * (truenas-mcp#14).
- *
- * ONE TOOL AND NOT THREE, BECAUSE IT IS ONE METHOD (#164).
- * `pool.scrub.scrub(name, action)` takes the action as an enum member, so three
- * tools would be three copies of one `plan`/`execute` pair differing in a
- * string.
- *
- * `pool.scrub.scrub` AND NOT `pool.scrub.run`. The second is the call the
- * periodic tasks go through: it takes a `threshold` rather than an action,
- * answers `null` with no job to follow, and can neither pause nor stop. Nor
- * `pool.scrub(id, action)`, its id-keyed twin: every tool here names a pool by
- * its name, and this method takes the name, so nothing is resolved and
- * `execute` reads nothing before the call.
- *
- * THE JOB IS WATCHED FOR A BOUNDED TIME, as every job-backed tool's is (#122,
- * #166), and THE POOL IS READ WHEN THE WATCH ENDS. What a START's job ending
- * corresponds to — the scrub having been started, or the scrub having stopped
- * running — was not read off a live system and is `(unconfirmed)`, so the
- * pool's own scan record is what says where the scrub stands, read through
- * {@link scrubReportOf} so it is the reading `storage_scrub_history` gives.
- *
- * NOTHING IS REFUSED AT PLAN TIME BUT A POOL THAT IS NOT THERE. What the
- * middleware does with a START while a scrub or resilver is running, or a PAUSE
- * or STOP with none running, is `(unconfirmed)`, and refusing on a guess would
- * refuse a plan the middleware might have accepted (#161).
+ * `pool_scrub_run`. `pool.scrub.scrub`, not `pool.scrub.run` (the periodic
+ * tasks' entry: takes a threshold, no job, cannot pause or stop) nor the
+ * id-keyed `pool.scrub`, so nothing is resolved before the call. What a
+ * START's job ending corresponds to is unconfirmed, so the pool's scan record
+ * is read when the watch ends. Only a missing pool is refused at plan time:
+ * what the middleware does with an action that does not apply is unconfirmed.
  */
 
-/** The params `pool.scrub.scrub` takes, typed off the JOB directory. */
 type ScrubRunParams = JobParams<ApiSurface, 'pool.scrub.scrub'>;
 
-/** Every action the method declares, derived from the call rather than named (#91). */
 type ScrubRunAction = NonNullable<ScrubRunParams[1]>;
 
-/**
- * The actions this tool offers, which are all three the method declares.
- * `satisfies` so that a client release renaming one fails to compile here.
- */
+/** `satisfies` so that a client release renaming one fails to compile here. */
 const SCRUB_ACTIONS = ['START', 'PAUSE', 'STOP'] as const satisfies readonly ScrubRunAction[];
 
-/** What `pool_scrub_run` was asked to do. */
 interface ScrubRunArgs {
   pool: string;
   action: ScrubRunAction;
@@ -1339,7 +1087,7 @@ function isScrubAction(value: string): value is ScrubRunAction {
   return (SCRUB_ACTIONS as readonly string[]).includes(value);
 }
 
-/** Strict on the action, as `service_control` is on its verb: no case folding. */
+/** Strict on the action: no case folding. */
 function parseScrubRunArgs(args: Record<string, unknown>): ScrubRunArgs {
   const pool = textOrNull(args['pool']);
   if (pool === null) {
@@ -1352,14 +1100,12 @@ function parseScrubRunArgs(args: Record<string, unknown>): ScrubRunArgs {
   return { pool, action };
 }
 
-/** How long `pool_scrub_run` watches the job it started: a ceiling on its patience (#122). */
+/** A ceiling on this tool's patience, not an estimate of the job. */
 const SCRUB_RUN_WATCH_MS = 30_000;
 const SCRUB_RUN_WATCH_SECONDS = SCRUB_RUN_WATCH_MS / 1000;
 
-/** The job states this tool reads as a run that worked. Its own (#86, #161). */
 const SCRUB_JOB_SUCCESS_STATES = new Set(['SUCCESS', 'FINISHED']);
 
-/** What each action does to the pool, in the plan's words. */
 const SCRUB_ACTION_EFFECTS: Record<ScrubRunAction, string> = {
   START:
     'A scrub reads every block of the pool and checks it against its checksum. It destroys ' +
@@ -1375,7 +1121,6 @@ const SCRUB_ACTION_EFFECTS: Record<ScrubRunAction, string> = {
     'first block, and nothing resumes the one stopped. To keep the progress, PAUSE instead.',
 };
 
-/** The pool's last scrub when the plan was made, in `storage_scrub_history`'s words. */
 function scrubStateSentence(report: ScrubReport): string {
   const state = report.state === null ? 'a scrub with no state this tool could read' : `\`${report.state}\``;
   return (
@@ -1387,7 +1132,6 @@ function scrubStateSentence(report: ScrubReport): string {
   );
 }
 
-/** A read of one pool made after a job's watch ends, or the failure that stopped it. */
 interface PoolAfterWatch {
   lookup: 'FOUND' | 'NOT_FOUND' | 'UNREADABLE';
   error: string | null;
@@ -1395,9 +1139,8 @@ interface PoolAfterWatch {
 }
 
 /**
- * The pool named `name` as read when a watch ends. Caught rather than thrown:
- * the mutation has already been sent, and a read failing after it is not the
- * call failing (#161).
+ * Caught rather than thrown: the mutation has already been sent, and a read
+ * failing after it is not the call failing.
  */
 async function readPoolAfterWatch(ctx: ToolContext, name: string): Promise<PoolAfterWatch> {
   let rows: unknown;
@@ -1410,29 +1153,23 @@ async function readPoolAfterWatch(ctx: ToolContext, name: string): Promise<PoolA
   return { lookup: row === null ? 'NOT_FOUND' : 'FOUND', error: null, row };
 }
 
-/** A read of the pool made when the watch ends, or the failure that stopped it. */
 interface ScrubAttempt {
   lookup: PoolAfterWatch['lookup'];
   error: string | null;
   scrub: ScrubReport | null;
 }
 
-/** The pool's scrub as read when the watch ends. */
 async function attemptScrubReport(ctx: ToolContext, name: string): Promise<ScrubAttempt> {
   const { lookup, error, row } = await readPoolAfterWatch(ctx, name);
   return { lookup, error, scrub: row === null ? null : scrubReportOf(row['topology'], row['scan']) };
 }
 
-/**
- * How a scrub is followed after the watch. Selection class as well as result
- * guidance, so it ends `pool_scrub_run`'s description and sits in its guidance.
- */
+/** Bears on choosing the tool as well as reading it, so it is in both description and guidance. */
 const SCRUB_FOLLOW_UP =
   'TO FOLLOW A SCRUB AFTERWARDS, call `storage_scrub_history` for the pool\'s state, start time ' +
   'and running error count, and `tasks_recent_runs` with this result\'s `job_id` for the job\'s ' +
   'own state and progress. ';
 
-/** How to read a `pool_scrub_run` result, delivered with it and not advertised (#131, truenas-mcp#66). */
 const SCRUB_RUN_GUIDANCE =
   '`scrub` is the pool\'s last scrub READ WHEN THE WATCH ENDS, in exactly the fields and states ' +
   '`storage_scrub_history` reports — so after a START, `SCANNING` is a scrub running on the pool ' +
@@ -1498,9 +1235,8 @@ export const poolScrubRun: MutatingTool = {
   },
   requiredRole: Role.Full,
   mutating: true,
-  // The operation destroys no data and each action is undone by another of this
-  // tool's. What STOP discards — the scrub's progress — is not recovered by
-  // anything, and the description and plan carry that account (#122).
+  // Destroys no data. The progress STOP discards is not recoverable; the
+  // description and plan say so.
   destructiveness: 'reversible',
   normalizeArgs(rawArgs) {
     const { pool, action } = parseScrubRunArgs(rawArgs);
@@ -1552,31 +1288,23 @@ export const poolScrubRun: MutatingTool = {
   },
 };
 
-/**
- * The categories whose vdevs hold pool data, so losing one faults the pool.
- * `log`, `cache` and `spare` hold nothing the pool cannot run without, which is
- * why the redundancy check is made for these three alone.
- */
+/** The categories whose loss faults the pool; the redundancy check covers these alone. */
 const DATA_CATEGORIES: readonly string[] = ['data', 'special', 'dedup'];
 
-/** One leaf of a pool's topology, found under the disk name asked for. */
 interface LocatedDevice {
   category: (typeof VDEV_CATEGORIES)[number];
   device: Record<string, unknown>;
-  /** The top-level vdev the leaf is in, which IS the leaf where it stands alone. */
+  /** The top-level vdev, which is the leaf itself where it stands alone. */
   vdev: Record<string, unknown>;
-  /** The vdev's members, every one of them a record — `[]` for a leaf on its own. */
+  /** `[]` for a leaf on its own. */
   members: Record<string, unknown>[];
-  /** The node the leaf sits directly beneath — the vdev for a direct member, the leaf itself on its own. */
+  /** The vdev for a direct member, the leaf itself on its own. */
   parent: Record<string, unknown>;
   /** 0 for a vdev on its own, 1 for a direct member, more for one nested deeper. */
   depth: number;
 }
 
-/**
- * A node's children as records, or null where they are not a list of them.
- * Absent and null are a leaf, as `mapNode` reads them.
- */
+/** Null where they are not a list of records; absent or null children are a leaf. */
 function childNodes(node: Record<string, unknown>): Record<string, unknown>[] | null {
   const children = node['children'] ?? [];
   if (!Array.isArray(children)) return null;
@@ -1585,17 +1313,10 @@ function childNodes(node: Record<string, unknown>): Record<string, unknown>[] | 
 }
 
 /**
- * The one leaf in `row`'s topology whose `disk` is `disk`, or the error saying
- * why there is not exactly one.
- *
- * A topology any part of which could not be read refuses, whichever direction
- * was asked for: the part not read could hold a second listing of the disk,
- * and a second listing is what the ambiguity refusal below exists for.
- *
- * A disk listed TWICE is refused rather than resolved. That is a spare in use,
- * which ZFS lists in `spare` and again inside the vdev it stands in for, and
- * which of the two roles an offline would reach is not something the two
- * listings say.
+ * The one leaf whose `disk` is `disk`. A disk listed twice (a spare in use, in
+ * `spare` and inside the vdev it stands in for) is refused, since the listings
+ * do not say which role a change reaches; so is a topology not read in full,
+ * whose unread part could hold the second listing.
  */
 function locateDevice(pool: string, row: Record<string, unknown>, disk: string): LocatedDevice {
   const topology = recordOrNull(row['topology']);
@@ -1623,8 +1344,7 @@ function locateDevice(pool: string, row: Record<string, unknown>, disk: string):
     for (const child of children) walk(category, vdev, members, node, child, depth + 1);
   };
   for (const category of VDEV_CATEGORIES) {
-    // An older middleware may not carry every category; a category it does
-    // carry that is not a list is a part of the topology not read.
+    // A missing category is an older middleware; one that is not a list is unread.
     const vdevs: unknown = topology[category] ?? [];
     if (!Array.isArray(vdevs)) {
       complete = false;
@@ -1657,7 +1377,7 @@ function locateDevice(pool: string, row: Record<string, unknown>, disk: string):
   return found[0];
 }
 
-/** What a device is called in a sentence: its disk, else the name ZFS gives its slot. */
+/** Its disk, else the name ZFS gives its slot. */
 function memberName(node: Record<string, unknown>): string {
   return textOrNull(node['disk']) ?? textOrNull(node['name']) ?? '(unnamed)';
 }
@@ -1667,11 +1387,8 @@ function statusText(node: Record<string, unknown>): string {
 }
 
 /**
- * A RAIDZ or dRAID vdev's parity, or null where it cannot be read.
- *
- * RAIDZ carries it in its type. Whether a dRAID's type does is (unconfirmed),
- * so a bare `DRAID` falls back to the vdev's ZFS name, which spells the parity
- * first (`draid2:…`); where neither does, there is no parity to check against.
+ * RAIDZ carries its parity in its type. Whether a dRAID's type does is
+ * (unconfirmed), so a bare `DRAID` falls back to the ZFS name (`draid2:…`).
  */
 function parityOf(vdev: Record<string, unknown>): number | null {
   const type = textOrNull(vdev['type']) ?? '';
@@ -1681,7 +1398,6 @@ function parityOf(vdev: Record<string, unknown>): number | null {
   return spelled === null ? null : Number(spelled[1]);
 }
 
-/** The vdev's type and every member's state now, as the plan states them. */
 function vdevSentence(disk: string, located: LocatedDevice): string {
   const { category, device, vdev, members, depth } = located;
   if (depth === 0) {
@@ -1690,8 +1406,7 @@ function vdevSentence(disk: string, located: LocatedDevice): string {
   const states = (nodes: Record<string, unknown>[]) =>
     nodes.map((member) => `${memberName(member)} ${statusText(member)}`).join(', ');
   const type = textOrNull(vdev['type']);
-  // A device nested deeper is named inside the node it sits beneath, whose own
-  // members are listed too: the vdev's list names that node and not them.
+  // The vdev's member list names the intermediate node, not a deeper device.
   const nested =
     depth > 1
       ? ` It sits beneath ${memberName(located.parent)} (${textOrNull(located.parent['type']) ?? 'type not readable'}), ` +
@@ -1704,17 +1419,10 @@ function vdevSentence(disk: string, located: LocatedDevice): string {
 }
 
 /**
- * Why taking the device offline is refused, or null where it is not.
- *
- * Computed over what was read, and every case it cannot read refuses: a
- * redundancy check that defaults to "safe" is #154's costly direction. A device
- * already OFFLINE is not refused, because sending it offline again takes
- * nothing more away.
- *
- * A running resilver refuses whatever the count says, and so does a scan that
- * could not be read: the count reads member STATES, and a member being
- * resilvered reads ONLINE before it holds what it is being resilvered with. It
- * is pool-wide rather than per vdev because the scan record is.
+ * Every case that cannot be read refuses: a redundancy check defaulting to
+ * "safe" is the costly direction. A running or unreadable resilver refuses too,
+ * pool-wide because the scan record is, since a member being resilvered reads
+ * ONLINE before it holds its data.
  */
 function offlineRefusal(pool: string, disk: string, found: DeviceFound): string | null {
   const { category, device, vdev, members, depth } = found.located;
@@ -1763,13 +1471,7 @@ function offlineRefusal(pool: string, disk: string, found: DeviceFound): string 
     : null;
 }
 
-/**
- * What bringing the device back does, by what it is. Only a member of a vdev
- * that holds pool data has a rest-of-vdev to be resilvered from; a `cache` or
- * `spare` device holds nothing the pool needs, and a vdev on its own has no
- * other copy beside it. Claiming a resilver for those would put an effect in
- * the plan that does not happen.
- */
+/** Only a member of a vdev holding pool data has the rest of its vdev to be resilvered from. */
 function onlineEffect(located: LocatedDevice): string {
   if (located.category === 'cache' || located.category === 'spare') {
     return ` It is a \`${located.category}\` device, which holds no data the pool depends on, so ` +
@@ -1788,7 +1490,6 @@ function onlineEffect(located: LocatedDevice): string {
     'reading it from the rest of its vdev, which takes time.';
 }
 
-/** What `pool_device_set_online` was asked to do. */
 interface DeviceArgs {
   pool: string;
   disk: string;
@@ -1807,24 +1508,14 @@ function parseDeviceArgs(args: Record<string, unknown>): DeviceArgs {
   return { pool, disk, online };
 }
 
-/** The device as read immediately before a call: what to send, and where it sits. */
 interface DeviceFound {
   poolId: number;
   guid: string;
   located: LocatedDevice;
-  /** Whether the pool's scan is a resilver still running, or null where that could not be read. */
   resilvering: boolean | null;
 }
 
-/**
- * Whether a resilver is running on the pool, or null where its scan could not
- * be read. A pool that holds no scan has never had one, which is `scrubState`'s
- * reading of the same null.
- *
- * This is what the redundancy count cannot see on its own: a member being
- * resilvered reads ONLINE before it holds all of its vdev's data, so counting
- * it as a working copy would let the one complete member be taken offline.
- */
+/** Null where the scan could not be read; a null scan is a pool never scanned. */
 function resilverRunning(row: Record<string, unknown>): boolean | null {
   if (row['scan'] === null) return false;
   const scan = recordOrNull(row['scan']);
@@ -1834,11 +1525,7 @@ function resilverRunning(row: Record<string, unknown>): boolean | null {
   return operation === 'RESILVER' && state === 'SCANNING';
 }
 
-/**
- * Reads the pool by name and finds the device in it, or fails naming which of
- * them it could not find. Made at plan time AND again by `execute`, because the
- * token binds the names and not the ids the plan resolved them to (#181).
- */
+/** Made at plan time and again in `execute`: the token binds names, not the ids the plan read. */
 async function readDevice(ctx: ToolContext, args: DeviceArgs): Promise<DeviceFound> {
   const row = await readPoolNamed(ctx, args.pool);
   const poolId = numberOrNull(row['id']);
@@ -1857,9 +1544,8 @@ async function readDevice(ctx: ToolContext, args: DeviceArgs): Promise<DeviceFou
 }
 
 /**
- * The node of `row`'s topology carrying `guid`, or null; a part not readable is
- * passed over. Matched on the GUID alone and not on `disk`, which a device that
- * faulted or was pulled can lose — the very outcome this read may be reporting.
+ * Matched on the GUID, not `disk`, which a faulted or pulled device can lose.
+ * Unreadable parts are passed over.
  */
 function deviceWithGuid(row: Record<string, unknown>, guid: string): Record<string, unknown> | null {
   const topology = recordOrNull(row['topology']);
@@ -1963,7 +1649,7 @@ export const poolDeviceSetOnline: MutatingTool = {
   requiredRole: Role.Full,
   mutating: true,
   destructiveness: 'reversible',
-  // A disk name means a different disk on every system (truenas-mcp#73).
+  // A disk name means a different disk on every system.
   singleSystem: true,
   normalizeArgs(rawArgs) {
     const { pool, disk, online } = parseDeviceArgs(rawArgs);
@@ -1977,8 +1663,7 @@ export const poolDeviceSetOnline: MutatingTool = {
       const refusal = offlineRefusal(args.pool, args.disk, found);
       if (refusal !== null) throw new Error(refusal);
     }
-    // A device already in the state asked for is not an error (#119), and the
-    // effect sentence would then describe a change that is not being made.
+    // Already in the target state is not an error, and gets no effect sentence.
     const status = textOrNull(device['status']);
     const target = args.online ? 'ONLINE' : 'OFFLINE';
     const already = status === target ? ` It is already ${target}, which is not an error.` : '';
@@ -2025,10 +1710,8 @@ export const poolDeviceSetOnline: MutatingTool = {
   },
   async execute(ctx, rawArgs) {
     const args = parseDeviceArgs(rawArgs);
-    // Not caught: this read is what the call's params come from, so where it
-    // fails there is nothing to send. A device whose vdev has lost a member
-    // since the plan is refused here too — a refusal, not a branch to another
-    // call (#187).
+    // Not caught: the params come from this read. The redundancy check is made
+    // again on it, so a vdev that lost a member since the plan is refused.
     const found = await readDevice(ctx, args);
     if (!args.online) {
       const refusal = offlineRefusal(args.pool, args.disk, found);
@@ -2077,73 +1760,33 @@ export const poolDeviceSetOnline: MutatingTool = {
 };
 
 /**
- * `pool_create`: one data pool made from disks that belong to no pool
- * (truenas-mcp#30).
+ * `pool_create`, the one tool registered `irreversible`: it erases disks the
+ * caller chooses, and `catalog/catalog.ts` admits it by identity as the
+ * policy's single exception. Weakening any of the following weakens that policy.
  *
- * THE ONE TOOL REGISTERED `irreversible`. Creating a pool erases every disk it
- * is made from, and which disks is the caller's choice, so this tool COMPOSES
- * the destruction rather than triggering one an operator authored (#122). The
- * destructive-action policy keeps such a tool out of the catalog; the ticket
- * decided on an exception for this tool alone rather than a general rule, and
- * `catalog/catalog.ts` admits it by identity. What the exception rests on is
- * below, and a change weakening any of it is a change to the policy.
- *
- * EVERY DISK IS CHECKED THREE WAYS, AT PLAN TIME AND AGAIN IN `execute`, and
- * each check refuses wherever it cannot read (#193):
- *
- * - `disk.query` must list the disk, report its pool membership, and report it
- *   in no pool. An absent `pool` is membership not reported, as `disks_list`
- *   reads it, and not a free disk.
- * - `boot.get_disks` must read as a list of names and not name it. The boot
- *   pool is not a `pool.query` pool (#95), and whether `disk.query`'s `pool`
- *   names it is (unconfirmed).
- * - `disk.details` with `UNUSED` must list it, with an `exported_zpool` that is
- *   null. That list still offers a disk carrying an exported pool, which
- *   `disk.query` reports in no pool, and erasing it destroys the pool. The
- *   client types the answer `unknown[] | Record<string, unknown>`, so `name`
- *   and `exported_zpool` are the only fields read and both names are
- *   (unconfirmed); a row without `exported_zpool` refuses, so a wrong guess
- *   about the shape refuses every disk and cannot admit one.
- *
- * They are made again in `execute` because the token binds the arguments and
- * not what the plan read about them (#181): a disk taken into another pool
- * between plan and approval is refused before anything is sent.
- *
- * EACH DISK IS NAMED BY ITS KERNEL NAME AND ITS SERIAL (truenas-mcp#67). A
- * kernel name such as `sdb` is not a stable identity: it can name a different
- * disk after a reboot or a hot-swap. The serial is an argument so that the
- * token binds it, and `disk.query` must report that serial under that name, at
- * plan time and again in `execute`, or the disk is refused. The plan states
- * each disk's serial, model and size so the approver can check them against
- * the hardware. A disk reporting no serial cannot be checked and is refused.
- *
- * ONE SYSTEM PER CALL (`singleSystem`): a disk name means a different disk on
- * every system, so one approval must not reach more than one.
- *
- * ONE TYPE FOR EVERY DATA VDEV, AND NO dRAID. dRAID takes data and spare
- * counts whose effect on capacity and fault tolerance the plan would have to
- * compute and state, for a layout meant for far more disks than a first pool.
- * Encryption is not offered: a key or passphrase would be an argument, and
- * arguments are recorded verbatim in the audit trail. Nor are cache, log,
- * special, dedup or spare vdevs.
+ * - Every disk is checked at plan time and again in `execute`, and every read
+ *   that fails refuses: `disk.query` reports it in no pool (an absent `pool`
+ *   refuses), `boot.get_disks` does not name it, and `disk.details` UNUSED
+ *   lists it with a null `exported_zpool` (field names unconfirmed, so a row
+ *   without it refuses).
+ * - Each disk is named by kernel name and serial: a name like `sdb` can change
+ *   after a reboot, and the serial is an argument so the token binds it.
+ * - `singleSystem`: a disk name means a different disk on every system.
+ * - No encryption: a key would be an argument, recorded verbatim in the audit
+ *   trail. No dRAID and no non-data vdevs.
  */
 
-/** The params `pool.create` takes, typed off the JOB directory. */
 type PoolCreateParams = JobParams<ApiSurface, 'pool.create'>;
 
-/** One data vdev as the create declares it. */
 type CreateDataVdev = PoolCreateParams[0]['topology']['data'][number];
 
-/** The data-vdev types this tool offers: every one the create declares but dRAID's. */
 type PoolLayout = Exclude<CreateDataVdev['type'], `DRAID${string}`>;
 
-/** What one vdev of a layout needs, and what it gives. */
 interface LayoutRule {
-  /** The fewest disks the middleware accepts in one vdev of this type. */
   minDisks: number;
-  /** How many of a vdev's disks can fail without losing its data, from its width. */
+  /** How many of a vdev's disks can fail without losing its data. */
   tolerates: (width: number) => number;
-  /** The bytes a vdev stores data in, from its disks' sizes, before ZFS's own overhead. */
+  /** Before ZFS's own overhead. */
   usable: (sizes: number[]) => number;
   /** How {@link LayoutRule.usable} counts, in the plan's words. */
   counts: string;
@@ -2159,11 +1802,9 @@ function raidz(parity: number): LayoutRule {
 }
 
 /**
- * Every layout offered, as a `Record` over the declared union so that a type
- * the client adds or drops fails to compile here (#190). The minimums are read
- * from the middleware's pool validation (`pool_/pool.py`, on `master`) rather
- * than from this surface, so a vdev below one is refused at plan time where
- * the middleware would refuse it (#161).
+ * A `Record` over the declared union, so a type the client adds or drops fails
+ * to compile. The minimums are from the middleware's `pool_/pool.py` (master),
+ * not this surface.
  */
 const LAYOUTS: Record<PoolLayout, LayoutRule> = {
   MIRROR: {
@@ -2187,20 +1828,17 @@ function isPoolLayout(value: string): value is PoolLayout {
   return Object.hasOwn(LAYOUTS, value);
 }
 
-/** One disk as `pool_create` takes it: the name the call sends and the serial it must carry. */
 interface CreateDisk {
   name: string;
   serial: string;
 }
 
-/** What `pool_create` was asked to do. */
 interface PoolCreateArgs {
   name: string;
   layout: PoolLayout;
   vdevs: CreateDisk[][];
 }
 
-/** What `disk.query` reported about a disk that passed every check. */
 interface DiskIdentity {
   serial: string;
   model: string | null;
@@ -2225,15 +1863,11 @@ function parseDiskList(value: unknown, position: number): CreateDisk[] {
   });
 }
 
-/** Every disk's name, in the order the vdevs list them. */
 function diskNamesOf(args: PoolCreateArgs): string[] {
   return args.vdevs.flat().map((disk) => disk.name);
 }
 
-/**
- * Strict on the layout, as `pool_scrub_run` is on its action. A vdev too narrow
- * for its layout and a disk named twice are refused here, before any read.
- */
+/** A vdev too narrow for its layout and a disk named twice are refused before any read. */
 function parsePoolCreateArgs(args: Record<string, unknown>): PoolCreateArgs {
   const name = textOrNull(args['name']);
   if (name === null) throw new Error('"name" is required and must be the new pool\'s name');
@@ -2262,21 +1896,18 @@ function parsePoolCreateArgs(args: Record<string, unknown>): PoolCreateArgs {
   return { name, layout, vdevs };
 }
 
-/** The `pool.create` params for these arguments: data vdevs only, unencrypted. */
 function poolCreateParams(args: PoolCreateArgs): PoolCreateParams {
   const data = args.vdevs.map((disks) => ({ type: args.layout, disks: disks.map((disk) => disk.name) }));
   return [
     {
       name: args.name,
       encryption: false,
-      // `parsePoolCreateArgs` refuses an empty list, which is what the
-      // declared non-empty tuple requires.
+      // Non-empty, as the declared tuple requires: `parsePoolCreateArgs` refuses [].
       topology: { data: data as PoolCreateParams[0]['topology']['data'] },
     },
   ];
 }
 
-/** The three reads every disk is checked against, as plan steps name them. */
 const DISK_CHECK_READS = [
   {
     method: 'disk.query',
@@ -2298,7 +1929,6 @@ const DISK_CHECK_READS = [
   },
 ] as const;
 
-/** A disk listing's rows by `name`; a row with no readable name is not one any disk can match. */
 function rowsByName(rows: unknown[]): Map<string, Record<string, unknown>> {
   const byName = new Map<string, Record<string, unknown>>();
   for (const value of rows) {
@@ -2310,11 +1940,9 @@ function rowsByName(rows: unknown[]): Map<string, Record<string, unknown>> {
 }
 
 /**
- * Why `disk.details` does not clear `disk`, or null where it does. Listed as
- * unused is not enough: the list still offers a disk carrying an exported pool,
- * flagged in `exported_zpool` (unconfirmed), and erasing it destroys that pool.
- * A row without the field refuses, so a guess wrong about its name cannot admit
- * one.
+ * Listed as unused is not enough: the list still offers a disk carrying an
+ * exported pool, flagged in `exported_zpool` (unconfirmed). A row without the
+ * field refuses, so a wrong guess about its name cannot admit a disk.
  */
 function detailsRefusal(details: Record<string, unknown> | undefined): string | null {
   if (details === undefined) return 'is not listed as unused by `disk.details`';
@@ -2329,11 +1957,7 @@ function detailsRefusal(details: Record<string, unknown> | undefined): string | 
     : `carries exported pool "${named}", which erasing it destroys`;
 }
 
-/**
- * Why the disk listed under `disk.name` is not the one the call names, or null
- * where it reports the serial given. Compared exactly, as the strings are
- * spelled: a serial is an identity, not a value to normalise.
- */
+/** Compared exactly: a serial is an identity, not a value to normalise. */
 function serialRefusal(disk: CreateDisk, row: Record<string, unknown>): string | null {
   const serial = textOrNull(row['serial']);
   if (serial === null) {
@@ -2344,7 +1968,6 @@ function serialRefusal(disk: CreateDisk, row: Record<string, unknown>): string |
     : `has serial "${serial}", not "${disk.serial}": that name now refers to a different disk`;
 }
 
-/** Why `disk` may not be erased, or null where every check passed. */
 function diskRefusal(
   disk: CreateDisk,
   row: Record<string, unknown> | undefined,
@@ -2367,11 +1990,9 @@ function diskRefusal(
 }
 
 /**
- * Every disk checked against the three reads, answering each one's identity by
- * name, or the error naming every disk refused and why. Made at plan time and
- * again by `execute`; a read that fails or answers in a shape this cannot read
- * refuses, because a check that defaults to "free" erases the one disk that
- * mattered (#193).
+ * Made at plan time and again in `execute`. A read that fails or answers in an
+ * unreadable shape refuses: a check defaulting to "free" erases the disk that
+ * mattered.
  */
 async function checkDisksFree(ctx: ToolContext, disks: CreateDisk[]): Promise<Map<string, DiskIdentity>> {
   const api = ctx.system.client.api;
@@ -2420,10 +2041,7 @@ async function checkDisksFree(ctx: ToolContext, disks: CreateDisk[]): Promise<Ma
   return identities;
 }
 
-/**
- * The name the middleware would refuse, refused at plan time (#161): one it
- * does not accept as a pool name, and one a pool already has.
- */
+/** Refuses at plan time the names the middleware would refuse. */
 async function checkPoolName(ctx: ToolContext, name: string): Promise<void> {
   let accepted: unknown;
   try {
@@ -2438,12 +2056,10 @@ async function checkPoolName(ctx: ToolContext, name: string): Promise<void> {
   if (poolRowNamed(rows, name) !== null) throw new Error(`A pool named "${name}" already exists on this system`);
 }
 
-/** The disks named in a sentence, quoted. */
 function diskNames(disks: readonly string[]): string {
   return disks.map((disk) => `"${disk}"`).join(', ');
 }
 
-/** Each disk as the approver checks it against the hardware: name, serial, model and size. */
 function diskIdentities(args: PoolCreateArgs, disks: Map<string, DiskIdentity>): string {
   return diskNamesOf(args)
     .map((name) => {
@@ -2455,7 +2071,6 @@ function diskIdentities(args: PoolCreateArgs, disks: Map<string, DiskIdentity>):
     .join(', ');
 }
 
-/** The estimated usable capacity, or the disks whose size is why there is none. */
 function capacitySentence(args: PoolCreateArgs, disks: Map<string, DiskIdentity>): string {
   const total = usableBytes(args, disks);
   if (total === null) {
@@ -2469,7 +2084,6 @@ function capacitySentence(args: PoolCreateArgs, disks: Map<string, DiskIdentity>
   );
 }
 
-/** How many disks can fail without losing data, and what the next failure costs. */
 function toleranceSentence(args: PoolCreateArgs): string {
   const rule = LAYOUTS[args.layout];
   const each = args.vdevs.map((disks) => rule.tolerates(disks.length));
@@ -2489,14 +2103,12 @@ function toleranceSentence(args: PoolCreateArgs): string {
   );
 }
 
-/** How long `pool_create` watches the job it started: a ceiling on its patience (#122). */
+/** A ceiling on this tool's patience, not an estimate of the job. */
 const POOL_CREATE_WATCH_MS = 30_000;
 const POOL_CREATE_WATCH_SECONDS = POOL_CREATE_WATCH_MS / 1000;
 
-/** The job states this tool reads as a creation that worked. Its own (#86, #161). */
 const POOL_CREATE_SUCCESS_STATES = new Set(['SUCCESS']);
 
-/** The plan's account of the creation step. */
 function createSentence(args: PoolCreateArgs, disks: Map<string, DiskIdentity>): string {
   const count = diskNamesOf(args).length;
   const layout = args.vdevs
@@ -2517,7 +2129,7 @@ function createSentence(args: PoolCreateArgs, disks: Map<string, DiskIdentity>):
   );
 }
 
-/** The usable capacity estimated from the disks' sizes, or null where a disk reported none. */
+/** Null where any disk reported no size. */
 function usableBytes(args: PoolCreateArgs, disks: Map<string, DiskIdentity>): number | null {
   if (diskNamesOf(args).some((name) => disks.get(name)?.size == null)) return null;
   const rule = LAYOUTS[args.layout];
@@ -2527,7 +2139,6 @@ function usableBytes(args: PoolCreateArgs, disks: Map<string, DiskIdentity>): nu
   );
 }
 
-/** The creation step's `summary`: the pool, its layout and its estimated size. */
 function createSummary(args: PoolCreateArgs, identities: Map<string, DiskIdentity>): string {
   const disks = plural(diskNamesOf(args).length, 'disk');
   const layout =
@@ -2536,14 +2147,12 @@ function createSummary(args: PoolCreateArgs, identities: Map<string, DiskIdentit
   return `Create pool ${args.name}: ${layout}${usable === null ? '' : `, about ${sizeText(usable)} usable`}`;
 }
 
-/** The creation step's `caution`: every disk erased by name and serial, and a layout with no redundancy. */
 function createCaution(args: PoolCreateArgs): string {
   const erased = `Erases everything on ${listText(args.vdevs.flat().map((disk) => `${disk.name} (serial ${disk.serial})`))}`;
   const tolerated = Math.min(...args.vdevs.map((disks) => LAYOUTS[args.layout].tolerates(disks.length)));
   return tolerated === 0 ? `${erased}, and losing any one of them loses the whole pool` : erased;
 }
 
-/** The new pool in `storage_pool_status`'s fields and `storage_pool_topology`'s `vdevs`. */
 function createdPool(row: Record<string, unknown>) {
   return {
     name: textOrNull(row['name']),
@@ -2556,10 +2165,6 @@ function createdPool(row: Record<string, unknown>) {
   };
 }
 
-/**
- * How to read a `pool_create` result, delivered with it and not advertised
- * (#131, truenas-mcp#66).
- */
 const POOL_CREATE_GUIDANCE =
   '`pool` is the pool READ WHEN THE WATCH ENDS, as the system created it: `storage_pool_status`\'s ' +
   'name, status, healthy and byte fields, and `vdevs` exactly as `storage_pool_topology` reports ' +
@@ -2642,10 +2247,9 @@ export const poolCreate: MutatingTool = {
   },
   requiredRole: Role.Full,
   mutating: true,
-  // The one tool the catalog admits with this value: it chooses what is erased,
-  // and `catalog/catalog.ts` names it as the policy's exception.
+  // Admitted by identity in `catalog/catalog.ts` as the policy's one exception.
   destructiveness: 'irreversible',
-  // A disk name means a different disk on every system (truenas-mcp#67).
+  // A disk name means a different disk on every system.
   singleSystem: true,
   normalizeArgs(rawArgs) {
     const { name, layout, vdevs } = parsePoolCreateArgs(rawArgs);
@@ -2687,8 +2291,7 @@ export const poolCreate: MutatingTool = {
   },
   async execute(ctx, rawArgs) {
     const args = parsePoolCreateArgs(rawArgs);
-    // Not caught: a disk that no longer passes is refused before anything is
-    // sent — a refusal, not a branch to another call (#193).
+    // Not caught: a disk that no longer passes is refused before anything is sent.
     await checkDisksFree(ctx, args.vdevs.flat());
     const api = ctx.system.client.api;
     const job = await watchJob(api, api.callAndGetJobId('pool.create', poolCreateParams(args)), {

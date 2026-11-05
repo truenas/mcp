@@ -30,73 +30,16 @@ import {
 import { appInstallStep, webUiSentence } from '@/tools/web-ui';
 
 /**
- * The applications family. Three tools, and they are three rather than one
- * because they answer three questions: `apps_list` is what is installed,
- * `app_engine_status` is whether the layer they run on is up at all, and
- * `apps_update_summary` is what a waiting update would actually change.
+ * The applications family: installed apps, the engine they run on, waiting
+ * updates, logs, and the install, upgrade, rollback, start, stop and apps-pool
+ * mutations. Nothing here deletes an app.
  *
- * **Why the engine and the updates are not one tool.** They arrived on one
- * ticket and both exist to make `apps_list` interpretable, which is the case
- * for folding them together. The case against is the one `CLAUDE.md` records
- * for `automated_tasks_list`: sections belong in one tool when the subject is
- * COMPLETENESS ACROSS KINDS — when a caller reaching only some of them gets a
- * confident answer with a category silently missing from it. That is not this.
- * A caller reading only the engine status is not given a wrong answer about
- * updates, and a caller reading only the updates is not given a wrong answer
- * about the engine; neither completes the other, and the two are read by
- * different calls over different subjects — one host-wide record with no
- * arguments, and one read per application. The name settles what is left: a
- * single tool over both would have to be named for the engine or for the apps,
- * and either name promises what only the other half delivers.
- *
- * What they do owe each other is a POINTER, and both descriptions carry one.
- * Twelve applications reporting as stopped because the engine is down is the
- * misreading this family is most likely to produce, and it is only avoidable if
- * a caller reading one tool knows the other exists.
- *
- * Six tools here mutate. `app_upgrade` and `app_rollback` move one application
- * between catalog versions, and ship together so the upgrade's reversal is a
- * tool rather than a call a reader has to go elsewhere for (#197); `app_start`
- * and `app_stop` power one application on and off, as a pair for the same
- * reason (truenas-mcp#6). `app_install` installs one from the TrueNAS app
- * catalog with its install form's defaults (truenas-mcp#40); nothing here
- * deletes one. `apps_pool_set` chooses the pool applications run on, and only
- * where none has been chosen (truenas-mcp#39).
- *
- * `app_logs` reads one application's container output, which is what a caller
- * reaches for after one of those tools did not leave the app running
- * (truenas-mcp#15).
+ * An `app.query` row's `config` holds install-time values that routinely
+ * include an API key or claim token. Rows are read by named field only, even
+ * under `select`: a middleware a version ahead of the client pads a projected
+ * row, `config` included.
  */
 
-/** Applications installed on a system: what is deployed, what is running, and
- * what has an update waiting.
- *
- * Nothing else in the catalog knows an application exists, so "what is running
- * on this box" and "is anything out of date" are unanswerable without it — and
- * apps are where a home or small-business TrueNAS spends most of its
- * operational attention.
- *
- * The mapping is an allowlist rather than a trim, and it is doing two jobs at
- * once. Size is the loud one: an `app.query` row carries the app's full chart
- * metadata and `active_workloads` — every container, port and volume — so
- * passing it through would make this the most expensive
- * response in the catalog. Secrecy is the quiet one: `config` holds the values
- * the user filled in at install time, which routinely include an API key or a
- * claim token, so naming the output fields is what keeps them out of the tool
- * result and so out of the conversation, exactly as in `disks.ts`. Trimming is
- * the point of the tool rather than a nicety, on both counts.
- *
- * The query also names those fields, so the size job now starts at the wire
- * rather than at the mapping (#115). THAT DOES NOT RETIRE THE ALLOWLIST, and
- * the reason is in the client's own types: middleware honours `select` on its
- * CURRENT api version, and a client talking to a newer appliance over an older
- * version gets every non-required field's default filled back in. So a
- * projected row can arrive padded — with `config` on it — and the allowlist is
- * what keeps it out of the result either way. `select` narrows the read; only
- * the mapping bounds what a caller sees.
- */
-
-/** One web interface of an application, as `apps_list` reports it. */
 interface WebInterface {
   name: string;
   url: string | null;
@@ -104,16 +47,9 @@ interface WebInterface {
 }
 
 /**
- * An application's `portals` record, as one entry per portal.
- *
- * The middleware builds each value as `scheme://host[:port][path]` from the
- * app's own portal config, and a catalog app commonly names `0.0.0.0` as the
- * host. The web UI opens such a portal on the host the browser reached the
- * system on, and `address` does the same with the host this catalog connected
- * over. Every other URL is its own address, kept as the system spelled it.
- *
- * An entry whose value is not text is KEPT with nulls (#93): dropping it moves
- * the list towards empty, which reads as "no web interface".
+ * One entry per portal. A `0.0.0.0` host is swapped for the connected host,
+ * as the web UI swaps in the browser's. An entry that is not text is kept with
+ * nulls: dropping it would read as "no web interface".
  */
 function webInterfaces(portals: unknown, host: string | null): WebInterface[] | null {
   const record = recordOrNull(portals);
@@ -124,7 +60,6 @@ function webInterfaces(portals: unknown, host: string | null): WebInterface[] | 
   });
 }
 
-/** Where a portal URL can be opened, or null where that could not be worked out. */
 function portalAddress(url: string, host: string | null): string | null {
   let parsed: URL;
   try {
@@ -138,10 +73,6 @@ function portalAddress(url: string, host: string | null): string | null {
   return parsed.href;
 }
 
-/**
- * How to read the `web_interfaces` of an `apps_list` result, delivered with it
- * and not advertised (#131, truenas-mcp#66).
- */
 const APPS_LIST_WEB_GUIDANCE =
   '`web_interfaces` lists the web interfaces the system reports for each app, one entry per portal: `name` is ' +
   'the portal\'s label (often "Web UI"), `url` the address exactly as the system reported it, and `address` the ' +
@@ -185,12 +116,8 @@ export const appsList: ReadOnlyTool = {
   requiredRole: Role.ReadOnly,
   mutating: false,
   async handler({ system }) {
-    // The options object is written INLINE, as the filter in
-    // `reporting_app_vm_usage` is: the client infers the result type from the
-    // options *literal*, so a `select` hoisted to a `const` widens and the rows
-    // degrade from `Pick<AppEntry, …>` to `Partial<AppEntry>`. Imprecise rather
-    // than unsound, but it would stop the compiler catching a field this
-    // mapping reads and the select forgot.
+    // Inline: a hoisted options `const` widens the rows to `Partial<AppEntry>`,
+    // and the compiler stops catching a field the mapping reads and `select` omits.
     const apps = await firstValueFrom(
       system.client.api.query('app.query', [], {
         select: [
@@ -206,29 +133,10 @@ export const appsList: ReadOnlyTool = {
     );
     const host = await connectedHost(system);
     return apps.map((app) => ({
-      // `?? null` on every field, because a projection is the one read where a
-      // field this tool names can be absent from the row rather than null on
-      // it: middleware HONOURING the select returns those fields and no
-      // others, so a name that is not a field on the release answering — one a
-      // later release drops, or renames — comes back as no key at all. Not
-      // honouring it is the opposite failure and needs no fallback: an
-      // unrecognised parameter is dropped rather than refused, and the row
-      // arrives whole.
-      //
-      // `undefined` serializes to no key, so without the fallback a caller
-      // would get an object missing fields the description promises instead of
-      // nulls it can see are absent — the reason `boot.ts` spells out an
-      // unread section's fields rather than leaving them off.
-      //
-      // It is `?? null` and not `textOrNull`: this ticket is bandwidth, and a
-      // guard would additionally change what a malformed value reports, which
-      // is a change to what the tool says.
+      // `?? null`: a projected field missing on the answering release is
+      // absent, not null, and `undefined` would drop the key from the result.
       name: app.name ?? null,
-      // The catalog version of the app as installed. `human_version` is the
-      // middleware's display string for the same thing and is deliberately
-      // not surfaced: it splices the upstream software's version onto this
-      // one, so the two read as disagreeing, and only `version` is comparable
-      // with `latest_version`.
+      // `human_version` is not reported: it is not comparable with `latest_version`.
       version: app.version ?? null,
       latest_version: app.latest_version ?? null,
       state: app.state ?? null,
@@ -239,29 +147,13 @@ export const appsList: ReadOnlyTool = {
   },
 };
 
-/**
- * The app engine's status words, as the pinned client declares them, derived
- * from the call rather than imported by name — the route `CLAUDE.md` records
- * for a generated type, since the `$N` suffix a colliding interface carries in
- * one release is not the one it carries in the next.
- */
+/** Typed off the call: generated type names carry `$N` suffixes that change between releases. */
 type EngineStatus = CallResponse<ApiSurface, 'docker.status'>['status'];
 
 /**
- * Which of the engine's status words mean applications can run, one entry per
- * member the PINNED surface declares.
- *
- * Typed as a total `Record` over the union ON PURPOSE, so that a member added to
- * the surface this reads cannot be left unmapped silently. What it does NOT do
- * is bound what a live system can send, and the client already shows why:
- * `ApiSurface` is `DefaultApiDirectory`, the OLDEST supported directory (seven
- * words), while a later one declares `MIGRATING` and `MIGRATION_FAILED` too. A
- * system running that release can send either of them TODAY.
- *
- * That is the reason the lookup below answers null for an unmapped word rather
- * than false. The exhaustiveness is a check on this file against the surface it
- * compiles against; the null is what keeps the answer honest about every
- * surface it does not.
+ * Total over the oldest surface's union, so a member added there cannot go
+ * unmapped. Newer releases send words outside it (`MIGRATING`), so an unmapped
+ * word must answer null, not false.
  */
 const ENGINE_RUNNING: Record<EngineStatus, boolean> = {
   PENDING: false,
@@ -273,53 +165,31 @@ const ENGINE_RUNNING: Record<EngineStatus, boolean> = {
   FAILED: false,
 };
 
-/** What a system answering `docker.status` with something else is reported as. */
 const NOT_A_STATUS = 'the system did not answer with an app engine status';
 
-/** What a system answering `app.query` with something else is reported as. */
 const NOT_A_LIST = notAList('applications');
 
-/** What an application the system named nothing is reported as. */
 const NO_APP_NAME =
   'the system reported no name for this application, so no update summary was read';
 
-/** What an application whose `upgrade_available` could not be read is reported as. */
 const UPDATE_UNKNOWN =
   'the system did not report whether an update is waiting for this application, so no ' +
   'update summary was read';
 
-/** What a system answering `app.upgrade_summary` with something else is reported as. */
 const NOT_A_SUMMARY = 'the system did not answer with an upgrade summary';
 
-/** The app engine as this tool reports it. */
 interface Engine {
   running: boolean | null;
   status: string | null;
   description: string | null;
 }
 
-/**
- * The engine's fields on a read that did not happen.
- *
- * Spelled out rather than left off, for the reason `boot.ts` gives: `undefined`
- * serializes to no key at all, so a caller would receive an object missing
- * fields the description promises rather than nulls it can see are absent.
- */
+/** Spelled out so an unread engine still carries every key as null. */
 const UNREAD_ENGINE: Engine = { running: null, status: null, description: null };
 
 /**
- * Whether a status word means applications can run — and null where it means
- * nothing this catalog has read.
- *
- * A word that is not a declared member is UNKNOWN rather than not-running. That
- * is the direction rule `CLAUDE.md` records for an unreadable list entry,
- * applied to a boolean: `false` here says the app engine is down, which is more
- * than "the system used a word added after this was written" established.
- *
- * The membership test is `Object.hasOwn` and not `status in ENGINE_RUNNING`,
- * because `in` walks the prototype: `'toString'` and `'constructor'` are `in`
- * every object literal, and either would have been answered `undefined` — read
- * back as a boolean the field's type says cannot be one.
+ * Null for an unknown word, never false. `Object.hasOwn`, not `in`, which
+ * would match `'constructor'` from the prototype.
  */
 function engineRunning(status: string | null): boolean | null {
   if (status === null) return null;
@@ -370,10 +240,6 @@ export const appEngineStatus: ReadOnlyTool = {
   async handler({ system }) {
     try {
       const answer = await firstValueFrom(system.client.api.call('docker.status'));
-      // Read through `recordOrNull` rather than reached into, as `boot.ts`
-      // does: a system answering this call with something that is not a status
-      // would otherwise throw naming a property, and the caller would see the
-      // name of a field rather than the read that failed.
       const held = recordOrNull(answer);
       if (held === null) return { unavailable: NOT_A_STATUS, ...UNREAD_ENGINE };
       const status = textOrNull(held['status']);
@@ -384,35 +250,19 @@ export const appEngineStatus: ReadOnlyTool = {
         description: textOrNull(held['description']),
       };
     } catch (reason) {
-      // An engine that is not installed rejects here rather than answering, and
-      // that is an answer about the system rather than a fault of the tool.
+      // A system without the engine rejects; that is an answer, not a tool failure.
       return { unavailable: errorText(reason), ...UNREAD_ENGINE };
     }
   },
 };
 
-/**
- * An application as `app.query` reports it, narrowed to the fields
- * {@link candidateOf} reads — which are the fields the call's `select` names.
- *
- * The two are kept in step by the compiler rather than by hand: the handler
- * passes these rows straight to `candidateOf`, so a `select` that stops naming
- * one of them stops type-checking. The other direction — a `select` naming more
- * than this reads — is wasted bytes rather than a wrong answer, and nothing
- * catches it.
- */
+/** The fields {@link candidateOf} reads; a `select` omitting one fails to compile. */
 type AppEntry = Pick<
   ApiSurface['call']['app.query']['entity'],
   'name' | 'version' | 'human_version' | 'upgrade_available'
 >;
 
-/**
- * One application's waiting update, or the stated reason none was read.
- *
- * `installed_*` come from the listing and are filled in even where the summary
- * could not be read: they are what the system already told us, and dropping
- * them with the summary would lose a fact that did not fail.
- */
+/** `installed_*` come from the listing and survive a failed summary. */
 interface UpdateEntry {
   app: string | null;
   unavailable: string | null;
@@ -424,45 +274,21 @@ interface UpdateEntry {
   latest_human_version: string | null;
 }
 
-/** What the listing said about one application, whatever the summary adds. */
 interface Listed {
   app: string | null;
   installed_version: string | null;
   installed_human_version: string | null;
 }
 
-/**
- * One listed application, and either the name to ask by or the reason no call
- * will be made.
- *
- * A UNION rather than two nullable fields, so that "there is a reason not to
- * ask" and "there is no name to ask by" cannot disagree. Written as one shape
- * it needed a fallback name on a branch nothing can reach — a guard no test can
- * observe, which is a review finding this repository has already paid for once.
- *
- * `skip` holds a fact about the APPLICATION rather than about a read that
- * failed, which is the distinction `reporting_app_vm_usage` keeps when it
- * declines to ask a stopped VM for its memory.
- */
+/** A union, so "a reason not to ask" and "no name to ask by" cannot disagree. */
 type Candidate =
   | { listed: Listed; name: string; skip: null }
   | { listed: Listed; name: null; skip: string };
 
 /**
- * The applications whose update is worth asking about, and the reason for each
- * one that is listed but will not be asked.
- *
- * An application the system reported as having NO update waiting is left out
- * entirely — that is this tool's subject, and its absence is a claim the read
- * established. One whose `upgrade_available` could not be read is KEPT, because
- * dropping it would make the same claim without having established it: the
- * direction rule `CLAUDE.md` records, where a shorter list must not say more
- * than the read did.
- *
- * `app.upgrade_summary` is not called for such an application either. Whether
- * it rejects for one with no update waiting is unconfirmed against a live
- * system, and asking would turn "we do not know" into either a false answer or
- * an error reported as a failed read.
+ * Null for an app reported as having no update. An unreadable
+ * `upgrade_available` is kept, unasked: dropping it would claim no update, and
+ * whether `app.upgrade_summary` rejects for such an app is unconfirmed.
  */
 function candidateOf(entry: AppEntry): Candidate | null {
   const waiting = booleanOrNull(entry.upgrade_available);
@@ -471,12 +297,7 @@ function candidateOf(entry: AppEntry): Candidate | null {
   const listed: Listed = {
     app: name,
     installed_version: textOrNull(entry.version),
-    // The upstream software's own version, which `apps_list` deliberately does
-    // not surface: there it would sit beside a catalog `version` it is not
-    // comparable with, and the two read as disagreeing. Here it has something
-    // to be compared WITH — the human version the upgrade moves to — and that
-    // pair is the only part of this result that says what the application
-    // itself changes rather than what its packaging does.
+    // Comparable here with `upgrade_human_version`, unlike in `apps_list`.
     installed_human_version: textOrNull(entry.human_version),
   };
   if (waiting === null) return { listed, name: null, skip: UPDATE_UNKNOWN };
@@ -484,13 +305,7 @@ function candidateOf(entry: AppEntry): Candidate | null {
   return { listed, name, skip: null };
 }
 
-/**
- * An entry for an application that was listed and not read, or not asked about.
- *
- * The fields are named in the same order the read path names them rather than
- * spread, so every entry in `entries` carries its keys in one order whichever
- * branch produced it.
- */
+/** Keys in the same order as the read path's, so every entry is ordered alike. */
 function unread(listed: Listed, reason: string): UpdateEntry {
   return {
     app: listed.app,
@@ -504,16 +319,8 @@ function unread(listed: Listed, reason: string): UpdateEntry {
   };
 }
 
-/**
- * One application's upgrade summary, with a failure named rather than thrown.
- *
- * NO SUMMARY MAY FAIL THE TOOL. Each is a separate call and one application's
- * catalog being unreachable must not take the rest of the report down with it —
- * the same seam `reporting_app_vm_usage` uses for its per-VM memory reads.
- */
+/** Caught: one app's summary failing must not fail the tool. */
 async function readSummary(system: SystemHandle, candidate: Candidate): Promise<UpdateEntry> {
-  // `skip` is the discriminant: non-null on exactly the shape whose `name` is
-  // null, so the call below has a name to ask by without a fallback.
   if (candidate.skip !== null) return unread(candidate.listed, candidate.skip);
   const { listed } = candidate;
   try {
@@ -593,32 +400,15 @@ export const appsUpdateSummary: ReadOnlyTool = {
   async handler({ system }) {
     let candidates: Candidate[];
     try {
-      // Four fields, and NOT the seven `apps_list` asks for. The lists overlap
-      // without either containing the other: `candidateOf` never reads
-      // `latest_version` or `image_updates_available` — the newest catalog
-      // version this tool reports comes from `app.upgrade_summary` rather than
-      // from the listing — and it does read `human_version`, which `apps_list`
-      // deliberately drops. A `select` shared between the two paths would ask
-      // each of them for fields it has no mapping for.
-      //
-      // Written inline for the reason `apps_list` gives above.
+      // Its own field list, inline for the reason `apps_list` gives.
       const rows = await firstValueFrom(
         system.client.api.query('app.query', [], {
           select: ['name', 'version', 'human_version', 'upgrade_available'],
         }),
       );
       if (!Array.isArray(rows)) return { unavailable: NOT_A_LIST, entries: null };
-      // Chosen inside the `try` with the read that produced them, so a row that
-      // cannot be reached into at all — a null or an undefined in the list — is
-      // the LISTING being unreadable, which is an answer, rather than an
-      // exception out of a tool that promises never to throw.
-      //
-      // That is narrower than "any row this cannot read". A string or a number
-      // IS reached into successfully and answers `undefined` to every field, so
-      // it becomes an entry saying the system did not report whether an update
-      // is waiting for it. That is the direction rule again and it is the
-      // intended answer: the system listed something, and dropping it would say
-      // one fewer application has an update waiting than was established.
+      // Inside the `try`, so a null row makes the listing unreadable rather than
+      // throwing. A string or number row becomes an "update unknown" entry.
       candidates = rows.flatMap((row) => {
         const candidate = candidateOf(row);
         return candidate === null ? [] : [candidate];
@@ -626,9 +416,6 @@ export const appsUpdateSummary: ReadOnlyTool = {
     } catch (reason) {
       return { unavailable: errorText(reason), entries: null };
     }
-    // One read per application with an update waiting, all issued together.
-    // Only those are asked at all, which is what keeps this bounded by the
-    // applications that have an update rather than by every one installed.
     const entries = await Promise.all(
       candidates.map((candidate) => readSummary(system, candidate)),
     );
@@ -637,32 +424,17 @@ export const appsUpdateSummary: ReadOnlyTool = {
 };
 
 /*
- * `app_upgrade` and `app_rollback`: moving one installed application between
- * catalog versions (#197).
+ * `app_upgrade` and `app_rollback`: a pair, so the upgrade is reversible from
+ * this catalog for the version (not for data an upgrade migrated).
  *
- * THEY SHIP TOGETHER for the reason #161 gave `vm_start` and `vm_stop`: an
- * upgrade whose reversal is an obvious, already-typed API call that no tool
- * offers would be a `reversible` mutation the catalog cannot reverse. Together
- * they make the field true for the VERSION — and only for the version, which is
- * the account of the data both descriptions and both plans carry (#122, #153):
- * an upgrade can migrate the application's own data, and rolling the version
- * back does not migrate it back.
+ * `values` (secrets) and `rollback_snapshot: true` (discards data written since
+ * the upgrade) are refused. The rollback SENDS `rollback_snapshot: false`: the
+ * middleware's default is not stated on the surface.
  *
- * WHAT IS NOT SENT. `values` on an upgrade routinely carries passwords and
- * tokens, held on #179; `rollback_snapshot: true` restores the app's ix-volume
- * snapshot and discards data written since the upgrade, which is a destruction
- * this tool would author (#122, #128), held on #178. Both are refused by name,
- * and the rollback SENDS `rollback_snapshot: false` rather than leaving it out,
- * because the surface does not state the middleware's default and an omitted
- * field would hand that decision to it.
- *
- * THE JOB ANSWERS WITH AN `AppEntry`, AND ITS `config` HOLDS INSTALL-TIME
- * VALUES THAT ROUTINELY INCLUDE SECRETS (#115). It is read by named field, in
- * `extra`, as `certificate_csr_create` reads its entry (#195); so is the
- * listing read after the watch, since a projected row can arrive padded.
+ * The job answers an `AppEntry` whose `config` holds secrets, so it is read by
+ * named field in `extra`, as is the listing read after the watch.
  */
 
-/** The middleware's name for one application, as both tools take it. */
 function parseAppName(args: Record<string, unknown>): string {
   const name = args['app_name'];
   if (typeof name !== 'string' || name === '') {
@@ -671,7 +443,6 @@ function parseAppName(args: Record<string, unknown>): string {
   return name;
 }
 
-/** One application as these two tools read it, by named field. */
 interface AppReading {
   name: string | null;
   version: string | null;
@@ -680,7 +451,6 @@ interface AppReading {
   upgrade_available: boolean | null;
 }
 
-/** An application's fields where nothing was read, spelled out for `boot.ts`'s reason. */
 const UNREAD_APP: AppReading = {
   name: null,
   version: null,
@@ -689,7 +459,6 @@ const UNREAD_APP: AppReading = {
   upgrade_available: null,
 };
 
-/** One `AppEntry`-shaped record read through the allowlist, and nothing else of it. */
 function appReading(record: Record<string, unknown> | null): AppReading {
   if (record === null) return UNREAD_APP;
   return {
@@ -702,11 +471,8 @@ function appReading(record: Record<string, unknown> | null): AppReading {
 }
 
 /**
- * The params the listing read reaches the middleware with, for the plan step
- * that names it. The filter and the `select` are written here AND inlined in
- * {@link readApp}, because hoisted to a `const` they widen out of the client's
- * tuple and the rows degrade (#115, #153); a test asserts each half against the
- * literal it expects.
+ * The read's params for the plan step. Duplicated inline in {@link readApp},
+ * since a hoisted `const` widens the types; a test holds the two in step.
  */
 function appReadParams(name: string): unknown {
   return [
@@ -715,12 +481,7 @@ function appReadParams(name: string): unknown {
   ];
 }
 
-/**
- * The application the system lists under this name, or null where it lists
- * none that is. Matched on the RESPONSE, not only in the filter: a dropped
- * filter returns every application, and the first of those is another one
- * (#121).
- */
+/** Matched on the response, never the first row: a dropped filter returns every app. */
 async function readApp(ctx: ToolContext, name: string): Promise<AppReading | null> {
   const rows: unknown = await firstValueFrom(
     ctx.system.client.api.query('app.query', [['name', '=', name]], {
@@ -736,20 +497,10 @@ async function readApp(ctx: ToolContext, name: string): Promise<AppReading | nul
 }
 
 /**
- * The checks every plan here makes before anything is planned: the application
- * is listed, and the app engine is not reported as down. `verb` is what the
- * refusal says cannot be done.
- *
- * An engine whose status could not be read, or whose word this catalog does not
- * know, does NOT refuse — a state that could not be read refuses nothing (#161)
- * — and the returned sentence says the call may be rejected instead. An engine
- * READ as not running refuses, because the middleware cannot deploy an app
- * there and a plan promising the call would promise more than it delivers.
- *
- * THE ENGINE IS READ FIRST. Whether `app.query` still lists applications while
- * the engine is down is (unconfirmed) here; if it answers with none, checking
- * the application first would refuse with "no application named …" — naming a
- * missing app rather than the stopped engine that is the actual cause.
+ * Refuses an unlisted app or an engine READ as not running; an unreadable or
+ * unknown engine status only adds a sentence. The engine is read first:
+ * whether `app.query` lists apps while it is down is (unconfirmed), and the
+ * refusal should name the engine, not a missing app.
  */
 async function planPreconditions(
   ctx: ToolContext,
@@ -772,10 +523,6 @@ async function planPreconditions(
   return { app, engine };
 }
 
-/**
- * The engine half of {@link planPreconditions}: refuses an engine read as not
- * running, and otherwise answers the plan's sentence about it.
- */
 async function engineSentence(ctx: ToolContext, verb: string): Promise<string> {
   let status: string | null = null;
   let failure: string | null = null;
@@ -800,23 +547,17 @@ async function engineSentence(ctx: ToolContext, verb: string): Promise<string> {
         'so the call may be rejected; `app_engine_status` reports it.';
 }
 
-/** A version as a plan states it, naming an absence rather than dropping it. */
 function versionPhrase(version: string | null, human: string | null): string {
   if (version === null) return 'a version the system reported no value for';
   return human === null ? `version ${version}` : `version ${version} (${human})`;
 }
 
-/**
- * The account of the data, in the one wording both descriptions and both plans
- * carry (#122): `reversible` is about the version, and this is the half the
- * field cannot say.
- */
+/** What `reversible` cannot say about the data; shared by both descriptions and plans. */
 const DATA_CAVEAT =
   'AN UPGRADE CAN MIGRATE THE APPLICATION\'S OWN DATA, AND A ROLLBACK RESTORES THE VERSION AND NOT THE ' +
   'DATA: an application whose new version migrated its data may not start on the old one. This catalog never ' +
   "restores the application's ix-volume snapshot on rollback, which would discard data written since the upgrade.";
 
-/** The step for the read `execute` makes after the watch, in one wording for both tools. */
 function appReadStep(name: string, seconds: number): PlanStep {
   return {
     method: 'app.query',
@@ -828,7 +569,6 @@ function appReadStep(name: string, seconds: number): PlanStep {
   };
 }
 
-/** What the plan says about the watch, in the one wording both tools use. */
 function appWatchSentence(seconds: number): string {
   return (
     "This starts a background job; the job is then followed through the client's own tracking, which reads " +
@@ -837,21 +577,18 @@ function appWatchSentence(seconds: number): string {
   );
 }
 
-/**
- * The job states these two tools read as a run that worked. This family's own
- * (#86, #161), passed to `watchJob` rather than shared.
- */
+/** This family's own success vocabulary, passed to `watchJob`. */
 const APP_JOB_SUCCESS_STATES = new Set(['SUCCESS', 'FINISHED']);
 
-/** How long `app_upgrade` watches its job: a ceiling on its patience, not an estimate (#122). */
+// Each tool's watch bound is its own, a ceiling on its patience rather than an
+// estimate of the job, even where they are equal.
 const APP_UPGRADE_WATCH_MS = 30_000;
 const APP_UPGRADE_WATCH_SECONDS = APP_UPGRADE_WATCH_MS / 1000;
 
-/** How long `app_rollback` watches its job. Its own number, equal though they are (#154). */
 const APP_ROLLBACK_WATCH_MS = 30_000;
 const APP_ROLLBACK_WATCH_SECONDS = APP_ROLLBACK_WATCH_MS / 1000;
 
-/** The job's answer, through the allowlist, read only where the job ended (#195). */
+/** The job's answer by named field, only where the job ended. */
 interface AppJobAnswer {
   answered: AppReading | null;
 }
@@ -862,17 +599,14 @@ function appJobAnswer(record: Record<string, unknown> | null, ended: boolean): A
   return { answered: entry === null ? null : appReading(entry) };
 }
 
-/** One listing read made by `execute`: what it found, or the failure that stopped it. */
 interface AppAttempt {
   reading: AppReading | null;
   error: string | null;
 }
 
 /**
- * One listing read made by `execute`, with its failure caught and named. Neither
- * read around a call may fail the tool (#161): before it, that would throw away
- * an approval for a call still safe to make; after it, it would report a call
- * that landed as a failed one.
+ * Caught: before the call a failure would waste an approval, after it would
+ * report a landed call as failed.
  */
 async function attemptApp(ctx: ToolContext, name: string): Promise<AppAttempt> {
   try {
@@ -882,17 +616,11 @@ async function attemptApp(ctx: ToolContext, name: string): Promise<AppAttempt> {
   }
 }
 
-/** What one of `execute`'s reads did, where the reading alone cannot say. */
 function appLookupOf(attempt: AppAttempt): 'FOUND' | 'NOT_FOUND' | 'UNREADABLE' {
   if (attempt.error !== null) return 'UNREADABLE';
   return attempt.reading === null ? 'NOT_FOUND' : 'FOUND';
 }
 
-/**
- * The listing read after the watch, with its failure caught: the call has
- * already been made, and a failed read must not report it as a failed call
- * (#161).
- */
 async function resultingApp(ctx: ToolContext, name: string): Promise<Record<string, unknown>> {
   const attempt = await attemptApp(ctx, name);
   const held = attempt.reading ?? UNREAD_APP;
@@ -906,7 +634,6 @@ async function resultingApp(ctx: ToolContext, name: string): Promise<Record<stri
   };
 }
 
-/** What every job-backed tool here says about its watch, in one wording. */
 const APP_WATCH_GUIDANCE =
   '`ended` is whether the job was ESTABLISHED to have reached a state it will not move out of. FALSE MEANS ' +
   'NOTHING WAS ESTABLISHED: the job may still be running, the watch may have been cut short by a dropped ' +
@@ -920,7 +647,6 @@ const APP_WATCH_GUIDANCE =
   WATCH_ERROR_GUIDANCE +
   ' ';
 
-/** The half of both results' guidance that is about the job and the read after it. */
 const APP_JOB_GUIDANCE =
   APP_WATCH_GUIDANCE +
   "`answered` is the application as the job's own answer describes it — `name`, `version`, `human_version`, `state` and " +
@@ -934,7 +660,6 @@ const APP_JOB_GUIDANCE =
   'field is the system having reported no value for it. `answered` and the `resulting_*` fields are two ' +
   'readings at two moments and may disagree; neither is the other corrected.';
 
-/** `app_upgrade`'s arguments. */
 interface AppUpgradeArgs {
   name: string;
   version: string | null;
@@ -960,7 +685,7 @@ function parseAppUpgradeArgs(args: Record<string, unknown>): AppUpgradeArgs {
   return { name, version: version ?? null, snapshotHostpaths: snapshot !== false };
 }
 
-/** The upgrade's params, in one place so the plan names exactly the call `execute` makes. */
+/** Shared by the plan and `execute`, so the plan names exactly the call made. */
 function appUpgradeParams(args: AppUpgradeArgs): JobParams<ApiSurface, 'app.upgrade'> {
   return args.version === null
     ? [args.name, { snapshot_hostpaths: args.snapshotHostpaths }]
@@ -968,11 +693,9 @@ function appUpgradeParams(args: AppUpgradeArgs): JobParams<ApiSurface, 'app.upgr
 }
 
 /**
- * What the plan says the upgrade moves to, read off `app.upgrade_summary`.
- *
- * A supporting read (#154): a failure is stated, not refused, since the
- * middleware decides the target and the summary only describes it. No
- * changelog is quoted, for `apps_update_summary`'s reason (#101).
+ * The target from `app.upgrade_summary`. A failure is stated, not refused:
+ * the middleware decides the target, the summary only describes it. No
+ * changelog is quoted.
  */
 async function upgradeTargetSentence(ctx: ToolContext, args: AppUpgradeArgs): Promise<string> {
   const asked = args.version === null ? 'the version the system treats as latest' : `version ${args.version}`;
@@ -999,7 +722,6 @@ async function upgradeTargetSentence(ctx: ToolContext, args: AppUpgradeArgs): Pr
   }
 }
 
-/** Whether host paths are snapshotted, in the plan's words. */
 function hostpathSentence(snapshot: boolean): string {
   return snapshot
     ? "A snapshot of the application's host-path volumes is taken before upgrading (`snapshot_hostpaths` is " +
@@ -1049,10 +771,9 @@ export const appUpgrade: MutatingTool = {
   },
   requiredRole: Role.Full,
   mutating: true,
-  // The version can be moved back, and `app_rollback` is in this catalog. What
-  // a migration did to the data cannot, and the description says so (#122, #153).
+  // The version, via `app_rollback`; not what a migration did to the data.
   destructiveness: 'reversible',
-  // Interrupts the app while it is redeployed (truenas-mcp#73).
+  // Interrupts the app while it is redeployed.
   singleSystem: true,
   normalizeArgs(rawArgs) {
     const args = parseAppUpgradeArgs(rawArgs);
@@ -1098,7 +819,6 @@ export const appUpgrade: MutatingTool = {
   },
 };
 
-/** `app_rollback`'s arguments. */
 interface AppRollbackArgs {
   name: string;
   version: string;
@@ -1119,7 +839,7 @@ function parseAppRollbackArgs(args: Record<string, unknown>): AppRollbackArgs {
   return { name, version };
 }
 
-/** The rollback's params. `rollback_snapshot` is SENT as false, never left out. */
+/** `rollback_snapshot` is SENT as false, never left out. */
 function appRollbackParams(args: AppRollbackArgs): JobParams<ApiSurface, 'app.rollback'> {
   return [args.name, { app_version: args.version, rollback_snapshot: false }];
 }
@@ -1156,10 +876,9 @@ export const appRollback: MutatingTool = {
   },
   requiredRole: Role.Full,
   mutating: true,
-  // The version can be moved forward again with `app_upgrade`. The data is the
-  // newer version's and is not rolled back, which the description says (#153).
+  // The version, via `app_upgrade`; the data stays the newer version's.
   destructiveness: 'reversible',
-  // Interrupts the app while it is redeployed (truenas-mcp#73).
+  // Interrupts the app while it is redeployed.
   singleSystem: true,
   normalizeArgs(rawArgs) {
     const args = parseAppRollbackArgs(rawArgs);
@@ -1179,8 +898,7 @@ export const appRollback: MutatingTool = {
           `${errorText(reason)}), so nothing is planned`,
       );
     }
-    // Unreadable refuses as well as failed, so a version never reaches approval
-    // unchecked (#190).
+    // Unreadable refuses too, so a version never reaches approval unchecked.
     if (versions === null) {
       throw new Error(
         `The system did not answer with a list of versions "${args.name}" can roll back to, so nothing is planned`,
@@ -1226,52 +944,36 @@ export const appRollback: MutatingTool = {
 };
 
 /*
- * `app_start` and `app_stop`: powering one installed application on and off
- * (truenas-mcp#6).
- *
- * THEY SHIP TOGETHER for #161's reason: a start shipped alone would be a
- * `reversible` mutation whose reversal no tool offers.
- *
- * NEITHER METHOD CHECKS THE APPLICATION'S STATE. Read from the middleware's
- * `plugins/apps/app_scale.py` (`start_app` and `stop_app`, on `master`): a start
- * runs compose `up` with `force_recreate`, and a stop runs compose `down`,
- * whatever state the application is in. So neither plan refuses an application
- * already in the state it aims at, and the result says it was (#119). The two
- * are not alike there: a stop of a stopped application has nothing running to
- * interrupt, and a start of a running one RECREATES ITS CONTAINERS, which
- * interrupts what it serves. The plan says which, from the plan-time read.
- *
- * Both methods answer `null`, so the state is read on both sides of the call, as
- * `vm_start` does (#161), and the plan names that read once (#156). Nothing
- * branches on either read.
+ * `app_start` and `app_stop`. Neither method checks state (read from the
+ * middleware's `plugins/apps/app_scale.py`: compose `up --force-recreate` and
+ * compose `down`), so neither plan refuses an app already in the target state.
+ * A start of a running app RECREATES its containers, interrupting it; the plan
+ * says so. Both answer `null`, so state is read on both sides of the call, and
+ * nothing branches on either read.
  */
 
-/** The state each of the two tools aims at. */
 type AppPowerTarget = 'RUNNING' | 'STOPPED';
 
-/** States in which an application is serving nothing a call could interrupt, as `system_reboot` reads them (#201). */
+/** States serving nothing a call could interrupt, as `system_reboot` reads them. */
 const APP_NOT_SERVING = new Set(['STOPPED', 'CRASHED']);
 
-/** How long `app_start` watches its job (#122). */
 const APP_START_WATCH_MS = 30_000;
 const APP_START_WATCH_SECONDS = APP_START_WATCH_MS / 1000;
 
-/** How long `app_stop` watches its job. Its own number, equal though they are (#154). */
 const APP_STOP_WATCH_MS = 30_000;
 const APP_STOP_WATCH_SECONDS = APP_STOP_WATCH_MS / 1000;
 
-/** What a start does to a running application, in the one wording the description and the plan share. */
+/** Shared by the description and the plan. */
 const APP_START_RECREATES =
   "THE MIDDLEWARE STARTS AN APPLICATION BY RECREATING ITS CONTAINERS, WHATEVER STATE IT IS IN, so anything it is " +
   'serving is interrupted while they come back. That is read from the TrueNAS implementation, not from the API ' +
   'surface.';
 
-/** What a stop does, in the one wording the description and the plan share. */
 const APP_STOP_INTERRUPTS =
   "STOPPING AN APPLICATION INTERRUPTS WHATEVER IT IS SERVING: its containers are taken down and stay down until it " +
   'is started again, which `app_start` does.';
 
-/** The step for the read `execute` makes on both sides of the call: one call made twice (#156). */
+/** One step for the read made on both sides of the call, saying so. */
 function appStateReadStep(name: string, seconds: number): PlanStep {
   return {
     method: 'app.query',
@@ -1284,12 +986,10 @@ function appStateReadStep(name: string, seconds: number): PlanStep {
   };
 }
 
-/** The plan-time state, as the plan states it. */
 function appStatePhrase(state: string | null): string {
   return state === null ? 'The system reported no state for it' : `It reads as ${state}`;
 }
 
-/** What starting the application does, given the state it read as when the plan was made. */
 function appStartSentence(state: string | null): string {
   if (state !== null && APP_NOT_SERVING.has(state)) {
     return `It reads as ${state}, so it is serving nothing this start interrupts.`;
@@ -1303,7 +1003,6 @@ function appStartSentence(state: string | null): string {
   return `${appStatePhrase(state)}. ${APP_START_RECREATES}`;
 }
 
-/** What stopping the application does, given the state it read as when the plan was made. */
 function appStopSentence(state: string | null): string {
   if (state === 'STOPPED') {
     return (
@@ -1315,7 +1014,6 @@ function appStopSentence(state: string | null): string {
   return `${appStatePhrase(state)}. ${APP_STOP_INTERRUPTS}`;
 }
 
-/** The two reads around the call, as the result reports them. */
 function appPowerOutcome(
   target: AppPowerTarget,
   previous: AppAttempt,
@@ -1335,7 +1033,6 @@ function appPowerOutcome(
   };
 }
 
-/** The part of both results' guidance that is about the two state reads. */
 const APP_POWER_GUIDANCE =
   '`app_name` is the application named and `requested_state` the state this call aims at: `RUNNING` for ' +
   '`app_start`, `STOPPED` for `app_stop`. ' +
@@ -1358,7 +1055,6 @@ const APP_START_GUIDANCE =
   ' `changed: false` ON A START DOES NOT MEAN NOTHING HAPPENED: an application already `RUNNING` has its ' +
   'containers recreated and reads `RUNNING` on both sides.';
 
-/** The precondition refusal's words for these two tools. */
 const APP_POWER_VERB = 'started or stopped';
 
 export const appStart: MutatingTool = {
@@ -1382,9 +1078,8 @@ export const appStart: MutatingTool = {
   },
   requiredRole: Role.Full,
   mutating: true,
-  // Starting destroys nothing and `app_stop` is in this catalog.
   destructiveness: 'reversible',
-  // Recreates the app's containers even where it is running (truenas-mcp#73).
+  // Recreates the app's containers even where it is running.
   singleSystem: true,
   normalizeArgs(rawArgs) {
     return { app_name: parseAppName(rawArgs) };
@@ -1444,10 +1139,9 @@ export const appStop: MutatingTool = {
   },
   requiredRole: Role.Full,
   mutating: true,
-  // Stopping takes containers down without removing volumes or images, and
-  // `app_start` is in this catalog.
+  // Containers go down; volumes and images stay.
   destructiveness: 'reversible',
-  // Stops whatever the app serves (truenas-mcp#73).
+  // Stops whatever the app serves.
   singleSystem: true,
   normalizeArgs(rawArgs) {
     return { app_name: parseAppName(rawArgs) };
@@ -1487,69 +1181,38 @@ export const appStop: MutatingTool = {
 };
 
 /*
- * `app_logs`: the recent output of one application's containers, read-only.
+ * `app_logs`: read over the `app.container_log_follow` event source (Docker's
+ * logs are not reachable through `filesystem.get`). A follow never ends and
+ * nothing marks the end of the tail, so each container is read until it goes
+ * quiet, completes, or hits a ceiling, then released. One line more than asked
+ * is requested so that `truncated` can be known.
  *
- * `app_start`, `app_stop` and `app_upgrade` change an application, and the
- * question after any of them is why it did not come up; the containers' own
- * output is what answers it, and `vm_logs` is the same tool for a VM.
- *
- * THE CONTENT COMES OVER THE EVENT SOURCE, NOT THE FILE SEAM (#72). Docker keeps
- * a container's log where `filesystem.get` has no business reaching, and the one
- * endpoint naming it is `app.container_log_follow`, an event source taking
- * `{ app_name, container_id, tail_lines }`. #72 found that route unreachable
- * because the client mapped every event source to `never`; 9.x types them, and
- * `api.events(name, params)` subscribes. The middleware does the bounding there,
- * which #72 named as the better route.
- *
- * A FOLLOW NEVER ENDS, SO THE READ DECIDES WHEN IT HAS THE TAIL. The source sends
- * the last `tail_lines` lines and then keeps following, with nothing marking the
- * end of the tail. So each container's stream is read until it goes quiet
- * ({@link APP_LOG_QUIET_MS} after a line), until it completes, or until a ceiling
- * ({@link APP_LOG_CEILING_MS}), and released. One more line than asked for is
- * requested, so that receiving more than the bound is how `truncated` is known.
- *
- * NO LINE AT ALL IS NOT AN EMPTY LOG. A container that sent nothing within
- * {@link APP_LOG_FIRST_LINE_MS} has logged nothing, or sits on a system slower
- * than the wait, and nothing here tells the two apart; `NOTHING_ARRIVED` says
- * so rather than `READ` with no lines, which would be the first answer asserted.
- *
- * The audit trail records arguments and not results, so log content does not
- * reach it. What a container printed is passed through as written, and that is
- * the application's own text: it can hold anything the application chose to
- * print, a credential among them, and the description says so.
+ * No line within the first wait is `NOTHING_ARRIVED`, never `READ` with no
+ * lines: a silent container and a slow system look the same. The text is the
+ * application's own and may hold a credential; the description says so.
  */
 
-/** Lines returned per container when the caller names no bound. */
 const DEFAULT_APP_LOG_LINES = 100;
 
-/** The most lines a caller may ask for, per container. */
 const MAX_APP_LOG_LINES = 1000;
 
-/** Characters kept of one line; a longer one is cut and the container reports `truncated`. */
 const MAX_APP_LOG_LINE_CHARS = 2000;
 
-/** How long a container may send nothing before its log is `NOTHING_ARRIVED`. */
 const APP_LOG_FIRST_LINE_MS = 5_000;
 
-/** How long the stream may go quiet after a line before the tail is taken as delivered. */
 const APP_LOG_QUIET_MS = 1_000;
 
-/** The ceiling on one container's read, whatever the stream is still doing. */
 const APP_LOG_CEILING_MS = 15_000;
 
-/** Why a container listing is refused when it is not one. */
 const NOT_A_CONTAINER_LISTING = 'the system did not answer with a container listing';
 
-/** How far one container's read got; see the block comment above for `NOTHING_ARRIVED`. */
 type AppLogStatus = 'READ' | 'NOTHING_ARRIVED' | 'UNREADABLE' | 'NO_CONTAINER_ID';
 
-/** One line of a container's output, as the event carried it. */
 interface AppLogLine {
   timestamp: string | null;
   text: string | null;
 }
 
-/** One container as `app.container_ids` lists it, by named field. */
 interface AppContainer {
   service_name: string | null;
   container_id: string | null;
@@ -1557,7 +1220,6 @@ interface AppContainer {
   state: string | null;
 }
 
-/** One container's log, in the shape this tool reports it. */
 interface AppContainerLog extends AppContainer {
   log_status: AppLogStatus;
   log_error: string | null;
@@ -1565,11 +1227,7 @@ interface AppContainerLog extends AppContainer {
   truncated: boolean;
 }
 
-/**
- * The line bound the caller asked for, or the default where they asked for
- * none. Strict for `vm_logs`'s reason: a caller quietly given fewer lines than
- * asked cannot tell that from a log holding only that many.
- */
+/** Strict: a caller quietly given fewer lines could not tell it from a short log. */
 function appLogLines(raw: unknown): number {
   if (raw == null) return DEFAULT_APP_LOG_LINES;
   if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 1 || raw > MAX_APP_LOG_LINES) {
@@ -1578,7 +1236,6 @@ function appLogLines(raw: unknown): number {
   return raw;
 }
 
-/** The container the caller narrowed to, or null where they named none. */
 function appLogContainer(raw: unknown): string | null {
   if (raw == null) return null;
   if (typeof raw !== 'string' || raw === '') {
@@ -1588,12 +1245,9 @@ function appLogContainer(raw: unknown): string | null {
 }
 
 /**
- * Every container the system lists for the application, stopped ones included.
- *
- * The id is read off each entry's own `id`, never off the key it sits under:
- * the key's meaning is not stated on the surface, and `id` is what the log
- * source takes. A failed read throws, because a list that could not be read is
- * not an application with no containers.
+ * Stopped containers included. The id is each entry's own `id`, not its key,
+ * whose meaning the surface does not state. A failed read throws: it is not an
+ * app with no containers.
  */
 async function appContainers(system: SystemHandle, name: string): Promise<AppContainer[]> {
   let answer: unknown;
@@ -1619,7 +1273,6 @@ async function appContainers(system: SystemHandle, name: string): Promise<AppCon
   });
 }
 
-/** One event's line, with the line end the follow carries removed and the length bounded. */
 function appLogLine(event: unknown): { line: AppLogLine; cut: boolean } {
   const fields = recordOrNull(recordOrNull(event)?.['fields']);
   const text = textOrNull(fields?.['data'])?.replace(/\r?\n$/, '') ?? null;
@@ -1630,13 +1283,7 @@ function appLogLine(event: unknown): { line: AppLogLine; cut: boolean } {
   };
 }
 
-/**
- * One container's recent output, read until the stream goes quiet, completes or
- * reaches the ceiling, and then released.
- *
- * A stream that fails is reported rather than raised, as `vm_logs` reports a
- * log it could not open: the other containers' output is still an answer.
- */
+/** A failed stream is reported, not raised: the other containers still answer. */
 async function readContainerLog(
   system: SystemHandle,
   appName: string,
@@ -1667,8 +1314,7 @@ async function readContainerLog(
               ended = true;
             },
           }),
-          // Going quiet is the tail having been delivered, so it ends the read
-          // as completing does rather than failing it.
+          // Going quiet means the tail was delivered: end, don't fail.
           timeout({
             first: APP_LOG_FIRST_LINE_MS,
             each: APP_LOG_QUIET_MS,
@@ -1684,9 +1330,7 @@ async function readContainerLog(
   } catch (reason) {
     return { ...container, log_status: 'UNREADABLE', log_error: errorText(reason), lines: [], truncated: false };
   }
-  // Even a stream that completed without a line is reported this way: what ends
-  // the source is not stated on the surface, so completing is not established
-  // to mean the container logged nothing.
+  // Even after completion: what ends the source is not stated on the surface.
   if (received.length === 0) {
     return { ...container, log_status: 'NOTHING_ARRIVED', log_error: null, lines: [], truncated: false };
   }
@@ -1695,17 +1339,11 @@ async function readContainerLog(
     log_status: 'READ',
     log_error: null,
     lines: received.slice(-wanted),
-    // More than the bound, a line cut short, or a stream still sending when the
-    // ceiling ended it: each means this is not the whole of the recent log.
+    // Over the bound, a line cut, or a stream the ceiling cut off.
     truncated: received.length > wanted || cut || !ended,
   };
 }
 
-/**
- * How to read an `app_logs` result, delivered with it and not advertised (#131,
- * truenas-mcp#66). The pointer to `app_engine_status` for an empty
- * `containers` is selection class, and the description states it too.
- */
 const APP_LOGS_GUIDANCE =
   'Each entry in `containers` is one container: `service_name` is the application service it runs, ' +
   "`container_id` the container's id, `image` its image and `state` the state the system reported for it, " +
@@ -1762,8 +1400,6 @@ export const appLogs: ReadOnlyTool = {
   requiredRole: Role.ReadOnly,
   mutating: false,
   async handler({ system }, args) {
-    // Every argument is read before anything is called, so an unreadable one is
-    // an error rather than a question asked and its answer thrown away.
     const name = parseAppName(args);
     const wanted = appLogLines(args['lines']);
     const selector = appLogContainer(args['container']);
@@ -1788,29 +1424,16 @@ export const appLogs: ReadOnlyTool = {
 };
 
 /*
- * `apps_pool_set`: choosing the pool applications run on, where none has been
- * chosen yet (truenas-mcp#39).
+ * `apps_pool_set`: only where no pool is chosen. On a system with one,
+ * `docker.update` MOVES the applications (stopping them and the engine; read
+ * from the middleware's `plugins/docker/config.py`), which is out of scope. So
+ * a chosen pool refuses, and so does an unreadable setting.
+ * `migrate_applications` is refused and SENT as false.
  *
- * `docker.update` takes the pool beside every other app engine setting, and on a
- * system that already has one it MOVES the applications: read from the
- * middleware's `plugins/docker/config.py` (`do_update`, on `master`), a changed
- * pool stops every running application and the engine before the new one is
- * written, and `migrate_applications` copies their data across. Moving is out of
- * this tool's scope, so a pool already chosen refuses, and so does a setting
- * that could not be read: a check that defaults to "nothing chosen" lets the move
- * reach approval unchecked (#193). `migrate_applications` is refused as an
- * argument and SENT as false (#197).
- *
- * THE CHECK IS A STEP AND IS MADE AGAIN IN `execute`, as `user_create`'s is
- * (#187). The token binds the pool name and not the setting the plan read, so a
- * pool chosen elsewhere between plan and approval would turn this call into the
- * move; it is refused before anything is sent. That is a refusal, not a branch.
- *
- * The result reads the engine through `app_engine_status`'s handler when the
- * watch ends, so readiness has one reading (#44).
+ * The check runs again in `execute`: the token binds the pool name, not the
+ * setting read, so a pool chosen in between is refused before anything is sent.
  */
 
-/** How long `apps_pool_set` watches its job: a ceiling on its patience, not an estimate (#122). */
 const APPS_POOL_WATCH_MS = 30_000;
 const APPS_POOL_WATCH_SECONDS = APPS_POOL_WATCH_MS / 1000;
 
@@ -1827,16 +1450,11 @@ function parseAppsPool(args: Record<string, unknown>): string {
   return pool;
 }
 
-/** The update's params, in one place so the plan names exactly the call `execute` makes. */
 function appsPoolParams(pool: string): JobParams<ApiSurface, 'docker.update'> {
   return [{ pool, migrate_applications: false }];
 }
 
-/**
- * Refuses unless the system reports that no pool has been chosen for
- * applications. Only an explicit null is "none": a pool named, a value of
- * another type, a field missing and a failed read all refuse.
- */
+/** Only an explicit null `pool` is "none chosen"; anything else, or a failed read, refuses. */
 async function assertNoAppsPool(ctx: ToolContext): Promise<void> {
   let held: Record<string, unknown> | null;
   try {
@@ -1859,7 +1477,7 @@ async function assertNoAppsPool(ctx: ToolContext): Promise<void> {
   throw new Error('The system did not report which pool applications use, so no pool is set');
 }
 
-/** Refuses a pool `pool.query` does not list by that name, matched on the response (#121, #153). */
+/** Matched on the response, not trusted to the filter. */
 async function assertPoolListed(ctx: ToolContext, pool: string): Promise<void> {
   let rows: unknown;
   try {
@@ -1876,7 +1494,7 @@ async function assertPoolListed(ctx: ToolContext, pool: string): Promise<void> {
   }
 }
 
-/** The job's answer, through the allowlist, read only where the job ended (#195). */
+/** The job's answer by named field, only where the job ended. */
 interface AppsPoolAnswer {
   answered: { pool: string | null; dataset: string | null } | null;
 }
@@ -1888,7 +1506,7 @@ function appsPoolAnswer(record: Record<string, unknown> | null, ended: boolean):
   return { answered: { pool: textOrNull(entry['pool']), dataset: textOrNull(entry['dataset']) } };
 }
 
-/** `app_engine_status`'s answer, re-read field by field as a composite owes it (#44). */
+/** `app_engine_status`'s handler, re-read field by field, so readiness has one reading. */
 async function engineAfter(system: SystemHandle): Promise<Record<string, unknown>> {
   const held = recordOrNull(await appEngineStatus.handler({ system }, {}));
   return {
@@ -1936,8 +1554,7 @@ export const appsPoolSet: MutatingTool = {
   },
   requiredRole: Role.Full,
   mutating: true,
-  // A pool can be cleared again, by a call no tool here makes; the description
-  // says so and what clearing it stops (#153).
+  // Clearable, but by no tool here; the description says so.
   destructiveness: 'reversible',
   normalizeArgs(rawArgs) {
     return { pool: parseAppsPool(rawArgs) };
@@ -1999,44 +1616,32 @@ export const appsPoolSet: MutatingTool = {
 };
 
 /*
- * `app_install`: installing one application from the TrueNAS app catalog
- * (truenas-mcp#40).
+ * `app_install`: NO `values` are taken, since install values routinely hold
+ * secrets and arguments are recorded verbatim in the audit trail. Only the
+ * person's folders are sent, as `storage.additional_storage` entries (with the
+ * run-as user's ACL entry where `grant_access` asks); the middleware fills
+ * every other field with the form's default. A form requiring a secret, or
+ * another field with no default, refuses and names the web UI install page.
  *
- * NO `values` ARE TAKEN. An install form's values routinely hold passwords and
- * tokens, and tool arguments are recorded verbatim in the audit trail (S3.3).
- * What is sent is nothing but the person's folders, as
- * `storage.additional_storage` entries, each with the one ACL entry for the
- * run-as user where the caller asked for it with `grant_access`
- * (`app-folder-access.ts`, #52), and the middleware fills every other field with the form's default (`app-form.ts` says where that was read). A
- * form that requires a secret, or any other field with no default, refuses
- * and names the web UI page holding the install form, so the person is sent
- * to the page rather than told it is done "outside this catalog".
- *
- * THE CATALOG AND THE FORM ARE READ AGAIN IN `execute`, and the same refusals
- * made before anything is sent, as `apps_pool_set` checks again (#187). The
- * token binds the arguments and not the catalog, and a catalog refreshed in
- * between could have changed the form. Where no version is named, the one sent
- * is the latest the catalog lists at the call; the plan names the one it read.
+ * The catalog and form are read again in `execute` with the same refusals,
+ * since the token binds the arguments, not the catalog. With no version named,
+ * the latest at the call is sent.
  */
 
-/** How long `app_install` watches its job: a ceiling on its patience, not an estimate (#122). */
 const APP_INSTALL_WATCH_MS = 30_000;
 const APP_INSTALL_WATCH_SECONDS = APP_INSTALL_WATCH_MS / 1000;
 
-/** The names the middleware accepts for an installed app, read from its `AppCreateArgs` model. */
+/** From the middleware's `AppCreateArgs` model. */
 const INSTALL_NAME = /^[a-z]([-a-z0-9]*[a-z0-9])?$/;
 const INSTALL_NAME_MAX = 40;
 
-/** One of the person's folders, attached to the app. */
 interface InstallFolder {
   path: string;
   mountPath: string;
   readOnly: boolean;
-  /** Whether the run-as user is given an entry on the folder (#52). */
   grantAccess: boolean;
 }
 
-/** `app_install`'s arguments. */
 interface AppInstallArgs {
   catalogApp: string;
   name: string;
@@ -2053,9 +1658,8 @@ function optionalText(args: Record<string, unknown>, key: string, what: string):
 }
 
 /**
- * Both paths must be plain (`isPlainPath`): `/mnt//` is `/mnt` itself, `//` is
- * the container's root, and `/media/` beside `/media` would pass the duplicate
- * check below while naming one directory.
+ * Both paths must be plain: `/mnt//` is `/mnt`, `//` the container's root, and
+ * `/media/` beside `/media` would slip past the duplicate check.
  */
 function parseFolder(raw: unknown, index: number): InstallFolder {
   const where = `"folders" entry ${index + 1}`;
@@ -2121,7 +1725,6 @@ function parseAppInstallArgs(args: Record<string, unknown>): AppInstallArgs {
   };
 }
 
-/** The catalog entry an install is made from, as read for it. */
 interface CatalogChoice {
   title: string;
   train: string;
@@ -2130,14 +1733,12 @@ interface CatalogChoice {
   questions: unknown[];
 }
 
-/** The params of the catalog read that finds an app's train: every train, not only the preferred ones. */
+/** Every train, not only the preferred ones. */
 const CATALOG_APPS_PARAMS: CallParams<ApiSurface, 'catalog.apps'> = [{ retrieve_all_trains: true }];
 
 /**
- * The train the catalog lists the app in. `catalog.apps` answers apps keyed by
- * train and then by name; `app.available`, which filters, is not on the oldest
- * surface (#91). An app listed in more than one train refuses: which one is the
- * caller's choice.
+ * `catalog.apps` is keyed by train then name (`app.available` is not on the
+ * oldest surface). An app in several trains refuses: the caller chooses.
  */
 async function catalogTrain(ctx: ToolContext, app: string): Promise<string> {
   let answer: Record<string, unknown> | null;
@@ -2165,7 +1766,6 @@ async function catalogTrain(ctx: ToolContext, app: string): Promise<string> {
   return trains[0] as string;
 }
 
-/** The catalog entry and install form for the train and version asked for, or the refusal saying why not. */
 async function readCatalogChoice(ctx: ToolContext, args: AppInstallArgs): Promise<CatalogChoice> {
   const app = args.catalogApp;
   const train = args.train ?? (await catalogTrain(ctx, app));
@@ -2212,23 +1812,16 @@ async function readCatalogChoice(ctx: ToolContext, args: AppInstallArgs): Promis
   };
 }
 
-/** Where the person goes instead, in one wording for every refusal that sends them there (#38). */
 function installPageSentence(args: AppInstallArgs, choice: CatalogChoice, action: string): string {
   return ` ${webUiSentence(appInstallStep(choice.train, args.catalogApp, choice.title, `${action}, then install it`))}`;
 }
 
-/** A folder's `host_path_config`: the path, or the ACL entry that names it where one is asked for (#52). */
 function hostPathConfig(folder: InstallFolder, shape: FolderEntryShape, uid: number | null): Record<string, unknown> {
   const grant = grantFor(folder);
   if (grant !== null && uid !== null) return { acl_enable: true, acl: aclGrant(folder.path, uid, grant) };
   return { ...(shape.aclEnable ? { acl_enable: false } : {}), path: folder.path };
 }
 
-/**
- * The values sent: the folders as additional storage entries, each with the
- * run-as user's entry where `grant_access` asks for one and `uid` names it, and
- * nothing else.
- */
 function installValues(folders: InstallFolder[], shape: FolderEntryShape | null, uid: number | null = null): Record<string, unknown> {
   if (folders.length === 0 || shape === null) return {};
   return {
@@ -2243,20 +1836,17 @@ function installValues(folders: InstallFolder[], shape: FolderEntryShape | null,
   };
 }
 
-/** What an install sends. */
 interface InstallValues {
   values: Record<string, unknown>;
   optionalSecrets: string[];
   shape: FolderEntryShape | null;
-  /** The user the form runs the app as, which an entry names; null where the form states none. */
+  /** The form's run-as user; null where it states none. */
   uid: number | null;
 }
 
 /**
- * The values an install sends, from the arguments and the form alone: no
- * folder is read, so which folders get an entry is what `grant_access` says
- * (#52). Refuses an entry the form cannot carry. Made at plan time and again in
- * `execute`.
+ * From the arguments and form alone; no folder is read, so `execute` stays a
+ * function of its arguments. Run at plan time and in `execute`.
  */
 function installValuesFor(args: AppInstallArgs, choice: CatalogChoice): InstallValues {
   const { shape, optionalSecrets } = checkedForm(args, choice);
@@ -2272,11 +1862,7 @@ function installValuesFor(args: AppInstallArgs, choice: CatalogChoice): InstallV
   return { values: installValues(args.folders, shape, uid), optionalSecrets, shape, uid };
 }
 
-/**
- * The form's shape for the folders, or the refusal naming the install page: a
- * form that cannot take the folders, or requires a secret or another field with
- * no default. Made at plan time and again in `execute`.
- */
+/** Refuses, naming the install page, a form that cannot take the folders or needs a value with no default. */
 function checkedForm(args: AppInstallArgs, choice: CatalogChoice): { shape: FolderEntryShape | null; optionalSecrets: string[] } {
   const shape = args.folders.length === 0 ? null : folderEntryShape(choice.questions);
   const folderStep = args.folders.length === 0 ? '' : ' and add each folder as additional storage';
@@ -2346,7 +1932,6 @@ async function assertNameFree(ctx: ToolContext, name: string): Promise<void> {
   }
 }
 
-/** The install's params, in one place so the plan names exactly the call `execute` makes. */
 function appInstallParams(
   args: AppInstallArgs,
   choice: CatalogChoice,
@@ -2355,7 +1940,6 @@ function appInstallParams(
   return [{ app_name: args.name, catalog_app: args.catalogApp, train: choice.train, version: choice.version, values }];
 }
 
-/** A storage kind from the form, in the plan's words. */
 function storageKind(type: string | null): string {
   switch (type) {
     case 'ix_volume':
@@ -2373,7 +1957,6 @@ function storageKind(type: string | null): string {
   }
 }
 
-/** Which folders the app will reach, in the plan's words. */
 function reachSentence(args: AppInstallArgs, questions: unknown[], accesses: string[] | null): string {
   const own = ownStorage(questions);
   const ownText =
@@ -2405,7 +1988,6 @@ function reachSentence(args: AppInstallArgs, questions: unknown[], accesses: str
   return `${ownText} The person's folders attached: ${attached}. It runs as ${who}. ${accesses.join(' ')} ${sent}`;
 }
 
-/** How the app will be reached once running, in the plan's words. */
 function reachableSentence(questions: unknown[]): string {
   const port = defaultWebPort(questions);
   if (port === null) {
@@ -2421,7 +2003,6 @@ function reachableSentence(questions: unknown[]): string {
   );
 }
 
-/** Whether the read after the watch found the app running; null where it found no state. */
 function runningAfter(after: Record<string, unknown>): boolean | null {
   const state = after['resulting_state'];
   return typeof state === 'string' ? state === 'RUNNING' : null;
@@ -2505,8 +2086,7 @@ export const appInstall: MutatingTool = {
   },
   requiredRole: Role.Full,
   mutating: true,
-  // An installed app can be deleted, by a call no tool here makes; the
-  // description says so (#153).
+  // Deletable, but by no tool here; the description says so.
   destructiveness: 'reversible',
   normalizeArgs(rawArgs) {
     const args = parseAppInstallArgs(rawArgs);

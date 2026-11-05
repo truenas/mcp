@@ -6,15 +6,10 @@ import { opsSystem, opsSystemWithoutVersion } from '@/testing/ops-systems';
 import type { OpsAnswers, OpsVersion } from '@/testing/ops-systems';
 
 /**
- * These specs drive the CLIENT'S OWN version mapping over a fake `api` seam —
- * #173's option 2 — rather than faking `client.ops`. The reasoning is in
- * `containers.ts`'s header and in `src/testing/ops-systems.ts`; what it buys is
- * visible in three places below, each marked, where the shape the tool has to
- * read is produced by the real mapping and is not what a hand-written fake would
+ * These specs drive the client's own version mapping over a fake `api`, rather
+ * than faking `client.ops`; the reasoning is in `src/testing/ops-systems.ts`.
+ * Three places below, each marked, read a shape a hand-written fake would not
  * have been written to emit.
- *
- * The fixture is local to the `ops` seam and NOT in `fake-systems.ts`, which
- * every other tool spec imports.
  */
 
 /** A `virt.instance.query` row, as TrueNAS 25.10 answers with one. */

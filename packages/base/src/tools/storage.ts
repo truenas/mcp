@@ -19,48 +19,20 @@ import {
   textOrNull,
 } from '@/tools/common';
 
-/** A ZFS property as the middleware reports it. The client declares the property
- * object on the dataset fields it names, but types its `parsed` value `unknown`
- * — and the one property this file asks for that the client does NOT name
- * reaches it through the row's index signature as `unknown` outright. Either
- * way the value the tools surface has to be restated to be reached. */
+/** The client types a ZFS property's `parsed` as `unknown`, and `referenced` is
+ * not a declared dataset field at all, so the value is restated to be reached. */
 interface ZfsProperty {
   parsed?: unknown;
 }
 
-/** Storage-health family: read-only inspection of pools and datasets. */
-
 /**
- * Whether a pool's ZFS feature flags match what the running TrueNAS version
- * offers — read from wherever the system actually answered it.
+ * Whether a pool's ZFS feature flags are current: the row's optional
+ * `is_upgraded` first, and `pool.is_upgraded` only where the row carried no
+ * boolean (`false` is an answer, not an absence).
  *
- * The question has two sources on the pinned surface, and they are the same
- * fact. A `pool.query` row declares `is_upgraded?: boolean`, OPTIONAL, so a
- * system may or may not send it; `pool.is_upgraded` is a separate verb taking
- * one pool id and answering a bare boolean. The row is read first and the verb
- * is called only where the row carried no boolean this file could read — #102's
- * rule that a reading both shapes satisfy is worth more than a guard written to
- * one of them, and #132's lazily-made fallback, since a supporting read nothing
- * needed should not be issued at all.
- *
- * **Null is "not established", and it is never read as either verdict.** A pool
- * reported current when the read failed understates a finding and the reverse
- * invents one, which is the direction #93 turns on. Several causes reach it and
- * this result separates none of them: a row carrying no readable flag beside no
- * readable pool id, so there was nothing to aim the verb at; a verb that
- * rejected; a verb that answered with something that is not a boolean; and a
- * verb whose observable completed without emitting at all, which `firstValueFrom`
- * raises as an error and this catch takes with the rest. The description says
- * what a null RULES OUT rather than enumerating a partition it does not have.
- *
- * **The rejection is caught here rather than reported.** `storage_pool_status`
- * is composed by `system_health_report` and, through it, by
- * `fleet_health_rollup`, so a flag this tool cannot read must not be able to
- * take down every other field of the catalog's most load-bearing read. The
- * reason text is dropped rather than carried in a companion field: #134's bar
- * is that a companion earns its place where the causes behind one null are ones
- * a caller would act on differently, and every cause above leaves the same
- * course of action — read the pool's flag some other way.
+ * Null is "not established", never either verdict. The rejection is caught
+ * rather than thrown because `system_health_report` and `fleet_health_rollup`
+ * compose this tool, and one unreadable flag must not take down the report.
  */
 async function featureFlagsCurrent(
   system: SystemHandle,
@@ -116,9 +88,7 @@ export const poolStatus: ReadOnlyTool = {
   mutating: false,
   async handler({ system }) {
     const pools = await firstValueFrom(system.client.api.query('pool.query'));
-    // One read per pool whose row did not already carry the flag, and all of
-    // them issued together — the listing is what supplies the ids, so the whole
-    // fan-out costs one further round trip rather than one per pool.
+    // The fallback reads go out together: one further round trip, not one per pool.
     const current = await Promise.all(
       pools.map((pool) => featureFlagsCurrent(system, pool.id, pool.is_upgraded)),
     );
@@ -135,12 +105,10 @@ export const poolStatus: ReadOnlyTool = {
 };
 
 /**
- * The properties `storage_list_datasets` reports on request, by the name a
- * caller passes: the name the read asks the middleware for, and the field the
- * row answers under. The middleware renames two of them on the way out
- * (`dedup`, `encryption`), read from its `dataset_query_utils.py`. Every
- * property `dataset_set_property` and `dataset_set_quota` change is here, so a
- * value can be read before a change to it is proposed.
+ * Caller's name → the ZFS name asked for and the row field it answers under.
+ * The middleware renames `dedup` and `encryption` on the way out (its
+ * `dataset_query_utils.py`). Holds every property `dataset_set_property` and
+ * `dataset_set_quota` change, so a value can be read before it is changed.
  */
 const READABLE_PROPERTIES = {
   compression: { zfs: 'compression', field: 'compression' },
@@ -176,11 +144,7 @@ function parseReadableProperties(value: unknown): ReadableProperty[] | null {
   return named;
 }
 
-/**
- * One property of one dataset: its value and source as the system spelled
- * them, and the dataset it inherits from where the source says it inherits.
- * Null is a part that could not be read, never a default.
- */
+/** One property of one dataset. Null is a part that could not be read, never a default. */
 function propertyState(row: Record<string, unknown>, property: ReadableProperty): Record<string, string | null> {
   const held = recordOrNull(row[READABLE_PROPERTIES[property].field]);
   const source = held === null ? null : textOrNull(held['source']);
@@ -236,14 +200,12 @@ export const listDatasets: ReadOnlyTool = {
   mutating: false,
   async handler({ system }, args) {
     const asked = parseReadableProperties(args['properties']);
-    // retrieve_children makes the middleware walk the whole dataset tree; the
-    // response is already a flat list (every dataset is a top-level entry) in
-    // which each entry redundantly nests its descendants under `children`, so
-    // it must not be flattened again.
+    // `retrieve_children` makes the middleware walk the tree; every dataset is
+    // then a top-level entry that also nests its descendants under `children`,
+    // so the list must not be flattened again.
     const datasets = await firstValueFrom(
-      // Filters are inlined so the call's own parameter types apply: written
-      // to a `const` first they widen to string[][] and no longer satisfy the
-      // filter tuple, and the naming types are not exported to annotate with.
+      // Inlined: a filter written to a `const` widens to string[][] and no
+      // longer satisfies the filter tuple.
       system.client.api.query(
         'pool.dataset.query',
         typeof args['pool'] === 'string' ? [['pool', '=', args['pool']]] : [],
@@ -260,10 +222,7 @@ export const listDatasets: ReadOnlyTool = {
       pool: dataset['pool'],
       type: dataset['type'],
       mountpoint: dataset['mountpoint'],
-      // The value the tools surface is the property's `parsed` field, which the
-      // client types `unknown` on the property object it declares. So it is
-      // reached through the restatement above and passed through as it arrived
-      // — this is the middleware's own value, not a number this file checked.
+      // Passed through as the middleware sent it, not checked as a number.
       used: (dataset['used'] as ZfsProperty | undefined)?.parsed,
       available: (dataset['available'] as ZfsProperty | undefined)?.parsed,
       ...(asked === null
@@ -274,16 +233,8 @@ export const listDatasets: ReadOnlyTool = {
 };
 
 /**
- * The numeric value of a ZFS property, or null where the middleware reported
- * none.
- *
- * Every property this tool reads is a byte count, and `parsed` arrives as
- * `unknown` whichever way it is reached — the client types that field `unknown`
- * on the property object it declares, and the property named `referenced` is
- * not a declared dataset field at all. A value that is not a finite number is
- * not a byte count, whatever else it may be. Null rather than a coerced zero,
- * because a dataset whose usage could not be read must not report as one using
- * nothing.
+ * A byte-count property's value, or null. Null rather than a coerced zero: an
+ * unreadable usage must not report as a dataset using nothing.
  */
 function propertyBytes(property: unknown): number | null {
   const parsed = (property as ZfsProperty | undefined)?.parsed;
@@ -291,46 +242,25 @@ function propertyBytes(property: unknown): number | null {
 }
 
 /**
- * A quota as ZFS reports it: the limit in bytes, `0` where no limit of that
- * kind is set, or null where the property could not be read at all.
+ * A quota in bytes: `0` where no limit is set (ZFS's own spelling), null where
+ * it could not be read. Keeping those apart is the point: an unreadable quota
+ * may already be exceeded.
  *
- * The last two are the distinction this tool exists to keep. A dataset with no
- * quota is unconstrained; one whose quota could not be read may already be over
- * a limit nobody can see, and reporting either as the other is the failure
- * worth avoiding.
- *
- * `0` is what ZFS itself reports for "no limit" rather than a sentinel chosen
- * here. Null is read as that same "no limit" wherever it appears — as the
- * property itself, or as its `parsed` value — on the evidence that the client
- * types this field `number | (0 | null)` on the dataset create and update
- * payloads: the API treats the two as one meaning on the side it does type.
- * The query response declares `quota` and `refquota` as property objects and
- * types the `parsed` value inside each of them `unknown`, so it still settles
- * nothing either way and this is a reading rather than a guarantee. Only a
- * property that is absent, that is not an object at all, or that carries no
- * `parsed` value is unreadable.
+ * A null property or `parsed` is read as "no limit", because the create and
+ * update payloads type the field `number | (0 | null)`. The query response
+ * types `parsed` `unknown`, so this is a reading rather than a guarantee.
  */
 function quotaLimit(property: unknown): number | null {
   if (property === null) return 0;
-  // The property is read as `unknown` — the client declares it, but a declared
-  // type is a claim about what the middleware sends and not about the value
-  // received — and this is the only guard between it and the `in` below, which
-  // throws a TypeError on a primitive rather than answering false. A property
-  // the middleware sends as a bare number or string is not the object shape
-  // this tool reads, so it is unreadable rather than fatal.
+  // `in` throws on a primitive, so a non-object is unreadable rather than fatal.
   if (typeof property !== 'object') return null;
   if (!('parsed' in property)) return null;
   return (property as ZfsProperty).parsed === null ? 0 : propertyBytes(property);
 }
 
 /**
- * Usage as a percentage of a limit, to one decimal place, or null where no
- * percentage can be stated — an unreadable usage, an unreadable limit, or no
- * limit at all, since nothing is a percentage of unlimited.
- *
- * Not capped at 100: a refquota can be lowered below what a dataset already
- * references, and a dataset past its limit is precisely the one a caller
- * asking this question is looking for.
+ * Usage as a percentage of a limit, or null where there is no readable limit.
+ * Not capped at 100: a dataset past a lowered limit is the one worth finding.
  */
 function usedPercent(used: number | null, limit: number | null): number | null {
   if (used === null || limit === null || limit <= 0) return null;
@@ -338,23 +268,9 @@ function usedPercent(used: number | null, limit: number | null): number | null {
 }
 
 /**
- * How close each dataset is to a limit it has been given.
- *
- * `storage_list_datasets` reports used and available bytes, which describe a
- * dataset's share of its pool rather than its own ceiling: a dataset can sit in
- * a pool that is nearly empty and still be one write away from a quota. Those
- * are different questions and only the second is asked here.
- *
- * ZFS enforces two limits, against two different measurements, and pairing
- * either limit with the other measurement gives a percentage that is wrong
- * rather than merely imprecise:
- *
- *     quota     caps `used`       — the dataset with its descendants and snapshots
- *     refquota  caps `referenced` — the data the dataset itself holds, alone
- *
- * A parent whose children are large can therefore sit at its quota while its
- * refquota is barely touched, which is why each limit is reported beside the
- * usage it actually caps rather than both against one number.
+ * How close each dataset is to its limits. Each limit is paired with the usage
+ * it caps: `quota` caps `used` (with descendants and snapshots), `refquota`
+ * caps `referenced` (the dataset alone). Any other pairing is wrong.
  */
 export const quotaReport: ReadOnlyTool = {
   name: 'datasets_quota_report',
@@ -394,26 +310,16 @@ export const quotaReport: ReadOnlyTool = {
   mutating: false,
   async handler({ system }, args) {
     const datasets = await firstValueFrom(
-      // Filters and options are inlined so the call's own parameter types
-      // apply, as above.
       system.client.api.query('pool.dataset.query', [], {
         extra: {
           retrieve_children: true,
-          // `referenced` is a core ZFS property and the one `refquota` caps.
-          // The client declares `used`, `quota` and `refquota` as dataset
-          // fields and does NOT declare `referenced`, which reaches this file
-          // through the row's index signature instead — so of the four names
-          // asked for here that one is the unconfirmed one, rather than all
-          // four being equally unconfirmed. A middleware that does not return
-          // it leaves the refquota percentage null rather than computing a
-          // wrong one against `used`, which caps nothing of the sort.
+          // The client does not declare `referenced`; where it is not returned
+          // the refquota percentage is null, never computed against `used`.
           properties: ['used', 'referenced', 'quota', 'refquota'],
         },
       }),
     );
-    // Top-level entries only, as in `storage_list_datasets`: every dataset is
-    // already one, and each additionally nests its descendants under
-    // `children`, so walking those would report every dataset twice or more.
+    // Top-level entries only; walking `children` would report datasets twice.
     const rows = datasets.map((dataset) => {
       const quota = quotaLimit(dataset['quota']);
       const refquota = quotaLimit(dataset['refquota']);
@@ -430,9 +336,7 @@ export const quotaReport: ReadOnlyTool = {
         refquota_used_percent: usedPercent(referenced, refquota),
       };
     });
-    // Filtered here rather than in the query: the percentage is computed from
-    // two properties the middleware has no notion of comparing, so there is no
-    // filter that could express it.
+    // No query filter can express a percentage of one property over another.
     const threshold = args['threshold_percent'];
     if (typeof threshold !== 'number') return rows;
     return rows.filter(
@@ -444,60 +348,12 @@ export const quotaReport: ReadOnlyTool = {
 };
 
 /**
- * Which pool holds middleware's own state, and where that state is mounted.
+ * Which pool holds the system dataset, and where it is mounted.
  *
- * The system dataset holds the audit databases, service configuration and
- * Samba's private data, and it lives on ONE pool. The consequence operators
- * meet at the wrong moment is that the pool holding it cannot be exported or
- * detached — "why will this pool not export" was a question nothing in this
- * catalog could answer, and the answer is one unread setting. It is also what
- * sharpens a reading of the rest of the catalog: a DEGRADED pool that happens to
- * hold the system dataset is a different finding from a DEGRADED pool holding
- * data alone.
- *
- * **`pool` and `pool_set` are one fact in two fields, and the second is the one
- * that carries the meaning.** A pool an administrator chose is a decision; a
- * pool middleware settled on by itself is not, and reporting `pool` alone loses
- * the whole distinction. The caution the description draws from a false —
- * that such a pool must not be relied on to stay where it is — follows from what
- * the flag RECORDS rather than from anything measured here: this tool does not
- * read middleware's selection behaviour and states nothing about where an
- * automatic choice would move to. A null is neither value, and reading it as a
- * false would report an administrator's decision as an accident.
- *
- * **`path`'s null is left unsettled, deliberately, which is #120's rule reaching
- * a field rather than a side effect.** The client declares `path: string | null`
- * and says nothing anywhere about what an explicit null indicates; no live
- * system was available here to watch one. The two readings available — the
- * dataset is not mounted, or the system reported no path — are not separable
- * from this payload, so the description says so instead of choosing. Asserting
- * either would be worse than saying nothing, because a caller cannot tell a
- * guess from a reading, and the guess that costs is "unmounted, so the pool is
- * free".
- *
- * **No companion field splits that null**, which is where this differs from
- * #134. A companion earns its place where the causes behind one null are ones a
- * caller would act on DIFFERENTLY; here the explicit null's own meaning is the
- * thing that is unknown, so separating it from an unreadable value would hand a
- * caller a distinction it still could not act on. One null, and a description
- * that names both causes.
- *
- * **Three declared fields are dropped rather than reported**, and that is #102
- * rather than tidying. `id` is a middleware row id and there is only ever one
- * system dataset. `basename` and `uuid` are middleware's own internal naming for
- * the dataset: the surface declares both and states nothing about what either
- * NAMES, so reporting one means describing it, and the only descriptions worth
- * having are readings the surface does not support — that `basename` is a
- * dataset id joinable to `storage_list_datasets`, or that `uuid` identifies the
- * node whose state lives under it. Neither answers a question about the system
- * that `pool` and `path` do not already answer. All three omissions are named in
- * the description, per #102's corollary, so a later reader can tell a decision
- * from a field nobody saw.
- *
- * The read is a single call and there are no sections: a `systemdataset.config`
- * that fails is an error naming what the system said, the same shape
- * `system_general_config` takes, and there is no second read for it to be
- * partial about.
+ * What a null `path` means (unmounted, or no path reported) is not stated by
+ * the surface and was not observed, so it is left unsettled rather than
+ * guessed. `id`, `basename` and `uuid` are left out because the surface does
+ * not state what the last two name; the description names the omission.
  */
 export const systemDatasetConfig: ReadOnlyTool = {
   name: 'system_dataset_config',
@@ -568,23 +424,14 @@ export const systemDatasetConfig: ReadOnlyTool = {
   mutating: false,
   async handler({ system }) {
     const answer = await firstValueFrom(system.client.api.call('systemdataset.config'));
-    // Guarded rather than reached into, for the reason `system_general_config`
-    // gives: a system answering with something that is not a configuration
-    // would otherwise throw naming a property, and the caller would be shown
-    // the name of a field rather than the read that failed.
+    // Guarded so a non-record answer fails naming the read, not a property.
     const config = recordOrNull(answer);
     if (config === null) {
       throw new Error('systemdataset.config did not answer with a system dataset configuration');
     }
-    // Named one at a time, so a field a later TrueNAS release adds to this
-    // payload does not appear in the result without a change here. Every one is
-    // read through a guard even though the client declares all three required
-    // or explicitly nullable, which is the #91 decision: a declared type is a
-    // claim about what the middleware sends and not the value received.
     return {
       pool: textOrNull(config['pool']),
-      // Beside `pool` rather than folded into it: the two are one fact and the
-      // flag is what says whether the pool is a decision or a default.
+      // Whether the pool is an administrator's choice or middleware's default.
       pool_set: booleanOrNull(config['pool_set']),
       path: textOrNull(config['path']),
     };
@@ -592,42 +439,22 @@ export const systemDatasetConfig: ReadOnlyTool = {
 };
 
 /**
- * The most descendants `dataset_permissions` reports when asked for children.
- *
- * Each dataset reported costs TWO further middleware calls — `filesystem.stat`
- * and `filesystem.getacl` — so this is #155's question answered the other way
- * round: the opt-in flag is where the cost of walking children is decided, and
- * the cap is what stops an explicit yes on a pool holding hundreds of datasets
- * turning into hundreds of round trips. It is a constant rather than an
- * argument because the ticket asks for an opt-in and not for a bound, and the
- * bound that is actually applied comes back with the result as
- * `children_limit`, so a caller never has to infer which number was in force —
- * the same shape `snapshots_list` takes.
- *
- * Truncation drops a dataset whose permissions might have been the answer, so
- * `children_truncated` says outright that the list is incomplete and the
- * description says what a truncated list is not evidence of.
+ * The most descendants `dataset_permissions` reports. Each costs two further
+ * calls (`filesystem.stat`, `filesystem.getacl`), so the opt-in alone does not
+ * bound a pool holding hundreds; the limit is returned as `children_limit`.
  */
 const CHILDREN_LIMIT = 50;
 
-/** What a section says when the dataset names no path to read from. */
 const NO_MOUNTPOINT = 'the dataset reports no mountpoint, so there is no path to read';
 
 /**
- * What a section says when the dataset names a mountpoint that is not a path.
- *
- * ZFS spells a filesystem that is not mounted anywhere `none`, and one mounted
- * by the operating system rather than by ZFS `legacy`. Neither is a path, so
- * neither is asked about — a call made with one would fail in the middleware
- * and report as a read that went wrong, when what actually happened is that
- * there was nothing to read. The value itself is still reported as `mountpoint`,
- * as the system spelled it.
+ * For ZFS's `none` and `legacy` mountpoints. Neither is a path, so neither is
+ * read: a call with one would fail and look like a read that went wrong.
  */
 const MOUNTPOINT_NOT_A_PATH =
   'the dataset reports a mountpoint that is not an absolute path, so there is ' +
   'no path to read';
 
-/** What `filesystem.stat` establishes about a mountpoint, or nulls. */
 interface OwnershipSection {
   unavailable: string | null;
   uid: number | null;
@@ -638,14 +465,12 @@ interface OwnershipSection {
   is_mountpoint: boolean | null;
 }
 
-/** What `filesystem.getacl` establishes about a mountpoint, or nulls. */
 interface AclSection {
   unavailable: string | null;
   acl_type: string | null;
   acl_beyond_mode: boolean | null;
 }
 
-/** One dataset's answer: what it is, where it is, and the two reads over it. */
 interface DatasetPermissions {
   id: string | null;
   type: string | null;
@@ -654,13 +479,7 @@ interface DatasetPermissions {
   acl: AclSection;
 }
 
-/**
- * A section that was not read, carrying every field it promises as a null.
- *
- * `undefined` serializes to no key at all, so a caller would otherwise be
- * handed a shape it was never told about — `boot.ts`'s reason for spelling an
- * unread section's fields out rather than omitting them (#95).
- */
+/** An unread section, every field spelled out as null: `undefined` would drop the key. */
 function unreadOwnership(reason: string): OwnershipSection {
   return {
     unavailable: reason,
@@ -679,24 +498,10 @@ function unreadAcl(reason: string): AclSection {
 }
 
 /**
- * The permission bits of a mode, as four octal digits, or null.
- *
- * FOUR digits rather than three, and the leading one is not padding: it carries
- * setuid, setgid and the sticky bit, and a setgid app directory reads `2770`
- * where an ordinary one reads `0770`. Both are permission bits and dropping the
- * first would report two different directories identically.
- *
- * The low twelve bits are taken and anything above them is not reported. Those
- * higher bits are the file type a POSIX `stat` carries in the same number, and
- * they are what would make a directory read as `40750` rather than `0750` —
- * `type` reports what the dataset is, separately and from the dataset's own row.
- * Masking is safe whichever the middleware sent: a number already holding only
- * permission bits is unchanged by it.
- *
- * A value that is not a whole number, that is negative, or that is larger than
- * a 32-bit mode can be is not a mode, and is null rather than masked — JavaScript's
- * bitwise operators truncate to 32 bits, so masking such a number would answer
- * with plausible-looking digits taken from the wrong end of it.
+ * The permission bits as four octal digits: the leading one carries setuid,
+ * setgid and sticky (`2770`). The file-type bits above them are masked off.
+ * A value outside 32 bits is null rather than masked, because JavaScript's
+ * bitwise operators would truncate it to plausible-looking digits.
  */
 function modeOctal(value: unknown): string | null {
   const raw = numberOrNull(value);
@@ -705,18 +510,9 @@ function modeOctal(value: unknown): string | null {
 }
 
 /**
- * Who owns a mountpoint and what its mode bits are, read from `filesystem.stat`.
- *
- * Every field is read through a guard by name even though the client declares
- * the whole payload: a declared type is a claim about what the middleware sends
- * and not the value received (#91), and here the direction the guards fail in
- * is the whole point — an unread mode is null and never a permissive default,
- * because a caller acts on a permission answer by writing to the dataset (#93).
- *
- * A read that fails becomes this section's `unavailable` rather than the tool's
- * error: the ACL read below is a separate call that fails separately, and a
- * dataset whose ownership could not be read still has an ACL type worth
- * reporting (#95).
+ * The ownership section, from `filesystem.stat`. An unread field is null, never
+ * a permissive default, because a caller acts on a permission by writing. A
+ * failed read is this section's `unavailable`, not the tool's error.
  */
 async function ownershipOf(system: SystemHandle, path: string): Promise<OwnershipSection> {
   try {
@@ -726,17 +522,13 @@ async function ownershipOf(system: SystemHandle, path: string): Promise<Ownershi
     return {
       unavailable: null,
       uid: numberOrNull(stat['uid']),
-      // Read on its own and never derived from the uid: a TrueNAS local user
-      // made for an app is routinely uid 3100 with gid 3003, which is the
-      // mistake this tool exists to make visible.
+      // Never derived from the uid: an app's user is routinely uid 3100, gid 3003.
       gid: numberOrNull(stat['gid']),
       user: textOrNull(stat['user']),
       group: textOrNull(stat['group']),
       mode_octal: modeOctal(stat['mode']),
-      // What qualifies everything above it. A dataset that is not mounted still
-      // has a directory sitting at its mountpoint path, and a `stat` of that
-      // path answers about the directory rather than about the dataset — the
-      // two are indistinguishable in the fields above.
+      // Qualifies both sections: an unmounted dataset still has a directory at
+      // its mountpoint, and a `stat` there answers about that directory.
       is_mountpoint: booleanOrNull(stat['is_mountpoint']),
     };
   } catch (reason) {
@@ -745,28 +537,10 @@ async function ownershipOf(system: SystemHandle, path: string): Promise<Ownershi
 }
 
 /**
- * Which kind of ACL a mountpoint carries, and whether it says anything the mode
- * bits do not.
- *
- * `acl_type` is the system's own word, passed through exactly as spelled and
- * mapped onto nothing — the vocabulary is the middleware's, and a second
- * account of it written here is the drift `common.ts` was cut to stop (#126).
- *
- * `acl_beyond_mode` is the ACL read's own `trivial`, negated. A trivial ACL is
- * one the mode bits already express in full, so its negation is exactly the
- * question the ticket asks: does this dataset carry an ACL beyond its mode. It
- * is null and never false wherever nothing was read, because false is the
- * positive claim that the mode bits are the whole story — which a caller acts
- * on by trying to change them (#93).
- *
- * `filesystem.stat` ALSO carries a boolean named `acl`, and this tool does not
- * report it: the surface declares the field and states nowhere what it means,
- * and reporting a guessed meaning is worse than omitting the field because a
- * caller cannot tell a reading from a guess (#102). The answer here comes from
- * the ACL read's own `trivial`, which the ACL vocabulary does define. The ACL's
- * own `uid`, `gid`, `user` and `group` are left out for the other reason: they
- * are the same fact the ownership section already reports, and one fact gets
- * one derivation (#122).
+ * The ACL section, from `filesystem.getacl`. `acl_beyond_mode` is `trivial`
+ * negated (a trivial ACL is one the mode bits express in full), null where
+ * unread. `filesystem.stat`'s `acl` boolean is not used: the surface does not
+ * state what it means. The ACL's owner fields repeat the ownership section.
  */
 async function aclOf(system: SystemHandle, path: string): Promise<AclSection> {
   try {
@@ -785,29 +559,16 @@ async function aclOf(system: SystemHandle, path: string): Promise<AclSection> {
 }
 
 /**
- * A dataset row's id, or the empty string where the system reported none this
- * file could read.
- *
- * The empty string is a sentinel for matching and ordering ONLY, and never
- * reaches a result: `id` there is read through `textOrNull` and stays null. It
- * matches no descendant prefix, so a row naming no dataset sorts out of the
- * children rather than into them.
+ * A row's id, or `''` as a sentinel for matching and sorting only: it never
+ * reaches a result, and it matches no descendant prefix.
  */
 function datasetId(row: Record<string, unknown>): string {
   return textOrNull(row['id']) ?? '';
 }
 
 /**
- * One dataset row turned into its permissions answer.
- *
- * A dataset naming no path to read is criterion 8 rather than a failure: a
- * volume has no mountpoint at all, and a filesystem can name `none` or
- * `legacy`. Both answer with the fact — `mountpoint` as the system spelled it,
- * and both sections saying why nothing was read — and neither throws. `type`
- * is what tells a volume apart from a filesystem that is simply not mounted.
- *
- * The two reads go out together: they are independent calls over one path, so
- * nothing is gained by serialising them.
+ * One dataset's permissions. A volume (no mountpoint) or a `none`/`legacy`
+ * mountpoint is an answer, not a failure: both sections say why nothing was read.
  */
 async function permissionsOf(
   system: SystemHandle,
@@ -825,12 +586,6 @@ async function permissionsOf(
   return { id, type, mountpoint, ownership, acl };
 }
 
-/**
- * How to read a `dataset_permissions` result, delivered with it and not
- * advertised (#131, truenas-mcp#66). Its pointer at `storage_list_datasets` for
- * the `id` these rows join on is selection class, and the description states it
- * too.
- */
 const DATASET_PERMISSIONS_RESULT_GUIDANCE =
   '`dataset` is the dataset that was asked about. `children` is every dataset ' +
   'beneath it — at ANY depth, not just its immediate children — and is NULL ' +
@@ -901,56 +656,6 @@ const DATASET_PERMISSIONS_RESULT_GUIDANCE =
   'dataset\'s configuration rather than what the path actually reports. ' +
   'Nothing here says the times, size, inode or ZFS attributes of the path.';
 
-/**
- * Who owns a dataset's mountpoint, what its mode bits are, and which kind of
- * ACL it carries.
- *
- * Permissions are where self-hosted deployments on TrueNAS fail, and the
- * failure never names itself: a container that cannot read its own directory
- * reports something else entirely. Three facts decide most of them — the owner
- * uid and gid, the mode bits, and whether an ACL is in force beyond those bits
- * — and none of them was readable through this catalog. `storage_list_datasets`
- * reports space and mountpoints, which says nothing about any of it.
- *
- * **Both halves of the question are on the pinned surface, checked before
- * anything was designed around them.** `filesystem.stat` and
- * `filesystem.getacl` are both declared on `ApiCallDirectoryBase`, so neither
- * is #133's shape — unlike `filesystem.file_tail_follow` next door (#72), there
- * is nothing here that a tool in this repository could not compose.
- *
- * **The two reads are two sections and they fail separately** (#95). A
- * `getacl` that rejects must not take the ownership down with it: a caller
- * holding uid, gid and mode still has most of what it came for, and a caller
- * holding neither needs to be told which read went wrong.
- *
- * **Every unreadable field runs in the same direction, and that is the whole
- * safety argument.** A permission answer is acted on by WRITING — a mode
- * reported as `0777` that was never read invites a caller to leave it alone; an
- * `acl_beyond_mode` reported false that was never read invites a `chmod` the
- * system will refuse. So every one of them is null, and the description says
- * outright that no null here is a permissive answer (#93).
- *
- * **`is_mountpoint` is a companion field under #134's bar rather than an extra
- * fact.** A dataset that is not mounted still has a directory at its mountpoint
- * path, and `filesystem.stat` of that path answers about the directory: the
- * uid, gid and mode come back looking exactly like an answer about the dataset.
- * The two causes are ones a caller acts on differently — one is the dataset's
- * own root and the other is not the dataset at all — and nothing else in the
- * result separates them, which is exactly when a companion earns its place.
- *
- * **Children are opt-in because of where the cost lands** (#155). Each dataset
- * reported costs two further calls, and a pool can hold hundreds; the flag
- * defaults false, and an explicit yes is capped by {@link CHILDREN_LIMIT} with
- * the cap and whether it was reached both reported. The argument-not-passed
- * cause of a null `children` gets no companion field: the caller set the flag
- * itself and already knows.
- *
- * **A dataset that does not exist is an error naming it** (criterion 7), and
- * the existence check reads the response rather than the row count — an
- * unrecognised query parameter is dropped rather than refused, so a filter that
- * did not apply comes back as every dataset on the system and a count would
- * read that as "it exists" for any name at all (#153, #121).
- */
 export const datasetPermissions: ReadOnlyTool = {
   name: 'dataset_permissions',
   description:
@@ -1010,38 +715,17 @@ export const datasetPermissions: ReadOnlyTool = {
     if (typeof dataset !== 'string' || dataset.length === 0) {
       throw new Error('"dataset" is required');
     }
-    // Strict rather than coerced: a truthy string quietly read as true would
-    // walk a whole pool's descendants on a caller that asked for one dataset.
+    // Strict: a truthy string read as true would walk a whole pool.
     const requested = args['include_children'];
     if (requested != null && typeof requested !== 'boolean') {
       throw new Error('"include_children" must be a boolean');
     }
     const wantChildren = requested === true;
-    // THE TWO READS DIFFER IN `retrieve_children`, AND THAT IS THE WHOLE
-    // DIFFERENCE BETWEEN THEM.
-    //
-    // `retrieve_children` is what makes the middleware WALK the dataset tree,
-    // and the flat list of every dataset is the product of that walk — which is
-    // why `storage_list_datasets`, `datasets_quota_report` and
-    // `reporting_space_trends` all pass true and are the three reads in this
-    // repository that need every dataset. The one call that passes false is
-    // `snapshots.ts`'s existence read, which names its dataset in the filter and
-    // so wants no walk at all.
-    //
-    // Both shapes are needed here and for those same two reasons: asking about
-    // one dataset is the second, and the descendants below are the first. A
-    // single read with the walk off would rely on an unfiltered query answering
-    // with more than the pool roots, which is the claim those three call sites
-    // are evidence against.
-    //
-    // Filter and options are inlined so the call's own parameter types apply:
-    // written to a `const` first the filter widens to string[][] and no longer
-    // satisfies the filter tuple, as the two tools above note.
-    //
-    // `properties` is empty because this tool reads no ZFS property. `id`,
-    // `type` and `mountpoint` are declared as fields of the entry itself rather
-    // than as the `PoolDatasetEntryProperty` objects this list selects among, so
-    // nothing the mapping reads is narrowed away by it.
+    // `retrieve_children` makes the middleware walk the tree, so a listing of
+    // every dataset needs it; a read naming one dataset by id passes false.
+    // An unfiltered read without the walk is not relied on to return more than
+    // the pool roots. `properties` is empty: `id`, `type` and `mountpoint` are
+    // entry fields, not ZFS properties.
     const rows = await firstValueFrom(
       wantChildren
         ? system.client.api.query('pool.dataset.query', [], {
@@ -1051,29 +735,14 @@ export const datasetPermissions: ReadOnlyTool = {
             extra: { retrieve_children: false, properties: [] },
           }),
     );
-    // The filter is bandwidth and this is the control: an unrecognised query
-    // parameter is dropped rather than refused, so a filter that did not apply
-    // comes back as the whole table — which a row count would read as "the
-    // dataset exists" for any name at all, and whose first row is some other
-    // dataset entirely (#121, #153).
+    // Matched on the response: an unrecognised filter is dropped, not refused,
+    // so a filter that did not apply returns the whole table.
     const named = rows.find((row) => textOrNull(row['id']) === dataset);
     if (named === undefined) {
       throw new Error(`Dataset "${dataset}" does not exist`);
     }
-    // Descendants are matched on the id prefix, which is what a ZFS dataset id
-    // IS — a parent's name followed by "/". Matched here rather than asked for:
-    // the check on the response is the control either way (#121, #153), so
-    // there is nothing a filter could add.
-    //
-    // TOP-LEVEL ROWS ONLY, as in the two tools above: every dataset is already
-    // one, and each additionally nests its descendants under `children`, so
-    // walking those would report every descendant twice or more.
-    //
-    // A row whose id could not be read is not matched: it names no dataset, so
-    // nothing establishes that it is beneath this one, and including it would
-    // put a row in `children` the caller cannot tell from a sibling of the same
-    // shape. It then leaves no trace in the result — the guidance says so
-    // rather than letting an empty list read as "no descendants" (#98).
+    // Top-level rows only, matched on the id prefix. A row whose id could not
+    // be read is not matched and leaves no trace; the guidance says so.
     const descendants = wantChildren
       ? rows
           .filter((row) => datasetId(row).startsWith(`${dataset}/`))
@@ -1086,23 +755,14 @@ export const datasetPermissions: ReadOnlyTool = {
     ]);
     return {
       dataset: self,
-      // Null rather than an empty list where the caller did not ask, so an
-      // empty list keeps a meaning of its own: this tool matched no descendant.
-      // That is weaker than "the dataset has none" — a row whose id could not
-      // be read was dropped above — and the guidance says which.
+      // Null where not asked, so an empty list means "matched no descendant".
       children: wantChildren ? children : null,
       children_limit: wantChildren ? CHILDREN_LIMIT : null,
-      // A true here is read off a listing that was itself read in full — the
-      // dataset query either answered or took the whole tool down — so a false
-      // is never a read that went wrong reporting completeness. What it does
-      // NOT cover is a descendant whose id could not be read, which is dropped
-      // before this count is taken; the guidance names that separately.
       children_truncated: wantChildren ? descendants.length > reported.length : null,
     };
   },
 };
 
-/** The pools TrueNAS boots from; every dataset in one is the system's. */
 const BOOT_POOLS: readonly string[] = ['boot-pool', 'freenas-boot'];
 
 /**
@@ -1122,22 +782,16 @@ function refuseSystemOwned(dataset: string): void {
   );
 }
 
-/** The descriptions' account of {@link refuseSystemOwned}. */
 const SYSTEM_OWNED_SENTENCE =
   'A DATASET THE SYSTEM KEEPS FOR ITS OWN USE FAILS THE PLAN before anything is read: every dataset in a boot ' +
   'pool (`boot-pool`, `freenas-boot`), and the apps and system datasets directly under a pool (`.ix-apps`, ' +
   '`ix-apps`, `ix-applications`, `.system`) with everything beneath them, whose properties TrueNAS manages. ';
 
-/** The two limits `dataset_set_quota` sets, by the argument that names each. */
 const QUOTA_ARGS = { quota: 'quota_bytes', refquota: 'refquota_bytes' } as const;
 
 type QuotaKind = keyof typeof QUOTA_ARGS;
 
-/**
- * What `dataset_set_quota` was asked to do. A limit not passed is absent, never
- * null: null is a value the caller sends, and it means "no limit" exactly as `0`
- * does — the client types both fields `number | (0 | null)` on the update.
- */
+/** A limit not passed is absent; null is a value sent, meaning "no limit" as `0` does. */
 interface QuotaRequest {
   dataset: string;
   limits: Partial<Record<QuotaKind, number | null>>;
@@ -1165,52 +819,33 @@ function parseQuotaRequest(args: Record<string, unknown>): QuotaRequest {
   return { dataset, limits };
 }
 
-/**
- * The update's params, typed off the call (#91) and built in one place, so the
- * plan step names exactly the call `execute` makes.
- */
+/** One builder, so the plan step names exactly the call `execute` makes. */
 function quotaUpdateParams(request: QuotaRequest): CallParams<ApiSurface, 'pool.dataset.update'> {
   return [request.dataset, { ...request.limits }];
 }
 
-/** The arguments as passed, under their own names, for the confirmation token and the result. */
 function quotaArgs(limits: QuotaRequest['limits']): Record<string, number | null> {
   return Object.fromEntries(
     (Object.keys(limits) as QuotaKind[]).map((kind) => [QUOTA_ARGS[kind], limits[kind] ?? null]),
   );
 }
 
-/** A limit as {@link quotaLimit} reads it, in words: `0` is no limit, null unreadable. */
 function limitText(limit: number | null): string {
   if (limit === null) return 'a value that could not be read';
   return limit === 0 ? 'no limit' : bytesText(limit);
 }
 
-/** What each limit caps, in `datasets_quota_report`'s own words, and the usage read beside it. */
 const QUOTA_CAPS: Record<QuotaKind, { caps: string; usage: 'used' | 'referenced' }> = {
   quota: { caps: '`used`, the dataset together with its descendants and snapshots', usage: 'used' },
   refquota: { caps: '`referenced`, the data the dataset itself holds alone', usage: 'referenced' },
 };
 
-/**
- * Where ZFS's own refusal of a limit below usage is read from. It is not on the
- * API surface, so every sentence that relies on it says so.
- */
 const BELOW_USAGE_SOURCE = 'read from the OpenZFS implementation, not from this API surface';
 
 /**
- * One limit's sentence in the plan: what it caps, what it is now, what it will
- * be, and the usage it caps.
- *
- * **A limit BELOW current usage fails the plan**, because ZFS refuses it: the
- * quota and refquota set-checks answer `ENOSPC` for a new value under `used` or
- * `referenced` respectively. That is #161's rule — a plan-time refusal is owed
- * where the middleware refuses — and the ticket's premise that ZFS accepts such
- * a limit was wrong. A limit EQUAL to usage is accepted and leaves no room, so
- * it is warned about: that is the "stop a runaway writer" case, and it is the
- * one thing an approver must not miss. Where the usage could not be read the
- * plan says the comparison was not made rather than staying silent, since
- * silence reads as "there is room".
+ * One limit's plan sentence. A limit below usage fails the plan, because ZFS's
+ * set-checks answer `ENOSPC` for it; a limit equal to usage is accepted and
+ * warned about. An unread usage is stated, since silence reads as "there is room".
  */
 function limitSentence(
   dataset: string,
@@ -1254,35 +889,26 @@ function limitSentence(
 }
 
 /**
- * The options a one-dataset read is sent with: named by id, so the walk is off —
- * `snapshots.ts`'s existence read — and only the properties the caller reports.
- * One function for the read and for any plan step naming it, so the two cannot
- * drift apart.
+ * A one-dataset read's options (no walk: the dataset is named by id). Shared
+ * by the read and any plan step naming it.
  */
 function datasetReadOptions(properties: string[]): { extra: Record<string, unknown> } {
   return { extra: { retrieve_children: false, properties } };
 }
 
-/**
- * The one dataset named, matched by id on the response (#153), or null where
- * the system listed none that was. A failed read rejects.
- */
+/** The dataset named, matched by id on the response, or null. A failed read rejects. */
 async function datasetRow(
   ctx: ToolContext,
   dataset: string,
   properties: string[],
 ): Promise<Record<string, unknown> | null> {
   const rows = await firstValueFrom(
-    // The filter is inlined so the call's own parameter types apply, as above.
     ctx.system.client.api.query('pool.dataset.query', [['id', '=', dataset]], datasetReadOptions(properties)),
   );
   return rows.map(recordOrNull).find((held) => held !== null && textOrNull(held['id']) === dataset) ?? null;
 }
 
-/**
- * The dataset row as a plan reads it, failing the plan where it could not be
- * read or is not there.
- */
+/** The dataset row, failing the plan where it could not be read or is not there. */
 async function readPlannedDataset(
   ctx: ToolContext,
   dataset: string,
@@ -1372,16 +998,12 @@ export const datasetSetQuota: MutatingTool = {
         description: 'The new `refquota`, in bytes: caps the data the dataset itself holds. 0 or null removes it.',
       },
     },
-    // "At least one limit" is enforced by the parse, as every sibling update
-    // tool's "at least one field" is: a combinator at the root of a tool's
-    // input schema is refused by some hosts, which would take down the whole
-    // catalog rather than this tool.
+    // "At least one limit" is enforced by the parse: some hosts refuse a
+    // combinator at the root of an input schema, taking down the whole catalog.
     required: ['dataset'],
   },
   requiredRole: Role.Full,
   mutating: true,
-  // Two numbers on one dataset, and the plan names the values to send back.
-  // A limit at usage stops writes and deletes nothing.
   destructiveness: 'reversible',
   normalizeArgs(rawArgs) {
     const { dataset, limits } = parseQuotaRequest(rawArgs);
@@ -1390,10 +1012,9 @@ export const datasetSetQuota: MutatingTool = {
   async plan(ctx, rawArgs): Promise<PlanStep[]> {
     const request = parseQuotaRequest(rawArgs);
     const { dataset, limits } = request;
-    // The four properties are `datasets_quota_report`'s.
     const row = await readPlannedDataset(ctx, dataset, ['used', 'referenced', 'quota', 'refquota']);
-    // The middleware refuses these limits on a volume, so the plan does too
-    // (#161). An unreadable type does not refuse anything (#154); it is stated.
+    // ZFS refuses these limits on a volume, so the plan does; an unreadable
+    // type refuses nothing and is stated.
     const type = textOrNull(row['type']);
     if (type === 'VOLUME') {
       throw new Error(
@@ -1426,9 +1047,7 @@ export const datasetSetQuota: MutatingTool = {
     const updated: unknown = await firstValueFrom(
       ctx.system.client.api.call('pool.dataset.update', quotaUpdateParams(request)),
     );
-    // The update answers with the updated dataset, so the limits are read off
-    // that rather than echoed from the request (#121), through the same reading
-    // `datasets_quota_report` gives them.
+    // Read off the updated dataset the call answers with, never the request.
     const held = recordOrNull(updated);
     const quota = held === null ? null : quotaLimit(held['quota']);
     const refquota = held === null ? null : quotaLimit(held['refquota']);
@@ -1447,18 +1066,12 @@ export const datasetSetQuota: MutatingTool = {
   },
 };
 
-/** The update's data argument, typed off the call (#91). */
 type DatasetUpdate = CallParams<ApiSurface, 'pool.dataset.update'>[1];
 
 /**
- * The properties `dataset_set_property` sets. The test for a place here is that
- * changing it loses no data, and setting it back undoes it. `readonly` is
- * disruptive — writers start failing — and passes, so it is in. `snapdir`
- * passes and still EXPOSES data: anything but DISABLED leaves every snapshot's
- * copy readable under the mountpoint, so the description and its plan say so,
- * as they say `readonly` ON fails writes. `sync`, `deduplication`, `checksum`,
- * `copies`, `acltype` and `aclmode` are excluded for the reasons the
- * description names (#102).
+ * A property belongs here if changing it loses no data and setting it back
+ * undoes it. `readonly` (disruptive) and `snapdir` (exposes snapshot contents)
+ * pass, and their plans warn.
  */
 const SETTABLE_PROPERTIES = [
   'compression',
@@ -1471,15 +1084,12 @@ const SETTABLE_PROPERTIES = [
 
 type SettableProperty = (typeof SETTABLE_PROPERTIES)[number];
 
-/** The properties whose values are a declared union rather than a system's list. */
 type EnumProperty = Exclude<SettableProperty, 'recordsize'>;
 
 /**
- * Every value the update declares for each enumerated property, `INHERIT`
- * included. A `Record` over the declared union, so a value the client adds or
- * drops fails to compile here rather than being refused or accepted silently —
- * and the union is the OLDEST surface's (#101), so a newer system may accept a
- * value this list refuses. That is the conservative direction for a write.
+ * A `Record` over each declared union, so a value the client adds or drops
+ * fails to compile. The union is the oldest surface's, so a newer system may
+ * accept a value refused here: the conservative direction for a write.
  */
 const DECLARED_VALUES: { [P in EnumProperty]: Record<NonNullable<DatasetUpdate[P]>, true> } = {
   compression: {
@@ -1541,17 +1151,11 @@ const DECLARED_VALUES: { [P in EnumProperty]: Record<NonNullable<DatasetUpdate[P
   readonly: { ON: true, OFF: true, INHERIT: true },
 };
 
-/** ZFS sets these on a filesystem only; a volume has none of them. */
 const FILESYSTEM_ONLY: ReadonlySet<SettableProperty> = new Set(['atime', 'recordsize', 'snapdir', 'exec']);
 
-/** The two properties whose change reaches only blocks written afterwards. */
 const NEW_WRITES_ONLY: ReadonlySet<SettableProperty> = new Set(['compression', 'recordsize']);
 
-/**
- * The sources ZFS reports for a value this dataset does not set itself. These
- * are ZFS's own source names, not something this API surface declares — the
- * client types `source` a plain string — so the reading is (unconfirmed).
- */
+/** ZFS's source names, not declared by the surface (unconfirmed). */
 const NOT_LOCAL_SOURCES: ReadonlySet<string> = new Set(['INHERITED', 'DEFAULT']);
 
 interface PropertyRequest {
@@ -1593,26 +1197,17 @@ function parsePropertyRequest(args: Record<string, unknown>): PropertyRequest {
   return { dataset, property: settable, value };
 }
 
-/**
- * The update's params. The value was checked against the property's declared
- * union by the parse, or against the system's own list by the plan, and a
- * computed key cannot carry that to the compiler — hence the one cast.
- */
+/** The cast: the value was checked by the parse or the plan, which a computed key cannot carry. */
 function propertyUpdateParams(request: PropertyRequest): CallParams<ApiSurface, 'pool.dataset.update'> {
   return [request.dataset, { [request.property]: request.value } as DatasetUpdate];
 }
 
-/** A property's value and source as the system spelled them; null where either could not be read. */
 interface PropertyReading {
   value: string | null;
   source: string | null;
 }
 
-/**
- * The value is the property object's `value`, not its `parsed`: it is a string
- * on every property here, and passed through as the system spelled it, so a
- * value this catalog does not list is still reported rather than nulled.
- */
+/** Reads `value`, not `parsed`, so a value this catalog does not list is still reported. */
 function propertyReading(row: Record<string, unknown> | null, property: SettableProperty): PropertyReading {
   const held = row === null ? null : recordOrNull(row[property]);
   return {
@@ -1622,9 +1217,8 @@ function propertyReading(row: Record<string, unknown> | null, property: Settable
 }
 
 /**
- * Whether a reading is the state a request asks for: the value set on this
- * dataset itself, or, for INHERIT, a value it does not set. False wherever what
- * was read says otherwise; null where it does not settle it either way.
+ * Whether a reading is the state asked for: the value set locally, or for
+ * INHERIT a value not set locally. Null where the reading settles neither.
  */
 function readingMatches(requested: string, reading: PropertyReading): boolean | null {
   const source = reading.source?.toUpperCase() ?? null;
@@ -1649,11 +1243,9 @@ function readingText(reading: PropertyReading): string {
 }
 
 /**
- * Refuses a `recordsize` the system does not offer, reading the system's own
- * list rather than one written here. Plan-time only and not a step (#119). A
- * list that could not be read refuses too: the size would otherwise reach
- * approval unchecked, and nothing is lost by planning again. `row` is the
- * dataset whose pool is asked about — for `dataset_create`, the parent.
+ * Refuses a `recordsize` not in the system's own list; an unreadable list
+ * refuses too. Plan-time only, so not a step. `row` gives the pool (for
+ * `dataset_create`, the parent's).
  */
 async function checkRecordsize(
   ctx: ToolContext,
@@ -1686,17 +1278,12 @@ async function checkRecordsize(
   }
 }
 
-/**
- * What a `snapdir` other than DISABLED makes readable. One text, so the
- * description and every plan sentence say the same thing about it.
- */
 const SNAPDIR_EXPOSURE =
   "`.zfs/snapshot` under the dataset's mountpoint, and so through any SMB or NFS share of it, holds every " +
   "snapshot's copy of the data — files deleted since the snapshot was taken, and files as they were before a " +
   'later `chmod` or ACL change, since a snapshot keeps the permissions a file had when it was taken. That is ' +
   'ZFS behaviour, not stated by this API surface.';
 
-/** What the plan says the change does, beyond setting the value. */
 function propertyEffect(request: PropertyRequest, current: PropertyReading): string {
   const { property, value } = request;
   let effect = '';
@@ -1717,9 +1304,7 @@ function propertyEffect(request: PropertyRequest, current: PropertyReading): str
       ` EXISTING DATA IS NOT REWRITTEN: only blocks written after the change use the new \`${property}\`, and ` +
       'what is already on the dataset keeps the one it was written with.';
   }
-  // The `readonly` and `snapdir` warnings below are not given for a change the
-  // plan has just said does nothing: the two read as contradicting. The
-  // not-rewritten sentence above is still given, and is about the property.
+  // A warning beside "this changes nothing" would read as a contradiction.
   if (unchanged) return effect;
   if (property === 'readonly' && value === 'ON') {
     effect +=
@@ -1742,12 +1327,7 @@ function propertyEffect(request: PropertyRequest, current: PropertyReading): str
   return effect;
 }
 
-/**
- * The update step's `caution`, decided on the same cases as the warnings
- * {@link propertyEffect} writes into the description, and likewise not given
- * for a change the plan says does nothing. Where INHERIT's outcome turns on the
- * parent's value, which the plan does not read, the caution is conditional.
- */
+/** The card's caution, on the same cases as {@link propertyEffect}'s warnings. */
 function propertyCaution(request: PropertyRequest, current: PropertyReading): string | undefined {
   const { dataset, property, value } = request;
   if (readingMatches(value, current) === true) return undefined;
@@ -1777,14 +1357,12 @@ function propertyCaution(request: PropertyRequest, current: PropertyReading): st
   return undefined;
 }
 
-/** Where a value comes from, in plain words, for a step's `summary`. */
 const SOURCE_WORDS: Record<string, string> = {
   LOCAL: 'set on this dataset',
   INHERITED: 'inherited',
   DEFAULT: 'the default',
 };
 
-/** The current value as the update step's `summary` closes with it. */
 function currentText(current: PropertyReading): string {
   if (current.value === null) return 'current value could not be read';
   const source = current.source?.toUpperCase() ?? null;
@@ -1873,9 +1451,6 @@ export const datasetSetProperty: MutatingTool = {
   },
   requiredRole: Role.Full,
   mutating: true,
-  // One property on one dataset, and the plan names the value to send back.
-  // Nothing is deleted; what a setting does to blocks already written is the
-  // description's to state (#122).
   destructiveness: 'reversible',
   normalizeArgs(rawArgs) {
     const { dataset, property, value } = parsePropertyRequest(rawArgs);
@@ -1885,8 +1460,8 @@ export const datasetSetProperty: MutatingTool = {
     const request = parsePropertyRequest(rawArgs);
     const { dataset, property, value } = request;
     const row = await readPlannedDataset(ctx, dataset, [property]);
-    // The middleware refuses filesystem properties on a volume, so the plan
-    // does too (#161). An unreadable type does not refuse anything (#154).
+    // ZFS refuses filesystem properties on a volume, so the plan does; an
+    // unreadable type refuses nothing.
     const type = textOrNull(row['type']);
     let typeNote = '';
     if (FILESYSTEM_ONLY.has(property)) {
@@ -1936,9 +1511,7 @@ export const datasetSetProperty: MutatingTool = {
   async execute(ctx, rawArgs) {
     const request = parsePropertyRequest(rawArgs);
     const { dataset, property, value } = request;
-    // The read is caught rather than thrown and nothing branches on it: it
-    // describes the outcome, and failing here would throw away an approval
-    // already given for a change that is still safe to make (#119).
+    // Caught, and nothing branches on it: it only describes the outcome.
     let before: Record<string, unknown> | null = null;
     let lookupError: string | null = null;
     try {
@@ -1950,8 +1523,7 @@ export const datasetSetProperty: MutatingTool = {
       ctx.system.client.api.call('pool.dataset.update', propertyUpdateParams(request)),
     );
     const previous = propertyReading(before, property);
-    // The update answers with the updated dataset, so the outcome is read off
-    // that rather than echoed from the request (#121).
+    // Read off the updated dataset the call answers with, never the request.
     const resulting = propertyReading(recordOrNull(updated), property);
     const readings = [previous.value, previous.source, resulting.value, resulting.source];
     return {
@@ -1972,15 +1544,13 @@ export const datasetSetProperty: MutatingTool = {
   },
 };
 
-/** The create's argument, typed off the call (#91) and narrowed to the filesystem arm. */
+/** The create's argument, narrowed to the filesystem arm. */
 type FilesystemCreate = Exclude<CallParams<ApiSurface, 'pool.dataset.create'>[0], { volsize: number }>;
 
 /**
- * The values `dataset_create` accepts for its two enumerated properties, typed
- * over the CREATE's declared unions. They are `dataset_set_property`'s lists:
- * a value the create declares and the update does not fails to compile here,
- * and one the update declares and the create does not would be accepted and
- * left to the middleware to refuse.
+ * `dataset_set_property`'s lists, typed over the create's unions: a value only
+ * the create declares fails to compile; one only the update declares is left
+ * to the middleware to refuse.
  */
 const CREATE_VALUES: { [P in 'compression' | 'atime']: Record<NonNullable<FilesystemCreate[P]>, true> } = {
   compression: DECLARED_VALUES.compression,
@@ -1988,10 +1558,9 @@ const CREATE_VALUES: { [P in 'compression' | 'atime']: Record<NonNullable<Filesy
 };
 
 /**
- * The `share_type`s this tool sends. The API also declares MULTIPROTOCOL, which
- * prepares a dataset for an SMB-and-NFS share; no tool here serves one, so it
- * is refused. What each sent type does to access is read from the TrueNAS
- * middleware (`plugins/zfs/share_presets.py`), not this surface (#34).
+ * MULTIPROTOCOL is refused: no tool here serves an SMB-and-NFS share. What each
+ * type does to access is read from the middleware's
+ * `plugins/zfs/share_presets.py`, not this surface.
  */
 const SHARE_TYPES = ['GENERIC', 'SMB', 'NFS', 'APPS'] as const satisfies readonly NonNullable<
   FilesystemCreate['share_type']
@@ -1999,14 +1568,9 @@ const SHARE_TYPES = ['GENERIC', 'SMB', 'NFS', 'APPS'] as const satisfies readonl
 
 type ShareType = (typeof SHARE_TYPES)[number];
 
-/**
- * The share types whose middleware preset sets `atime` off and drops a
- * requested `atime` from the create, so one passed beside them is refused
- * rather than reported as set.
- */
+/** Their presets set `atime` off and drop a requested one, so it is refused beside them. */
 const ATIME_PRESET_TYPES: readonly ShareType[] = ['NFS', 'APPS'];
 
-/** The properties `dataset_create` sets, by API name, and the argument that names each. */
 const CREATE_SETTINGS = {
   comments: 'comments',
   compression: 'compression',
@@ -2089,7 +1653,6 @@ function parseCreateRequest(args: Record<string, unknown>): CreateRequest {
   };
 }
 
-/** The arguments as passed, under their own names, for the confirmation token and the result. */
 function createArgs(request: CreateRequest): Record<string, string | number> {
   const args: Record<string, string | number> = { name: request.name };
   for (const setting of Object.keys(request.settings) as CreateSetting[]) {
@@ -2100,11 +1663,9 @@ function createArgs(request: CreateRequest): Record<string, string | number> {
 }
 
 /**
- * The create's params, built in one place so the plan step names exactly the
- * call `execute` makes. `type` is sent explicitly. The enumerated values were
- * checked against the create's declared unions by the parse, and `recordsize`
- * against the system's own list by the plan; spreading a record of them cannot
- * carry that to the compiler, hence the one cast.
+ * One builder, so the plan step names exactly the call `execute` makes. The
+ * cast: the values were checked by the parse and the plan, which a spread
+ * record cannot carry to the compiler.
  */
 function createParams(request: CreateRequest): CallParams<ApiSurface, 'pool.dataset.create'> {
   return [
@@ -2118,15 +1679,12 @@ function createParams(request: CreateRequest): CallParams<ApiSurface, 'pool.data
 }
 
 /**
- * The ZFS properties the parent is read with. The `encrypted`,
- * `encryption_root` and `locked` fields the plan reads are fields of the entry
- * rather than properties, and are asked for by the properties they describe so
- * that a read narrowed to a property list cannot leave them unfilled; whether
- * the middleware needs that is not stated by the surface.
+ * `encrypted`, `encryption_root` and `locked` are entry fields; the properties
+ * behind them are asked for in case a narrowed read would leave them unfilled,
+ * which the surface does not state.
  */
 const PARENT_PROPERTIES = ['encryption', 'encryptionroot', 'keystatus'];
 
-/** What the plan says about the new dataset's encryption, read off its parent. */
 function encryptionSentence(parent: string, row: Record<string, unknown>): string {
   const encrypted = booleanOrNull(row['encrypted']);
   if (encrypted === false) {
@@ -2153,18 +1711,15 @@ function encryptionSentence(parent: string, row: Record<string, unknown>): strin
   return text;
 }
 
-/** Who reaches a dataset the middleware gives no ACL. */
 const NO_ACL_ACCESS =
   "no ACL is applied, so the new dataset's folder keeps ZFS's defaults, understood to be owned by root and " +
   'writable by root alone (unconfirmed): no other account can reach it until its permissions are set in the ' +
   'TrueNAS web UI.';
 
-/** Who reaches a dataset given the `apps` entry, added after either ACL. */
 const APPS_ACCESS =
   'the built-in `apps` user, which apps installed from the TrueNAS catalog are understood to run as ' +
   '(unconfirmed), is given modify rights';
 
-/** Who reaches a dataset the middleware gives the NFS4_RESTRICTED template, as SMB and APPS do. */
 function templateAccess(shareType: ShareType): string {
   return (
     'the NFS4_RESTRICTED ACL template is applied: besides the folder\'s owner, it admits the group ' +
@@ -2174,10 +1729,7 @@ function templateAccess(shareType: ShareType): string {
   );
 }
 
-/**
- * Where the parent's ACL could be read from, or null: the middleware passes a
- * parent's ACL down only from a parent mounted at a path.
- */
+/** Null where the parent is not mounted at a path: the middleware passes no ACL down then. */
 async function parentAcl(system: SystemHandle, parentRow: Record<string, unknown>): Promise<AclSection | null> {
   const mountpoint = textOrNull(parentRow['mountpoint']);
   if (mountpoint === null || !mountpoint.startsWith('/')) return null;
@@ -2185,8 +1737,8 @@ async function parentAcl(system: SystemHandle, parentRow: Record<string, unknown
 }
 
 /**
- * Who the plan says will reach the new dataset, decided the way the middleware
- * decides it (#34). GENERIC applies no ACL. Any other type takes the inherited
+ * Who will reach the new dataset, decided as the middleware decides it.
+ * GENERIC applies no ACL. Any other type takes the inherited
  * entries of a parent carrying an NFSv4 ACL beyond its mode; failing that, SMB
  * and APPS apply the NFS4_RESTRICTED template and NFS applies nothing. APPS
  * then adds the `apps` user unless an inherited entry already grants it.
@@ -2213,14 +1765,12 @@ function accessSentence(shareType: ShareType | null, parent: string, acl: AclSec
   return ` Who can reach it: "${parent}" carries no NFSv4 ACL beyond its mode to pass down, so ${fallback}`;
 }
 
-/** What the plan says was sent as `share_type`. */
 function shareTypeSentence(shareType: ShareType | null): string {
   return shareType === null
     ? ' No `share_type` is sent, so the system uses its default, GENERIC.'
     : ` \`share_type\` ${shareType} is sent.`;
 }
 
-/** What each `share_type` sets a new dataset up for, as its plan step's `summary` ends. */
 const SHARE_TYPE_PURPOSE: Record<ShareType, string> = {
   GENERIC: '',
   SMB: ', set up for SMB sharing',
@@ -2228,7 +1778,6 @@ const SHARE_TYPE_PURPOSE: Record<ShareType, string> = {
   APPS: ', set up for apps',
 };
 
-/** The properties the plan says are set, in words; every one not passed is inherited. */
 function settingsSentence(settings: CreateRequest['settings']): string {
   const parts = (Object.keys(settings) as CreateSetting[]).map((setting) => {
     const value = settings[setting];
@@ -2244,10 +1793,8 @@ function settingsSentence(settings: CreateRequest['settings']): string {
 }
 
 /**
- * The created dataset, through `storage_list_datasets`' allowlist — the same
- * six fields, read the same way, and never the entry forwarded. A field the
- * response did not carry is null rather than absent, so the shape is the one
- * the guidance describes; the spec holds the key list against the listing's.
+ * The created dataset in `storage_list_datasets`' six fields, never the entry
+ * forwarded (it carries every property and `user_properties`). Absent is null.
  */
 function createdDataset(row: Record<string, unknown>): Record<string, unknown> {
   return {
@@ -2349,8 +1896,6 @@ export const datasetCreate: MutatingTool = {
   },
   requiredRole: Role.Full,
   mutating: true,
-  // One new dataset, and nothing existing is deleted or changed. Undoing it is
-  // a deletion no tool here makes, which the description says (#153).
   destructiveness: 'reversible',
   normalizeArgs(rawArgs) {
     return createArgs(parseCreateRequest(rawArgs));
@@ -2373,8 +1918,8 @@ export const datasetCreate: MutatingTool = {
           "`storage_list_datasets` reports each dataset's `id`",
       );
     }
-    // A volume holds no datasets, so the middleware refuses one under it
-    // (#161). An unreadable type does not refuse anything (#154); it is stated.
+    // ZFS refuses a dataset under a volume, so the plan does; an unreadable
+    // type refuses nothing and is stated.
     const parentType = textOrNull(parentRow['type']);
     if (parentType === 'VOLUME') {
       throw new Error(`Parent dataset "${parent}" is a volume, and ZFS does not create a dataset under one`);
@@ -2398,7 +1943,6 @@ export const datasetCreate: MutatingTool = {
     }
     const recordsize = request.settings.recordsize;
     if (typeof recordsize === 'string') await checkRecordsize(ctx, parentRow, { dataset: name, value: recordsize });
-    // GENERIC never takes the parent's ACL, so the parent's is read only for the other types.
     const sendsPreset = request.shareType !== null && request.shareType !== 'GENERIC';
     const acl = sendsPreset ? await parentAcl(ctx.system, parentRow) : null;
     return [
@@ -2420,8 +1964,7 @@ export const datasetCreate: MutatingTool = {
     const created: unknown = await firstValueFrom(
       ctx.system.client.api.call('pool.dataset.create', createParams(request)),
     );
-    // The create answers with the new dataset, so what was created is read off
-    // that rather than echoed from the request (#121).
+    // Read off the new dataset the call answers with, never the request.
     const held = recordOrNull(created);
     return {
       name: request.name,
@@ -2431,18 +1974,12 @@ export const datasetCreate: MutatingTool = {
   },
 };
 
-/**
- * The most descendants `dataset_rename`'s plan names. Every descendant moves
- * with the dataset, and a pool can hold hundreds, so the list is capped and the
- * count is stated beside it (#168): a cap may drop the line naming a dataset,
- * never the fact that it moves.
- */
+/** The most descendants `dataset_rename`'s plan names; the full count is always stated. */
 const RENAME_DESCENDANTS_LIMIT = 50;
 
 interface RenameRequest {
   dataset: string;
   newName: string;
-  /** The parent the dataset will sit under once renamed. */
   newParent: string;
 }
 
@@ -2489,19 +2026,14 @@ function parseRenameRequest(args: Record<string, unknown>): RenameRequest {
   return { dataset, newName, newParent: newSegments.slice(0, -1).join('/') };
 }
 
-/** The rename's params, built in one place so the plan step names exactly the call `execute` makes. */
 function renameParams(request: RenameRequest): CallParams<ApiSurface, 'pool.dataset.rename'> {
   return [request.dataset, { new_name: request.newName }];
 }
 
 /**
- * The options the read after the rename is made with: both names in the filter,
- * so the walk is off, and no property, because only `id` is read.
- *
- * The FILTER is written twice — inlined in {@link readBothNames}, because
- * written to a `const` it widens out of the filter tuple, and again in
- * {@link bothNamesParams} for the plan step — so a test takes the step back out
- * of the plan and asserts `execute` made its read with it (#153).
+ * The read after the rename names both datasets, so no walk. The filter is
+ * written twice (a `const` would widen out of the filter tuple); a test holds
+ * the plan step and the read in step.
  */
 const BOTH_NAMES_OPTIONS = { extra: { retrieve_children: false, properties: [] } };
 
@@ -2509,7 +2041,7 @@ function bothNamesParams(request: RenameRequest): unknown {
   return [[['id', 'in', [request.dataset, request.newName]]], BOTH_NAMES_OPTIONS];
 }
 
-/** Which of the two names the system lists, matched by id on the response (#153). */
+/** Which of the two names the system lists, matched by id on the response. */
 async function readBothNames(
   ctx: ToolContext,
   request: RenameRequest,
@@ -2526,12 +2058,9 @@ async function readBothNames(
 }
 
 /**
- * Refuses a dataset that is, holds or sits inside the system dataset.
- *
- * `systemdataset.config` names it in `basename`. A configuration that could not
- * be read refuses too: a check that defaults to "safe" is the costly direction
- * (#193), and moving the dataset middleware keeps its own state on is the one
- * rename this tool must not reach approval with unchecked.
+ * Refuses a dataset that is, holds or sits inside the system dataset
+ * (`systemdataset.config`'s `basename`). An unreadable configuration refuses
+ * too: a check that defaults to "safe" is the costly direction.
  */
 async function refuseSystemDataset(ctx: ToolContext, dataset: string): Promise<void> {
   let basename: string | null;
@@ -2559,13 +2088,11 @@ async function refuseSystemDataset(ctx: ToolContext, dataset: string): Promise<v
   }
 }
 
-/** What the plan says about the descendants that move with the dataset. */
 async function descendantsSentence(ctx: ToolContext, request: RenameRequest): Promise<string> {
   const { dataset, newName } = request;
   let rows: unknown[];
   try {
-    // Every dataset, through the walk, and the prefix matched on the response:
-    // `dataset_permissions`' descendant read, for its reasons (#168).
+    // A listing of every dataset needs the walk; the prefix is matched on the response.
     rows = await firstValueFrom(
       ctx.system.client.api.query('pool.dataset.query', [], { extra: { retrieve_children: true, properties: [] } }),
     );
@@ -2575,8 +2102,8 @@ async function descendantsSentence(ctx: ToolContext, request: RenameRequest): Pr
       'move with it is not stated here; every one of them does.'
     );
   }
-  // A row whose id cannot be read is counted, not dropped (#183): it may be a
-  // descendant, and dropping it moves the sentence towards "moves alone" (#93).
+  // A row whose id cannot be read is counted, not dropped: it may be a
+  // descendant, and dropping it moves the sentence towards "moves alone".
   const ids = rows.map((row) => textOrNull(recordOrNull(row)?.['id']));
   const unreadable = ids.filter((id) => id === null).length;
   const unreadSentence =
@@ -2603,15 +2130,9 @@ async function descendantsSentence(ctx: ToolContext, request: RenameRequest): Pr
 }
 
 /**
- * What the plan says refers to the dataset, as `pool.dataset.attachments`
- * reports it.
- *
- * Each entry is named by its type and its names, through an allowlist. The
- * names are read with `strictTextList` (#93): a list one name shorter says one
- * fewer thing refers to the dataset, which is the claim an approver acts on. An
- * entry that could not be read is counted, for the same reason. A failed read
- * does not fail the plan, and says so, because silence there reads as
- * "nothing refers to it".
+ * What `pool.dataset.attachments` reports refers to the dataset. Names are
+ * all-or-nothing and an unreadable entry is counted, since a shorter list says
+ * fewer things refer to it. A failed read is stated, never silent.
  */
 async function attachmentsSentence(ctx: ToolContext, dataset: string): Promise<string> {
   const unknownFate =
@@ -2709,10 +2230,8 @@ export const datasetRename: MutatingTool = {
   },
   requiredRole: Role.Full,
   mutating: true,
-  // Renaming back undoes the name; what broke while it was gone is not undone,
-  // which the description says (#153).
   destructiveness: 'reversible',
-  // Breaks whatever refers to the dataset by its old name (truenas-mcp#73).
+  // Disruptive: breaks whatever refers to the dataset by its old name.
   singleSystem: true,
   normalizeArgs(rawArgs) {
     const { dataset, newName } = parseRenameRequest(rawArgs);
@@ -2777,8 +2296,8 @@ export const datasetRename: MutatingTool = {
     } catch (reason) {
       throw new Error(`Renaming dataset "${dataset}" to "${newName}" failed: ${errorText(reason)}`);
     }
-    // The call answers `null`, so the outcome is read rather than assumed
-    // (#161). The rename has landed by here, so this read may not fail the tool.
+    // The call answers `null`, so the outcome is read. The rename has landed by
+    // here, so this read may not fail the tool.
     let reading: { oldListed: boolean; newListed: boolean } | null = null;
     let readError: string | null = null;
     try {

@@ -6,29 +6,17 @@ import { additionalStorageKinds, folderEntryShape, formGaps, ownStorage } from '
 import { booleanOrNull, errorText, recordOrNull, textList, textOrNull } from '@/tools/common';
 
 /**
- * `app_catalog_details`: what the TrueNAS app catalog offers, as distinct from
- * what is installed (truenas-mcp#41). A family of its own for #98's reason: its
- * row is a catalog entry, which shares no field with `apps_list`'s installed
- * application.
+ * A family of its own, not in `apps.ts`: a catalog entry shares no field with
+ * an installed application, and the row shape decides the file.
  *
- * Two modes, and the split is the cost of a read. `search` reads the catalog
- * listing once and reports what it says about each match. `apps` adds one
- * `catalog.get_app_details` per app and train, which carries every version's
- * install form, so it is bounded by the names asked for rather than by the size
- * of the catalog.
- *
- * THE FORM IS READ THROUGH `app-form.ts`, the reading `app_install` refuses by,
- * with nothing sent, as `app_install` sends nothing but folders. So a form this
- * reports as needing a secret is one `app_install` refuses, and the two cannot
- * disagree (#40). The readme and the changelog are not reported: they are
- * unbounded upstream prose, as `apps_update_summary` drops the changelog (#101).
+ * The form is read through `app-form.ts` with nothing sent, as `app_install`
+ * sends nothing but folders, so the two cannot disagree about what it needs.
+ * The readme and changelog are unbounded upstream prose and are not reported.
  */
 
-/** The most apps `apps` may name, each one a read of every version's form. */
+/** Each app named costs a read of every version's form. */
 const MAX_APPS = 10;
-/** The most matches `search` reports; `matches_total` counts them all. */
 const MAX_MATCHES = 25;
-/** The most versions an entry reports, newest first; `versions_total` counts them all. */
 const MAX_VERSIONS = 20;
 
 /** Every train, not only the preferred ones, as `app_install` reads it. */
@@ -68,18 +56,13 @@ function parseCatalogArgs(args: Record<string, unknown>): CatalogArgs {
   throw new Error('Pass either "apps", the catalog names to read, or "search", the text to look for; exactly one');
 }
 
-/** One app the catalog listing names, under the key it is listed by. */
 interface ListingRow {
   name: string;
   train: string;
   row: Record<string, unknown> | null;
 }
 
-/**
- * Every app the catalog lists, train by train in the order it lists them, and
- * only the named train where one is named. A listing that could not be read
- * throws: no answer here is worth anything without it.
- */
+/** Throws where the listing could not be read: no answer here is worth anything without it. */
 async function readListing(system: SystemHandle, train: string | null): Promise<ListingRow[]> {
   let answer: Record<string, unknown> | null;
   try {
@@ -97,7 +80,6 @@ async function readListing(system: SystemHandle, train: string | null): Promise<
   );
 }
 
-/** What the listing says about one app, in the order every entry carries it. */
 interface Listed {
   app: string;
   train: string;
@@ -120,7 +102,6 @@ function listedOf({ name, train, row }: ListingRow): Listed {
   };
 }
 
-/** Whether the search text appears in the app's name, title, description, categories or tags. */
 function matches({ name, row }: ListingRow, needle: string): boolean {
   const texts = [
     name,
@@ -154,7 +135,6 @@ function versionRows(versions: Record<string, unknown>): VersionRow[] {
     });
 }
 
-/** What one version's install form asks for, read with nothing sent. */
 interface FormReading {
   storage: { label: string; default_kind: string | null; kinds: string[] | null }[];
   additional_storage_kinds: string[] | null;
@@ -176,7 +156,6 @@ function formReading(questions: unknown[]): FormReading {
   };
 }
 
-/** The form of the listing's latest version, or why it could not be read. */
 function latestForm(
   versions: Record<string, unknown>,
   latest: string | null,
@@ -201,11 +180,7 @@ function unreadDetails(reason: string): DetailsReading {
   return { unavailable: reason, versions: null, versions_total: null, form_unavailable: null, form: null };
 }
 
-/**
- * One app in one train: the listing's fields, and the details read beside
- * them. NO DETAILS READ MAY FAIL THE TOOL: one app's entry being unreadable
- * leaves the others, as `apps_update_summary` keeps its summaries apart.
- */
+/** A details read never fails the tool: one unreadable entry leaves the others. */
 async function readEntry(system: SystemHandle, item: ListingRow): Promise<Listed & DetailsReading> {
   const listed = listedOf(item);
   let details: Record<string, unknown> | null;

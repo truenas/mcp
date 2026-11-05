@@ -385,8 +385,8 @@ describe('disks_temperature', () => {
   });
 
   it('claims no SMART result, error history or power-on hours', () => {
-    // #48's objection to a temperature-only tool was the NAME promising SMART,
-    // so the name is half of what this asserts and the disclaimer is the other.
+    // A name promising SMART would overclaim, so the name is asserted beside
+    // the disclaimer.
     expect(disksTemperature.name).toBe('disks_temperature');
     expect(disksTemperature.description).toContain(
       'THIS TOOL REPORTS TEMPERATURE AND NOTHING ELSE FROM SMART: no self-test ' +

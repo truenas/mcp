@@ -10,7 +10,7 @@ import {
 } from '@/tools/web-ui';
 
 /**
- * The web UI steps a tool names where it stops at a password (truenas-mcp#38):
+ * The web UI steps a tool names where it stops at a password:
  * the page, a path selecting the account, and what to do there.
  */
 describe('web UI steps', () => {

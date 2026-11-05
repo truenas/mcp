@@ -1,9 +1,8 @@
 import { firstValueFrom } from 'rxjs';
 import { Role } from '@/interfaces';
 import { ApiSurface, ReadOnlyTool, SystemHandle } from '@/catalog/tool';
-// `system_health_report` is composite: it calls these four handlers rather than
-// the API, so that what it reports is by construction what those tools report.
-// None of the four imports this file, so there is no cycle.
+// `system_health_report` calls these handlers rather than the API. None of them
+// imports this file, so there is no cycle.
 import { alertsList } from '@/tools/alerts';
 import {
   NO_REASON,
@@ -19,134 +18,54 @@ import { poolStatus } from '@/tools/storage';
 import { updateStatus } from '@/tools/system';
 
 /**
- * Reporting family: how busy a system was over a time range, rather than how
- * busy it is now.
+ * Reporting family: how busy a system was over a time range. A raw series is
+ * never returned: each metric is four numbers and a fixed twelve buckets, so a
+ * week costs the same as an hour. Metrics are derived from the graph's
+ * dimensions, and a graph the reduction cannot be computed from is a marker,
+ * never a wrong number.
  *
- * `system_info` answers the instant. Every "is it busy?" and "was it busy at
- * 3am?" question needs a series, and the series is where the cost is: the
- * middleware records a sample every few seconds, so an hour is hundreds of
- * points per metric and a week is tens of thousands. A raw series is therefore
- * never returned. What comes back is, per metric, four numbers over the whole
- * range and a fixed twelve buckets across it — bounded by construction, so the
- * result of a one-week question is the same size as the result of a one-hour
- * one.
+ * (unconfirmed) against a live middleware: which dimensions each graph carries,
+ * that a row is `[timestamp, ...values]` aligned to `legend`, that the query
+ * bounds are unix seconds, and the units of the interface and disk graphs. All
+ * but the units fail to a stated `unavailable`; the units would be wrong rather
+ * than absent (`NETWORK_UNIT`, `DISK_THROUGHPUT_UNIT`).
  *
- * The metrics are DERIVED rather than passed through. `reporting.netdata_get_data`
- * answers with the graph's own dimensions — the CPU graph has one series per
- * scheduler state, the memory graph one per kind of page — and handing those to
- * a caller would be both unbounded and unanswerable. So each graph is reduced to
- * the one number the catalog asks for, the reduction is stated in the tool's
- * description, and a graph the reduction cannot be computed from is an explicit
- * marker rather than a wrong number.
- *
- * (unconfirmed) against a live middleware, and each is noted where it is relied
- * on: which dimensions each graph carries, that a data row is
- * `[timestamp, ...values]` aligned to `legend`, that the query bounds are unix
- * seconds, and the units the interface and disk graphs record. Each is read
- * defensively — a wrong reading costs a stated `unavailable` rather than a
- * plausible wrong value — except those two units, which are named in the result
- * and would be wrong rather than absent; see `NETWORK_UNIT` and
- * `DISK_THROUGHPUT_UNIT`.
- *
- * The range, the bucketing, the markers and the summary are shared by every
- * tool here, so a caller who has learned one of them has learned the family.
- * What differs per tool is the label a metric carries — the interface it was
- * measured on, or the disk — and which dimension each metric is derived from.
- *
- * Everything above holds of the two tools that read graphs. `reporting_space_trends`
- * is in this family for the question it answers and shares its range grammar,
- * and shares neither the source nor the bucketing: the system records no space
- * graph to read. What it reads instead, and why, is at {@link reportingSpaceTrends}.
+ * `reporting_space_trends` shares only the range grammar; the system records no
+ * space graph (see {@link reportingSpaceTrends}).
  */
 
-/**
- * How long a range covers when the caller bounds neither end.
- *
- * An hour is the window in which "is it busy?" is a question about now. A
- * longer one is asked for rather than assumed: the buckets are a fixed count,
- * so widening the range coarsens every bucket in it, and a caller who wanted
- * the last hour would get twelve two-hour averages instead.
- */
 const DEFAULT_RANGE_MS = 60 * 60 * 1000;
 
-/**
- * How many buckets the range is divided into, whatever its length.
- *
- * Fixed rather than derived from the range, which is the whole point: the
- * result of a question about a month costs the same tokens as one about an
- * hour. Twelve is enough to see a shape — a spike, a ramp, a plateau — and
- * small enough that a metric costs roughly a line.
- */
+/** Fixed rather than derived from the range, so a result's size is bounded. */
 const BUCKETS = 12;
 
-/**
- * How many interfaces the network metrics cover.
- *
- * The graph is per-interface and a system's interface listing is unbounded —
- * every port, VLAN, bridge and aggregation is a row — so without a cap a system
- * with forty of them would answer with eighty metrics. Interfaces are taken in
- * name order so the choice is deterministic rather than whichever the system
- * listed first, and `truncated_interfaces` says when the cap removed any.
- */
+/** Interface listings are unbounded; taken in name order before the cap. */
 const MAX_INTERFACES = 6;
 
-/**
- * How many disks the disk metrics cover.
- *
- * The same cap as {@link MAX_INTERFACES}, and for the same reason: a disk
- * shelf is unbounded, and six is a number a caller can read. It bites harder
- * here — a shelf of twenty-four disks is ordinary where twenty-four interfaces
- * are not, and this tool reports six metrics per disk rather than two — so
- * `truncated_disks` matters more than its network counterpart, and the
- * description says plainly that the answer covers the first six disks IN NAME
- * ORDER rather than the six most interesting ones.
- */
+/** The first six disks in name order, not the six most interesting. */
 const MAX_DISKS = 6;
 
-/** What a metric the system collected nothing for in the range is marked with. */
 const NO_DATA = 'the system collected no data for this metric in this range';
 
-/**
- * What the network metrics are marked with where the interface listing was read
- * and named nothing to graph.
- */
 const NO_INTERFACES = 'the system named no interface to graph';
 
-/**
- * What the disk metrics are marked with where the disk listing was read and
- * named nothing to graph.
- */
 const NO_DISKS = 'the system named no disk to graph';
 
 /**
- * What a metric whose graph's LEGEND did not name the dimension it is derived
- * from is marked with. Not the same as {@link NO_DATA}: the system answered
- * with a series, and it is not one this reduction can be computed from.
- *
- * Decided from the legend rather than from the samples, which is what keeps the
- * two apart — see {@link graphMetric}.
+ * The legend lacked the dimension the metric is derived from. Distinct from
+ * {@link NO_DATA}: decided from the legend, not the samples.
  */
 const NO_DIMENSION = 'the system reported no series this metric can be derived from';
 
-/**
- * `textOrNull` from `common.ts` reads the graph names, where an empty string
- * names nothing that could be graphed; {@link NO_REASON} is imported alongside
- * `errorText` because the update section reports it directly for a check that
- * failed with no text of its own.
- */
-
-/** The range a call covers, in milliseconds since the epoch. */
+/** Milliseconds since the epoch. */
 interface Range {
   start: number;
   end: number;
 }
 
 /**
- * The range to report over: what the caller named, defaulted at either end.
- *
- * The default start hangs off the END rather than off `now`, so a caller who
- * names only an end gets the hour before it rather than an hour that may lie
- * entirely outside the range they asked about.
+ * The default start hangs off the end, not `now`, so a caller naming only an
+ * end gets the hour before it.
  */
 function resolveRange(args: Record<string, unknown>, now: number): Range {
   const end = requestedInstant(args['end'], 'end') ?? now;
@@ -157,19 +76,13 @@ function resolveRange(args: Record<string, unknown>, now: number): Range {
   return { start, end };
 }
 
-/**
- * The graphs this tool reads, spelled as the middleware's reporting graph names.
- * `interface` is per-interface and carries an identifier; the other two are
- * system-wide and carry none.
- */
+/** `interface` and `disk` carry an identifier; `cpu` and `memory` none. */
 type GraphName = 'cpu' | 'memory' | 'interface' | 'disk';
 
-/** What one graph read produced, with a failure named rather than thrown. */
 interface GraphAttempt {
   /**
-   * The legend as the system sent it, entry for entry. Not filtered to the
-   * strings in it: an entry's POSITION is what maps it to a column, so dropping
-   * one would shift every series after it onto its neighbour's numbers.
+   * Unfiltered: an entry's position maps it to a column, so dropping one would
+   * shift every later series onto its neighbour's numbers.
    */
   legend: unknown[];
   rows: unknown[];
@@ -177,16 +90,10 @@ interface GraphAttempt {
 }
 
 /**
- * One reporting graph over the range, with a failure caught and named.
+ * One graph per call, though the method takes several, so one rejected graph
+ * does not take the others down.
  *
- * Read per graph rather than all graphs in one call, which the method would
- * accept. Each graph is then independent: a system that keeps no interface
- * graph, or that rejects one identifier, still answers for CPU and memory
- * instead of taking the whole result down. The cost is a call per graph, and
- * they are all issued together.
- *
- * (unconfirmed) the query bounds are unix SECONDS, which is what netdata records
- * in and what the response's own `start` and `end` are read as below.
+ * (unconfirmed) the query bounds are unix seconds.
  */
 async function readGraph(
   system: SystemHandle,
@@ -196,18 +103,13 @@ async function readGraph(
 ): Promise<GraphAttempt> {
   try {
     const answer = await firstValueFrom(
-      // The request is inlined so the call's own parameter types apply, as in
-      // `storage.ts`: written to a `const` first, the graph name widens to
-      // `string` and no longer satisfies the graph-name union.
+      // Inlined: hoisted to a `const`, the graph name widens to `string`.
       system.client.api.call('reporting.netdata_get_data', [
         [identifier === null ? { name } : { name, identifier }],
         { start: Math.floor(range.start / 1000), end: Math.ceil(range.end / 1000) },
       ]),
     );
-    // One graph was asked for, so one is expected back. Anything else — no
-    // list, an empty one, an entry that is not a record — is a system that did
-    // not answer the question, and it reads as no data rather than as an error:
-    // the other graphs in the same result are unaffected by it.
+    // Anything but a list holding a record reads as no data, not an error.
     const graph = Array.isArray(answer) ? (answer[0] as unknown) : undefined;
     if (typeof graph !== 'object' || graph === null) return { legend: [], rows: [], error: null };
     const held = graph as Record<string, unknown>;
@@ -224,14 +126,8 @@ async function readGraph(
 }
 
 /**
- * The instant a data row is stamped with, in milliseconds since the epoch, or
- * null where the row's first column is not a time this tool can read.
- *
- * (unconfirmed) the stamp is unix seconds, as netdata records them. A value too
- * large to be a plausible second — 1e11 seconds is the year 5138 — is read as
- * milliseconds instead, so a middleware that sends milliseconds places its
- * samples correctly rather than putting every one of them in 1970 and reporting
- * an empty range.
+ * (unconfirmed) the stamp is unix seconds. A value above 1e11 (the year 5138 in
+ * seconds) is read as milliseconds instead.
  */
 function rowMillis(value: unknown): number | null {
   if (typeof value !== 'number' || !Number.isFinite(value)) return null;
@@ -239,87 +135,51 @@ function rowMillis(value: unknown): number | null {
 }
 
 /**
- * Which column of a data row each legend entry describes.
- *
- * (unconfirmed) a row is `[timestamp, ...values]`. The legend either names that
- * timestamp column as its own first entry or describes only the values after it,
- * and which of the two a release sends is exactly the kind of detail that turns
- * every series into its neighbour if it is assumed. So it is READ: a legend that
- * opens with `time` is aligned column-for-column, and one that does not is
- * shifted by the timestamp the row carries anyway.
+ * (unconfirmed) a row is `[timestamp, ...values]`. Whether the legend names the
+ * timestamp column is read, not assumed: a legend opening with `time` aligns
+ * column-for-column, otherwise it is shifted by one.
  */
 function columns(legend: unknown[]): Map<string, number> {
   const first = legend[0];
   const offset = typeof first === 'string' && first.toLowerCase() === 'time' ? 0 : 1;
   const index = new Map<string, number>();
   legend.forEach((name, position) => {
-    // Position is preserved through an entry that is not a name at all, for the
-    // reason `GraphAttempt` gives for not filtering the legend.
     if (typeof name !== 'string') return;
     const key = name.toLowerCase();
-    // The timestamp column is not a series, and a duplicate name keeps its
-    // first column: a second column of the same name is a graph this tool
-    // cannot tell apart, and taking the later one would silently prefer it.
+    // A duplicate name keeps its first column.
     if (key === 'time' || index.has(key)) return;
     index.set(key, position + offset);
   });
   return index;
 }
 
-/** The dimensions of one sample, keyed by the lowercased legend name. */
+/** Keyed by the lowercased legend name. */
 type Dimensions = Map<string, number>;
 
-/** One sample of a derived metric: when it was taken, and its value there. */
 interface Point {
   at: number;
   value: number;
 }
 
 /**
- * How a metric is computed from a graph.
- *
- * The dimension names travel WITH the computation rather than being inferred
- * from it, because they are what tells a graph that carries no such series
- * apart from a graph that carries it and collected nothing — a distinction the
- * samples alone cannot make, for the reason {@link graphMetric} gives.
+ * The required dimension names travel with the computation: they tell a graph
+ * lacking the series apart from one that collected nothing.
  */
 interface Derivation {
-  /**
-   * The legend names, lowercased, without which the metric cannot be derived
-   * from this graph at all. A name here missing from the legend is
-   * {@link NO_DIMENSION}; every other reason a sample yields nothing is a
-   * property of that sample rather than of the graph.
-   */
+  /** Lowercased legend names; one missing from the legend is {@link NO_DIMENSION}. */
   requires: string[];
-  /**
-   * The value at one sample, or null where this sample does not yield one — a
-   * dimension the row reported as null, or a total of zero to divide by.
-   */
   from: (dimensions: Dimensions) => number | null;
 }
 
-/** What a graph yielded for one metric. */
 interface Samples {
-  /** The samples the metric could be derived from. */
   found: Point[];
-  /** How many rows the graph held inside the range at all, derivable or not. */
+  /** Rows inside the range, derivable or not. */
   inRange: number;
 }
 
 /**
- * The samples of a graph that fall inside the range, reduced to one metric.
- *
- * Samples outside the range are dropped rather than clamped into the nearest
- * bucket: the system is asked for the range and is not obliged to answer with
- * exactly it, and a sample from before the start belongs in no bucket of it.
- *
- * The count of rows in the range is kept beside them because it is what says
- * whether the system recorded anything here at all, which an empty list of
- * points on its own does not.
- *
- * The column index is passed in rather than read from the legend here, because
- * {@link graphMetric} needs the same index to decide which marker an empty
- * result is.
+ * Samples outside the range are dropped, not clamped: the system need not
+ * answer with exactly the range asked for.
  */
 function points(
   rows: unknown[],
@@ -337,9 +197,7 @@ function points(
     const dimensions: Dimensions = new Map();
     for (const [name, column] of index) {
       const value = row[column] as unknown;
-      // A dimension the system reported as null — netdata's own marker for a
-      // second it collected nothing in — is absent rather than zero, which is
-      // what stops a gap in collection reading as an idle system.
+      // Null (nothing collected) is absent, not zero, so a gap does not read as idle.
       if (typeof value === 'number' && Number.isFinite(value)) dimensions.set(name, value);
     }
     const value = derive.from(dimensions);
@@ -348,15 +206,12 @@ function points(
   return { found, inRange };
 }
 
-/** To one decimal place, which is the precision every metric here is reported at. */
 function round1(value: number): number {
   return Math.round(value * 10) / 10;
 }
 
-/** The metrics `reporting_utilisation` reports. */
 type MetricName = 'cpu_percent' | 'memory_used_percent' | 'network_received' | 'network_sent';
 
-/** The metrics `reporting_disk_io` reports. */
 type DiskMetricName =
   | 'read_throughput'
   | 'write_throughput'
@@ -365,33 +220,17 @@ type DiskMetricName =
   | 'read_latency'
   | 'write_latency';
 
-/**
- * What names one of `reporting_utilisation`'s metrics: which of the four it is,
- * and the interface a network metric was measured on.
- */
 interface UtilisationLabel {
   metric: MetricName;
   interface: string | null;
 }
 
-/**
- * What names one of `reporting_disk_io`'s metrics: which of the six it is, and
- * the disk it was measured on.
- */
 interface DiskLabel {
   metric: DiskMetricName;
   disk: string | null;
 }
 
-/**
- * What every metric carries beyond the label naming it — the summary, or the
- * stated reason there is none.
- *
- * Split from the label because the two tools here name their metrics
- * differently (an interface, or a disk) and summarise them identically. The
- * label is SPREAD FIRST into the result, so a metric reads with its identity
- * ahead of its numbers whichever tool produced it.
- */
+/** The label is spread first, so a metric reads with its identity ahead of its numbers. */
 interface MetricBody {
   unit: string;
   min: number | null;
@@ -402,13 +241,10 @@ interface MetricBody {
   unavailable: string | null;
 }
 
-/** One of `reporting_utilisation`'s metrics over the range. */
 type MetricReport = UtilisationLabel & MetricBody;
 
-/** One of `reporting_disk_io`'s metrics over the range. */
 type DiskMetricReport = DiskLabel & MetricBody;
 
-/** A metric with nothing to report, and why. */
 function unavailable<L extends object>(label: L, unit: string, reason: string): L & MetricBody {
   return {
     ...label,
@@ -417,27 +253,15 @@ function unavailable<L extends object>(label: L, unit: string, reason: string): 
     max: null,
     mean: null,
     latest: null,
-    // Empty rather than twelve nulls: `unavailable` is what says there is
-    // nothing here, and a list of nulls would invite reading it as twelve
-    // buckets that each happened to be empty.
+    // Empty, not twelve nulls, which would read as twelve empty buckets.
     buckets: [],
     unavailable: reason,
   };
 }
 
 /**
- * The four numbers and the twelve buckets, from the samples that yielded a
- * value.
- *
- * `latest` is the value at the NEWEST sample rather than the last one the system
- * sent, because nothing here guarantees the order it sent them in. A bucket with
- * no sample in it is null rather than zero, for the reason a missing dimension
- * is absent above: an interval the system collected nothing in is not an
- * interval in which nothing happened.
- *
- * Only ever called with at least one sample — {@link graphMetric} is what
- * decides that an empty list is a marker rather than a summary, and which of the
- * markers it is.
+ * `latest` is the newest sample, not the last sent: order is not guaranteed. An
+ * empty bucket is null, not zero. Requires at least one sample.
  */
 function summarise<L extends object>(
   label: L,
@@ -457,8 +281,7 @@ function summarise<L extends object>(
     if (point.value > max) max = point.value;
     total += point.value;
     if (point.at > latest.at) latest = point;
-    // Clamped at the last bucket so that a sample exactly at the end of the
-    // range lands in it rather than one past the end.
+    // A sample exactly at the end lands in the last bucket.
     const bucket = Math.min(BUCKETS - 1, Math.floor((point.at - range.start) / width));
     sums[bucket] += point.value;
     counts[bucket] += 1;
@@ -475,35 +298,18 @@ function summarise<L extends object>(
   };
 }
 
-/** The unit CPU and memory are reported in. */
 const PERCENT = 'percent';
 
 /**
- * The unit the network metrics are reported in.
- *
- * (unconfirmed) against a live middleware, and the one assumption in this file
- * that would be WRONG rather than absent if it is: the interface graph's values
- * are passed through, so a release recording bytes per second would be reported
- * as kilobits per second. It is stated rather than omitted because a throughput
- * with no unit is a number a caller cannot compare with anything — and the
- * reading is netdata's own, which records the interface chart in kilobits per
- * second.
+ * (unconfirmed) netdata records the interface chart in kilobits per second.
+ * Values pass through, so a release recording another unit would be reported
+ * wrongly rather than as absent.
  */
 const NETWORK_UNIT = 'kilobits_per_second';
 
 /**
- * The share of CPU time that was not idle, as a percentage.
- *
- * Derived rather than read: the graph carries one dimension per scheduler state
- * — user, system, nice, iowait, steal and the rest — and "utilisation" is the
- * complement of the one that means the CPU had nothing to do. Taken as
- * `100 - idle` rather than as the sum of the others because the set of the
- * others differs by release and by kernel, and a release that adds a state would
- * quietly under-report a sum while leaving the complement exact.
- *
- * Clamped into 0..100: the dimensions are percentages that add to a hundred, so
- * anything outside that is a graph this reading does not hold of, and a
- * utilisation of -3% would be read as a real measurement.
+ * `100 - idle` rather than a sum of the other scheduler states, whose set
+ * differs by release and kernel. Clamped to 0..100.
  */
 const cpuPercent: Derivation = {
   requires: ['idle'],
@@ -515,33 +321,14 @@ const cpuPercent: Derivation = {
 };
 
 /**
- * The dimensions of the memory graph that partition physical memory.
- *
- * (unconfirmed) the graph carries these four and they sum to the memory
- * installed, which is what makes a percentage of their total meaningful. Named
- * as a closed list rather than summing every dimension the graph carries: a
- * release adding a derived dimension — an `available` that overlaps `free` and
- * `cached` — would inflate the total and shrink every percentage, silently and
- * plausibly.
+ * (unconfirmed) these partition physical memory. A closed list, so a derived
+ * dimension such as `available` cannot inflate the total.
  */
 const MEMORY_PARTS = ['free', 'used', 'cached', 'buffers'];
 
 /**
- * Memory in use, as a percentage of the memory the graph accounts for.
- *
- * A percentage rather than a byte count deliberately: the graph's unit is not
- * stated anywhere this tool can read, and a ratio of two values in the same
- * unit is right whatever that unit turns out to be.
- *
- * BOTH `used` and `free` are required, and the second is what stops the answer
- * being a tautology. `used` is itself one of the parts summed into the total, so
- * a graph carrying `used` and nothing else divides a number by itself and
- * reports 100% — a system at three percent of its memory presented as one out of
- * it, which is worse than no answer. `free` is the dimension that makes the
- * total account for memory nothing is using; `cached` and `buffers` refine it
- * and are optional, because a release that folds them into `free` is still
- * partitioning the same memory. Null where either is missing, and null where the
- * parts sum to nothing to take a share of.
+ * A percentage because the graph's unit is unstated. `free` is required too:
+ * with `used` alone the total is `used` and the answer is always 100%.
  */
 const memoryUsedPercent: Derivation = {
   requires: ['used', 'free'],
@@ -556,14 +343,8 @@ const memoryUsedPercent: Derivation = {
 };
 
 /**
- * The magnitude of one dimension, whatever it measures.
- *
- * The magnitude rather than the value, because netdata mirrors one direction of
- * a two-way chart below the axis to draw it — on the interface chart and on the
- * disk one alike: a sent rate arrives negative on a link that is sending, and a
- * write rate negative on a disk that is writing. Passing that through would
- * report a busy link, or a busy disk, as one doing less than nothing. Direction
- * is what the metric NAME says, so the sign carries nothing the result needs.
+ * The magnitude, because netdata draws one direction of a two-way chart below
+ * the axis: sent and write rates arrive negative.
  */
 function magnitude(dimension: string): Derivation {
   return {
@@ -575,24 +356,13 @@ function magnitude(dimension: string): Derivation {
   };
 }
 
-/**
- * The unit the disk throughput metrics are reported in.
- *
- * (unconfirmed), and the same kind of assumption as {@link NETWORK_UNIT}: the
- * disk graph's values are passed through, so a release recording bytes per
- * second would be reported as kibibytes per second. Stated rather than omitted
- * because a throughput with no unit cannot be compared with anything, and the
- * reading is netdata's own, which records the disk chart in KiB/s.
- */
+/** (unconfirmed) netdata records the disk chart in KiB/s; see {@link NETWORK_UNIT}. */
 const DISK_THROUGHPUT_UNIT = 'kibibytes_per_second';
 
-/** The unit the disk IOPS metrics are reported in. */
 const IOPS_UNIT = 'operations_per_second';
 
-/** The unit the disk latency metrics are reported in. */
 const LATENCY_UNIT = 'milliseconds';
 
-/** One of the six measurements `reporting_disk_io` reports per disk. */
 interface DiskMeasurement {
   metric: DiskMetricName;
   unit: string;
@@ -600,29 +370,12 @@ interface DiskMeasurement {
 }
 
 /**
- * The six measurements, and the dimension of the disk graph each is derived
- * from.
+ * All six come from the `disk` graph, the only per-disk I/O graph in the
+ * client's graph-name union.
  *
- * All six come from the ONE `disk` graph, because there is no second one to
- * read: the client types `reporting.netdata_get_data`'s graph name as a closed
- * union — `cpu`, `cputemp`, `disk`, `disktemp`, `interface`, `load`, `memory`,
- * `processes`, `uptime`, `arcsize` and the UPS graphs — and `disk` is the only
- * member of it that is per-disk I/O. So whether this system can report IOPS and
- * latency at all is a question about that graph's LEGEND, and it is asked as
- * one: each metric names the dimension it needs, and a graph that does not
- * carry it answers {@link NO_DIMENSION} rather than a number.
- *
- * (unconfirmed) every dimension name below. `reads` and `writes` are netdata's
- * own for the disk chart's throughput. The other four are what a release that
- * recorded operation counts and I/O wait times would plausibly call them, and
- * on every release this was written against the graph carries neither — which
- * is why the tool's description says those two are commonly unavailable rather
- * than promising them. A name that no release carries costs a stated
- * `unavailable` rather than a number, which is the whole reason the dimension
- * travels with the derivation; see {@link Derivation}. What that does NOT cover
- * is a name a release carries under other semantics — the value would then be
- * reported under the unit asserted here — so the four guessed names are ones
- * netdata uses for these quantities and nothing else.
+ * (unconfirmed) every dimension name. `reads` and `writes` are netdata's own;
+ * the other four are guesses, absent on the releases checked, and a missing one
+ * reports {@link NO_DIMENSION}.
  */
 const DISK_MEASUREMENTS: DiskMeasurement[] = [
   { metric: 'read_throughput', unit: DISK_THROUGHPUT_UNIT, derive: magnitude('reads') },
@@ -633,23 +386,13 @@ const DISK_MEASUREMENTS: DiskMeasurement[] = [
   { metric: 'write_latency', unit: LATENCY_UNIT, derive: magnitude('write_await') },
 ];
 
-/** The things to graph, and whether the cap left any out. */
 interface Graphed {
   names: string[];
   truncated: boolean;
   error: string | null;
 }
 
-/**
- * The `name` of every row that has one, in name order, up to the cap.
- *
- * Sorted BEFORE the cap, so which of them a capped result covers is a property
- * of the system rather than of the order it happened to list them.
- *
- * A row that is not a record, or whose name is not a non-empty string, names
- * nothing that could be graphed and is dropped: the identifier is what the
- * graph is asked for by, so a row without one has no graph to read.
- */
+/** Sorted before the cap, so the choice does not depend on listing order. */
 function graphedNames(rows: unknown[], cap: number): Omit<Graphed, 'error'> {
   const named = rows.flatMap((row) => {
     if (typeof row !== 'object' || row === null) return [];
@@ -661,23 +404,13 @@ function graphedNames(rows: unknown[], cap: number): Omit<Graphed, 'error'> {
 }
 
 /**
- * The interfaces to graph: every one the system lists, in name order, up to the
- * cap.
- *
- * Bridges, VLANs and aggregations are listed alongside physical ports and are
- * kept, because traffic over a bridge is traffic. That does mean an aggregation
- * and its members can both appear, and their throughputs then overlap — the
- * description says so rather than this guessing which of them the caller meant.
- *
- * A listing that could not be read is named rather than thrown: CPU and memory
- * are still an answer, and the network metrics say why they are not one.
+ * Bridges, VLANs and aggregations are kept, so an aggregation and its members
+ * can both appear and overlap.
  */
 async function interfaceNames(system: SystemHandle): Promise<Graphed> {
   try {
-    // The call is inlined rather than shared with `diskNames` below, as the
-    // graph reads are inlined above: the client types `query` per method, so a
-    // method name reaching it through a variable widens to `string` and no
-    // longer selects an overload. Only the sort-and-cap step is shared.
+    // Not shared with `diskNames`: a method name through a variable widens to
+    // `string` and selects no `query` overload.
     const rows = await firstValueFrom(system.client.api.query('interface.query'));
     return { ...graphedNames(rows, MAX_INTERFACES), error: null };
   } catch (reason) {
@@ -685,19 +418,7 @@ async function interfaceNames(system: SystemHandle): Promise<Graphed> {
   }
 }
 
-/**
- * The disks to graph: every one the system lists, in name order, up to the cap.
- *
- * The device name rather than the serial, because the name is what the disk
- * graph is identified by. Every disk the system knows is kept, whether or not
- * it belongs to a pool: a disk being hammered while in no pool is exactly the
- * kind of thing this tool is asked about, and `disks_list` is where pool
- * membership is answered.
- *
- * A listing that could not be read is named rather than thrown, as the
- * interface listing is: the metrics then say why there is nothing rather than
- * the whole call failing.
- */
+/** The device name, which is what the disk graph is identified by; pool or not. */
 async function diskNames(system: SystemHandle): Promise<Graphed> {
   try {
     const rows = await firstValueFrom(system.client.api.query('disk.query'));
@@ -778,11 +499,7 @@ export const reportingUtilisation: ReadOnlyTool = {
   requiredRole: Role.ReadOnly,
   mutating: false,
   async handler({ system }, args) {
-    // The range is resolved before anything is read, so an unreadable bound is
-    // an error rather than a query the system answers over the wrong interval.
     const range = resolveRange(args, Date.now());
-    // The interface listing is what decides which graphs are read, so it is the
-    // one read that cannot be issued alongside the others.
     const interfaces = await interfaceNames(system);
     const [cpu, memory, ...network] = await Promise.all([
       readGraph(system, 'cpu', null, range),
@@ -801,10 +518,7 @@ export const reportingUtilisation: ReadOnlyTool = {
       ),
     ];
     if (interfaces.names.length === 0) {
-      // Both network metrics are still reported, carrying the reason no
-      // interface could be graphed — the listing failed, or it was read and
-      // named none. Absent metrics would read as a system with no network at
-      // all, which is the one thing a result must not imply here.
+      // Still reported, with the reason: absent metrics would read as no network.
       const reason = interfaces.error ?? NO_INTERFACES;
       metrics.push(
         unavailable<UtilisationLabel>(
@@ -921,11 +635,7 @@ export const reportingDiskIo: ReadOnlyTool = {
   requiredRole: Role.ReadOnly,
   mutating: false,
   async handler({ system }, args) {
-    // The range is resolved before anything is read, so an unreadable bound is
-    // an error rather than a query the system answers over the wrong interval.
     const range = resolveRange(args, Date.now());
-    // The disk listing is what decides which graphs are read, so it is the one
-    // read that cannot be issued alongside the others.
     const disks = await diskNames(system);
     const graphs = await Promise.all(
       disks.names.map((name) => readGraph(system, 'disk', name, range)),
@@ -933,10 +643,7 @@ export const reportingDiskIo: ReadOnlyTool = {
 
     const metrics: DiskMetricReport[] = [];
     if (disks.names.length === 0) {
-      // All six metrics are still reported, carrying the reason no disk could
-      // be graphed — the listing failed, or it was read and named none. Absent
-      // metrics would read as a system with no disks at all, which is the one
-      // thing a result must not imply here.
+      // Still reported, with the reason: absent metrics would read as no disks.
       const reason = disks.error ?? NO_DISKS;
       for (const measurement of DISK_MEASUREMENTS) {
         metrics.push(
@@ -970,26 +677,10 @@ export const reportingDiskIo: ReadOnlyTool = {
 };
 
 /**
- * One metric from one graph: the summary where the graph yielded samples, and
- * the stated reason where it did not.
- *
- * The three ways there is nothing to report are kept apart, because they are
- * different facts about the system: the read failed, the graph carried no
- * series this metric is derived from, and the graph was read and held no sample
- * in the range. Only the last is "the system was not recording".
- *
- * Which of the last two an empty result is is decided from the LEGEND, and it
- * has to be: a row whose dimensions are all null — netdata's own marker for a
- * second it collected nothing in — is indistinguishable from a row missing the
- * dimension once {@link points} has dropped the non-numeric values. Counting
- * rows would therefore report a collection GAP inside retention, which is
- * exactly the "was it busy at 3am?" case this tool is built for, as a graph
- * that carries no such series at all.
- *
- * A graph holding no row in the range at all is {@link NO_DATA} whatever its
- * legend named, which is the weaker of the two claims and the only one the
- * system's answer supports: nothing was collected here, and a legend alone says
- * nothing about whether the series would have been derivable had it been.
+ * A failed read, a missing series and no samples are kept apart. The missing
+ * series is decided from the legend: once {@link points} drops nulls, an
+ * all-null row (a collection gap) looks like a row without the dimension. No
+ * row in the range at all is {@link NO_DATA}, the weaker claim.
  */
 function graphMetric<L extends object>(
   label: L,
@@ -1009,149 +700,65 @@ function graphMetric<L extends object>(
 }
 
 /**
- * Space trends: how much data a dataset held, over time.
- *
- * Not netdata, and not bucketed — which is why this tool sits apart from the two
- * above rather than sharing their shape. `reporting.netdata_get_data` types its
- * graph name as a CLOSED UNION — cpu, cputemp, disk, disktemp, interface, load,
- * processes, memory, uptime, the ARC graphs and the UPS ones — and not one of
- * them is pool or dataset space. `reporting.get_data` takes the same union. So
- * there is no recorded space series on this API surface at all, and a tool that
- * bucketed one would be inventing it.
- *
- * What the system does retain is ZFS's own record. Every snapshot carries the
- * instant it was taken and the bytes the dataset REFERENCED at that instant, and
- * `snapshots_list` already reads exactly those two properties. A dataset that is
- * snapshotted therefore has a space history, sampled at whatever times its
- * snapshot task happens to run; one that is not has none, and says so.
- *
- * Three consequences follow, and each is stated in the description rather than
- * smoothed over, because each is a way this answer is narrower than its name:
- * the samples are not evenly spaced and are not the range's own ends; `used` —
- * the dataset with its descendants and its snapshots — has no history, because a
- * snapshot's own `used` is the space unique to that snapshot rather than the
- * dataset's; and a pool's free space has none either, which is why the pool
- * levels here are current readings carrying their own timestamp instead of a
- * value at each end of the range.
+ * Space trends, from snapshots. No reporting graph is pool or dataset space, but
+ * each snapshot records when it was taken and the bytes the dataset referenced
+ * then. So samples fall when snapshots were taken, `used` has no history (a
+ * snapshot's `used` is its own unique space), and pool levels are current
+ * readings stamped `as_of`.
  */
 
-/**
- * How many datasets are reported.
- *
- * The same kind of cap as {@link MAX_DISKS} and for the same reason — a dataset
- * listing is unbounded — but chosen ON SIZE rather than in name order, which is
- * the one place this tool departs from its siblings. Space is what is being
- * reported, the largest datasets are where a pool's space goes, and an
- * alphabetical slice of a hundred datasets would answer a capacity question with
- * whichever ones happen to sort first. `truncated_datasets` says when the cap
- * removed any, and ties break on the dataset name so the choice stays
- * deterministic.
- */
+/** Chosen by size, not name order: the largest datasets are where space goes. */
 const MAX_DATASETS = 10;
 
 /**
- * How many snapshots are read per dataset.
- *
- * A nightly task holds a thousand snapshots within three years and an hourly one
- * within six weeks, so this bites on real systems. What it costs when it does is
- * a NARROWER observed window rather than a wrong number: the two ends actually
- * used are reported as `observed_start` and `observed_end`, and every figure
- * beside them is a true statement about that window. `truncated_snapshots` says
- * when some dataset held more than were read.
- *
- * The same bound `snapshots_list` applies to its own listing, deliberately: two
- * tools reading the same rows should not disagree about how many of them are too
- * many.
+ * Per dataset; `snapshots_list`'s maximum `limit`. Hitting it narrows the
+ * observed window (`observed_start`, `observed_end`) rather than skewing a number.
  */
 const MAX_SNAPSHOTS = 1000;
 
-/** What a rate is stated per, in milliseconds. */
 const MILLIS_PER_DAY = 24 * 60 * 60 * 1000;
 
-/** What a dataset the system holds no snapshot of in the range is marked with. */
 const NO_SNAPSHOTS = 'the system holds no snapshot of this dataset in this range';
 
-/**
- * What a dataset whose snapshots in the range were all taken at one instant is
- * marked with. Distinct from {@link NO_SNAPSHOTS}: the dataset IS snapshotted
- * and there is a level to be had, and what is missing is the second instant that
- * would make it a change.
- */
 const ONE_INSTANT =
   'the system holds no two snapshots of this dataset taken at different times in this range';
 
 /**
- * What a dataset whose snapshot listing was CUT SHORT, and that yielded no
- * change from the part of it that was read, is marked with.
- *
- * Neither {@link NO_SNAPSHOTS} nor {@link ONE_INSTANT} may be used there, and
- * this is the whole reason this constant exists: no order is asked for, so the
- * thousand snapshots read are an arbitrary thousand, and every one of them
- * falling outside the range says nothing whatever about the ones that were not
- * read. Claiming the system holds no snapshot in the range would be a statement
- * about the system made from evidence that does not reach it.
+ * A cut-short listing is an arbitrary subset (no order is asked for), so it
+ * cannot support {@link NO_SNAPSHOTS} or {@link ONE_INSTANT}.
  */
 const TRUNCATED_READ =
   'the system holds more snapshots of this dataset than were read, and no two of ' +
   'the ones read fall at different times in this range';
 
 /**
- * What a pool none of whose reported datasets yielded a change is marked with.
- *
- * A statement about what was OBTAINED rather than about the pool's snapshots,
- * and that is the whole distinction: the datasets that yielded nothing may have
- * yielded nothing because their reads failed or were cut short, and a pool-level
- * "these datasets have no snapshots at two different times" would then be
- * asserting the same thing {@link TRUNCATED_READ} exists to stop each dataset
- * asserting. Each of them names its own reason, so this points there.
+ * About what was obtained, not the pool's snapshots: the datasets may have
+ * yielded nothing because their reads failed or were cut short.
  */
 const NO_CHANGE_MEASURED =
   'no dataset reported for this pool yielded a change in this range; each of them names why';
 
 /**
- * What a pool none of whose datasets are among the ones reported is marked with.
- *
- * Distinct from {@link NO_CHANGE_MEASURED}, which would be vacuously true here
- * and would read as a finding about this pool. Nothing of it was looked at:
- * `MAX_DATASETS` is a cap over the whole system rather than per pool, so a pool
- * holding only small datasets can be crowded out of the reporting entirely by
- * another pool's large ones.
+ * `MAX_DATASETS` caps the whole system, so another pool's large datasets can
+ * crowd a pool out entirely; {@link NO_CHANGE_MEASURED} would be vacuous here.
  */
 const NO_DATASETS_REPORTED =
   'no dataset of this pool is among the ones reported, so nothing was measured for it';
 
-/** What a pool the system did not list is marked with, in place of its levels. */
 const NOT_LISTED = 'the system did not list this pool';
 
-/**
- * A ZFS property as the middleware reports it. `pool.dataset.query` and
- * `pool.snapshot.query` both declare the property object they answer with and
- * both type its `parsed` value `unknown`, so the value still has to be restated
- * to be read at all — as `storage.ts` and `snapshots.ts` each restate it, and
- * local here for the reason `snapshots.ts` gives: families that happen to share
- * ZFS's property shape read different payloads, and sharing two lines would
- * couple them.
- */
+/** The declared property object types `parsed` as `unknown`. */
 interface ZfsProperty {
   parsed?: unknown;
   rawvalue?: unknown;
 }
 
-/**
- * The numeric value of a byte-count property, or null where the middleware
- * reported none. Null rather than a coerced zero: a dataset whose size could not
- * be read must not report as one holding nothing.
- */
+/** Null rather than zero: an unreadable size must not read as empty. */
 function propertyBytes(property: unknown): number | null {
   const parsed = (property as ZfsProperty | undefined)?.parsed;
   return typeof parsed === 'number' && Number.isFinite(parsed) ? parsed : null;
 }
 
-/**
- * One entry of a row's `properties` map, or undefined where the row carries no
- * map to read it from. Guarded rather than asserted, because a row that sends
- * something other than an object is exactly what the assertion would get wrong.
- */
 function property(properties: unknown, name: string): unknown {
   return typeof properties === 'object' && properties !== null
     ? (properties as Record<string, unknown>)[name]
@@ -1159,49 +766,39 @@ function property(properties: unknown, name: string): unknown {
 }
 
 /**
- * When a snapshot was taken, in milliseconds since the epoch, or null where the
- * system reported no time this tool can read.
- *
- * ZFS reports `creation` as whole seconds since the epoch and `rawvalue` is that
- * number as ZFS itself states it, which is why the raw value is read here rather
- * than `parsed` — the middleware's own rendering of the same instant has changed
- * format between releases. The same reading `snapshots_list` applies.
+ * `rawvalue` is ZFS's own whole seconds; `parsed`, the middleware's rendering,
+ * has changed format between releases.
  */
 function creationMillis(properties: unknown): number | null {
   const raw = (property(properties, 'creation') as ZfsProperty | undefined)?.rawvalue;
-  // Digits or nothing: `Number('')` is 0, which would place a snapshot whose
-  // creation time is an empty string at the epoch.
+  // Digits only: `Number('')` is 0, the epoch.
   const seconds =
     typeof raw === 'number' ? raw : typeof raw === 'string' && /^-?\d+$/.test(raw) ? Number(raw) : null;
   if (seconds === null || !Number.isFinite(seconds)) return null;
   const millis = seconds * 1000;
-  // Beyond what a `Date` can hold, `toISOString` throws rather than answering,
-  // and one absurd creation time would take the whole result down with it.
+  // Beyond a `Date`'s range `toISOString` throws and would fail the whole result.
   return Number.isFinite(millis) && Math.abs(millis) <= 8.64e15 ? millis : null;
 }
 
-/** A dataset the system listed, reduced to what this tool needs of it. */
 interface DatasetRow {
   id: string;
   pool: string;
   used: number | null;
 }
 
-/** What the dataset listing produced, with a failure named rather than thrown. */
 interface DatasetListing {
-  /** Every dataset the system named, which is what `datasets_total` counts. */
+  /** Every dataset named; what `datasets_total` counts. */
   all: DatasetRow[];
-  /** The ones actually reported on: the largest, up to the cap. */
+  /** The largest, up to the cap. */
   reported: DatasetRow[];
   truncated: boolean;
   error: string | null;
 }
 
-/** Largest first, and by name where two are the same size or neither is readable. */
+/** Ties, and two unreadable sizes, break on name. */
 function byLargestFirst(a: DatasetRow, b: DatasetRow): number {
   if (a.used !== b.used) {
-    // A dataset whose size could not be read is ordered last rather than as
-    // empty: it may be the largest one there is, and nothing here can say.
+    // Unreadable last, not as empty: it may be the largest.
     if (a.used === null) return 1;
     if (b.used === null) return -1;
     return b.used - a.used;
@@ -1210,21 +807,13 @@ function byLargestFirst(a: DatasetRow, b: DatasetRow): number {
 }
 
 /**
- * Every dataset the system lists, and the largest of them up to the cap.
- *
- * A row without a readable `id` names nothing that could be asked about, so it
- * is dropped — the id is what the snapshot listing is filtered by. A row whose
- * `pool` is unreadable is kept and attributed by the first segment of its id,
- * which is what a ZFS dataset name means; dropping it would lose a large dataset
- * from a pool's total over a field this tool only groups by.
+ * A row with no readable `id` is dropped; one with no readable `pool` is
+ * attributed by the first segment of its id.
  */
 async function datasetListing(system: SystemHandle): Promise<DatasetListing> {
   try {
-    // Filters and options are inlined so the call's own parameter types apply,
-    // as in `storage.ts`. `retrieve_children` walks the whole tree and the
-    // response is already flat, each entry additionally nesting its descendants
-    // under `children` — so the top-level entries are every dataset exactly
-    // once, and walking `children` would count each of them again.
+    // The response is already flat; walking `children` would count each
+    // dataset again.
     const rows = await firstValueFrom(
       system.client.api.query('pool.dataset.query', [], {
         extra: { retrieve_children: true, properties: ['used'] },
@@ -1249,26 +838,18 @@ async function datasetListing(system: SystemHandle): Promise<DatasetListing> {
   }
 }
 
-/** A pool's space as the system reports it right now. */
 interface PoolLevels {
   used: number | null;
   free: number | null;
   total: number | null;
 }
 
-/** What the pool listing produced, with a failure named rather than thrown. */
 interface PoolListing {
   levels: Map<string, PoolLevels>;
   error: string | null;
 }
 
-/**
- * Each pool's current space, keyed by pool name.
- *
- * Current rather than historical, because there is no historical: this is the
- * one place a caller can read the LEVEL a change should be judged against, and
- * it is stamped with `as_of` rather than presented as either end of the range.
- */
+/** Current, stamped `as_of`: there is no pool history to read. */
 async function poolListing(system: SystemHandle): Promise<PoolListing> {
   try {
     const pools = await firstValueFrom(system.client.api.query('pool.query'));
@@ -1288,35 +869,25 @@ async function poolListing(system: SystemHandle): Promise<PoolListing> {
   }
 }
 
-/** One snapshot's contribution to a dataset's history. */
 interface Sample {
   at: number;
   bytes: number;
 }
 
-/** What the snapshot listing for one dataset produced. */
 interface History {
-  /** The samples inside the range, in whatever order the system listed them. */
+  /** Inside the range, in listing order. */
   samples: Sample[];
   truncated: boolean;
   error: string | null;
 }
 
 /**
- * One dataset's space history over the range, from its snapshots.
+ * Per dataset, so one heavily snapshotted dataset cannot crowd out the rest.
  *
- * Read per dataset rather than in one listing of every snapshot, and the bound
- * is why: a single bounded listing would hold whichever snapshots the system
- * returned first, so one heavily snapshotted dataset could crowd out every other
- * one's history entirely. Per dataset the bound applies per dataset, and they
- * are all issued together.
- *
- * No `order_by`, for the reason `snapshots_list` gives at length: no field of a
- * snapshot row orders it in time soundly — `createtxg` is a string and is the
- * receiving system's on a replication target, and the creation time itself is
- * nested inside `properties`. Asking for an order that is wrong on those systems
- * would decide WHICH snapshots a truncated listing holds, which is worse than
- * asking for none, since the ends actually observed are reported either way.
+ * No `order_by`: no field orders snapshots in time soundly (`createtxg` is a
+ * string, and the receiver's on a replication target; `creation` is nested in
+ * `properties`), and a wrong order would decide which snapshots a cut-short
+ * listing holds.
  */
 async function snapshotHistory(
   system: SystemHandle,
@@ -1326,11 +897,8 @@ async function snapshotHistory(
   try {
     const rows = await firstValueFrom(
       system.client.api.query('pool.snapshot.query', [['dataset', '=', dataset]], {
-        // One more row than the bound. That extra row is what says the system
-        // held more than fit; it is counted and then dropped.
+        // The extra row only says the listing was cut short.
         limit: MAX_SNAPSHOTS + 1,
-        // Only the two properties this tool reads. A snapshot row otherwise
-        // carries every ZFS property of the snapshot, on every row.
         extra: { properties: ['creation', 'referenced'] },
       }),
     );
@@ -1339,9 +907,6 @@ async function snapshotHistory(
       const properties = row['properties'];
       const at = creationMillis(properties);
       const bytes = propertyBytes(property(properties, 'referenced'));
-      // Both or neither: a snapshot with no readable size places nothing, and
-      // one with no readable time cannot be placed. Either way it is not a
-      // sample, and counting it would report a history it does not carry.
       if (at === null || bytes === null) continue;
       if (at < range.start || at > range.end) continue;
       samples.push({ at, bytes });
@@ -1352,7 +917,6 @@ async function snapshotHistory(
   }
 }
 
-/** What one dataset's history says, as the result states it. */
 interface Trend {
   referenced_start_bytes: number | null;
   referenced_end_bytes: number | null;
@@ -1364,7 +928,7 @@ interface Trend {
   unavailable: string | null;
 }
 
-/** The same change, kept in the numbers a pool's aggregate is summed from. */
+/** The numbers a pool's aggregate is summed from. */
 interface Measured {
   pool: string;
   change: number;
@@ -1373,7 +937,6 @@ interface Measured {
   endAt: number;
 }
 
-/** A dataset with no change to report, and why. Its sample count is still stated. */
 function noTrend(reason: string, observed: number): Trend {
   return {
     referenced_start_bytes: null,
@@ -1388,23 +951,12 @@ function noTrend(reason: string, observed: number): Trend {
 }
 
 /**
- * The change between the ends of one dataset's history, and the rate it implies.
- *
- * The ends are the earliest and latest samples IN THE RANGE rather than the
- * range's own bounds, and they are reported, because they are what the numbers
- * beside them are true of: a range of a month over a dataset snapshotted twice
- * on its first day describes that day.
- *
- * The rate is taken over the observed window rather than over the range, for the
- * same reason. Dividing by the range would report a dataset that grew 10 GiB in
- * an hour as growing 10 GiB a month, which is the projection a caller would then
- * make from it.
+ * The ends and the rate are over the observed window, not the range: dividing
+ * 10 GiB grown in an hour by a month would understate the rate.
  */
 function trendOf(row: DatasetRow, history: History): { trend: Trend; measured: Measured | null } {
   if (history.error !== null) return { trend: noTrend(history.error, 0), measured: null };
-  // A cut-short listing supports neither of the claims below, for the reason
-  // {@link TRUNCATED_READ} gives. It still supports a change where one was
-  // found: that is a statement about the two snapshots named beside it.
+  // A cut-short listing still supports a change found between two snapshots.
   if (history.samples.length === 0) {
     const reason = history.truncated ? TRUNCATED_READ : NO_SNAPSHOTS;
     return { trend: noTrend(reason, 0), measured: null };
@@ -1436,13 +988,11 @@ function trendOf(row: DatasetRow, history: History): { trend: Trend; measured: M
   };
 }
 
-/** Why a pool has no change to report, or null where it has one. */
 function poolReason(measured: number, reportedDatasets: number): string | null {
   if (measured > 0) return null;
   return reportedDatasets === 0 ? NO_DATASETS_REPORTED : NO_CHANGE_MEASURED;
 }
 
-/** Usage as a percentage of a pool's size, to one decimal place. */
 function percentOf(used: number | null, total: number | null): number | null {
   if (used === null || total === null || total <= 0) return null;
   return round1((used / total) * 100);
@@ -1545,23 +1095,14 @@ export const reportingSpaceTrends: ReadOnlyTool = {
   requiredRole: Role.ReadOnly,
   mutating: false,
   async handler({ system }, args) {
-    // The range is resolved before anything is read, so an unreadable bound is
-    // an error rather than a query the system answers over the wrong interval.
     const now = Date.now();
     const range = resolveRange(args, now);
     const [datasets, pools] = await Promise.all([datasetListing(system), poolListing(system)]);
-    // Every pool either listing named. A pool with no dataset listed still
-    // reports its levels, and a pool whose datasets were listed still reports
-    // its coverage, which is what keeps one failed read from hiding the other's
-    // answer.
+    // Every pool either listing named, so one failed read cannot hide the other.
     const names = [...new Set([...datasets.all.map((row) => row.pool), ...pools.levels.keys()])];
     names.sort();
-    // A failure with nowhere to be reported is thrown instead. Every failure
-    // this tool catches is carried by a pool entry, so no pool entries means no
-    // pool named it — and answering an empty result would read as a system
-    // holding no storage at all. The test is what the result CAN carry rather
-    // than which read failed: a dataset listing that failed beside a pool one
-    // that answered nothing leaves the same silence as both of them failing.
+    // Failures are carried by pool entries; with none to carry one, throw
+    // rather than answer what reads as a system with no storage.
     const failure = datasets.error ?? pools.error;
     if (names.length === 0 && failure !== null) throw new Error(failure);
 
@@ -1603,8 +1144,7 @@ export const reportingSpaceTrends: ReadOnlyTool = {
               ? null
               : new Date(Math.max(...mine.map((entry) => entry.endAt))).toISOString(),
           datasets_observed: mine.length,
-          // Null rather than zero where the listing failed: "this pool has no
-          // datasets" is a claim, and nothing here looked.
+          // Null rather than zero where the listing failed.
           datasets_total:
             datasets.error === null
               ? datasets.all.filter((row) => row.pool === name).length
@@ -1620,123 +1160,53 @@ export const reportingSpaceTrends: ReadOnlyTool = {
 };
 
 /**
- * App and VM usage: what each application and virtual machine is consuming,
- * attributed to the workload rather than summed over the host.
- *
- * "What is eating my memory" is the question, and nothing else in the catalog
- * answers it: `reporting_utilisation` reports the host's totals over a range,
- * and `apps_list` and `vms_list` report what each workload IS — its state, and
- * the CPU and memory it was GIVEN — rather than what it is using.
- *
- * WHAT THIS API SURFACE CAN BE ASKED FOR IS NARROWER THAN THE QUESTION, and the
- * shape of this tool is that fact rather than a choice. Three listings name the
- * workloads — `app.query`, `vm.query` and `virt.instance.query` — and not one of
- * those rows carries a consumption figure of any kind. What the middleware does
- * expose is, for the most part, not reachable through the pinned client:
- *
- * - Per-app CPU and memory are in the `app.stats` EVENT SOURCE, which takes a
- *   subscribe-time `interval`. The client excludes every event source from
- *   `api.events` deliberately, and says why: `core.subscribe` is typed as one
- *   string with no documented encoding for the arguments, so subscribing would
- *   send the name with the arguments dropped and the server would not honour it.
- *   There is no supported way to read it from here.
- * - Per-VM memory on the libvirt stack is `vm.get_memory_usage`, an ordinary
- *   call. It is the ONE consumption figure this tool can obtain.
- * - Per-VM CPU has no method on this surface at all, and the incus stack has
- *   neither figure: a `virt.instance.query` row carries the instance's
- *   allocation and its status, and `container.metrics` is another event source.
- *
- * So every entry carries both figures, and one that could not be obtained is
- * null beside a marker naming why — never a zero, and never omitted. A tool that
- * dropped the fields it cannot fill would read as a complete answer to the
- * attribution question, and one that reported the ALLOCATION under a name
- * meaning consumption would answer it wrongly. The markers are per figure and
- * per entry because the reasons differ that finely: on the same system a
- * running libvirt VM reports its memory, a stopped one has none to report, and
- * an app has none that can be read at all.
+ * App and VM usage: what each workload consumes. No listing row carries a
+ * consumption figure. Per-app CPU and memory are only in the `app.stats` event
+ * source, which this tool does not subscribe to; libvirt VM memory is
+ * `vm.get_memory_usage`, the one figure obtainable; VM CPU has no method, and
+ * incus instances have neither figure. A figure not obtained is null beside a
+ * per-figure marker, never zero or omitted, and allocation is never reported
+ * as consumption.
  */
 
-/** What kind of workload an entry describes. */
 type WorkloadKind = 'app' | 'vm';
 
-/** Which listing an entry was read from. */
 type WorkloadSource = 'app' | 'vm' | 'virt_instance';
 
-/**
- * The state word both VM stacks use for a machine that is running. Only the
- * libvirt stack is tested against it — it is what decides whether there is a
- * memory figure to ask for — and the incus stack uses the same word, which is
- * why this is not spelled per stack.
- */
+/** Only the libvirt state is tested against it, to decide the memory read. */
 const RUNNING = 'RUNNING';
 
-/**
- * What an app's figures are marked with. The reason is a fact about the API
- * surface rather than about the app, so it is the same on a running app as on a
- * stopped one: neither has a figure that can be read.
- */
 const NO_APP_STATS =
   'this system exposes per-app CPU and memory only through a subscription, which this tool does not open';
 
-/** What an incus-backed instance's figures are marked with, for the same kind of reason. */
 const NO_INSTANCE_STATS =
   'this system exposes no CPU or memory consumption for an incus-backed instance that this tool can read';
 
-/** What every virtual machine's CPU figure is marked with, on both stacks. */
 const NO_VM_CPU =
   'this system exposes no per-virtual-machine CPU consumption that this tool can read';
 
-/**
- * What a libvirt VM the system reported a state for that is not `RUNNING` is
- * marked with.
- *
- * It says what was done rather than what the machine is consuming, because "not
- * RUNNING" covers two different facts on this stack: a STOPPED machine is
- * consuming nothing, and a SUSPENDED one may still be holding everything it
- * had. Nothing here can say which of the two a given state word is, so both are
- * stated and `state` beside it is what tells them apart.
- */
+/** Not RUNNING covers stopped (consuming nothing) and suspended (possibly holding all). */
 const VM_NOT_RUNNING =
   'the system reports this virtual machine as not RUNNING, so no memory was read for it — a ' +
   'stopped machine is consuming none, and a suspended one may still be holding what it had';
 
-/**
- * What a libvirt VM the system reported no readable state for is marked with.
- *
- * Kept apart from {@link VM_NOT_RUNNING}: an unreadable state is not evidence
- * that the machine is stopped, and reporting one as the other turns a read that
- * failed into a claim about a machine that may well be running.
- */
+/** An unreadable state is not evidence the machine is stopped. */
 const NO_VM_STATE =
   'the system reported no state for this virtual machine, so its memory was not read';
 
-/**
- * What a libvirt VM the system named no identifier for is marked with. The
- * memory read is by id, so a row without one cannot be asked about at all —
- * which is not the same as a VM that is not running.
- */
 const NO_VM_ID = 'the system reported no identifier for this virtual machine to read its memory by';
 
-/** What a memory read that answered something other than a number is marked with. */
 const NO_MEMORY_FIGURE = 'the system answered with no memory figure this tool could read';
 
 /**
- * The rows each listing answers with, taken from the API surface the tools are
- * typed against rather than restated here — for the reason `vms.ts` gives: read
- * as bare records the field names below would compile whatever they were asked
- * for, so a regenerated client that renames one would turn its value into a null
- * with no build error and with hand-written fixtures that still pass.
- *
- * The app row is narrowed to the three fields {@link fromApp} reads, matching
- * the `select` its listing now names (#115). The narrowing is what keeps the two
- * in step: drop a field from that `select` and this stops compiling, because the
- * rows no longer satisfy `fromApp`.
+ * Typed from the API surface so a renamed field fails to compile rather than
+ * nulling silently. `AppEntry` is narrowed to what {@link fromApp} reads, so
+ * dropping a field from the listing's `select` stops compiling.
  */
 type AppEntry = Pick<ApiSurface['call']['app.query']['entity'], 'id' | 'name' | 'state'>;
 type VmEntry = ApiSurface['call']['vm.query']['entity'];
 type VirtInstanceEntry = ApiSurface['call']['virt.instance.query']['entity'];
 
-/** One app or virtual machine, in the shape this tool reports it. */
 interface UsageRow {
   kind: WorkloadKind;
   source: WorkloadSource;
@@ -1749,26 +1219,19 @@ interface UsageRow {
   memory_unavailable: string | null;
 }
 
-/** A listing that could not be read at all, named by the source it was against. */
 interface UsageFailure {
   source: WorkloadSource;
   error: string;
 }
 
-/** A listing that produced rows, or the failure that stopped it. */
 interface Listing<T> {
   rows: T[];
   failure: UsageFailure | null;
 }
 
 /**
- * One listing, with a failure caught and named rather than thrown.
- *
- * NO LISTING IS ALLOWED TO FAIL THE TOOL, as in `vms_list`: a system may
- * legitimately have only one of the two VM stacks, and an app listing that fails
- * must not take the VMs down with it. The read is passed as a thunk so the call
- * is made inside the `try`, which keeps this correct for one that throws before
- * it returns a promise at all.
+ * No listing fails the tool: a system may have only one VM stack. A thunk, so
+ * a call that throws synchronously is caught too.
  */
 async function listing<T>(source: WorkloadSource, read: () => Promise<T[]>): Promise<Listing<T>> {
   try {
@@ -1778,29 +1241,17 @@ async function listing<T>(source: WorkloadSource, read: () => Promise<T[]>): Pro
   }
 }
 
-/** One VM's memory consumption, or the stated reason there is no figure. */
 interface MemoryRead {
   bytes: number | null;
   unavailable: string | null;
 }
 
 /**
- * One libvirt VM's memory consumption, or the stated reason none was read.
+ * (unconfirmed) the figure is bytes; a release reporting kibibytes would be
+ * wrong rather than absent.
  *
- * (unconfirmed) THE FIGURE IS BYTES. It is passed through under a name that says
- * bytes, so a release reporting it in kibibytes would be reported a thousandfold
- * small — wrong rather than absent, which is the same kind of assumption
- * {@link NETWORK_UNIT} carries and is stated in the description for the same
- * reason: a memory figure with no unit cannot be compared with anything.
- *
- * Only a machine the system reported AS RUNNING is asked about. The call would
- * fail on a domain that is not there, and the state is a better answer than the
- * error text that would come back: it is the reason there is no figure, and it
- * is a fact about the machine rather than about the read.
- *
- * The three reasons for not asking are kept apart because they are different
- * facts, and only one of them is about the machine's consumption: no identifier
- * to ask by, no state to decide from, and a state that is not RUNNING.
+ * Only a machine reported RUNNING is asked: the call fails on a domain that is
+ * not there, and the state is the better reason.
  */
 async function vmMemory(
   system: SystemHandle,
@@ -1819,7 +1270,6 @@ async function vmMemory(
   }
 }
 
-/** An application as `app.query` reports it. Neither figure is readable here. */
 function fromApp(entry: AppEntry): UsageRow {
   return {
     kind: 'app',
@@ -1835,13 +1285,8 @@ function fromApp(entry: AppEntry): UsageRow {
 }
 
 /**
- * What a libvirt VM's row says about itself: the identifier its memory is read
- * by, and the middleware's own state word.
- *
- * Derived ONCE and then used both to decide the memory read and to fill the
- * entry. Deriving it twice would let the state a result reports drift from the
- * state that decided whether to read its memory, so an entry could say RUNNING
- * beside a marker saying it is not.
+ * Derived once and used both to decide the memory read and to fill the entry,
+ * so the reported state cannot contradict the memory marker.
  */
 interface VmReading {
   id: number | null;
@@ -1849,25 +1294,14 @@ interface VmReading {
 }
 
 /**
- * `status` read back as a partial of ITS OWN TYPE, which is how `vms_list` reads
- * it and is what checks the field name below against the generated client.
- * Reached through {@link property} instead it would be an unchecked string key:
- * a client that renamed the field would null every VM's state here and skip
- * every memory read with it, silently and with the fixtures still passing.
- *
- * The type declares `status` present and non-null; a system that sent neither
- * must still answer a null state rather than throw, so it is read through the
- * optional chain rather than trusted.
+ * `status` is typed, not read by string key, so a renamed field fails to
+ * compile. Declared non-null, but read through the optional chain anyway.
  */
 function vmReading(entry: VmEntry): VmReading {
   const status = entry.status as Partial<VmEntry['status']> | null | undefined;
   return { id: numberOrNull(entry.id), state: textOrNull(status?.state) };
 }
 
-/**
- * A libvirt-backed VM as `vm.query` reports it, with its reading and the memory
- * figure already taken from it.
- */
 function fromVm(entry: VmEntry, reading: VmReading, memory: MemoryRead): UsageRow {
   return {
     kind: 'vm',
@@ -1882,7 +1316,6 @@ function fromVm(entry: VmEntry, reading: VmReading, memory: MemoryRead): UsageRo
   };
 }
 
-/** An incus-backed VM as `virt.instance.query` reports it. Neither figure is readable. */
 function fromInstance(entry: VirtInstanceEntry): UsageRow {
   return {
     kind: 'vm',
@@ -1951,13 +1384,7 @@ export const reportingAppVmUsage: ReadOnlyTool = {
   requiredRole: Role.ReadOnly,
   mutating: false,
   async handler({ system }) {
-    // All three listings are issued before any is awaited, and each is caught:
-    // see `listing` for why none of them may fail the tool.
     const [apps, vms, instances] = await Promise.all([
-      // Three fields, which is every one `fromApp` reads — neither figure this
-      // tool reports is readable from an app row at all, so the rest of a row
-      // that is the catalog's bulkiest never needs to cross the wire. Written
-      // inline for the same reason the `virt.instance.query` filter below is.
       listing('app', () =>
         firstValueFrom(
           system.client.api.query('app.query', [], { select: ['id', 'name', 'state'] }),
@@ -1966,21 +1393,14 @@ export const reportingAppVmUsage: ReadOnlyTool = {
       listing('vm', () => firstValueFrom(system.client.api.query('vm.query'))),
       listing('virt_instance', () =>
         firstValueFrom(
-          // The filter is inlined so the call's own parameter types apply, as
-          // in `vms_list`: written to a `const` first it widens and no longer
-          // satisfies the filter tuple.
+          // Inlined: hoisted to a `const`, the filter widens out of the tuple type.
           system.client.api.query('virt.instance.query', [['type', '=', 'VM']]),
         ),
       ),
     ]);
 
-    // Read once, and used both to decide the memory read and to fill the entry:
-    // see {@link VmReading}.
     const readings = vms.rows.map(vmReading);
-    // One read per VM, all issued together. Only a running VM with a readable
-    // id is actually asked about; the rest resolve to their stated reason
-    // without a call, which is what keeps this bounded by the RUNNING VMs
-    // rather than by every row the stack holds.
+    // Only running VMs with a readable id make a call.
     const memories = await Promise.all(
       readings.map((reading) => vmMemory(system, reading.id, reading.state)),
     );
@@ -1989,10 +1409,8 @@ export const reportingAppVmUsage: ReadOnlyTool = {
       entries: [
         ...apps.rows.map(fromApp),
         ...vms.rows.map((entry, position) => fromVm(entry, readings[position], memories[position])),
-        // The `type` filter above is asked of the middleware; this re-checks it
-        // on what came back, as `vms_list` does. A query parameter a release
-        // does not recognise is dropped rather than refused, and the result of
-        // that is containers in a list of virtual machines.
+        // Re-checked: an unrecognised filter is dropped, not refused, which
+        // would let containers through.
         ...instances.rows.filter((entry) => entry.type === 'VM').map(fromInstance),
       ],
       failures: [apps.failure, vms.failure, instances.failure].filter(
@@ -2003,79 +1421,24 @@ export const reportingAppVmUsage: ReadOnlyTool = {
 };
 
 /**
- * `system_health_report`: the requirements' own first question, answered in one
- * call — "review all my TrueNAS systems' health and let me know of any
- * potential issues or capacity concerns".
+ * `system_health_report`: a composite over `storage_pool_status`,
+ * `storage_pool_topology`, `alerts_list` and `system_update_status`.
  *
- * It is COMPOSITE: it calls four existing tool handlers and adds no endpoint of
- * its own. `storage_pool_status` gives pool health and capacity,
- * `storage_pool_topology` the state of each device beneath those pools,
- * `alerts_list` what the system is complaining about, and
- * `system_update_status` whether it is behind. Answering the question from
- * those four separately costs four round trips and an LLM deciding which four;
- * this makes the headline feature reliable rather than emergent.
- *
- * Three properties are what the design is actually for, and each is a rule the
- * code below follows rather than an implementation detail.
- *
- * **A section that failed is present and says so.** A health report that throws
- * because one subsystem is unreachable is useless precisely when it is needed,
- * so every read is caught and its section carries `unavailable` naming the
- * reason. Nothing here rejects.
- *
- * **Counts and reasons are computed over everything; only the detail lists are
- * capped.** {@link MAX_LISTED} bounds how many pools, alerts and devices are
- * named individually, so the response has a size ceiling regardless of the
- * system. It can therefore drop the line describing a finding — it can never
- * drop the finding, which is in `reasons` and in the counts either way.
- *
- * **`OK` means every section was read and none of them raised anything.** A
- * section that could not be read, an alert at a severity this report does not
- * rank, a pool that reported no capacity: each is a reason of its own at
- * `unknown`, which makes the verdict `UNKNOWN` rather than letting an absence
- * of evidence read as evidence of health. That is the same distinction
- * `system_update_status` and `ha_status` each keep, applied to the verdict.
- *
- * **The fields are re-normalized here rather than passed through.** A composed
- * handler is typed `Promise<unknown>`, so every field is read back through a
- * guard and named explicitly — which is also what keeps a field one of those
- * four tools grows later out of this result without a change to this file.
+ * - Every read is caught; a failed section carries `unavailable`.
+ * - Counts and reasons cover everything; only detail lists are capped.
+ * - `OK` means every section was read and raised nothing; anything not
+ *   established is an `unknown` reason, making the verdict `UNKNOWN`.
+ * - Fields are re-read through guards by name, never passed through.
  */
 
-/**
- * How many pools, alerts and devices the report names individually.
- *
- * The cap is on the DETAIL LISTS ONLY — see the note above. Ten is chosen
- * against the systems this is asked about rather than as a round number: a
- * TrueNAS system has a handful of pools, and ten of the worst alerts and ten
- * failed devices are already more than a reader acts on in one sitting. Each
- * list carries a `truncated` flag saying whether it left anything out.
- */
+/** Caps the detail lists only; each carries a `truncated` flag. */
 const MAX_LISTED = 10;
 
-/**
- * The fill levels this report treats as capacity pressure.
- *
- * Both are read off ZFS's own behaviour rather than chosen here: allocation
- * performance falls away as a pool approaches full, and TrueNAS raises its own
- * `ZpoolCapacityWarning` at 80%. 90% is where the remaining headroom stops
- * being enough to resolve the problem comfortably — a pool that full cannot
- * always be relieved by deleting snapshots, because freeing space in ZFS
- * briefly needs some.
- */
+/** TrueNAS raises its own `ZpoolCapacityWarning` at 80%. */
 const CAPACITY_WARNING_PERCENT = 80;
 const CAPACITY_CRITICAL_PERCENT = 90;
 
-/**
- * The alert severities TrueNAS raises, LEAST SEVERE FIRST. The same vocabulary
- * and the same ordering `alert_settings` states for its `minimum_level`, which
- * is the field that decides whether an alert is sent anywhere; this file reads
- * the level off the alert itself.
- *
- * The list is the ordering AND the banding: position is the rank, and the two
- * constants below name where each band starts, so there is one place a level
- * can be added and no map that can disagree with the order.
- */
+/** Least severe first: position is the rank, and the bands start below. */
 const ALERT_LEVELS = [
   'INFO',
   'NOTICE',
@@ -2086,92 +1449,46 @@ const ALERT_LEVELS = [
   'EMERGENCY',
 ] as const;
 
-/** Where the critical band starts. `ERROR` and above is something already broken. */
 const CRITICAL_FROM = ALERT_LEVELS.indexOf('ERROR');
 
-/** Where the warning band starts. Below it — `NOTICE`, `INFO` — is informational. */
 const WARNING_FROM = ALERT_LEVELS.indexOf('WARNING');
 
-/** The one ZFS device state that is healthy on any vdev. */
 const DEVICE_ONLINE = 'ONLINE';
 
 /**
- * The two states that are healthy on a SPARE and nowhere else: `AVAIL` is an
- * idle spare standing by, `INUSE` one that has been swapped in for a failed
- * disk. Neither is a fault in the spare — and `INUSE` loses nothing, because
- * the disk it stood in for is itself a leaf of the same tree and is counted
- * there in whatever failed state it is in.
+ * Healthy on a spare only. `INUSE` hides nothing: the disk it replaced is a
+ * leaf of the same tree, counted in its own state.
  */
 const SPARE_STATES = ['AVAIL', 'INUSE'];
 
-/**
- * The ZFS device states that make a pool unhealthy, as
- * `storage_pool_topology`'s own description names them.
- *
- * Listed rather than derived from "not ONLINE", so that a state a later TrueNAS
- * release adds is counted as UNRANKED rather than silently as a failure or
- * silently as health. Unranked is its own count and its own reason: this report
- * says it does not know what that state means, which is the answer that can be
- * checked.
- */
+/** Listed, not "not ONLINE", so a state a later release adds is unranked. */
 const DEVICE_FAILED = ['FAULTED', 'DEGRADED', 'OFFLINE', 'UNAVAIL', 'REMOVED'];
 
-/** How severe a finding is. `unknown` is "not established", never "fine". */
+/** `unknown` is "not established", never "fine". */
 type Severity = 'critical' | 'warning' | 'unknown';
 
-/**
- * The sections of the report, each backed by exactly one composed tool and each
- * carrying an `unavailable` of its own.
- *
- * Exported because `fleet_health_rollup` composes this report and counts how many
- * of its sections could not be read: the list has to be declared once, or a
- * section added here is one that rollup silently does not know about. {@link
- * SectionName} is derived from it rather than written beside it, so a section
- * that raises a reason without being named here does not compile.
- */
+/** Exported for `fleet_health_rollup`, which counts unreadable sections. */
 export const HEALTH_SECTIONS = ['pools', 'alerts', 'disks', 'updates'] as const;
 
-/** One section of the report. */
 type SectionName = (typeof HEALTH_SECTIONS)[number];
 
-/** One thing the report found, and which section found it. */
 interface Reason {
   section: SectionName;
   severity: Severity;
   detail: string;
 }
 
-/** The verdict, worst first. `OK` is last because it is the narrowest claim. */
 type Verdict = 'CRITICAL' | 'WARNING' | 'UNKNOWN' | 'OK';
 
-/**
- * `booleanOrNull` re-reads the composed handlers' results, which arrive as
- * `Promise<unknown>`; `plural` is what makes a reason read as English at either
- * count (`1 alert` / `2 alerts`). Both are `common.ts`'s.
- */
-
-/** A section that was read, or the reason it could not be. */
 interface SectionRead<T> {
   value: T | null;
   unavailable: string | null;
 }
 
 /**
- * One composed tool's result, normalized, with a failure named rather than
- * thrown. This is the whole of why the report cannot fail because one
- * subsystem did.
- *
- * The read is passed as a thunk so that the call is made inside the `try`, which
- * keeps this correct for a handler that throws before it returns a promise at
- * all — the same reason `alerts.ts` passes its own supplementary read that way.
- *
- * `shape` runs inside the same `try`, deliberately. The composed handlers are
- * typed `Promise<unknown>`, so each reader below takes the container it is given
- * on the evidence of the tool it reads — an array of rows, or a record — and
- * reads every FIELD within it through a guard. A handler that one day answers
- * some other container makes its reader throw, and it lands in this same catch
- * and is stated as the same kind of gap. One mechanism rather than two, and no
- * branch here that no test can reach.
+ * A thunk, so a handler that throws synchronously is caught. `shape` runs in
+ * the same `try`: a handler answering an unexpected container makes its reader
+ * throw, and the section is stated as unreadable.
  */
 async function section<T>(
   read: () => Promise<unknown>,
@@ -2184,7 +1501,6 @@ async function section<T>(
   }
 }
 
-/** One pool, as this report states it. */
 interface PoolEntry {
   name: string | null;
   status: string | null;
@@ -2194,14 +1510,7 @@ interface PoolEntry {
   used_percent: number | null;
 }
 
-/**
- * The pools `storage_pool_status` reported, with the one figure this report
- * derives: how full each pool is, as a percentage of its own size.
- *
- * Null where it cannot be stated rather than zero — an unreadable size, an
- * unreadable allocation, or a size of zero, none of which is a pool with room to
- * spare. A pool whose capacity cannot be stated gets a reason of its own below.
- */
+/** `used_percent` is null, never zero, where it cannot be stated. */
 function poolEntries(answer: unknown): PoolEntry[] {
   return (answer as Record<string, unknown>[]).map((row) => {
     const size = numberOrNull(row['size_bytes']);
@@ -2220,10 +1529,9 @@ function poolEntries(answer: unknown): PoolEntry[] {
   });
 }
 
-/** How a pool with no name of its own is referred to in a reason. */
 const UNNAMED_POOL = 'a pool the system did not name';
 
-/** What the pools section finds, over every pool and not only the listed ones. */
+/** Over every pool, not only the listed ones. */
 function poolReasons(entries: PoolEntry[]): Reason[] {
   const reasons: Reason[] = [];
   for (const pool of entries) {
@@ -2266,7 +1574,6 @@ function poolReasons(entries: PoolEntry[]): Reason[] {
   return reasons;
 }
 
-/** One active alert, as this report states it. */
 interface AlertEntry {
   level: string | null;
   klass: string | null;
@@ -2274,7 +1581,6 @@ interface AlertEntry {
   dismissed: boolean | null;
 }
 
-/** The alerts `alerts_list` reported, read back through this report's own guards. */
 function alertEntries(answer: unknown): AlertEntry[] {
   return (answer as Record<string, unknown>[]).map((row) => ({
     level: textOrNull(row['level']),
@@ -2284,23 +1590,12 @@ function alertEntries(answer: unknown): AlertEntry[] {
   }));
 }
 
-/**
- * Where a level sits in {@link ALERT_LEVELS}, or -1 for one this report does not
- * rank — a level the system spelled some other way, a level a later release
- * adds, or no level at all.
- */
+/** -1 for a level this report does not rank, or none. */
 function alertRank(level: string | null): number {
   return level === null ? -1 : ALERT_LEVELS.indexOf(level as (typeof ALERT_LEVELS)[number]);
 }
 
-/**
- * How severe alerts at a rank are, or null where they are informational and
- * produce no finding at all.
- *
- * An UNRANKED level is `unknown` rather than ignored. Reading a severity this
- * report does not recognise as harmless is the fail-open worth avoiding: the
- * system raised something, and what it raised has not been established.
- */
+/** Null for informational levels. An unranked level is `unknown`, never ignored. */
 function alertSeverity(rank: number): Severity | null {
   if (rank < 0) return 'unknown';
   if (rank >= CRITICAL_FROM) return 'critical';
@@ -2308,7 +1603,7 @@ function alertSeverity(rank: number): Severity | null {
   return null;
 }
 
-/** How many alerts stand at each level, most severe first. */
+/** Most severe first. */
 function alertCounts(entries: AlertEntry[]): { level: string | null; count: number }[] {
   const counts = new Map<string | null, number>();
   for (const alert of entries) counts.set(alert.level, (counts.get(alert.level) ?? 0) + 1);
@@ -2321,14 +1616,9 @@ function alertCounts(entries: AlertEntry[]): { level: string | null; count: numb
     );
 }
 
-/** How a level the system did not name is referred to in a reason. */
 const UNNAMED_LEVEL = 'a severity the system did not name';
 
-/**
- * What the alerts section finds — one reason per level that has any alerts at
- * it, computed from the complete counts rather than from the listed alerts, so
- * the cap on `most_severe` cannot hide a level.
- */
+/** From the complete counts, so the cap on `most_severe` cannot hide a level. */
 function alertReasons(counts: { level: string | null; count: number }[]): Reason[] {
   const reasons: Reason[] = [];
   for (const { level, count } of counts) {
@@ -2348,7 +1638,6 @@ function alertReasons(counts: { level: string | null; count: number }[]): Reason
   return reasons;
 }
 
-/** One device beneath a pool, as this report states it. */
 interface DeviceEntry {
   pool: string | null;
   name: string | null;
@@ -2356,21 +1645,16 @@ interface DeviceEntry {
   status: string | null;
 }
 
-/** What the walk over every pool's vdev tree accumulates. */
 interface DeviceTally {
   total: number;
   healthy: number;
   unhealthy: number;
   unranked: number;
-  /** Every device that is not healthy, in the order the tree was walked. */
+  /** Every device not healthy, in walk order. */
   notable: DeviceEntry[];
 }
 
-/**
- * Whether a device's state is healthy, a failure, or one this report does not
- * rank. `category` is the vdev role the device sits under, which is what makes
- * a spare's own two states readable — see {@link SPARE_STATES}.
- */
+/** `category` is the vdev role, needed to read {@link SPARE_STATES}. */
 function deviceState(
   status: string | null,
   category: string | null,
@@ -2382,7 +1666,6 @@ function deviceState(
   return 'unranked';
 }
 
-/** Add one device to the tally, and to `notable` where it is not healthy. */
 function countDevice(tally: DeviceTally, entry: DeviceEntry, category: string | null): void {
   tally.total += 1;
   const state = deviceState(entry.status, category);
@@ -2396,30 +1679,13 @@ function countDevice(tally: DeviceTally, entry: DeviceEntry, category: string | 
 }
 
 /**
- * Walk one node of a vdev tree, counting its LEAVES.
+ * Counts leaves only: a degraded mirror is degraded because of a member, so
+ * counting both would report one failure twice.
  *
- * Only leaves are counted, and that is the whole reading: a grouping vdev
- * carries a status of its own, but a DEGRADED mirror is degraded BECAUSE of a
- * member, so counting both would report one failed disk as two problems. The
- * member is where the answer is, and it is what `storage_pool_topology` exists
- * to expose.
- *
- * A device being replaced nests under a `replacing` vdev, and a leaf whose disk
- * the system can no longer resolve carries a null `disk` — both are ordinary
- * here: the first is two leaves, and the second is a leaf located by its `name`
- * in the tree rather than by a disk there is none of.
- *
- * A LEAF IS A NODE WHOSE `devices` IS EMPTY, not one whose `devices` could not
- * be read. `storage_pool_topology` builds that array on every node it maps, so
- * a node carrying anything else is that tool answering a shape this one does not
- * read — and the cast below throws rather than quietly counting a grouping vdev
- * as a disk. That throw lands in {@link section}'s catch and the whole disks
- * section is stated as unreadable, which is the one mechanism this file uses for
- * every way a composed read can fail.
- *
- * A leaf whose individual FIELDS cannot be read is different and is ordinary: it
- * still counts as one device, at `unranked`, rather than dropping out of the
- * total silently.
+ * A leaf has an empty `devices`. `storage_pool_topology` builds that array on
+ * every node, so anything else throws here rather than counting a grouping
+ * vdev as a disk, and {@link section} states the disks section unreadable. A
+ * leaf with unreadable fields still counts, as unranked.
  */
 function walkDevices(
   node: Record<string, unknown>,
@@ -2444,7 +1710,6 @@ function walkDevices(
   );
 }
 
-/** Every device under every pool `storage_pool_topology` reported. */
 function deviceTally(answer: unknown): DeviceTally {
   const tally: DeviceTally = { total: 0, healthy: 0, unhealthy: 0, unranked: 0, notable: [] };
   for (const pool of answer as Record<string, unknown>[]) {
@@ -2456,7 +1721,7 @@ function deviceTally(answer: unknown): DeviceTally {
   return tally;
 }
 
-/** What the disks section finds, from the complete counts rather than the list. */
+/** From the complete counts, not the capped list. */
 function deviceReasons(tally: DeviceTally): Reason[] {
   const reasons: Reason[] = [];
   if (tally.unhealthy > 0) {
@@ -2477,14 +1742,8 @@ function deviceReasons(tally: DeviceTally): Reason[] {
 }
 
 /**
- * Whether the system is behind, as this report states it.
- *
- * `system_update_status` has TWO failure channels and both are carried here.
- * `check_error` is the update check that did not complete, and `version_error`
- * the SEPARATE read of the version the system is running now — which is why a
- * `current_version` of null needs one of them beside it to be readable at all.
- * Dropping the second would leave a system whose version read failed reporting a
- * null version, no reason, and a verdict that never noticed.
+ * Both failure channels: `check_error` for the update check, `version_error`
+ * for the separate read of the running version.
  */
 interface UpdateReport {
   update_available: boolean | null;
@@ -2494,7 +1753,6 @@ interface UpdateReport {
   version_error: string | null;
 }
 
-/** What `system_update_status` reported, read back through this report's guards. */
 function updateReport(answer: unknown): UpdateReport {
   const row = answer as Record<string, unknown>;
   return {
@@ -2507,22 +1765,8 @@ function updateReport(answer: unknown): UpdateReport {
 }
 
 /**
- * What the updates section finds — which is NOTHING when the check worked,
- * whichever answer it gave.
- *
- * An available update is reported in the section and is deliberately not a
- * finding: being one release behind is not a fault, and a verdict that read
- * `WARNING` on every well-run system with a pending update would stop carrying
- * information within a week. A check that did NOT complete is the opposite and
- * is `unknown` — that system may have been unchecked for months, which is the
- * distinction `system_update_status` exists to keep and the one worth
- * surfacing.
- *
- * The version read is the section's OTHER failure channel, and it is reported
- * the same way and independently: it is a SEPARATE read, so a system can answer
- * the update check and still fail to say what it is running now. Without this,
- * that second case is a null `current_version` with nothing beside it saying
- * why — a hole in the report the verdict never sees.
+ * An available update is not a finding: a pending update is not a fault. A
+ * check or version read that failed is `unknown`.
  */
 function updateReasons(report: UpdateReport): Reason[] {
   const reasons: Reason[] = [];
@@ -2546,15 +1790,8 @@ function updateReasons(report: UpdateReport): Reason[] {
 }
 
 /**
- * The verdict, from the reasons and from nothing else — which is what makes it
- * follow from its own sections.
- *
- * `OK` is reachable only with no reason of any kind, and every section carries a
- * reason when it could not be read, so `OK` states that everything was looked at
- * and nothing was found. `UNKNOWN` outranks it and is outranked by both real
- * findings: a problem that HAS been established is more actionable than one that
- * has not, and the unknowns stay in `reasons` at every verdict so that a
- * `CRITICAL` report still says which parts of it are incomplete.
+ * From the reasons alone. Established findings outrank `UNKNOWN`; the unknowns
+ * stay in `reasons` at every verdict.
  */
 function verdictOf(reasons: Reason[]): Verdict {
   if (reasons.some((reason) => reason.severity === 'critical')) return 'CRITICAL';
@@ -2563,7 +1800,6 @@ function verdictOf(reasons: Reason[]): Verdict {
   return 'OK';
 }
 
-/** The reason a section that could not be read contributes to the verdict. */
 function unavailableReason(name: SectionName, unavailable: string): Reason {
   return {
     section: name,
@@ -2656,8 +1892,6 @@ export const systemHealthReport: ReadOnlyTool = {
   requiredRole: Role.ReadOnly,
   mutating: false,
   async handler(ctx) {
-    // All four reads are issued before any is awaited, so none waits on the
-    // others, and each is caught: no section may fail the report.
     const [pools, alerts, disks, updates] = await Promise.all([
       section(() => poolStatus.handler(ctx, {}), poolEntries),
       section(() => alertsList.handler(ctx, {}), alertEntries),
@@ -2666,10 +1900,7 @@ export const systemHealthReport: ReadOnlyTool = {
     ]);
 
     const counts = alerts.value === null ? null : alertCounts(alerts.value);
-    // Ordered here rather than in the section, because this ordering is what
-    // makes the cap below honest: the entries that survive it are the worst
-    // ones. `sort` is stable, so alerts at the same level keep the order the
-    // system listed them in.
+    // Worst first, so the cap keeps the worst; stable within a level.
     const bySeverity =
       alerts.value === null
         ? null

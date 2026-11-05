@@ -15,57 +15,30 @@ import {
 /**
  * SMB family: who is reaching the system over SMB right now.
  *
- * The SMB counterpart of `nfs.ts`, and its own family for the reason that file
- * gives (#98): a live-session row shares no vocabulary with a share's
- * configuration, so it is not a third tool in `shares.ts`.
+ * `smb.status` is absent from `DefaultApiDirectory`, so it is reached through
+ * `client.ops.smbStatus`. On 25.10 the method is private (no roles), so a
+ * read-only session is refused and the section reports it.
  *
- * THE SEAM IS `client.ops.smbStatus` AND NOT `api.call`. `smb.status` is absent
- * from `DefaultApiDirectory` — the oldest surface, which `ApiSurface` is — and
- * present on 27+, so `api.call('smb.status', …)` does not compile here. The
- * operation dials the same method on every version, mapping a request object
- * onto its four positional params. On 25.10 the method is PRIVATE: it declares
- * no roles, so a read-only session is refused and the section reports that
- * refusal, which the description states.
+ * `SESSIONS` and `SHARES` are two reads rather than one `ALL`, whose shape the
+ * client does not declare. They are not joined: they are not one snapshot, and
+ * a join would drop a share connection whose session the other read missed.
+ * `session_id` attributes one to the other instead.
  *
- * TWO READS, NOT ONE `ALL`. `SESSIONS` answers who is connected and `SHARES`
- * (tree connects) answers to which share; the client does not declare what
- * `ALL` answers with, and it is the one level whose shape would have to be
- * guessed. Each read is a section with its own `unavailable`, `boot.ts`'s seam,
- * because they fail independently. They are NOT joined into one row per client:
- * a tree connect whose session the other read did not list — the two are not
- * one snapshot — would be dropped by a join, and a shorter list there says
- * nobody has that share open (#93). Each row carries `session_id` instead, which
- * is what attributes a share connection to a client.
- *
- * THE THIRD SECTION IS THE SERVICE'S RUN STATE, which is where this diverges
- * from `nfs_clients`. Whether `smb.status` rejects or answers `[]` while `cifs`
- * is stopped is unconfirmed, and an empty list from the second is otherwise
- * indistinguishable from a running service nobody is connected to. The state is
- * read by composing `services_status`'s handler (#44), so it is that tool's
- * reading of a service rather than a second one.
- *
- * NOTHING HERE MUTATES: closing a session or a file is out of scope, and so are
- * `LOCKS`, `BYTERANGE` and `NOTIFICATIONS`, which carry file paths.
+ * The service's run state is read too, because whether `smb.status` rejects or
+ * answers `[]` while `cifs` is stopped is unconfirmed.
  */
 
-/** What a read that answered with something other than a list is reported as. */
 const NOT_A_LIST = notAList('rows');
 
-/** What the service section says where `services_status` listed no SMB service. */
 const NO_SMB_SERVICE = 'the system listed no `cifs` service';
 
-/** The middleware's own name for the SMB service, as `services_status` reports it. */
+/** The middleware's own name for the SMB service. */
 export const SMB_SERVICE = 'cifs';
 
 /**
- * The keys of a `SESSIONS` row this tool reads.
- *
- * THESE ARE UNCONFIRMED, under #98's rule. The client types every row as
- * `Record<string, unknown>` and no live system was available, so the names are
- * the ones Samba's `smbstatus --json` publishes per session, which is where the
- * middleware's rows come from. `remote_machine` is the address; the `hostname`
- * key there is `ipv4:<address>:<port>` rather than a host name, and is not read.
- * A wrong guess costs nulls, and `unreported_fields` makes it visible.
+ * (unconfirmed) Rows are `Record<string, unknown>`; these are the keys Samba's
+ * `smbstatus --json` publishes per session. Its `hostname` key is
+ * `ipv4:<address>:<port>`, not a host name, so `remote_machine` is read.
  */
 const SESSION_KEYS = {
   sessionId: 'session_id',
@@ -73,20 +46,18 @@ const SESSION_KEYS = {
   address: 'remote_machine',
 } as const;
 
-/** The keys of a `SHARES` (tree connect) row this tool reads; unconfirmed likewise. */
+/** The keys of a `SHARES` (tree connect) row; unconfirmed likewise. */
 const SHARE_KEYS = {
   sessionId: 'session_id',
   share: 'service',
   address: 'machine',
 } as const;
 
-/** One section: what was read, or why it could not be. */
 interface Section<T> {
   unavailable: string | null;
   entries: T[] | null;
 }
 
-/** One SMB session, as this tool reports it. */
 interface SmbSession {
   session_id: string | null;
   username: string | null;
@@ -94,7 +65,6 @@ interface SmbSession {
   unreported_fields: string[] | null;
 }
 
-/** One share connection, as this tool reports it. */
 interface SmbShareConnection {
   session_id: string | null;
   share: string | null;
@@ -103,9 +73,8 @@ interface SmbShareConnection {
 }
 
 /**
- * A session id as text. `smbstatus` publishes it as a string, and a middleware
- * that parses it into a number is read too, so the two sections' ids still
- * compare equal — they are what attributes a share connection to a client.
+ * A session id as text, whether it arrives as a string or a parsed number, so
+ * the two sections' ids still compare equal.
  */
 function idOrNull(value: unknown): string | null {
   const number = numberOrNull(value);
@@ -113,9 +82,9 @@ function idOrNull(value: unknown): string | null {
 }
 
 /**
- * Reads named keys out of one open record, and names the keys it carried whose
- * value was not reported — built from the keys that produced a value, never
- * from the allowlist (#98).
+ * Reads named keys out of one open record. `unreported` is built from the keys
+ * that produced a value, not from the allowlist, so a right key with a value
+ * of the wrong type is still named.
  */
 function readKeys<K extends string>(
   row: unknown,
@@ -130,8 +99,7 @@ function readKeys<K extends string>(
     if (value !== null) reported.push(keys[field]);
     values[field] = value;
   }
-  // Null rather than empty where the row was not a record at all: empty says
-  // it was read and every key it carried is reported.
+  // Null, not empty, where the row was not a record: empty means read in full.
   return { values, unreported: record === null ? null : unreportedKeys(record, reported) };
 }
 
@@ -164,13 +132,8 @@ function readShareConnection(row: unknown): SmbShareConnection {
 }
 
 /**
- * One `smb.status` read at one info level, with a failure named rather than
- * thrown.
- *
- * Called with no filters and no options, which is what makes the middleware
- * answer with rows: `{ count: true }` gives a number and `{ get: true }` one
- * row. Either of those arriving anyway is the read failing, never an empty
- * list, so a non-list is reported exactly as a rejection is.
+ * Called with no options, so the answer should be rows; a count or single row
+ * arriving anyway is reported as a failure, never as an empty list.
  */
 async function readLevel<T>(
   system: SystemHandle,
@@ -186,11 +149,11 @@ async function readLevel<T>(
   }
 }
 
-/** The SMB service's run state, as `services_status` reports it. */
+/** The SMB service's run state, through `services_status`'s handler. */
 async function readService(system: SystemHandle): Promise<{ unavailable: string | null; state: string | null }> {
   try {
-    // The handler maps a list, so it answers with one or throws. Each row is
-    // still re-read through guards by name, as a composite does (#44).
+    // The handler answers with a list or throws; each row is still re-read
+    // through guards, as a composite does.
     const rows = (await servicesStatus.handler({ system }, {})) as unknown[];
     const row = rows
       .map(recordOrNull)
@@ -202,7 +165,6 @@ async function readService(system: SystemHandle): Promise<{ unavailable: string 
   }
 }
 
-/** How to read the result, delivered with it and not advertised. */
 const SMB_CLIENTS_RESULT_GUIDANCE =
   'THREE SECTIONS, EACH A SEPARATE READ THAT CAN FAIL ON ITS OWN, each ' +
   'carrying `unavailable`: null where it was read, otherwise why not — and ' +
@@ -250,7 +212,7 @@ export const smbClients: ReadOnlyTool = {
   requiredRole: Role.ReadOnly,
   mutating: false,
   async handler({ system }) {
-    // All three are issued before any is awaited, and none can fail the tool.
+    // None of the three reads can fail the tool.
     const [smbService, sessions, shareConnections] = await Promise.all([
       readService(system),
       readLevel(system, 'SESSIONS', readSession),

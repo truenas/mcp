@@ -87,8 +87,7 @@ export function guardSystem(handle: SystemHandle): GuardedSystem {
       }),
     );
   const ended = (source: Observable<unknown>): Observable<unknown> => source.pipe(takeUntil(aborted));
-  // An operation may be composed of stages, a later one not yet dialled, so
-  // unsubscribing it can leave it half done (see #173 in CLAUDE.md).
+  // A started operation is never unsubscribed (see above); only a later one is skipped.
   const started = (source: Observable<unknown>): Observable<unknown> =>
     defer(() => (reason === null ? source : EMPTY));
 

@@ -3,14 +3,7 @@ import { Role } from '@/interfaces';
 import { fakeSystem, failingSystem } from '@/testing/fake-systems';
 import { scheduledTaskSetEnabled } from '@/tools/index';
 
-/**
- * `scheduled_task_set_enabled`'s tests live here rather than in
- * `tasks.spec.ts`, which is the #87 split exception and is CHECKED rather than
- * felt: `tasks.spec.ts` was 1,352 lines before this ticket and this block is
- * several hundred more, so the merged file crosses the 1,500-line trigger where
- * #97's fourth tool did not. The split is by tool, so the filename says exactly
- * what is in it; the four listing tools stay where they are.
- */
+/** Split out of `tasks.spec.ts` by tool, to keep that file under 1,500 lines. */
 
 /** The kinds, with the two methods each and a row shaped the way its table is. */
 const kinds = [
@@ -554,7 +547,7 @@ describe('scheduled_task_set_enabled', () => {
     });
 
     it("does not repeat a cron job's command anywhere in the plan, switching on or off", async () => {
-      // It can hold an inlined secret (#121, kept by truenas-mcp#71).
+      // It can hold an inlined secret.
       const cron = kinds[3];
       const offRow = { ...cron.row, enabled: false };
       for (const plan of [

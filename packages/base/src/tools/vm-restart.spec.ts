@@ -5,9 +5,7 @@ import { PlanStep, SystemHandle, ToolContext } from '@/catalog/tool';
 import { vmRestart } from '@/tools/index';
 
 /**
- * `vm_restart`'s tests live here rather than in `vms.spec.ts` under the #87
- * split trigger — see `vm-start.spec.ts` for the measurement — and the fake
- * system is local for the reason `vm-stop.spec.ts` gives about its own.
+ * The fake system is local for the reason `vm-stop.spec.ts` gives about its own.
  *
  * What this file is mostly about is the two decisions the middleware makes on
  * the caller's behalf and `vm.restart`'s own params do not mention. Nothing in
@@ -124,8 +122,8 @@ describe('vm_restart', () => {
     });
 
     it('says the account is read from the implementation and is not checkable here', () => {
-      // #120: an effect established somewhere this repository cannot check is
-      // stated AS THAT, never settled.
+      // An effect established somewhere this repository cannot check is
+      // stated as that, never settled.
       expect(vmRestart.description).toContain('NEITHER OF THOSE IS ON THIS API SURFACE');
       expect(vmRestart.description).toContain('NOT SOMETHING THIS CATALOG CAN CHECK');
     });

@@ -1,5 +1,5 @@
 export interface ShutdownDeps {
-  /** Drains pending audit writes (ER-172 S3.3). */
+  /** Drains pending audit writes. */
   flush(): Promise<void>;
   /** Closes the registry's API clients. */
   close(): void;

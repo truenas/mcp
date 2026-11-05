@@ -27,71 +27,30 @@ import {
   requiredId,
 } from '@/tools/common';
 
-/**
- * Virtual machines a system runs, with the state each is in and the CPU and
- * memory it has been given.
- *
- * `apps_list` covers half of what runs on a modern TrueNAS. This is the other
- * half, and without it an assistant asked what a system is doing answers from
- * the apps alone and reports an incomplete picture as a complete one.
- *
- * TWO STACKS, BOTH PRESENT ON THE VERSION THE CLIENT IS TYPED AGAINST. TrueNAS
- * carries the older libvirt-backed VMs under `vm.*` and the newer
- * incus-backed instances under `virt.*`, and both `vm.query` and
- * `virt.instance.query` are in the pinned client's call directory for the
- * default (oldest supported) API surface. Which one a given system's VMs
- * actually live in is a per-system fact this cannot know in advance, so both
- * are read and every row says which stack it came from. Reading one alone
- * would answer "no virtual machines" on a system whose VMs are all in the
- * other, which is the failure this tool exists to prevent.
- *
- * `virt.instance.query` also returns containers. They are filtered out: this
- * tool is about virtual machines, and an incus container is closer to what
- * `apps_list` already reports than to a VM.
- *
- * The mapping is an allowlist rather than a trim, as in `apps.ts` and
- * `disks.ts`. Size is the reason here rather than secrecy: a `virt.instance`
- * row carries the whole `raw` incus configuration, its `environment` map, its
- * image metadata and its aliases, and a `vm.query` row carries every device
- * attached to the VM. Naming the output fields is what keeps all of that out of
- * the tool result, and what stops a field a later TrueNAS release adds
- * appearing without a change to this file.
+/*
+ * TrueNAS carries libvirt-backed VMs under `vm.*` and incus-backed instances
+ * under `virt.*`, both on the oldest API surface. Which one a system uses is
+ * not knowable in advance, so the read tools read both and tag each row.
+ * Rows are mapped through an allowlist: a `virt.instance` row carries the
+ * whole raw incus config and environment, a `vm.query` row every device.
  */
 
-/** Which of the two stacks a row was read from. */
 type VmSource = 'vm' | 'virt_instance';
 
-/**
- * `recordOrNull` from `common.ts` is what stops a reported-as-null `status`
- * being indexed, and its exclusion of arrays matters here: the one thing read
- * through it is a VM's status record, and reading a list as one would answer
- * null for every field rather than saying the shape was not what this tool
- * reads.
- */
-
-/** A read that did not complete, named by the stack it was against. */
 interface VmFailure {
   source: VmSource;
   error: string;
 }
 
-/** A read that produced rows, or the failure that stopped it. */
 interface Attempt<T> {
   value: T | null;
   failure: VmFailure | null;
 }
 
 /**
- * One stack's read, with a failure caught and named rather than thrown.
- *
- * The read is passed as a thunk so that the call is made inside the `try`, which
- * keeps this correct for a read that throws before it returns a promise at all.
- *
- * NEITHER READ IS ALLOWED TO FAIL THE TOOL, which is the difference from
- * `block.ts`, where the subsystems read is primary and a denied read is raised.
- * Here there is no primary: a system may legitimately have only one of the two
- * stacks, so a stack that could not be read is reported as a failure beside
- * whatever the other stack answered rather than losing that answer too.
+ * One stack's read, with a failure caught and returned. The thunk keeps a
+ * synchronous throw inside the `try`. Neither stack is primary, so neither
+ * read may fail the tool.
  */
 async function attempt<T>(source: VmSource, read: () => Promise<T>): Promise<Attempt<T>> {
   try {
@@ -101,31 +60,13 @@ async function attempt<T>(source: VmSource, read: () => Promise<T>): Promise<Att
   }
 }
 
-/** MiB to bytes, the one unit conversion this file makes. */
 const BYTES_PER_MIB = 1024 * 1024;
 
-/**
- * The row each stack answers with, taken from the API surface the tools are
- * typed against rather than named or restated here.
- *
- * Derived rather than declared so that the field names below are checked
- * against the generated client. Reading a row as a bare `Record<string,
- * unknown>` would compile whatever it was asked for, so a regenerated client
- * that renames a field — which is how these types have moved before — would
- * turn every value read under the old name into a null, with no build error
- * and with tests that pass because their fixtures are written by hand against
- * the same old names.
- *
- * The values are still read through the guards below rather than trusted. The
- * types describe what the middleware is documented to send, and a tool that
- * throws because a system sent something else is worse than one that reports
- * the field it could not read.
- */
+// Derived from the client so a renamed field fails the build instead of
+// silently reading null. Values are still read through the guards.
 type VmEntry = ApiSurface['call']['vm.query']['entity'];
 type VirtInstanceEntry = ApiSurface['call']['virt.instance.query']['entity'];
 
-/** One virtual machine, in the shape this tool reports it, whichever stack it
- * was read from. */
 interface VmRow {
   source: VmSource;
   id: string | number | null;
@@ -140,18 +81,9 @@ interface VmRow {
 }
 
 /**
- * The total number of virtual CPUs a libvirt-backed VM has been given.
- *
- * TrueNAS stores the allocation as three numbers and the VM sees their product:
- * `vcpus` virtual sockets, each of `cores` cores, each of `threads` threads.
- * Reporting `vcpus` alone would understate a VM configured 1 × 2 × 2 by a
- * factor of four, and that field's name makes the understatement look like the
- * answer, so the product is what is reported.
- *
- * All three have to be readable numbers. A missing component is not treated as
- * one: a defaulted-to-1 guess is indistinguishable in the result from a value
- * the system actually reported, and a null says plainly that the count could
- * not be stated.
+ * A libvirt VM's vCPU total: sockets × cores × threads, which is what the
+ * guest sees (`vcpus` alone is only the sockets). Null unless all three are
+ * readable; a missing component is not defaulted to 1.
  */
 function totalVcpus(sockets: unknown, cores: unknown, threads: unknown): number | null {
   const values = [numberOrNull(sockets), numberOrNull(cores), numberOrNull(threads)];
@@ -160,23 +92,12 @@ function totalVcpus(sockets: unknown, cores: unknown, threads: unknown): number 
 }
 
 /**
- * A libvirt-backed VM as `vm.query` reports it.
- *
- * `memory` and `min_memory` are MiB on this stack and bytes on the other, which
- * is the one place the two disagree about what a number means. Both are
- * reported here in bytes so that a caller comparing two VMs is comparing the
- * same quantity. THE MiB READING IS TrueNAS'S DOCUMENTED UNIT FOR THIS FIELD
- * AND IS NOT CARRIED BY THE PINNED CLIENT'S TYPES, which describe it as a bare
- * `number`; it is unconfirmed against a live middleware.
- *
- * `min_memory` is the floor of a memory range: where it is set the VM is
- * guaranteed that much and may be given up to `memory`, so reporting the
- * maximum alone would overstate what the VM is actually holding.
+ * `memory` and `min_memory` are MiB on this stack (TrueNAS's documented unit,
+ * not in the client's types; unconfirmed) and converted to bytes to match the
+ * virt stack.
  */
 function fromVmStack(entry: VmEntry): VmRow {
-  // The type declares `status` present and non-null; a system that reported
-  // neither must answer null states rather than throw. Read back as a partial
-  // of its own type so that the two names below are checked too.
+  // Typed non-null, but a missing `status` must give null states, not throw.
   const status = (recordOrNull(entry.status) ?? {}) as Partial<VmEntry['status']>;
   const memory = numberOrNull(entry.memory);
   const minMemory = numberOrNull(entry.min_memory);
@@ -184,19 +105,12 @@ function fromVmStack(entry: VmEntry): VmRow {
     source: 'vm',
     id: numberOrNull(entry.id),
     name: textOrNull(entry.name),
-    // The middleware's own word for the state. `domain_state` beside it is
-    // libvirt's, and the two are reported separately rather than merged
-    // because they are different vocabularies and a caller cannot tell which
-    // one arrived once they share a field.
+    // The middleware's and libvirt's vocabularies, kept apart.
     state: textOrNull(status.state),
     domain_state: textOrNull(status.domain_state),
     vcpus: totalVcpus(entry.vcpus, entry.cores, entry.threads),
-    // This stack has a `cpuset` of its own, and it is deliberately not
-    // reported here: on this stack pinning is a separate fact from the vCPU
-    // count, which `vcpus` above always states, whereas `cpu_set` exists to
-    // say that a count could not be stated BECAUSE a set was given instead.
-    // Filling it from `cpuset` would make the column mean two things. Which
-    // host CPUs a VM is pinned to is a question this tool does not answer.
+    // Not filled from `cpuset`: `cpu_set` means "a set was given instead of a
+    // count", and here the count is always stated.
     cpu_set: null,
     memory_bytes: memory === null ? null : memory * BYTES_PER_MIB,
     min_memory_bytes: minMemory === null ? null : minMemory * BYTES_PER_MIB,
@@ -205,18 +119,8 @@ function fromVmStack(entry: VmEntry): VmRow {
 }
 
 /**
- * An incus-backed VM as `virt.instance.query` reports it.
- *
- * `cpu` is a single string covering two different facts: a plain count
- * (`"4"`), or a set of host CPUs the instance is pinned to (`"0-3"`, `"1,3"`).
- * Only the first is a vCPU count, so only the first fills `vcpus`; a set is
- * reported verbatim as `cpu_set` and leaves `vcpus` null rather than having its
- * members counted here, because that count is an inference about how the host
- * expands the range and not something the system said.
- *
- * `memory` is already bytes on this stack and is passed through. There is no
- * memory floor in this record, so `min_memory_bytes` is null — which is the
- * absence of a range rather than an unreadable one, and the description says so.
+ * `cpu` is either a count (`"4"`) or a pinned host CPU set (`"0-3"`); a set
+ * goes to `cpu_set` verbatim and is not counted. `memory` is already bytes.
  */
 function fromVirtStack(entry: VirtInstanceEntry): VmRow {
   const cpu = textOrNull(entry.cpu);
@@ -226,8 +130,6 @@ function fromVirtStack(entry: VirtInstanceEntry): VmRow {
     id: textOrNull(entry.id),
     name: textOrNull(entry.name),
     state: textOrNull(entry.status),
-    // libvirt's domain state has no counterpart on this stack; `status` above
-    // already distinguishes ERROR from STOPPED on its own.
     domain_state: null,
     vcpus: plainCount,
     cpu_set: plainCount === null ? cpu : null,
@@ -296,16 +198,11 @@ export const vmsList: ReadOnlyTool = {
   requiredRole: Role.ReadOnly,
   mutating: false,
   async handler({ system }) {
-    // Both reads are issued before either is awaited, so neither waits on the
-    // other, and each is caught: see `attempt` for why neither may fail the
-    // tool.
     const [vms, instances] = await Promise.all([
       attempt('vm', () => firstValueFrom(system.client.api.query('vm.query'))),
       attempt('virt_instance', () =>
         firstValueFrom(
-          // The filter is inlined so the call's own parameter types apply:
-          // written to a `const` first it widens and no longer satisfies the
-          // filter tuple, as in `storage.ts`.
+          // Inline: a hoisted const widens and fails the filter tuple type.
           system.client.api.query('virt.instance.query', [['type', '=', 'VM']]),
         ),
       ),
@@ -318,11 +215,8 @@ export const vmsList: ReadOnlyTool = {
     return {
       vms: [
         ...(vms.value ?? []).map(fromVmStack),
-        // The `type` filter above is asked of the middleware; this re-checks
-        // it on what came back. A query parameter a release does not
-        // recognise is dropped rather than refused, and the result of that is
-        // containers in a list of virtual machines — indistinguishable from a
-        // filter that matched everything.
+        // Re-checked: an unrecognised filter is dropped, which would let
+        // containers through.
         ...(instances.value ?? []).filter((instance) => instance.type === 'VM').map(fromVirtStack),
       ],
       failures,
@@ -330,78 +224,29 @@ export const vmsList: ReadOnlyTool = {
   },
 };
 
-/**
- * The recent log output of one libvirt-backed virtual machine.
- *
- * "The VM will not boot" is unanswerable without its log, and the log is the
- * one thing `vms_list` deliberately does not carry.
- *
- * ONE STACK, NOT TWO. `vms_list` reads both of the stacks TrueNAS runs VMs
- * under; this reads only the older libvirt-backed one. `vm.log_file_path` is
- * the only endpoint on the API surface that names a VM's log and there is no
- * counterpart under `virt.*`, so an incus-backed instance has no retrievable
- * log here at all. A name matching one of those is an error saying so rather
- * than an empty log: only one of those two answers means the VM has written
- * nothing.
- *
- * THE CONTENT COMES THROUGH THE FILE SEAM, NOT THE API. `vm.log_file_path`
- * answers a path and nothing else, and every content-bearing endpoint on this
- * surface is a job whose payload leaves out of band. `SystemHandle.files` is
- * how a tool reads bytes (route (a) of #72; `CLAUDE.md` carries the decision).
- * It is optional, and a deployment that wired none is told so rather than
- * answered with an empty log.
- *
- * A LOG IS UNBOUNDED AND A CONTEXT WINDOW IS NOT, which is why the line count
- * is a requirement of this tool rather than a refinement. The seam bounds the
- * bytes it will read, this bounds the lines it will return, and `truncated`
- * says when the pair of them left something out.
- *
- * The audit trail records a tool's arguments and, per system, `ok` or the
- * error message — never the result (`AuditEvent`). So log content does not
- * reach it, and nothing thrown here quotes a line of the file: a failure names
- * the VM and the path, which the caller either supplied or can already see.
- *
- * `log_error` is the seam's own message and is safe to return for the same
- * reason. `FileContentError` never quotes the download URL, which carries a
- * single-use token, and puts the adapter's own message — which can name that
- * URL — on `cause` instead. `errorText` reads `message` and never `cause`, so
- * the token cannot arrive in a result through here. That guard now lives in
- * `common.ts` rather than in this file, so it is a reader of `cause` added
- * THERE that would break this, not merely a test — and it would break it for
- * every tool at once.
+/*
+ * vm_logs: only the libvirt stack has a log endpoint (`vm.log_file_path`, a
+ * path only); the bytes come through `SystemHandle.files`. Nothing thrown here
+ * quotes a log line, since error messages reach the audit trail. `log_error`
+ * is safe to return because `errorText` reads `message`, never `cause`, which
+ * is where the content reader keeps the token-bearing download URL.
  */
 
-/** Lines returned when the caller names no bound. */
 const DEFAULT_LOG_LINES = 100;
-
-/** The most lines a caller may ask for. */
 const MAX_LOG_LINES = 1000;
 
 /**
- * How far the read got, so that an empty `lines` cannot be read as a VM that
- * logged nothing when it is a log this tool never saw.
- *
- * THERE IS NO STATE HERE FOR "THE FILE IS NOT THERE YET", and that is a
- * property of what reaches this tool rather than a distinction not worth
- * drawing. `FileContentError` separates an absent path from an unreadable one
- * on `errname`, and `SystemError.errname` is null for every API failure today —
- * the client flattens a JSON-RPC error to a plain message before it reaches the
- * core, and restoring it is an upstream change. So a log file that does not
- * exist arrives here as indistinguishable from one that could not be opened,
- * and both are `UNREADABLE` carrying what the system said. Splitting them on
- * the text of that message would be a guess, and the wrong half of it would
- * report a permission failure as a machine that has never logged anything.
+ * There is no "file not there yet" state: an absent file and an unreadable
+ * one are both `UNREADABLE`. Splitting them on message text would be a guess.
  */
 type VmLogStatus = 'READ' | 'NO_LOG_PATH' | 'UNREADABLE';
 
-/** One VM's log, in the shape this tool reports it. */
 interface VmLog {
   source: 'vm';
   id: number;
   name: string | null;
   log_path: string | null;
   log_status: VmLogStatus;
-  /** What the system said about a log it would not give up, or null. */
   log_error: string | null;
   requested_lines: number;
   lines: string[];
@@ -409,15 +254,8 @@ interface VmLog {
 }
 
 /**
- * The line bound the caller asked for, or the default where they asked for
- * none.
- *
- * Strict, as `audit_log_query` is about its own `since` and for the same
- * reason: a bound that cannot be read is not a request for the default one. A
- * caller who asks for 1000 lines and is quietly given 100 has no way to tell
- * that from a log holding only 100, and a bound above the maximum is a request
- * this tool cannot honour rather than one it can round down. Null and undefined
- * are the argument being absent, which is what the default is for.
+ * Strict: an unreadable or out-of-range bound is an error, not the default or
+ * a clamp, since a quietly smaller answer looks like a shorter log.
  */
 function requestedLines(raw: unknown): number {
   if (raw == null) return DEFAULT_LOG_LINES;
@@ -427,14 +265,7 @@ function requestedLines(raw: unknown): number {
   return raw;
 }
 
-/**
- * The VM the caller named, as text to match on.
- *
- * A number is accepted as well as a string because the id of a VM on this stack
- * IS a number and a caller reading one out of `vms_list` will send it as one;
- * it is matched as text either way, against both the name and the id, since a
- * caller has no way to say which of the two they meant.
- */
+/** A name or numeric id, as text; matched against both name and id. */
 function requestedVm(raw: unknown): string {
   if (typeof raw === 'number' && Number.isInteger(raw)) return String(raw);
   if (typeof raw !== 'string' || raw.length === 0) {
@@ -443,24 +274,17 @@ function requestedVm(raw: unknown): string {
   return raw;
 }
 
-/** Whether a row is the one asked for, by name or by id. */
 function matchesVm(row: VmRow, selector: string): boolean {
   return row.name === selector || (row.id !== null && String(row.id) === selector);
 }
 
-/** How a match is named in a message about several of them. */
 function describeMatch(row: VmRow): string {
   return `${row.name ?? 'an unnamed VM'} (id ${row.id === null ? 'unknown' : String(row.id)})`;
 }
 
 /**
- * Every libvirt-backed VM on the system.
- *
- * Unlike `vms_list`, a read that fails is fatal here rather than reported
- * beside an answer: this tool has one question and a list it could not read is
- * not evidence that the VM asked about does not exist. The message says which
- * it was, because the two are indistinguishable to a caller who only sees a
- * name they gave being rejected.
+ * Fatal on failure, unlike `vms_list`: an unread list is not evidence the VM
+ * does not exist.
  */
 async function libvirtVms(system: SystemHandle, selector: string): Promise<VmRow[]> {
   try {
@@ -476,13 +300,8 @@ async function libvirtVms(system: SystemHandle, selector: string): Promise<VmRow
 }
 
 /**
- * Whether the name belongs to an incus-backed instance instead.
- *
- * Read only once the libvirt stack has already answered without a match, so
- * that the ordinary case costs one query rather than two. Its own failure is
- * caught and reported in the not-found message rather than raised: not finding
- * the VM is still the answer, and the failure is what stops that answer being
- * "it does not exist anywhere".
+ * Whether the name is an incus instance instead; read only after the libvirt
+ * stack found no match. Its failure is reported in the not-found message.
  */
 async function incusMatch(
   system: SystemHandle,
@@ -490,9 +309,7 @@ async function incusMatch(
 ): Promise<Attempt<VmRow | undefined>> {
   const read = await attempt('virt_instance', () =>
     firstValueFrom(
-      // Inlined for the reason `vms_list` gives, and re-checked below for the
-      // reason it re-checks: a filter a release does not recognise is dropped
-      // rather than refused, and a container is not a virtual machine.
+      // Inline, and re-checked below: an unrecognised filter is dropped.
       system.client.api.query('virt.instance.query', [['type', '=', 'VM']]),
     ),
   );
@@ -505,7 +322,6 @@ async function incusMatch(
   };
 }
 
-/** Where the system keeps this VM's log, or null where it names none. */
 async function logFilePath(
   system: SystemHandle,
   id: number,
@@ -578,9 +394,7 @@ export const vmLogs: ReadOnlyTool = {
     type: 'object',
     properties: {
       vm: {
-        // `oneOf` rather than a type list, as the catalog's own `systems`
-        // argument spells the same union: an array-valued `type` is valid JSON
-        // Schema and is outside the subset several provider APIs accept.
+        // `oneOf`, not a type array: several provider APIs reject the latter.
         oneOf: [{ type: 'string' }, { type: 'integer' }],
         description:
           'The virtual machine to read, by name or by numeric id, as ' +
@@ -599,16 +413,9 @@ export const vmLogs: ReadOnlyTool = {
   requiredRole: Role.ReadOnly,
   mutating: false,
   async handler({ system }, args) {
-    // Both arguments are read before anything is called, so an unreadable one
-    // is an error rather than a system asked a question this tool then throws
-    // the answer to.
     const wanted = requestedLines(args['lines']);
     const selector = requestedVm(args['vm']);
     const files = system.files;
-    // Checked before the first call, because it is a fact about how this
-    // deployment was assembled rather than about the VM asked for — and a
-    // missing reader would otherwise be discovered only after the VM had been
-    // found, which is a slower way to say the same thing.
     if (files === undefined) {
       throw new Error(
         'This deployment cannot read file content from a system, so no VM log can be ' +
@@ -629,8 +436,6 @@ export const vmLogs: ReadOnlyTool = {
       }
       throw new Error(
         `No libvirt-backed virtual machine matching "${selector}" exists on this system` +
-          // Said only where it is true: an incus stack that could not be read
-          // is why "it exists nowhere" is not what was established here.
           (other.failure === null
             ? ''
             : `, and the incus stack could not be read to say whether it holds one: ${other.failure.error}`),
@@ -644,9 +449,7 @@ export const vmLogs: ReadOnlyTool = {
       );
     }
     const target = matches[0];
-    // `VmRow.id` spans both stacks and is a string on the other one; on this
-    // one it is a number or nothing at all. Reaching here without one is a
-    // match made on the name alone, and the log can only be asked for by id.
+    // A name-only match with no id: the log can only be asked for by id.
     const id = target.id;
     if (typeof id !== 'number') {
       throw new Error(
@@ -654,7 +457,6 @@ export const vmLogs: ReadOnlyTool = {
           'file can only be located by id.',
       );
     }
-    /** Every answer this tool gives, so that all three carry the same fields. */
     const answer = (
       log_path: string | null,
       log_status: VmLogStatus,
@@ -679,94 +481,38 @@ export const vmLogs: ReadOnlyTool = {
       const tail = await files.readTail(path, wanted);
       return answer(path, 'READ', tail.lines, tail.truncated);
     } catch (reason) {
-      // Reported rather than raised, because the commonest reason a named log
-      // file will not open is that the VM has not written one yet — which is an
-      // answer about the machine and not a fault. It is not raised as an empty
-      // log either: `log_status` is what stops an empty `lines` here being read
-      // as a VM that logged nothing, since this cannot tell an absent file from
-      // an unreadable one (see `VmLogStatus`). Identifying the machine is the
-      // part that still throws: a system that could not be asked its VMs, or
-      // where its log lives, was never in a position to answer at all.
+      // Reported, not raised: the commonest cause is a VM that has not logged
+      // yet, which is an answer about the machine.
       return answer(path, 'UNREADABLE', [], false, errorText(reason));
     }
   },
 };
 
-/**
- * The virtual hardware attached to each VM: disks, network interfaces, display
- * devices and passthrough hardware.
- *
- * `vms_list` reports what a VM has been given — its state, its CPUs, its memory
- * — and nothing about what is attached to it, so "what disk is it booting
- * from", "which bridge is its NIC on" and "what PCI device is passed through to
- * it" are what this answers and `vms_list` cannot. They are also where "why
- * will this VM not start" usually bottoms out: a missing disk, a NIC on an
- * interface that no longer exists, a passthrough device the host has claimed.
- *
- * ONE STACK, NOT TWO, which is the same split `vm_logs` has and for the same
- * reason. `vm.device.query` is the libvirt surface, so this reports devices for
- * the machines `vms_list` reports with `source` `vm`. The incus-backed
- * instances keep their devices inside the `virt.instance` record this catalog
- * deliberately does not forward, and nothing here reports them.
- *
- * EACH DEVICE KIND IS MAPPED THROUGH ITS OWN ALLOWLIST rather than through one
- * flattened row unioning every kind's fields. A flattened row would be mostly
- * nulls on every device — a NIC has none of a disk's fields — and would absorb
- * a field a later TrueNAS release adds to any one of the kinds. So the `dtype`
- * the middleware discriminates on survives into the result, and `attributes`
- * carries only the fields that kind actually has.
- *
- * `attributes` is null for a `dtype` this tool has no mapping for, and that is
- * a case to expect rather than a defensive branch: the pinned client already
- * declares an eighth kind, `ISCSI_DISK`, on the device shape the `vm.device`
- * added and changed events carry, while leaving it out of the one
- * `vm.device.query` answers with. A caller that treats a null
- * `attributes` as "this device has no configuration" would report an
- * iSCSI-backed disk as an empty device.
+/*
+ * vm_devices: libvirt stack only (incus devices live in the `virt.instance`
+ * record, which is not forwarded). Each `dtype` has its own allowlist rather
+ * than one flattened row. A null `attributes` for an unmapped `dtype` is
+ * expected: the client already declares `ISCSI_DISK` on the device event
+ * shape but not on what `vm.device.query` answers.
  */
 
-/** One device as `vm.device.query` reports it, derived from the call (#91). */
 type VmDeviceEntry = ApiSurface['call']['vm.device.query']['entity'];
 
-/** The discriminated union of everything a device's `attributes` can be. */
 type VmDeviceAttributes = VmDeviceEntry['attributes'];
 
-/**
- * One member of that union, as a partial.
- *
- * Partial because the declared shape is what the middleware is documented to
- * send rather than the value received, and every field below is read through a
- * guard anyway. Derived rather than named because the generator suffixes a
- * colliding interface `$1`/`$2`/`$N` and the suffix a type carries in one
- * release is not the one it carries in the next (#91) — but the FIELD names
- * still want checking against the generated client, which is what this gives
- * the seven readers below.
- */
+// Derived, not named: generated interface suffixes (`$1`, `$2`) change between
+// releases, and this still checks the field names.
 type AttributesOf<D extends VmDeviceAttributes['dtype']> = Partial<
   Extract<VmDeviceAttributes, { dtype: D }>
 >;
 
-/** A CD-ROM image attached to the VM. */
 interface CdromAttributes {
   path: string | null;
 }
 
 /**
- * A display device — the graphical console the VM is reachable on.
- *
- * `password` IS DELIBERATELY NOT REPORTED, IN ANY FORM. It is the passphrase
- * the SPICE or VNC console is protected with, declared `string | null` beside
- * the display's ordinary settings with nothing in the type saying it is a
- * credential, and tool arguments and results are recorded verbatim in the audit
- * trail (S3.3) — the same reasoning that keeps a cloud backup's passphrase and
- * an rsync task's private key out of `automated_tasks_list` (#97). Naming the
- * fields one by one rather than trimming the record is what keeps it out, and
- * a later release adding a second credential-shaped field here is kept out by
- * the same mechanism rather than by anyone noticing.
- *
- * This is not the console access path either: `vm.get_display_devices` and
- * `vm.get_display_web_uri` mint access to a running console and are in no tool
- * here. What this reports is where the console is configured to listen.
+ * The console's `password` is never reported, in any form: it is a credential
+ * typed as a plain string, and results reach the model and transcript.
  */
 interface DisplayAttributes {
   type: string | null;
@@ -777,7 +523,6 @@ interface DisplayAttributes {
   resolution: string | null;
 }
 
-/** A virtual network interface. */
 interface NicAttributes {
   type: string | null;
   nic_attach: string | null;
@@ -785,19 +530,11 @@ interface NicAttributes {
   trust_guest_rx_filters: boolean | null;
 }
 
-/** A host PCI device passed through to the VM. */
 interface PciAttributes {
   pptdev: string | null;
 }
 
-/**
- * The fields a RAW file and a zvol-backed disk describe identically.
- *
- * Shared because these five say the same thing on both kinds and are read the
- * same way, not because the two kinds share a row: each still has its own
- * allowlist below and its own fields beside these. `type` is the emulated
- * controller (`AHCI`, `VIRTIO`) and is unrelated to `dtype`.
- */
+/** Fields RAW and DISK share; `type` is the emulated controller, not `dtype`. */
 interface DiskFileAttributes {
   type: string | null;
   logical_sectorsize: number | null;
@@ -806,7 +543,6 @@ interface DiskFileAttributes {
   serial: string | null;
 }
 
-/** A raw disk image file on the host's filesystem. */
 interface RawAttributes extends DiskFileAttributes {
   path: string | null;
   exists: boolean | null;
@@ -814,7 +550,6 @@ interface RawAttributes extends DiskFileAttributes {
   size: number | null;
 }
 
-/** A disk backed by a zvol or a device path. */
 interface DiskAttributes extends DiskFileAttributes {
   path: string | null;
   create_zvol: boolean | null;
@@ -822,10 +557,8 @@ interface DiskAttributes extends DiskFileAttributes {
   zvol_volsize: number | null;
 }
 
-/** The nested record a USB device names its host hardware in. */
 type UsbIdentifiers = NonNullable<AttributesOf<'USB'>['usb']>;
 
-/** A USB device passed through to the VM. */
 interface UsbAttributes {
   controller_type: string | null;
   device: string | null;
@@ -833,7 +566,6 @@ interface UsbAttributes {
   product_id: string | null;
 }
 
-/** Whatever kind of device this row turned out to be. */
 type DeviceAttributes =
   | CdromAttributes
   | DisplayAttributes
@@ -843,7 +575,6 @@ type DeviceAttributes =
   | DiskAttributes
   | UsbAttributes;
 
-/** One attached device, in the shape this tool reports it. */
 interface VmDeviceRow {
   id: number | null;
   vm: number | null;
@@ -852,7 +583,6 @@ interface VmDeviceRow {
   attributes: DeviceAttributes | null;
 }
 
-/** The five fields a RAW file and a DISK describe the same way. */
 function diskFileAttributes(held: AttributesOf<'RAW'> | AttributesOf<'DISK'>): DiskFileAttributes {
   return {
     type: textOrNull(held.type),
@@ -864,19 +594,8 @@ function diskFileAttributes(held: AttributesOf<'RAW'> | AttributesOf<'DISK'>): D
 }
 
 /**
- * One device's configuration, read through the allowlist for its own kind.
- *
- * Null for a `dtype` this tool has no mapping for — see the file comment above
- * for why that is an expected answer rather than an unreachable branch. The
- * `dtype` itself is reported beside it either way, so a caller can tell a kind
- * that was not mapped from a device whose configuration could not be read at
- * all.
- *
- * Each arm states the kind it is building, which is what makes the allowlists
- * separate to the compiler rather than only in the reading: returned into the
- * bare union, a field belonging to another kind would satisfy that kind's
- * member and compile, which is exactly the flattened row this is written to
- * avoid.
+ * Null for an unmapped `dtype`. Each arm's `satisfies` keeps the allowlists
+ * separate: returned into the bare union, another kind's field would compile.
  */
 function readAttributes(dtype: string, held: Record<string, unknown>): DeviceAttributes | null {
   switch (dtype) {
@@ -930,13 +649,7 @@ function readAttributes(dtype: string, held: Record<string, unknown>): DeviceAtt
     }
     case 'USB': {
       const usb = held as AttributesOf<'USB'>;
-      // The identifiers are one level down, in a record the client declares
-      // optional and nullable. Read back as a partial of that record's own
-      // declared type for the reason the envelope is: read by string index
-      // instead, a regenerated client renaming either key would null both
-      // silently, with no build error and with fixtures written by hand
-      // against the same old names. Both are null where the record held none,
-      // which is the same answer this file gives for every unreadable field.
+      // Typed as a partial so a renamed key fails the build.
       const identifiers = (recordOrNull(usb.usb) ?? {}) as Partial<UsbIdentifiers>;
       return {
         controller_type: textOrNull(usb.controller_type),
@@ -951,24 +664,11 @@ function readAttributes(dtype: string, held: Record<string, unknown>): DeviceAtt
 }
 
 /**
- * One device row.
- *
- * The envelope is read back as a partial of the derived entity so the four
- * field names are checked against the generated client, and through
- * `recordOrNull` first so a row that is not an object at all reports four nulls
- * rather than throwing and taking every other device down with it.
- *
- * A row this tool could not read is still listed. Dropping it would shorten the
- * list towards "the VM has no such device", which is a claim about the VM's
- * hardware that the read never established (#93) — and on this tool it is the
- * claim most likely to be acted on, since an absent device is exactly what a
- * caller is looking for when a VM will not start.
+ * An unreadable row is still listed as nulls: dropping it would claim the VM
+ * lacks a device, which is what a caller debugging a failed start looks for.
  */
 function readDevice(entry: unknown): VmDeviceRow {
   const row = (recordOrNull(entry) ?? {}) as Partial<VmDeviceEntry>;
-  // An `attributes` that was not a record reads as an empty one, which answers
-  // no `dtype` and so no attributes — the same answer, without a second
-  // unreachable branch saying it.
   const held = recordOrNull(row.attributes) ?? {};
   const dtype = textOrNull(held['dtype']);
   return {
@@ -980,15 +680,8 @@ function readDevice(entry: unknown): VmDeviceRow {
   };
 }
 
-/**
- * What every failure of this read is named as, so that a rejection and an
- * answer of the wrong shape reach the caller in the same words. Both are the
- * device list not having been read, and a message that says so only in one of
- * the two cases leaves the other looking like a fault somewhere else.
- */
 const DEVICES_UNREAD = 'The virtual machine devices could not be listed: ';
 
-/** What a read that answered with something other than a list is reported as. */
 const NOT_A_DEVICE_LIST = 'the system answered with something other than a list of devices';
 
 export const vmDevices: ReadOnlyTool = {
@@ -1087,76 +780,31 @@ export const vmDevices: ReadOnlyTool = {
     try {
       rows = await firstValueFrom(system.client.api.query('vm.device.query'));
     } catch (reason) {
-      // Raised rather than reported beside an empty list, which is the
-      // difference from `vms_list`: there is one read here and no second
-      // answer to preserve, and an empty `devices` list means something
-      // definite — no VM on this system has any device attached — that a read
-      // which never happened has not established.
+      // Raised: an empty list would claim no VM has any device.
       throw new Error(`${DEVICES_UNREAD}${errorText(reason)}`, { cause: reason });
     }
-    // `query` types its answer as a list of rows, and that is a claim about
-    // what the middleware sends rather than the value received: the call
-    // directory declares this method as answering a union that also admits a
-    // bare row and a count. Checked here so a non-list is that message rather
-    // than a `.map` throwing out of the handler.
+    // The call directory's answer type also admits a bare row and a count.
     if (!Array.isArray(rows)) throw new Error(`${DEVICES_UNREAD}${NOT_A_DEVICE_LIST}`);
     return { devices: rows.map(readDevice) };
   },
 };
 
-/**
- * `vm_start`, `vm_stop` and `vm_restart`: power control for one libvirt-backed
- * virtual machine, and the first mutations this catalog offers over the `vm`
- * stack.
- *
- * THE THREE ARE ONE DELIVERABLE. `destructiveness: 'reversible'` records the
- * operation and must not be read as "the catalog can undo this" (#153), and a
- * `vm_start` shipped alone would be the first `reversible` mutation whose
- * reversal is an obvious, already-typed API call that no tool here offers.
- * Together they make the field true in the strong sense.
- *
- * ONE STACK, NOT TWO, the same split {@link vmLogs} and {@link vmDevices} have.
- * All three methods are `vm.*`; the incus-backed instances `vms_list` reports
- * with `source` `virt_instance` have no counterpart reachable from here, and
- * their `id` is a STRING where these three take a number — which is what makes
- * a mis-aimed id refusable by argument check rather than at the middleware.
- *
- * ALL THREE ANSWER `null`, SO EVERY OUTCOME IS READ BY RE-READING. There is no
- * updated entity to take a result off, which is `alerts_dismiss`'s position
- * (#119) and `snapshot_set_hold`'s (#156) rather than
- * `scheduled_task_set_enabled`'s (#121). Each `execute` reads `vm.query` before
- * the call and again after it. BOTH READS ARE THE SAME CALL from
- * {@link readVmPower}, so the plan lists it ONCE and that step's description
- * says in words that it runs again — #156's rule exactly. WHEN it runs again
- * differs between these three and the step says which; see {@link vmReadStep}.
- *
- * NOTHING BRANCHES ON EITHER READ. The mutating call is made whatever the reads
- * said, including where they failed, because `execute` is contractually a pure
- * function of (args, system): the confirmation token binds tool + args +
- * systems rather than the plan steps, so an `execute` that re-read and dispatched
- * elsewhere would weaken "what you approved is what runs". That is why
- * {@link vmStart} refuses a running or suspended VM at PLAN time and never at
- * execute time, and why it calls `vm.start` and only `vm.start` where the webui
- * dispatches to `vm.resume`.
+/*
+ * vm_start, vm_stop, vm_restart: libvirt stack only; an incus id is a string,
+ * so a mis-aimed id is refused by the argument check. The methods answer
+ * `null`, so each `execute` reads `vm.query` before and after the call (one
+ * plan step that says it runs again). Nothing branches on either read: the
+ * token binds the arguments, so `vm_start` refuses a running or suspended VM
+ * at plan time and always calls `vm.start`, where the web UI would dispatch
+ * to `vm.resume`.
  */
 
-/** Where the ids these three tools take come from, in the one wording used throughout. */
 const VM_IDS_FROM =
   'the ids these tools take come from `vms_list`, from an entry whose `source` is `vm`';
 
 /**
- * The one identifier all three methods take, or the error naming what is wrong
- * with it.
- *
- * Strict, as `cloudsync_run`'s is: the middleware holds these machines under
- * integer primary keys, and a coerced `"4"` or a `4.5` names no VM.
- *
- * The message names the OTHER stack, because that is the mistake this check
- * actually catches. `vms_list` reports both stacks under one `id` field whose
- * type differs between them, so a caller holding a `virt_instance` row has an
- * identifier these tools cannot take — and refusing it by name here is cheaper,
- * and far clearer, than letting it reach an API that would reject it for a
- * reason about types.
+ * Strict integer: `"4"` or `4.5` names no VM. The message names the other
+ * stack because a `virt_instance` string id is the mistake this catches.
  */
 function parseVmId(args: Record<string, unknown>): number {
   return requiredId(
@@ -1167,63 +815,33 @@ function parseVmId(args: Record<string, unknown>): number {
   );
 }
 
-/** What one read of a virtual machine's power state established. */
 interface VmPowerReading {
-  /** Whether the system listed a VM under the id given. */
   listed: boolean;
-  /** The name the VM is configured under, for the plan a person reads. */
   name: string | null;
-  /** The middleware's own state word, as `vms_list` reports it. */
   state: string | null;
-  /** libvirt's own state for the same machine, as `vms_list` reports it. */
   domain_state: string | null;
-  /**
-   * How long an ACPI shutdown is waited for before `force_after_timeout`
-   * decides, as the entity records it. Optional on the entity, so null is
-   * "the system reported no value this tool could read".
-   */
+  /** Seconds an ACPI shutdown is waited for before `force_after_timeout` applies. */
   shutdown_timeout: number | null;
 }
 
 /**
- * The positional params every power-state read reaches the middleware with, for
- * the plan step that names one.
- *
- * THE EMPTY OPTIONS OBJECT IS NOT PADDING, which is `tasks.ts`'s reading of the
- * same call: `api.query(method, filters)` dispatches `[filters ?? [], options ??
- * {}]`, so the read carries two positional params whether or not the caller
- * passed the second. A step naming only the filter would show an approver a call
- * one argument shorter than the one that runs — #119's defect one level down,
- * in the one artefact a person reads before approving.
- *
- * The FILTER is written here AND inlined in {@link readVmPower}, because written
- * to a `const` it widens out of the client's filter tuple and the call no longer
- * type-checks — the half #153 says to name rather than leave implied. What holds
- * the two copies in step is a test asserting each half against the literal it
- * expects: the step's params, and the JS arguments `execute`'s query was called
- * with. Spreading the step's params into the expected argument list instead
- * compares the filter against itself and can only pass while the step names the
- * SHORTER list, so it certifies the defect above rather than catching it.
+ * The params the read reaches the middleware with. The empty options object is
+ * real: `api.query` always sends `[filters ?? [], options ?? {}]`, so a step
+ * without it would show a shorter call than the one that runs. The filter is
+ * repeated inline in {@link readVmPower} (a const widens out of the filter
+ * type); the spec pins each copy against its own literal.
  */
 function vmReadParams(id: number): unknown {
   return [[['id', '=', id]], {}];
 }
 
 /**
- * The power state this system reports for the VM with that id.
- *
- * The id is checked on the RESPONSE and not only asked for in the filter (#121,
- * #153): an unrecognised query parameter is dropped rather than refused, so a
- * filter that did not apply comes back as the whole table and the first row of
- * that is a different machine. The filter is still sent — it bounds what
- * crosses the wire, and it is not what decides.
- *
- * `state` and `domain_state` come through {@link fromVmStack}, so they are the
- * same two readings `vms_list` reports and not a second opinion about them.
+ * The id is checked on the response: an unrecognised filter is dropped, and
+ * the first row of the whole table is a different machine. States come through
+ * {@link fromVmStack}, so they match `vms_list`.
  */
 async function readVmPower(ctx: ToolContext, id: number): Promise<VmPowerReading> {
   const rows = await firstValueFrom(
-    // Inlined for the reason {@link vmReadParams} gives.
     ctx.system.client.api.query('vm.query', [['id', '=', id]]),
   );
   const row = rows.find((candidate) => numberOrNull(candidate.id) === id);
@@ -1240,20 +858,14 @@ async function readVmPower(ctx: ToolContext, id: number): Promise<VmPowerReading
   };
 }
 
-/** A power-state read that completed, or the failure that stopped it. */
 interface VmPowerAttempt {
   reading: VmPowerReading | null;
   error: string | null;
 }
 
 /**
- * One power-state read made by `execute`, with its failure caught and named.
- *
- * Caught rather than thrown, as `snapshot_set_hold`'s two reads are: these
- * exist to describe the outcome. Letting the first fail the call would lose an
- * approval already given for a mutation that is still safe to make, and letting
- * the second fail it would report a mutation that has ALREADY LANDED as having
- * failed.
+ * Caught: a failed read before the call must not cancel an approved mutation,
+ * and one after it must not report a landed mutation as failed.
  */
 async function attemptVmPower(ctx: ToolContext, id: number): Promise<VmPowerAttempt> {
   try {
@@ -1263,7 +875,6 @@ async function attemptVmPower(ctx: ToolContext, id: number): Promise<VmPowerAtte
   }
 }
 
-/** What one of `execute`'s two reads did, where the reading alone cannot say. */
 type VmLookup = 'FOUND' | 'NOT_FOUND' | 'UNREADABLE';
 
 function vmLookupOf(attempt: VmPowerAttempt): VmLookup {
@@ -1272,16 +883,8 @@ function vmLookupOf(attempt: VmPowerAttempt): VmLookup {
 }
 
 /**
- * The half of every one of these three results that is about the VM rather than
- * about the call: the state before, the state after, and whether they differ.
- *
- * `changed` compares the two `state` readings ALONE and is null where either is
- * — two readings or nothing, as `snapshot_set_hold`'s is. `domain_state` is
- * reported beside each but is deliberately not part of the comparison: it is a
- * second vocabulary from a different system (`vms_list` reports them separately
- * for that reason), and a `changed` derived from both would be true for a VM
- * whose `state` never moved. The descriptions say so, since side-by-side fields
- * are what an implied relationship looks like from the outside (#138).
+ * The VM half of each result. `changed` compares `state` alone, null where
+ * either reading is; `domain_state` is a different vocabulary and not compared.
  */
 function vmPowerOutcome(
   id: number,
@@ -1307,28 +910,13 @@ function vmPowerOutcome(
   };
 }
 
-/**
- * The VM as a person approving the plan can recognise it.
- *
- * Named as well as numbered for #126's reason: ids are the middleware's own
- * integers and a caller that reached here with the wrong one can check the id
- * and cannot check anything else. A name the system did not report is stated as
- * that rather than left out.
- */
+/** Named as well as numbered, so an approver can spot a mis-aimed id. */
 function describeVm(reading: VmPowerReading, id: number): string {
   return `the virtual machine ${
     reading.name === null ? '(the system reported no name)' : `"${reading.name}"`
   } (id ${id})`;
 }
 
-/**
- * The state the VM was in when the plan was made, for the plan step.
- *
- * It says outright that the reading is a plan-time one and is not re-checked,
- * because every one of these tools makes its state check at plan time only — a
- * machine that moves between the plan and the confirmation is refused, or not,
- * by the middleware rather than by an `execute` that branches.
- */
 function vmStateSentence(reading: VmPowerReading): string {
   if (reading.state === null) {
     return (
@@ -1347,22 +935,9 @@ function vmStateSentence(reading: VmPowerReading): string {
 }
 
 /**
- * The plan step for the read `execute` makes on either side of the mutation.
- *
- * ONE STEP FOR TWO CALLS, which is #156's rule rather than an exception to
- * #119's. The rule is that nothing `execute` calls may be missing from the
- * approval; a repeated call is not a further call to disclose, it is the same
- * one happening twice, and the step says so in words. Listing it twice would
- * show an approver two entries it has no way to tell apart.
- *
- * WHEN THE SECOND READ HAPPENS IS THE CALLER'S TO STATE, and it is not the same
- * answer for all three tools — which is why it is a parameter rather than one
- * sentence written here. {@link vmStart} calls a plain method and reads back on
- * the next line; the two job-backed tools read back when their WATCH ends,
- * which can be the full bound after the call was dispatched and is not when the
- * operation finished. One shared "immediately after the call" would be true of
- * one tool and false of two, in the text a person reads before approving, and
- * it would contradict those tools' own descriptions.
+ * The read on either side of the mutation, as one step that says it runs
+ * again. `secondRead` differs per tool: `vm_start` reads back at once, the
+ * job-backed tools when their watch ends.
  */
 function vmReadStep(id: number, secondRead: string): PlanStep {
   return {
@@ -1375,19 +950,9 @@ function vmReadStep(id: number, secondRead: string): PlanStep {
   };
 }
 
-/** When {@link vmStart}'s second read happens: on the next line after the call. */
 const READ_AGAIN_AFTER_CALL =
   'IMMEDIATELY AFTER THE CALL, to report the state that resulted';
 
-/**
- * When a job-backed tool's second read happens: when the watch ends, which is
- * not when the operation ends.
- *
- * Stated in the plan and not only in the description, because an approver told
- * "immediately after" reads a machine part-way through as the state it settled
- * in — and on a `vm_restart`, which passes through stopped on its way back up,
- * that is the reading that looks like a failure.
- */
 function readAgainAfterWatch(seconds: number): string {
   return (
     `WHEN THE WATCH BELOW ENDS — UP TO ${seconds} SECONDS AFTER THIS CALL IS MADE, AND NOT ` +
@@ -1395,22 +960,9 @@ function readAgainAfterWatch(seconds: number): string {
   );
 }
 
-/**
- * The job states this file reads as a run that worked.
- *
- * ITS OWN SET rather than one shared with `tasks.ts`, under #86's line: a state
- * VOCABULARY is a family's own, and each tool states its own in its own
- * description — where a shared constant would put the words in one file and the
- * sentence about them in another. It is passed to {@link watchJob}, which holds
- * the pipe and none of the words, the way `effectiveLimit` takes its two bounds
- * (#166).
- *
- * A terminal state this catalog does not recognise is NOT read as a success:
- * a run that cannot be shown to have worked has not been shown to have worked.
- */
+// A family's own vocabulary, passed to `watchJob`; an unknown state is never success.
 const VM_JOB_SUCCESS_STATES = new Set(['SUCCESS', 'FINISHED']);
 
-/** What the plan says about the watch, in the one wording both job-backed tools use. */
 function vmWatchSentence(seconds: number): string {
   return (
     'This starts a background job; the job is then followed through the ' +
@@ -1420,48 +972,20 @@ function vmWatchSentence(seconds: number): string {
   );
 }
 
-/**
- * `vm_start`: powering one libvirt-backed virtual machine on.
- *
- * IT MUST NOT DISPATCH ON STATE, AND `SUSPENDED` IS WHY THAT BITES. The
- * middleware's `ACTIVE_STATES` is `('RUNNING', 'SUSPENDED')` and `start_vm`
- * raises `VM <name> is already running` for anything in it — so `vm.start`
- * refuses a SUSPENDED VM with a message that says it is running, and the route
- * back for one is `vm.resume`, which is not in this catalog.
- *
- * The webui dispatches: `VmService.doStartResume` calls `vm.resume` when the
- * state is `Suspended` and `vm.start` otherwise. THIS TOOL MUST NOT COPY THAT.
- * Branching to a different API method on state read at execution time is
- * exactly what `MutatingTool.execute`'s contract forbids, since the
- * confirmation token binds tool + args + systems rather than the plan steps. So
- * it calls `vm.start` and only `vm.start`, refuses a suspended VM AT PLAN TIME
- * with an accurate message, and names `vm.resume` as the thing that is absent.
- * Passing middleware's own wording through instead would tell a caller their
- * suspended VM is running.
- *
- * ALREADY-RUNNING IS AN ERROR HERE, AGAINST THE HOUSE CONVENTION. #119
- * established that already-in-the-target-state is not an error and that saying
- * which it was is the tool's job; the middleware refuses to hold that line for
- * `vm.start`, which raises rather than no-opping. So the plan refuses, naming
- * the VM and its state, as `snapshot_task_run` refuses a disabled task — and
- * the check is plan-time only, so a VM started between plan and confirmation is
- * refused by the middleware rather than by an `execute` that re-reads.
+/*
+ * vm_start. The middleware's `ACTIVE_STATES` is RUNNING and SUSPENDED, and
+ * `vm.start` raises "already running" for both, so a suspended VM gets that
+ * misleading message. The plan refuses both with an accurate one (against
+ * the usual already-in-target-state-is-not-an-error rule, because the
+ * middleware raises). `vm.resume` is not in this catalog.
  */
 
-/** What `vm_start` was asked to do. */
 interface VmStartArgs {
   id: number;
   overcommit: boolean;
 }
 
-/**
- * The caller's arguments, or the error naming what is wrong with them.
- *
- * Strict on `overcommit` for `cloudsync_run`'s reason: coercing `"false"` to
- * true would start a VM the system has no memory headroom for under an approval
- * given for the opposite, which is not a narrower answer to the question asked
- * but a different one.
- */
+/** Strict boolean: a coerced `"false"` would oversubscribe memory unapproved. */
 function parseVmStartArgs(args: Record<string, unknown>): VmStartArgs {
   const id = parseVmId(args);
   const overcommit = args['overcommit'];
@@ -1471,25 +995,11 @@ function parseVmStartArgs(args: Record<string, unknown>): VmStartArgs {
   return { id, overcommit: overcommit === true };
 }
 
-/**
- * The params the call is made with.
- *
- * The options object is always sent rather than omitted when `overcommit` is
- * false, for `cloudsync_run`'s reason: the plan shows the params, and a plan
- * whose second argument appears only sometimes would be showing two different
- * call shapes for one tool.
- */
+// The options object is always sent, so the plan shows one call shape.
 function vmStartParams(args: VmStartArgs): CallParams<ApiSurface, 'vm.start'> {
   return [args.id, { overcommit: args.overcommit }];
 }
 
-/**
- * The VM states `vm.start` will not accept, with why each is refused.
- *
- * Both are `ACTIVE_STATES` to the middleware, and only one of them reads that
- * way to a person — which is the whole reason the suspended case gets its own
- * sentence rather than inheriting the running one.
- */
 function vmStartRefusal(state: string, reading: VmPowerReading, id: number): string | null {
   if (state === 'RUNNING') {
     return (
@@ -1510,7 +1020,6 @@ function vmStartRefusal(state: string, reading: VmPowerReading, id: number): str
   return null;
 }
 
-/** What the plan says this call does to the VM, given the state read at plan time. */
 function vmStartEffectSentence(reading: VmPowerReading): string {
   if (reading.state === null) {
     return (
@@ -1521,7 +1030,6 @@ function vmStartEffectSentence(reading: VmPowerReading): string {
   return 'It was neither running nor suspended, so the middleware had no reason to refuse it.';
 }
 
-/** What the plan says `overcommit` does to the system, rather than to the error. */
 function overcommitSentence(overcommit: boolean): string {
   return overcommit
     ? 'OVERCOMMIT IS ON FOR THIS CALL: the VM is started even where this system does not have ' +
@@ -1615,12 +1123,8 @@ export const vmStart: MutatingTool = {
   },
   requiredRole: Role.Full,
   mutating: true,
-  // Starting a VM destroys nothing and the named reversal is in this catalog:
-  // `vm_stop`. This is the case `Destructiveness` describes at its own
-  // declaration, and — unlike `cloudsync_run` or `snapshot_clone` — there is no
-  // account of the data that comes apart from the field.
   destructiveness: 'reversible',
-  // An id means a different VM on every system (truenas-mcp#73).
+  // An id means a different VM on every system.
   singleSystem: true,
   normalizeArgs(rawArgs) {
     const args = parseVmStartArgs(rawArgs);
@@ -1634,10 +1138,7 @@ export const vmStart: MutatingTool = {
         `No virtual machine with id ${args.id} on the \`vm\` stack of this system — ${VM_IDS_FROM}`,
       );
     }
-    // Only a state that was actually read refuses the plan. An unreadable state
-    // is not a state that was read as active, and failing on it would refuse a
-    // plan the middleware would have accepted — `snapshot_task_run`'s reading of
-    // a task's `enabled`, one family over.
+    // An unreadable state refuses nothing; the middleware may well accept.
     const refusal = reading.state === null ? null : vmStartRefusal(reading.state, reading, args.id);
     if (refusal !== null) throw new Error(refusal);
     return [
@@ -1654,9 +1155,7 @@ export const vmStart: MutatingTool = {
   async execute(ctx, rawArgs) {
     const args = parseVmStartArgs(rawArgs);
     const previous = await attemptVmPower(ctx, args.id);
-    // Unconditional, whatever the read said and whether or not it succeeded.
-    // Branching on state read at execution time is what the confirmation token
-    // cannot bind — and it is what would turn this into the webui's dispatch.
+    // Unconditional: the token cannot bind a branch on state read now.
     await firstValueFrom(ctx.system.client.api.call('vm.start', vmStartParams(args)));
     const resulting = await attemptVmPower(ctx, args.id);
     return {
@@ -1666,46 +1165,22 @@ export const vmStart: MutatingTool = {
   },
 };
 
-/**
- * `vm_stop`: powering one libvirt-backed virtual machine off, over a job.
- *
- * WHICH OF THE TWO SHUTDOWN PATHS RUNS IS THE CALLER'S CHOICE AND MUST BE
- * STATED AS SUCH. `force: true` destroys the domain immediately — the power
- * cord, with whatever the guest has not flushed to disk. `force: false` sends
- * an ACPI shutdown and waits the VM's own `shutdown_timeout`, after which
- * `force_after_timeout` decides whether the domain is destroyed anyway. A plan
- * reading "stop this VM" would be true of all three combinations and would hide
- * the one that loses data, which is `transferModeSentence`'s defect in a third
- * family.
- *
- * `shutdown_timeout` IS NAMED IN THE PLAN SO AN APPROVER KNOWS HOW LONG
- * "GRACEFUL" LASTS, and WITH NO UNIT ASSERTED. It is a bare number on the
- * pinned surface, which declares no unit for it, and #96's rule is that a
- * suffix is a claim: an approver acts on "90 seconds" differently from "90
- * minutes", and this repository has read neither. It is optional on the entity,
- * so the unreadable case says so rather than substituting a number.
+/*
+ * vm_stop. The plan names which shutdown path runs (forced, ACPI then forced,
+ * ACPI only), since "stop this VM" would hide the one that loses data.
  */
 
-/** How long {@link vmStop} watches the job it started before reporting what it has. */
 const VM_STOP_WATCH_MS = 30_000;
 
-/** Seconds, for the result, so the bound is reported in the unit it is stated in. */
 const VM_STOP_WATCH_SECONDS = VM_STOP_WATCH_MS / 1000;
 
-/** What `vm_stop` was asked to do. */
 interface VmStopArgs {
   id: number;
   force: boolean;
   forceAfterTimeout: boolean;
 }
 
-/**
- * The caller's arguments, or the error naming what is wrong with them.
- *
- * Strict on both booleans for {@link parseVmStartArgs}'s reason, and here the
- * cost of a coercion is a guest destroyed under an approval given for a
- * graceful shutdown.
- */
+/** Strict booleans: a coercion could destroy a guest under a graceful approval. */
 function parseVmStopArgs(args: Record<string, unknown>): VmStopArgs {
   const id = parseVmId(args);
   const force = args['force'];
@@ -1719,23 +1194,12 @@ function parseVmStopArgs(args: Record<string, unknown>): VmStopArgs {
   return { id, force: force === true, forceAfterTimeout: forceAfterTimeout === true };
 }
 
-/**
- * The params the job is started with, typed off the job directory — a disjoint
- * key space from the call directory, so `CallParams` cannot name them.
- *
- * Both options are always sent, for {@link vmStartParams}'s reason.
- */
+// `JobParams`: a job method is not in the call directory. Both options always sent.
 function vmStopParams(args: VmStopArgs): JobParams<ApiSurface, 'vm.stop'> {
   return [args.id, { force: args.force, force_after_timeout: args.forceAfterTimeout }];
 }
 
-/**
- * The VM's own ACPI grace period, named and not converted.
- *
- * No unit is asserted, per #96: the surface declares this as a bare number and
- * nothing about a shutdown timeout fixes a unit the way SMART fixes a drive
- * temperature in Celsius.
- */
+/** No unit asserted: the surface declares `shutdown_timeout` a bare number. */
 function shutdownTimeoutPhrase(reading: VmPowerReading): string {
   return reading.shutdown_timeout === null
     ? 'how long it waits is the VM\'s own `shutdown_timeout`, WHICH THIS SYSTEM REPORTED NO ' +
@@ -1746,13 +1210,6 @@ function shutdownTimeoutPhrase(reading: VmPowerReading): string {
         'asserted here, so it is not to be converted';
 }
 
-/**
- * Which of the two shutdown paths these arguments select, and what it does.
- *
- * One function because the three combinations are one decision, and every
- * clause in each is load-bearing: the forcing case has to name what is lost,
- * and the graceful cases have to say what happens when the guest does not go.
- */
 function stopPathSentence(args: VmStopArgs, reading: VmPowerReading): string {
   if (args.force) {
     return (
@@ -1776,13 +1233,7 @@ function stopPathSentence(args: VmStopArgs, reading: VmPowerReading): string {
         'say — so a VM still reading as running afterwards is not evidence this call failed.';
 }
 
-/**
- * What the plan adds about the state the VM is already in, for a stop.
- *
- * Empty for every state but one, INCLUDING an unreadable one:
- * {@link vmStateSentence} has already said the state could not be read, and a
- * second sentence about it here would be that one restated.
- */
+/** Empty unless STOPPED; an unreadable state is already said by {@link vmStateSentence}. */
 function vmStopEffectSentence(reading: VmPowerReading): string {
   if (reading.state === 'STOPPED') {
     return (
@@ -1909,15 +1360,10 @@ export const vmStop: MutatingTool = {
   },
   requiredRole: Role.Full,
   mutating: true,
-  // The operation is reversible in the sense `Destructiveness` names — the VM
-  // can be started again, and `vm_start` is in this catalog. What a forced stop
-  // does to data the guest had not written is NOT reversible, and this field
-  // cannot say both: it records the operation, and the account of the data is
-  // in the description and in the plan, which is where the person approving
-  // reads it. That division is #122's and is stated at the field's own
-  // declaration in `catalog/tool.ts`.
+  // The operation is reversible; data lost to a forced stop is not, and the
+  // description and plan say so.
   destructiveness: 'reversible',
-  // An id means a different VM on every system (truenas-mcp#73).
+  // An id means a different VM on every system.
   singleSystem: true,
   normalizeArgs(rawArgs) {
     const args = parseVmStopArgs(rawArgs);
@@ -1951,9 +1397,7 @@ export const vmStop: MutatingTool = {
       watchMs: VM_STOP_WATCH_MS,
       successStates: VM_JOB_SUCCESS_STATES,
     });
-    // Read after the watch, not after the stop: the two are the same only where
-    // the job ended inside the bound, which is why `resulting_state` is
-    // described as the state when the watch ended.
+    // Read when the watch ends, which is not necessarily when the stop does.
     const resulting = await attemptVmPower(ctx, args.id);
     return {
       ...vmPowerOutcome(args.id, previous, resulting),
@@ -1965,78 +1409,23 @@ export const vmStop: MutatingTool = {
   },
 };
 
-/**
- * `vm_restart`: stopping and starting one libvirt-backed virtual machine, over
- * a job.
- *
- * IT HIDES TWO DECISIONS THE CALLER DOES NOT GET TO MAKE, AND ITS API SURFACE
- * STATES NEITHER. `vm.restart` takes `[id]` and nothing else; the middleware's
- * `restart_vm` is `vm.stop` with `force_after_timeout=True` HARD-CODED,
- * followed by `start_vm` with `overcommit=True` HARD-CODED. So:
- *
- * - A guest that does not shut down within its own `shutdown_timeout` IS
- *   DESTROYED. A caller who would have chosen `force_after_timeout: false` on
- *   {@link vmStop} gets the opposite here and cannot say otherwise.
- * - The start half OVERSUBSCRIBES MEMORY, so a restart starts a VM that
- *   {@link vmStart} would have refused out-of-memory.
- *
- * THE PLAN MUST NOT READ AS "STOP THEN START", because that is the account that
- * omits the forced destruction — #154's shape, reached through a composition
- * rather than through a retention pass.
- *
- * NONE OF THAT IS ON THE API SURFACE, AND THE DESCRIPTION SAYS SO. It is read
- * from the TrueNAS implementation, which is #120's rule pointed the other way:
- * an effect established somewhere this repository cannot check is stated AS
- * THAT, rather than settled. Silence would be read as "a restart is a stop and
- * a start with the defaults", which is the reading that costs a guest's
- * unwritten data.
- *
- * WHAT A RESTART DOES TO AN ALREADY-STOPPED VM IS (unconfirmed). `restart_vm`
- * raises `Failed to stop <name> vm` if its stop half fails, and whether
- * stopping an inactive domain fails depends on `truenas_pylibvirt`'s behaviour
- * against one, which is not readable from this repository and was not run
- * against a live system. So NO already-in-target-state sentence is written for
- * this tool: #119's convention is that saying which it was is the tool's job,
- * and a sentence guessing at it would be exactly the reassurance #154 names as
- * the costly direction to be wrong in.
+/*
+ * vm_restart. `vm.restart` takes only the id; the middleware's `restart_vm`
+ * hard-codes `force_after_timeout=True` on the stop and `overcommit=True` on
+ * the start. That is read from the TrueNAS source, not this API surface
+ * (unconfirmed). What it does to an already-stopped VM is also unconfirmed,
+ * so the plan neither refuses nor promises that case.
  */
 
-/**
- * How long {@link vmRestart} watches the job it started before reporting what it
- * has.
- *
- * ITS OWN NUMBER rather than {@link VM_STOP_WATCH_MS}, although the two are
- * equal: the bound is a ceiling on a TOOL's patience and not an estimate of its
- * job (#122), so one shared constant would assert that the two ceilings must
- * move together, which nothing requires. Share a sentence
- * ({@link vmWatchSentence}), not a number.
- */
+// Its own constant though equal to the stop's: each tool's bound moves alone.
 const VM_RESTART_WATCH_MS = 30_000;
 
-/** Seconds, for the result, so the bound is reported in the unit it is stated in. */
 const VM_RESTART_WATCH_SECONDS = VM_RESTART_WATCH_MS / 1000;
 
-/**
- * The params the job is started with, typed off the job directory.
- *
- * One argument, which is the whole problem this tool's description exists to
- * state: there is nowhere in these params for either of the two decisions the
- * middleware makes on the caller's behalf.
- */
 function vmRestartParams(id: number): JobParams<ApiSurface, 'vm.restart'> {
   return [id];
 }
 
-/**
- * What a restart actually does, in the plan's own words.
- *
- * One string because it is one text: it says the same thing whatever the VM is,
- * and every clause is load-bearing. The forcing clause is what stops an
- * approver reading this as two calls with their defaults; the overcommit clause
- * is what stops "it just comes back up" reading as a start that checked the
- * memory; and the last sentence is what keeps both from reading as something
- * this catalog verified.
- */
 const RESTART_COMPOSITION =
   'A RESTART IS NOT A `vm_stop` FOLLOWED BY A `vm_start` WITH THEIR DEFAULTS, and the two ' +
   'differences are both decisions the middleware makes for you and this call has no argument ' +
@@ -2159,13 +1548,9 @@ export const vmRestart: MutatingTool = {
   },
   requiredRole: Role.Full,
   mutating: true,
-  // {@link vmStop}'s reading exactly: the operation is reversible in the sense
-  // the field records — the VM is started again by the call itself, and
-  // `vm_start` is in this catalog — while what the forced half of the stop does
-  // to data the guest had not written is not. The field records the operation
-  // and the description carries the account of the data (#122).
+  // As for `vm_stop`: data lost to the forced stop is in the description.
   destructiveness: 'reversible',
-  // An id means a different VM on every system (truenas-mcp#73).
+  // An id means a different VM on every system.
   singleSystem: true,
   normalizeArgs(rawArgs) {
     return { id: parseVmId(rawArgs) };
@@ -2198,9 +1583,7 @@ export const vmRestart: MutatingTool = {
       watchMs: VM_RESTART_WATCH_MS,
       successStates: VM_JOB_SUCCESS_STATES,
     });
-    // After the watch, not after the restart — and a restart passes through
-    // stopped on its way back up, which is why the description refuses to read
-    // a `STOPPED` here as a machine that did not come back.
+    // After the watch; a restart passes through STOPPED on its way back up.
     const resulting = await attemptVmPower(ctx, id);
     return {
       ...vmPowerOutcome(id, previous, resulting),
@@ -2210,67 +1593,22 @@ export const vmRestart: MutatingTool = {
   },
 };
 
-/**
- * `vm_clone`: copying one libvirt-backed virtual machine, its devices and the
- * zvols behind its disks.
- *
- * ONE STACK, NOT TWO, the same split the three power tools have and for the same
- * reason: `vm.clone` is `vm.*`, the incus-backed instances `vms_list` reports
- * with `source` `virt_instance` have no counterpart reachable from here, and
- * their `id` is a STRING where this takes a number — so {@link parseVmId}
- * refuses a mis-aimed id by argument check rather than at the middleware.
- *
- * `vm.clone` IS A PLAIN CALL. It is in the call directory and absent from the
- * job directory, so none of {@link watchJob}'s machinery applies and there is no
- * bound to spend: the call returns when the middleware has finished cloning.
- *
- * IT ANSWERS A BARE `boolean`, WHICH IS WEAKER THAN ANYTHING THIS FILE HAS HAD
- * TO READ BEFORE. `scheduled_task_set_enabled` gets the updated entity back
- * (#121); `alerts_dismiss` gets nothing and reports a fact about the entity it
- * NAMED (#119); here the thing to report did not exist when the call was made
- * and `true` does not say what was created. So the clone is identified by
- * LISTING EVERY VM BEFORE THE CALL AND AGAIN AFTER IT and taking the id the
- * second listing names and the first did not.
- *
- * THAT IS WHY THE READ IS A LISTING RATHER THAN A LOOKUP, and it is what makes
- * the naming rule load-bearing. With `name` omitted the middleware derives the
- * clone's name itself and nothing on this API surface states the rule it derives
- * it by — so there is no name to look the new machine up under, and a read that
- * guessed one would report a clone it did not find as a clone that was not made.
- * An identification by id difference needs no such guess and is the same
- * derivation whether or not the caller chose a name.
- *
- * BOTH READS ARE THE SAME CALL from {@link readVmListing}, so the plan lists it
- * ONCE and that step's description says in words that it runs again — #156's
- * rule, exactly as {@link vmReadStep} applies it for the power tools.
- *
- * NOTHING BRANCHES ON EITHER READ, for the reason the power tools do not: the
- * confirmation token binds tool + args + systems, so `execute` is contractually
- * a pure function of (args, system) and a call skipped because a listing failed
- * would be branching on state the token cannot bind.
- *
- * WHAT A CLONE ACTUALLY COPIES IS NOT ON THIS API, and {@link CLONE_COMPOSITION}
- * says so in the plan and in the description — #120's rule as {@link vmRestart}
- * applies it. Silence would be read as "it copies the configuration", which is
- * the reading that fills a pool.
+/*
+ * vm_clone: a plain call answering a bare boolean, so the clone is found by
+ * listing every VM before and after and taking the new id. A lookup by name
+ * would not work: with `name` omitted the middleware derives one by a rule
+ * this surface does not state. The listing is one plan step that says it runs
+ * again, and nothing branches on either read. What a clone copies is read
+ * from the TrueNAS source and stated as such in {@link CLONE_COMPOSITION}.
  */
 
-/** What `vm_clone` was asked to do. */
 interface VmCloneArgs {
   id: number;
-  /** The name the caller chose, or null where they left it to the middleware. */
+  /** Null where the middleware derives the name. */
   name: string | null;
 }
 
-/**
- * The caller's arguments, or the error naming what is wrong with them.
- *
- * Strict on `name` for {@link parseVmStartArgs}'s reason. An empty string is
- * refused rather than read as "no name": `textOrNull` reads `''` as no value
- * everywhere else in this file, so passing it through would send the middleware
- * a name that is not one under an approval that showed the caller their own
- * empty string.
- */
+/** An empty `name` is refused rather than read as no name. */
 function parseVmCloneArgs(args: Record<string, unknown>): VmCloneArgs {
   const id = parseVmId(args);
   const name = args['name'];
@@ -2283,58 +1621,25 @@ function parseVmCloneArgs(args: Record<string, unknown>): VmCloneArgs {
   return { id, name: name == null ? null : name };
 }
 
-/**
- * The params the call is made with.
- *
- * The name is always sent, as `null` where the caller chose none, for
- * {@link vmStartParams}'s reason: the plan shows the params, and a second
- * positional argument that appears only sometimes would show two call shapes for
- * one tool. The client declares the parameter `string | null | undefined`, so
- * the explicit null is a shape the surface states rather than one assumed of it.
- */
+// The name is always sent (null where none was chosen), so the plan shows one call shape.
 function vmCloneParams(args: VmCloneArgs): CallParams<ApiSurface, 'vm.clone'> {
   return [args.id, args.name];
 }
 
-/** Every libvirt-backed VM the system listed, by id, with the name it reported. */
 type VmListing = Map<number, string | null>;
 
 /**
- * The positional params every listing read reaches the middleware with, for the
- * plan step that names one.
- *
- * `api.query(method, filters, options)` dispatches `[filters ?? [], options ??
- * {}]`, so a step naming fewer than two would show an approver a call shorter
- * than the one that runs — {@link vmReadParams}'s point, with the OPTIONS object
- * carrying something this time.
- *
- * `select` IS BANDWIDTH AND THE TWO-FIELD READING IS THE CONTROL (#115). A
- * `vm.query` row carries every device attached to the machine and this read
- * wants two fields of it, over every VM on the system, twice per call — but a
- * projected row comes back PADDED where the middleware is a version ahead of the
- * client, so the fields are still named one by one below rather than the row
- * being trusted to hold only what was asked for.
+ * Both positional params, as `api.query` sends them. `select` only saves
+ * bandwidth; a newer middleware pads projected rows, so fields are still named.
  */
 function vmListingParams(): unknown {
   return [[], { select: ['id', 'name'] }];
 }
 
-/**
- * Every VM this system lists on the `vm` stack, by id.
- *
- * A row whose id could not be read is not in the map, which is the honest answer
- * for a set difference taken over ids: such a row cannot be told apart from any
- * other row missing an id, so it can neither be the clone nor rule one out. The
- * description says the identification is over the ids the system reported.
- *
- * `name` is read with the same guard {@link fromVmStack} reads it with rather
- * than through that function, which needs fields this projection does not ask
- * for. One guard, one reading — not a second opinion about what a VM is called.
- */
+/** A row whose id could not be read is left out: it can neither be the clone nor rule one out. */
 async function readVmListing(ctx: ToolContext): Promise<VmListing> {
   const rows = await firstValueFrom(
-    // Inlined for #115's reason: written to a `const` the options literal widens
-    // and the rows degrade from a projection to a partial of the whole entity.
+    // Inline: a hoisted options literal widens the rows to a partial entity.
     ctx.system.client.api.query('vm.query', [], { select: ['id', 'name'] }),
   );
   const listing: VmListing = new Map();
@@ -2345,20 +1650,12 @@ async function readVmListing(ctx: ToolContext): Promise<VmListing> {
   return listing;
 }
 
-/** A listing read that completed, or the failure that stopped it. */
 interface VmListingAttempt {
   listing: VmListing | null;
   error: string | null;
 }
 
-/**
- * One listing read made by `execute`, with its failure caught and named.
- *
- * Caught rather than thrown, as {@link attemptVmPower} is and for the same two
- * reasons: the first failing would lose an approval already given for a mutation
- * that is still safe, and the second failing would report a clone that HAS
- * ALREADY BEEN MADE as a failed call.
- */
+/** Caught, for {@link attemptVmPower}'s reasons. */
 async function attemptVmListing(ctx: ToolContext): Promise<VmListingAttempt> {
   try {
     return { listing: await readVmListing(ctx), error: null };
@@ -2367,100 +1664,53 @@ async function attemptVmListing(ctx: ToolContext): Promise<VmListingAttempt> {
   }
 }
 
-/**
- * The ids the second listing named and the first did not.
- *
- * Null where either listing could not be read, because a difference taken
- * against a listing that does not exist is not a shorter answer — it is no
- * answer, and an empty list there would say no machine appeared.
- */
+/** Null where either listing failed; an empty list would say no machine appeared. */
 function appearedVmIds(previous: VmListing | null, resulting: VmListing | null): number[] | null {
   if (previous === null || resulting === null) return null;
   return [...resulting.keys()].filter((id) => !previous.has(id));
 }
 
-/** Whether the first listing named the machine this call was aimed at. */
 function sourceLookupOf(attempt: VmListingAttempt, id: number): VmLookup {
   if (attempt.listing === null) return 'UNREADABLE';
   return attempt.listing.has(id) ? 'FOUND' : 'NOT_FOUND';
 }
 
-/** One disk device the source VM has, as the plan names it. */
 interface VmCloneDisk {
-  /** The zvol or the path it is backed by, as the system spelled it. */
+  /** The zvol or path backing it. */
   label: string;
-  /** The size the device declares, passed through with NO UNIT ASSERTED. */
+  /** No unit asserted. */
   size: number | null;
-  /**
-   * Whether the row named a zvol at all.
-   *
-   * A `DISK` DEVICE NEED NOT BE ZVOL-BACKED — `zvol_name` and `zvol_volsize` are
-   * both optional on the declared attributes and `vm_devices`' own description
-   * says they name the zvol "where one does", which leaves a disk attached to a
-   * host block device declaring neither. Calling every `DISK` zvol-backed would
-   * be a description promising more than the read delivers, so the plan says
-   * which of them actually named one.
-   */
+  /** A `DISK` need not be zvol-backed; both zvol fields are optional. */
   zvolNamed: boolean;
 }
 
-/** The disks a clone of this VM would have to account for, or why none was read. */
 interface VmCloneDisks {
-  /** `DISK` devices — the ones whose zvols a clone is said to copy. */
   disks: VmCloneDisk[];
-  /** File-backed `RAW` devices, whose treatment by a clone is unestablished. */
+  /** `RAW` devices, whose treatment by a clone is unestablished. */
   files: VmCloneDisk[];
   /**
-   * Rows this read could NOT rule out as disks: a `dtype` it has no mapping
-   * for, a configuration that was not a record, or a row the system attributed
-   * to no machine at all.
-   *
-   * COUNTED RATHER THAN DROPPED, which is #93's direction rule. Dropping them
-   * moves the account towards "this VM has no disk", and that is the one claim
-   * this sentence must not make without having established it: TrueNAS already
-   * defines a disk kind this file does not map (`ISCSI_DISK`, which #100 names
-   * as a case to expect), so a silently shorter list is a clone described as
-   * free that fills a pool.
+   * Rows that could not be ruled out as disks (unmapped `dtype` such as
+   * `ISCSI_DISK`, non-record attributes, no owning VM). Counted, not dropped:
+   * dropping them would understate what the clone can occupy.
    */
   unreadable: number;
-  /** What stopped the device read, or null where it completed. */
   error: string | null;
 }
 
-/** How a disk the system named neither a zvol nor a path for is written. */
 const UNNAMED_DISK = '(the system named no zvol or path for it)';
 
-/**
- * The device kinds the pinned surface declares that carry no zvol of their own.
- *
- * Named rather than reached by a `default` arm, because the two answers are
- * different: a kind on this list was RULED OUT as something the copy pays for —
- * checkable against the declared attributes, none of which has a zvol field —
- * while a kind not on it was not read at all and is counted as such.
- */
+// Declared kinds with no zvol field: ruled out, unlike an unmapped kind.
 const NON_DISK_DEVICE_KINDS = new Set(['CDROM', 'DISPLAY', 'NIC', 'PCI', 'USB']);
 
-/** What one device row established about the space a clone of this VM would take. */
 type CloneDiskReading =
   | { kind: 'DISK' | 'RAW'; disk: VmCloneDisk }
   | { kind: 'UNREADABLE' }
   | null;
 
 /**
- * One device row, as far as the space a clone would take is concerned.
- *
- * Null for a row that is NOT this machine's and for a kind the surface declares
- * with no zvol in it — both are ruled out rather than unread. The id is checked
- * on the RESPONSE and not only asked for in the filter (#121, #153), since an
- * unrecognised query parameter is dropped rather than refused and a filter that
- * did not apply comes back as every device on the system, which would name
- * another machine's disks in this plan.
- *
- * `UNREADABLE` for the three ways a row can fail to answer: a `vm` this tool
- * could not read as a number, so the row names no machine and COULD BE THIS ONE
- * (`vm_devices` says as much about the same field); an `attributes` that was not
- * a record; and a `dtype` outside every kind named here. None of those is a
- * device that copies nothing, and they are counted for that reason.
+ * Null for another machine's row (the owner is checked on the response, since
+ * an unrecognised filter is dropped) or a non-disk kind. A row with no
+ * readable owner could be this VM's, so it counts as `UNREADABLE`.
  */
 function readCloneDisk(entry: unknown, id: number): CloneDiskReading {
   const row = (recordOrNull(entry) ?? {}) as Partial<VmDeviceEntry>;
@@ -2500,26 +1750,13 @@ function readCloneDisk(entry: unknown, id: number): CloneDiskReading {
 }
 
 /**
- * The disks the source VM has, read at plan time so the plan can name what the
- * copy will occupy.
- *
- * ITS FAILURE DOES NOT FAIL THE PLAN. This is a supporting read for a sentence,
- * not the existence check the plan turns on: refusing to plan because the device
- * list would not read would refuse a clone the middleware would have accepted,
- * which is `snapshot_task_run`'s reading of an unreadable `enabled` (#154) one
- * family over. What the failure costs is stated instead — see
- * {@link vmCloneSpaceSentence}.
- *
- * A read that answered with something other than a list is the same answer as a
- * read that failed, and is named in the same words `vm_devices` names it in: the
- * call directory declares this method as answering a union that also admits a
- * bare row and a count.
+ * A plan-time supporting read: its failure is stated in the plan, never fails
+ * it. A non-list answer counts as a failure.
  */
 async function readVmCloneDisks(ctx: ToolContext, id: number): Promise<VmCloneDisks> {
   let answered: unknown;
   try {
     answered = await firstValueFrom(
-      // Inlined for the reason {@link vmReadParams} gives.
       ctx.system.client.api.query('vm.device.query', [['vm', '=', id]]),
     );
   } catch (reason) {
@@ -2540,13 +1777,7 @@ async function readVmCloneDisks(ctx: ToolContext, id: number): Promise<VmCloneDi
   return { disks, files, unreadable, error: null };
 }
 
-/**
- * One `DISK` device in the plan, with the size it declares and no unit.
- *
- * A disk that named no zvol says so IN THE SAME PHRASE rather than in a sentence
- * beside the list: adjacency is not qualification (#156), and a reader meeting
- * the list first would take every entry in it for a zvol.
- */
+// A disk with no zvol says so in its own phrase, not in a sentence beside the list.
 function diskPhrase(disk: VmCloneDisk): string {
   const size =
     disk.size === null
@@ -2555,21 +1786,13 @@ function diskPhrase(disk: VmCloneDisk): string {
   return `${disk.label} (${size}${disk.zvolNamed ? '' : ', AND IT NAMED NO ZVOL'})`;
 }
 
-/** One `RAW` device in the plan, the same way. */
 function rawDiskPhrase(disk: VmCloneDisk): string {
   return disk.size === null
     ? `${disk.label} (this system reported no \`size\` this tool could read)`
     : `${disk.label} (\`size\` ${disk.size})`;
 }
 
-/**
- * What the `DISK` devices come to, or why they do not come to anything.
- *
- * All-or-nothing, under #93's direction rule: a total over the disks that DID
- * report a size would understate what the copy can come to occupy, and a smaller
- * figure in the one text a person reads before approving a copy is the
- * reassuring direction to be wrong in (#154).
- */
+/** All-or-nothing: a total over the readable sizes would understate the copy. */
 function diskTotalPhrase(disks: VmCloneDisk[]): string {
   const sizes = disks.map((disk) => disk.size);
   if (sizes.some((size) => size === null)) {
@@ -2579,21 +1802,9 @@ function diskTotalPhrase(disks: VmCloneDisk[]): string {
       'can come to occupy.'
     );
   }
-  // Narrowed by the check above rather than by a fallback inside the sum, which
-  // is {@link totalVcpus}'s shape: a `?? 0` there would be a branch nothing can
-  // reach, and one a later edit could reach by weakening the check.
   return `Together they come to ${(sizes as number[]).reduce((sum, size) => sum + size, 0)}.`;
 }
 
-/**
- * What the plan says about the `DISK` devices whose backing it could not
- * establish.
- *
- * Empty where every one of them named a zvol. Where any did not, the figure
- * above is about devices that may carry no zvol at all, and saying so is what
- * keeps the list from reading as a list of zvols (#96's rule about a name
- * claiming more than the read delivers, reaching a plan's prose).
- */
 function unnamedZvolSentence(disks: VmCloneDisk[]): string {
   if (disks.every((disk) => disk.zvolNamed)) return '';
   return (
@@ -2603,15 +1814,6 @@ function unnamedZvolSentence(disks: VmCloneDisk[]): string {
   );
 }
 
-/**
- * What the plan says about devices it could neither read as a disk nor rule out
- * as one.
- *
- * Empty where there were none. Where there were any, EVERY FIGURE ABOVE IS A
- * FLOOR: a device that could not be read is not a device that copies nothing,
- * and folding it into the count silently would make the reassuring answer the
- * one a person approves against (#93, #154).
- */
 function unreadDevicesSentence(count: number): string {
   if (count === 0) return '';
   return (
@@ -2623,18 +1825,7 @@ function unreadDevicesSentence(count: number): string {
   );
 }
 
-/**
- * What the plan says where it read no `DISK` device.
- *
- * TAKEN BY BOTH BRANCHES THAT CAN SAY IT, which is why it is a function rather
- * than a string written where it is first needed. "The system listed no `DISK`
- * device" is a positive claim, and it is only true where every device WAS read:
- * a first fix guarded the branch where nothing at all was read and left this
- * same claim unguarded in the branch that runs when the machine has a `RAW`
- * device beside an unreadable one, which is the case the guard exists for.
- * {@link unreadDevicesSentence} arriving two sentences later does not repair it
- * — adjacency is not qualification (#156), and the two sentences contradict.
- */
+/** "No `DISK` device" is only claimed where every device was read. */
 function noDiskSentence(unreadable: number): string {
   if (unreadable === 0) {
     return (
@@ -2649,15 +1840,7 @@ function noDiskSentence(unreadable: number): string {
   );
 }
 
-/**
- * What the plan says the copy will occupy, from the disks read at plan time.
- *
- * Four answers rather than two, and the ones a caller acts on differently are
- * the middle pair: the devices could not be listed at all, they were listed and
- * NONE of them could be read as a disk or ruled out as one, they were listed and
- * none of them is a disk, or some are and they are named. An unread device list
- * reported as "no disks" would be a clone described as free that fills a pool.
- */
+/** An unread device list must never read as "no disks". */
 function vmCloneSpaceSentence(disks: VmCloneDisks): string {
   if (disks.error !== null) {
     return (
@@ -2707,16 +1890,6 @@ function vmCloneSpaceSentence(disks: VmCloneDisks): string {
   return `${diskPart}${filePart}${unreadDevicesSentence(disks.unreadable)}`;
 }
 
-/**
- * What a clone copies, in the plan's own words.
- *
- * One string because it is one text and every clause is load-bearing: the
- * devices clause is what stops this reading as a copy of a configuration, the
- * zvol clause is what tells an approver the pool pays for it, and the last
- * sentence is what keeps both from reading as something this catalog checked.
- * Shared by the plan and the description so that no later edit can keep one and
- * drop the other, as `vm_restart`'s account of its own composition is.
- */
 const CLONE_COMPOSITION =
   'A CLONE IS NOT ONLY A COPY OF THE CONFIGURATION. It copies the virtual machine record, ' +
   'every device attached to it, AND THE ZVOLS BEHIND ITS DISK DEVICES — so the new machine ' +
@@ -2725,7 +1898,6 @@ const CLONE_COMPOSITION =
   'and states none of it — the account is read from the TrueNAS implementation and is NOT ' +
   'something this catalog can check.';
 
-/** What the plan says about the name the clone will end up with. */
 function vmCloneNameSentence(args: VmCloneArgs): string {
   if (args.name !== null) {
     return (
@@ -2742,13 +1914,7 @@ function vmCloneNameSentence(args: VmCloneArgs): string {
   );
 }
 
-/**
- * What the plan adds about the state the source machine is in.
- *
- * Empty for every state but one, INCLUDING an unreadable one, for
- * {@link vmStopEffectSentence}'s reason: {@link vmStateSentence} has already
- * said the state could not be read.
- */
+/** Empty unless RUNNING; an unreadable state is already said by {@link vmStateSentence}. */
 function vmCloneRunningSentence(reading: VmPowerReading): string {
   if (reading.state !== 'RUNNING') return '';
   return (
@@ -2849,14 +2015,9 @@ export const vmClone: MutatingTool = {
   },
   requiredRole: Role.Full,
   mutating: true,
-  // A clone adds a virtual machine and removes nothing, so this is the easy case
-  // for the field and the hard one for the reading of it — #153's trap, which
-  // `snapshot_clone` hit first. `reversible` records THE OPERATION; undoing this
-  // one means deleting the VM and the zvols behind its disks, and NO TOOL HERE
-  // DOES EITHER. The description says that outright, next to the field's own
-  // meaning, because a caller reads a reversal it could ask for into the word.
+  // Nothing in this catalog deletes the clone or its zvols; the description says so.
   destructiveness: 'reversible',
-  // An id means a different VM on every system (truenas-mcp#73).
+  // An id means a different VM on every system.
   singleSystem: true,
   normalizeArgs(rawArgs) {
     const args = parseVmCloneArgs(rawArgs);
@@ -2870,8 +2031,6 @@ export const vmClone: MutatingTool = {
         `No virtual machine with id ${args.id} on the \`vm\` stack of this system — ${VM_IDS_FROM}`,
       );
     }
-    // Read after the machine is known to exist, and allowed to fail: what it
-    // establishes is a sentence in the plan rather than whether there is a plan.
     const disks = await readVmCloneDisks(ctx, args.id);
     return [
       {
@@ -2898,25 +2057,20 @@ export const vmClone: MutatingTool = {
   async execute(ctx, rawArgs) {
     const args = parseVmCloneArgs(rawArgs);
     const previous = await attemptVmListing(ctx);
-    // Unconditional, whatever the listing said and whether or not it succeeded:
-    // branching on state read at execution time is what the confirmation token
-    // cannot bind.
+    // Unconditional, whatever the listing said.
     const answered: unknown = await firstValueFrom(
       ctx.system.client.api.call('vm.clone', vmCloneParams(args)),
     );
     const resulting = await attemptVmListing(ctx);
     const appeared = appearedVmIds(previous.listing, resulting.listing);
-    // Exactly one, or none named: two machines that were not there before are
-    // two answers and this tool has no way to tell which of them it made.
+    // With two new machines there is no telling which this call made.
     const cloneId = appeared !== null && appeared.length === 1 ? appeared[0] : null;
     return {
       source_vm_id: args.id,
       source_vm_name: previous.listing?.get(args.id) ?? null,
       source_lookup: sourceLookupOf(previous, args.id),
       requested_name: args.name,
-      // The declared `boolean` is a claim about what the middleware sends rather
-      // than the value received (#91), and this is the one field read off the
-      // answer — every other field here is read back from the system.
+      // The only field read off the answer; the rest are read back from the system.
       call_result: booleanOrNull(answered),
       previous_read_error: previous.error,
       resulting_read_error: resulting.error,
@@ -2927,85 +2081,45 @@ export const vmClone: MutatingTool = {
   },
 };
 
-/**
- * `vm_create`: one new libvirt-backed virtual machine on a new zvol, left
- * stopped.
- *
- * ONE MACHINE, TWO TO FOUR CALLS. `vm.create` takes no devices on the surface
- * this catalog is typed against; each device is its own `vm.device.create`,
- * naming the machine by the id the first call answers with. So the plan names
- * every call in the order `execute` makes it (#119) — the machine, the disk, the
- * NIC and the optional CDROM — and each device step says that the id it carries
- * does not exist until the first call has answered.
- *
- * PARTIAL FAILURE IS DATA, NOT AN EXCEPTION. Once `vm.create` has answered the
- * machine exists, and a device call that fails after it leaves a machine with
- * fewer devices than were asked for. The tool does not throw then and does not
- * roll back: nothing here deletes a VM or a zvol (#153, #170), and a cleanup
- * that can itself fail would turn one honest partial result into two unknowns.
- * Every device call is made whatever the one before it answered, since none
- * depends on another, and the result names what was made and what was not.
- * Only a `vm.create` that rejects fails the tool, because then nothing exists.
- *
- * THE PLAN-TIME CHECKS ARE WHAT KEEP THAT PARTIAL CASE RARE. A device call the
- * middleware would refuse for a reason readable beforehand — a zvol name that is
- * taken, a parent that is not there, an interface the system does not have, an
- * ISO that does not stat — fails the PLAN, naming it, so it never reaches
- * approval as a call that would leave a half-made machine. They are plan-time
- * only and not steps, as `dataset_create`'s are (#191).
- *
- * `autostart: false` AND `ensure_display_device: false` ARE ALWAYS SENT and
- * neither is an argument. The first is "left stopped" applied to the next boot
- * as well as to now. The second is because the middleware's default for it is
- * not on the surface, and a display device carries a console password (#100)
- * this catalog neither sets nor reports.
+/*
+ * vm_create: `vm.create` takes no devices on this surface, so each device is
+ * its own `vm.device.create` naming the id the first call answers with. Once
+ * the machine exists a failed device call is data, not an exception, and
+ * nothing is rolled back (no tool here deletes a VM or zvol). Plan-time checks
+ * refuse what the device calls would be refused for, so a half-made machine
+ * stays rare. `autostart` and `ensure_display_device` are always sent false:
+ * left stopped, and no display device with a console password.
  */
 
-/** The object `vm.create` takes, off the call (#91). */
 type VmCreateFields = CallParams<ApiSurface, 'vm.create'>[0];
 
-/** The object `vm.device.create` takes, off the call (#91). */
 type VmDeviceCreateFields = CallParams<ApiSurface, 'vm.device.create'>[0];
 
 type VmBootloader = NonNullable<VmCreateFields['bootloader']>;
 
-/**
- * The bootloaders the create declares, as a `Record` over its union (#190), so
- * a value the client adds or drops fails to compile rather than being silently
- * accepted or refused here.
- */
 const VM_BOOTLOADERS: Record<VmBootloader, true> = { UEFI: true, UEFI_CSM: true };
 
-/**
- * The share of a pool a new zvol may leave free before the plan warns.
- *
- * A suggestion rather than a ZFS limit — the ticket names it as one — and the
- * plan states it as a percentage of the pool's size as `storage_pool_status`
- * reports it.
- */
+// A warning threshold, not a ZFS limit.
 const ZVOL_FREE_FLOOR = 0.2;
 
-/** {@link ZVOL_FREE_FLOOR} as the plan and the description spell it. */
 const ZVOL_FREE_FLOOR_PERCENT = `${ZVOL_FREE_FLOOR * 100}%`;
 
-/** What `vm_create` was asked to make. */
 interface VmCreateArgs {
   name: string;
   description: string | null;
   vcpus: number;
   cores: number;
   threads: number;
-  /** Sent as given; see {@link vmMemorySentence} for why it carries no unit. */
+  /** No unit asserted; see {@link vmMemorySentence}. */
   memory: number;
   bootloader: VmBootloader | null;
   zvolName: string;
-  /** Bytes, on ZFS grounds (#96): a volume's size is counted in nothing else. */
+  /** Bytes: a ZFS volume size is counted in nothing else. */
   zvolVolsize: number;
   nicAttach: string;
   isoPath: string | null;
 }
 
-/** A whole-number argument of 1 or more, with the default it takes where one exists. */
 function countArg(args: Record<string, unknown>, key: string, fallback: number | null): number {
   const value = args[key];
   if (value == null && fallback !== null) return fallback;
@@ -3015,7 +2129,7 @@ function countArg(args: Record<string, unknown>, key: string, fallback: number |
   return value;
 }
 
-/** A text argument, or null where an optional one was left out. Empty text is refused, not read as none. */
+/** Empty text is refused, not read as none. */
 function textArg(args: Record<string, unknown>, key: string, required: boolean): string | null {
   const value = args[key];
   if (value == null && !required) return null;
@@ -3025,13 +2139,7 @@ function textArg(args: Record<string, unknown>, key: string, required: boolean):
   return value;
 }
 
-/**
- * The caller's arguments, or the error naming what is wrong with them.
- *
- * The fields the ticket puts out of scope are REFUSED BY NAME rather than left
- * out of the schema alone: silently dropping one would let a caller believe it
- * was applied (`refuseArgs`).
- */
+/** Out-of-scope fields are refused by name; dropped silently they would look applied. */
 function parseVmCreateArgs(args: Record<string, unknown>): VmCreateArgs {
   refuseArgs(
     args,
@@ -3083,7 +2191,6 @@ function parseVmCreateArgs(args: Record<string, unknown>): VmCreateArgs {
   };
 }
 
-/** The arguments under their own names, for the confirmation token and the result. */
 function vmCreateRequested(args: VmCreateArgs): Record<string, unknown> {
   return {
     name: args.name,
@@ -3100,12 +2207,7 @@ function vmCreateRequested(args: VmCreateArgs): Record<string, unknown> {
   };
 }
 
-/**
- * The params `vm.create` is made with, built once so the plan step names
- * exactly the call `execute` makes. `description` and `bootloader` are left out
- * where the caller gave none, since neither is declared nullable; the two
- * falses are always present.
- */
+// `description` and `bootloader` are omitted when not given: neither is declared nullable.
 function vmCreateParams(args: VmCreateArgs): CallParams<ApiSurface, 'vm.create'> {
   return [
     {
@@ -3122,16 +2224,13 @@ function vmCreateParams(args: VmCreateArgs): CallParams<ApiSurface, 'vm.create'>
   ];
 }
 
-/** The kinds of device this tool makes. */
 type NewDeviceKind = 'DISK' | 'NIC' | 'CDROM';
 
-/** One device `execute` adds, in the order it adds them. */
 interface NewDevice {
   kind: NewDeviceKind;
   attributes: VmDeviceCreateFields['attributes'];
 }
 
-/** The devices to add: a disk on a new zvol, a NIC, and a CDROM where an ISO was named. */
 function newDevices(args: VmCreateArgs): NewDevice[] {
   const devices: NewDevice[] = [
     {
@@ -3144,22 +2243,16 @@ function newDevices(args: VmCreateArgs): NewDevice[] {
   return devices;
 }
 
-/** The params one device call is made with, once the machine's id is known. */
 function deviceParams(vm: number, device: NewDevice): CallParams<ApiSurface, 'vm.device.create'> {
   return [{ vm, attributes: device.attributes }];
 }
 
-/**
- * What a device step's params carry where `execute` will put the machine's id.
- * The id does not exist when the plan is made, so the step says where it comes
- * from rather than showing a number that would not be the one sent.
- */
+// Stands in for the machine id in a device step's params; it does not exist at plan time.
 const VM_ID_PENDING = '(the id the vm.create call answers with)';
 
 /**
- * One dataset by name, matched by `id` on the response and not by the filter
- * alone (#153): a dropped filter answers with every dataset, which a row count
- * would read as "it exists". A failed read rejects.
+ * Matched by `id` on the response: a dropped filter answers every dataset. A
+ * failed read rejects.
  */
 async function datasetNamed(ctx: ToolContext, name: string): Promise<Record<string, unknown> | null> {
   const rows = await firstValueFrom(
@@ -3170,7 +2263,6 @@ async function datasetNamed(ctx: ToolContext, name: string): Promise<Record<stri
   return rows.map(recordOrNull).find((held) => held !== null && textOrNull(held['id']) === name) ?? null;
 }
 
-/** {@link datasetNamed}, failing the plan where the read itself failed. */
 async function plannedDatasetRead(
   ctx: ToolContext,
   name: string,
@@ -3186,12 +2278,9 @@ async function plannedDatasetRead(
 }
 
 /**
- * Fails the plan unless the zvol's parent is a filesystem that exists and the
- * zvol's own name is free. An unreadable read refuses too, because the device
- * call it guards comes AFTER the machine is made, and a refusal there is a
- * half-made machine. An unreadable parent `type` does not refuse (#154); only a
- * `VOLUME`, which ZFS holds no dataset under, does. `taken` is the tool's own
- * reason a name already in use is refused.
+ * Fails the plan unless the parent exists and is not a volume and the name is
+ * free. A failed read refuses too: the device call it guards comes after the
+ * machine is made. An unreadable parent `type` does not refuse.
  */
 async function checkNewZvol(ctx: ToolContext, zvolName: string, taken: string): Promise<string> {
   const parent = zvolName.slice(0, zvolName.lastIndexOf('/'));
@@ -3211,12 +2300,7 @@ async function checkNewZvol(ctx: ToolContext, zvolName: string, taken: string): 
   return parent;
 }
 
-/**
- * Fails the plan unless the system lists a network interface by that name,
- * which is what `nic_attach` takes and what `network_interfaces` reports as
- * `name`. A listing that could not be read refuses, for {@link checkNewZvol}'s
- * reason.
- */
+/** A listing that could not be read refuses, for {@link checkNewZvol}'s reason. */
 async function checkNicAttach(ctx: ToolContext, nicAttach: string): Promise<void> {
   let rows: unknown;
   try {
@@ -3241,12 +2325,7 @@ async function checkNicAttach(ctx: ToolContext, nicAttach: string): Promise<void
   }
 }
 
-/**
- * Fails the plan unless `filesystem.stat` reads the ISO path, and where it reads
- * it as a directory. Answers the type the stat reported, null where it stated
- * none this tool could read — which does not refuse, since the stat itself
- * succeeded.
- */
+/** Refuses a failed stat or a directory; an unreadable `type` does not refuse. */
 async function checkIsoPath(ctx: ToolContext, isoPath: string): Promise<string | null> {
   let answer: unknown;
   try {
@@ -3264,17 +2343,13 @@ async function checkIsoPath(ctx: ToolContext, isoPath: string): Promise<string |
   return type;
 }
 
-/** A pool's size and free space as `storage_pool_status` reads them, or why they were not read. */
 interface PoolSpace {
   size: number | null;
   free: number | null;
   error: string | null;
 }
 
-/**
- * The pool's space, as a SUPPORTING read: its failure does not fail the plan
- * (#154), it is stated. The pool is matched by name on the response (#121).
- */
+/** A supporting read: its failure is stated, never fails the plan. */
 async function readPoolSpace(ctx: ToolContext, pool: string): Promise<PoolSpace> {
   try {
     const rows = await firstValueFrom(ctx.system.client.api.query('pool.query', [['name', '=', pool]]));
@@ -3286,18 +2361,14 @@ async function readPoolSpace(ctx: ToolContext, pool: string): Promise<PoolSpace>
   }
 }
 
-/** Whether a zvol takes its whole size when it is made, which the plan cannot settle. */
 const ZVOL_RESERVATION_UNCONFIRMED =
   'Whether a zvol made this way reserves its whole size at once or takes space as it is written is ' +
   '(unconfirmed) here: nothing on this API says, and it was not read off a live system.';
 
 /**
- * What the plan says about the zvol's size against the pool's free space.
- *
- * Larger than the free space is WARNED and not refused: whether it is refused
- * turns on the reservation question above, and refusing on a guess is #120's
- * defect pointing the other way. But it says what the refusal would cost, which
- * is the tool's own: `ifRefused` is that sentence.
+ * Larger than the free space is warned, not refused: whether the middleware
+ * refuses depends on the unconfirmed reservation behaviour. `ifRefused` says
+ * what a refusal would cost.
  */
 function zvolSpaceSentence(pool: string, volsize: number, space: PoolSpace, ifRefused: string): string {
   const asked = `The zvol is ${bytesText(volsize)}`;
@@ -3331,7 +2402,6 @@ function zvolSpaceSentence(pool: string, volsize: number, space: PoolSpace, ifRe
   return `${against} ${share} ${ZVOL_RESERVATION_UNCONFIRMED}`;
 }
 
-/** The vCPU allocation in words, with the product `vms_list` reports as `vcpus`. */
 function vmCpuSentence(args: VmCreateArgs): string {
   return (
     `${plural(args.vcpus, 'virtual socket')} of ${plural(args.cores, 'core')} of ` +
@@ -3341,12 +2411,8 @@ function vmCpuSentence(args: VmCreateArgs): string {
 }
 
 /**
- * The memory as the system will store it, and the unit it is NOT given.
- *
- * `vms_list` reads this field as MiB, which is TrueNAS's documented unit and is
- * not on the pinned surface. #96's rule is that a unit is asserted only where it
- * was established, so the argument carries no suffix and the plan names the
- * reading as `vms_list`'s rather than as a fact.
+ * No unit asserted: MiB is TrueNAS's documented unit but not on this surface,
+ * so the plan attributes the reading to `vms_list`.
  */
 function vmMemorySentence(memory: number): string {
   return (
@@ -3355,38 +2421,26 @@ function vmMemorySentence(memory: number): string {
   );
 }
 
-/** What the plan says about the bootloader, claiming no default the surface does not state. */
 function vmBootloaderSentence(bootloader: VmBootloader | null): string {
   return bootloader === null
     ? 'No `bootloader` is sent, so the system\'s default is used; this API surface does not state which it is.'
     : `\`bootloader\` ${bootloader}.`;
 }
 
-/**
- * What the first call's step says about everything after it. One text, so the
- * description and the plan cannot state the partial case two ways.
- */
 const VM_CREATE_PARTIAL =
   'THIS IS THE FIRST OF SEVERAL CALLS AND NOTHING IS ROLLED BACK: once it has answered the machine exists, and ' +
   'a device call below that fails leaves it with fewer devices than this plan names. That is reported, with ' +
   '`complete` false, and not undone — NO TOOL IN THIS CATALOG DELETES A VIRTUAL MACHINE OR A ZVOL.';
 
-/** Where a device step's machine comes from, in the one wording every device step uses. */
 const ON_THE_NEW_MACHINE =
   'on the machine the `vm.create` call above makes — `vm` is the id that call answers with, which does not ' +
   'exist until it has';
 
-/** The `error` a device carries where it was never attempted because the machine had no id to name. */
 const NO_VM_ID =
   'not attempted: `vm.create` answered without an id this tool could read, so there was no machine to add it ' +
   'to. The machine may still exist — `vms_list` is how to check';
 
-/**
- * One device the middleware made, read off its answer by named field. The NIC's
- * MAC is the middleware's to generate, so it is read here and never predicted
- * (#170); every field is null where the answer carried none this tool could
- * read.
- */
+// The NIC's MAC is generated by the middleware: read off the answer, never predicted.
 function createdDevice(kind: NewDeviceKind, answered: unknown): Record<string, unknown> {
   const row = recordOrNull(answered);
   const held = recordOrNull(row?.['attributes']) ?? {};
@@ -3487,9 +2541,7 @@ export const vmCreate: MutatingTool = {
   },
   requiredRole: Role.Full,
   mutating: true,
-  // A new machine and a new zvol, and nothing existing is deleted or changed.
-  // Undoing it is a deletion no tool here makes, which the description says
-  // beside the field (#153's trap, as `vm_clone` meets it).
+  // Nothing in this catalog deletes the new VM or zvol; the description says so.
   destructiveness: 'reversible',
   normalizeArgs(rawArgs) {
     return vmCreateRequested(parseVmCreateArgs(rawArgs));
@@ -3555,8 +2607,7 @@ export const vmCreate: MutatingTool = {
     const vmId = numberOrNull(machine?.['id']);
     const created: Record<string, unknown>[] = [];
     const failed: { kind: NewDeviceKind; error: string }[] = [];
-    // Every device is attempted whatever the one before it answered; none
-    // depends on another, and a failure is reported rather than thrown.
+    // No device depends on another, so each is attempted; failures are reported.
     for (const device of newDevices(args)) {
       if (vmId === null) {
         failed.push({ kind: device.kind, error: NO_VM_ID });
@@ -3583,71 +2634,33 @@ export const vmCreate: MutatingTool = {
   },
 };
 
-/**
- * `vm_disk_image_import`: converting one disk image file on the system into a
- * NEW zvol, so it can back a virtual machine.
- *
- * THE DIRECTION AND THE DESTINATION RULE WERE READ FROM THE MIDDLEWARE, NOT
- * FROM THIS API SURFACE. `vm.device.convert` takes `{ source, destination }`
- * and nothing says which way it converts. `convert_disk` in the middleware's
- * `src/middlewared/middlewared/plugins/vm/vm_device_convert.py` decides it by
- * name: a `source` ending in one of `qcow2`, `qed`, `raw`, `vdi`, `vhdx` or
- * `vmdk` is an import, and both or neither looking like an image is refused.
- * The same file requires the zvol to EXIST already (`validate_convert_zvol`
- * refuses a missing one), compares the image's virtual size from `qemu-img
- * info` against the zvol's `volsize` and refuses a zvol that is too small, and
- * writes the image with `qemu-img convert -O raw`. Read off the middleware's
- * `master` branch, which is what #120 calls established somewhere this
- * repository cannot check, and the description says so.
- *
- * SO THIS IS TWO CALLS, and the zvol is made first by `pool.dataset.create`.
- * The tool takes `image_path` and `zvol` and builds `source` and `destination`
- * itself, so a caller cannot get the order wrong. It also takes the zvol's
- * size, which the ticket hoped to derive from the image: the middleware's
- * `vm.device.virtual_size` is not on `DefaultApiDirectory` (#91), so the
- * virtual size of a compressed or sparse format is not readable here, and a
- * size guessed from the file's would be refused for exactly those formats.
- * Only a raw image's virtual size IS its file size, so only there is a zvol too
- * small for it refused at plan time (#161).
- *
- * Making the zvol first also changes the race #119 names. A dataset of that
- * name made between the plan and its confirmation makes the CREATE fail, which
- * fails the tool before anything is converted, so nothing is overwritten.
- *
- * THE CREATE IS THE CALL WHOSE FAILURE THROWS, AND THE CONVERSION'S IS DATA
- * (#198). Once the zvol exists, a conversion that is refused, fails or cannot
- * be started is reported with the zvol named, and the zvol is not deleted: no
- * tool here deletes one (#153).
+/*
+ * vm_disk_image_import. Read from the middleware's `convert_disk`
+ * (`plugins/vm/vm_device_convert.py`), not this surface: the direction is
+ * decided by which path ends in an image format, the zvol must already exist,
+ * and a zvol smaller than the image's virtual size is refused. So the zvol is
+ * made first; a dataset of that name made after the plan makes the create
+ * fail, so nothing is overwritten. The caller gives the size because
+ * `vm.device.virtual_size` is not on this surface. Once the zvol exists a
+ * failed conversion is data, and the zvol is not deleted.
  */
 
-/** How long {@link vmDiskImageImport} watches the conversion before reporting what it has (#122). */
 const VM_DISK_IMAGE_IMPORT_WATCH_MS = 30_000;
 
-/** {@link VM_DISK_IMAGE_IMPORT_WATCH_MS} in the seconds a caller is told. */
 const VM_DISK_IMAGE_IMPORT_WATCH_SECONDS = VM_DISK_IMAGE_IMPORT_WATCH_MS / 1000;
 
-/**
- * The endings `convert_disk` reads as a disk image. Its test on the SOURCE is a
- * case-sensitive `endswith` with no dot; its test on the destination lowers the
- * text and requires the dot. Both are matched here as the middleware matches
- * them, so a refusal here is one the middleware would have made.
- */
+// As `convert_disk` matches them: the source by case-sensitive `endswith` with
+// no dot, the destination lower-cased with the dot.
 const DISK_IMAGE_FORMATS = ['qcow2', 'qed', 'raw', 'vdi', 'vhdx', 'vmdk'] as const;
 
-/** What `vm_disk_image_import` was asked to do. */
 interface VmDiskImageImportArgs {
   imagePath: string;
   zvol: string;
-  /** Bytes, on ZFS grounds (#96). */
+  /** Bytes: a ZFS volume size. */
   zvolVolsize: number;
 }
 
-/**
- * The caller's arguments, or the error naming what is wrong with them, before
- * anything is created. The image location and ending, and a zvol name ending
- * like an image, are refusals `convert_disk` would make; the rest are ZFS
- * naming and this tool's own.
- */
+/** The location and ending checks are refusals `convert_disk` would make. */
 function parseVmDiskImageImportArgs(args: Record<string, unknown>): VmDiskImageImportArgs {
   refuseArgs(
     args,
@@ -3679,39 +2692,26 @@ function parseVmDiskImageImportArgs(args: Record<string, unknown>): VmDiskImageI
   return { imagePath, zvol, zvolVolsize: countArg(args, 'zvol_volsize', null) };
 }
 
-/** The arguments under their own names, for the confirmation token and the result. */
 function vmDiskImageImportRequested(args: VmDiskImageImportArgs): Record<string, unknown> {
   return { image_path: args.imagePath, zvol: args.zvol, zvol_volsize: args.zvolVolsize };
 }
 
-/**
- * The params the zvol is made with. `sparse` is not sent, so whether the zvol
- * reserves its size is the middleware's default, which the plan says is
- * (unconfirmed).
- */
+// `sparse` is not sent; the middleware's default applies.
 function zvolCreateParams(args: VmDiskImageImportArgs): CallParams<ApiSurface, 'pool.dataset.create'> {
   return [{ name: args.zvol, type: 'VOLUME', volsize: args.zvolVolsize }];
 }
 
-/**
- * The params the conversion is made with. The zvol is named by its device
- * path, which `convert_disk` strips back to the dataset name.
- */
+// The zvol is named by device path, which `convert_disk` strips to the dataset name.
 function convertParams(args: VmDiskImageImportArgs): JobParams<ApiSurface, 'vm.device.convert'> {
   return [{ source: args.imagePath, destination: `/dev/zvol/${args.zvol}` }];
 }
 
-/** What `filesystem.stat` reported for the image: its type and its size, each null where unread. */
 interface ImageStat {
   type: string | null;
   size: number | null;
 }
 
-/**
- * Fails the plan unless `filesystem.stat` reads the image, and where it reads it
- * as a directory. A type or size the stat stated in no form this tool could
- * read does not refuse, since the stat itself succeeded.
- */
+/** Refuses a failed stat or a directory; an unreadable type or size does not refuse. */
 async function checkImagePath(ctx: ToolContext, imagePath: string): Promise<ImageStat> {
   let answer: unknown;
   try {
@@ -3730,12 +2730,7 @@ async function checkImagePath(ctx: ToolContext, imagePath: string): Promise<Imag
   return stat;
 }
 
-/**
- * What the plan says about the image's size against the zvol's. For a raw image
- * the file's size IS the virtual size, so a zvol smaller than it is refused by
- * the caller of this; for any other format the file's size says nothing
- * reliable about the virtual size, and the plan says so.
- */
+/** Only a raw image's file size is its virtual size; for other formats the plan says so. */
 function imageSizeSentence(args: VmDiskImageImportArgs, stat: ImageStat): string {
   const read =
     `\`filesystem.stat\` read "${args.imagePath}" ` +
@@ -3757,7 +2752,7 @@ function imageSizeSentence(args: VmDiskImageImportArgs, stat: ImageStat): string
   );
 }
 
-/** The job's `boolean` answer, read only where the job was established to have ended (#164). */
+/** The job's boolean answer, read only where the job is established to have ended. */
 function convertResult(record: Record<string, unknown> | null, ended: boolean): { convert_result: boolean | null } {
   return { convert_result: ended ? booleanOrNull(record?.['result']) : null };
 }
@@ -3828,9 +2823,7 @@ export const vmDiskImageImport: MutatingTool = {
   },
   requiredRole: Role.Full,
   mutating: true,
-  // A new zvol, and nothing existing is deleted or changed. Undoing it is a
-  // deletion no tool here makes, which the description says beside the field
-  // (#153's trap, as `vm_create` meets it).
+  // Nothing in this catalog deletes the new zvol; the description says so.
   destructiveness: 'reversible',
   normalizeArgs(rawArgs) {
     return vmDiskImageImportRequested(parseVmDiskImageImportArgs(rawArgs));
@@ -3898,8 +2891,7 @@ export const vmDiskImageImport: MutatingTool = {
       });
       return { ...outcome, convert_error: null, ...job, complete: job.ended && job.succeeded === true };
     } catch (reason) {
-      // The zvol exists, so a conversion that could not be started is data, not
-      // a failed call (#198).
+      // The zvol exists, so a conversion that could not be started is data.
       return {
         ...outcome,
         convert_error: errorText(reason),
@@ -3917,31 +2909,17 @@ export const vmDiskImageImport: MutatingTool = {
   },
 };
 
-/**
- * `vm_update`: changing one libvirt-backed virtual machine's vCPU allocation,
- * memory or autostart.
- *
- * WHAT THE CALL DOES TO A RUNNING MACHINE WAS READ FROM THE MIDDLEWARE, NOT
- * FROM THIS API SURFACE. `do_update` in `plugins/vm/crud.py` (on `master`)
- * merges the fields sent into the stored row and writes it; it checks the
- * VM's state only for a rename and never touches the libvirt domain. `start_vm`
- * in `plugins/vm/lifecycle.py` builds the domain from the stored row on every
- * start. So a vCPU or memory change reaches the machine the next time it
- * starts, and a running one keeps what it has until then. `autostart` is read
- * only by `start_on_boot`, so it decides the next system boot and nothing now.
- * Neither was checked against a live system, and the plan says so (#120).
- *
- * The same file's `validate` refuses a `min_memory` above `memory`, and a
- * pinned machine (`pin_vcpus`) whose `cpuset` does not count as many host CPUs
- * as the new total. Both are refused at plan time where the values were read
- * (#161), and an unread value refuses nothing.
- *
- * `vm.update` answers with the updated entity, so the result is read off the
- * response (#121), and the read before the call is caught, as `user_update`'s
- * is: it reports, and nothing branches on it.
+/*
+ * vm_update. Read from the middleware source (`plugins/vm/crud.py`,
+ * `lifecycle.py`), unconfirmed on a live system: `do_update` only writes the
+ * stored row, and `start_vm` builds the domain from it, so a vCPU or memory
+ * change applies at the next start; `autostart` only at the next system boot.
+ * `validate` refuses `min_memory` above `memory` and a pinned `cpuset` too
+ * small for the new total; both are refused at plan time where read. The
+ * result is read off the updated entity `vm.update` answers with.
  */
 
-/** What `vm_update` was asked to change. Built in a fixed key order and only from what was passed. */
+/** Built in a fixed key order, only from what was passed. */
 interface VmUpdateArgs {
   id: number;
   vcpus?: number;
@@ -3951,10 +2929,8 @@ interface VmUpdateArgs {
   autostart?: boolean;
 }
 
-/** The CPU fields `vm_update` changes, which together make the count the machine sees. */
 const VM_CPU_FIELDS = ['vcpus', 'cores', 'threads'] as const;
 
-/** A whole-number argument of 1 or more where it was passed, and undefined where it was not. */
 function optionalCountArg(args: Record<string, unknown>, key: string): number | undefined {
   const value = args[key];
   if (value === undefined) return undefined;
@@ -3964,17 +2940,9 @@ function optionalCountArg(args: Record<string, unknown>, key: string): number | 
   return value;
 }
 
-/** Every argument `vm_update` accepts: the id, the five fields, and the catalog's own. */
 const VM_UPDATE_ARGS: readonly string[] = ['id', ...VM_CPU_FIELDS, 'memory', 'autostart', ...RESERVED_ARGS];
 
-/**
- * The caller's arguments, or the error naming what is wrong with them.
- *
- * Every other key is REFUSED, by an allowlist rather than a list of
- * `vm.update`'s other fields: the result is built from the five fields alone,
- * so a key such a list missed would be dropped while the caller believed it
- * applied (`refuseArgs`).
- */
+/** Any other key is refused by allowlist, so none is silently dropped. */
 function parseVmUpdateArgs(args: Record<string, unknown>): VmUpdateArgs {
   refuseArgs(
     args,
@@ -3997,12 +2965,10 @@ function parseVmUpdateArgs(args: Record<string, unknown>): VmUpdateArgs {
   return parsed;
 }
 
-/** Whether the call changes what the machine is given when it starts, rather than autostart alone. */
 function changesHardware(args: VmUpdateArgs): boolean {
   return [...VM_CPU_FIELDS, 'memory'].some((key) => args[key as keyof VmUpdateArgs] !== undefined);
 }
 
-/** Exactly what `vm.update` is sent besides the id: the fields named, and nothing else. */
 function vmUpdateFields(args: VmUpdateArgs): CallParams<ApiSurface, 'vm.update'>[1] {
   return {
     ...(args.vcpus === undefined ? {} : { vcpus: args.vcpus }),
@@ -4013,7 +2979,6 @@ function vmUpdateFields(args: VmUpdateArgs): CallParams<ApiSurface, 'vm.update'>
   };
 }
 
-/** One machine's configuration, as `vm_update` reports it before the call and after. */
 interface VmConfig {
   id: number | null;
   name: string | null;
@@ -4027,11 +2992,7 @@ interface VmConfig {
   autostart: boolean | null;
 }
 
-/**
- * A `vm.query` row or a `vm.update` answer, by named field. `memory` is
- * reported as the system stores it and not converted, since it is what this
- * tool sends (see {@link vmMemorySentence}).
- */
+/** `memory` is reported as stored, unconverted, since that is what this tool sends. */
 function vmConfigOf(entry: Partial<VmEntry>): VmConfig {
   const status = (recordOrNull(entry.status) ?? {}) as Partial<VmEntry['status']>;
   return {
@@ -4048,20 +3009,18 @@ function vmConfigOf(entry: Partial<VmEntry>): VmConfig {
   };
 }
 
-/** The row `vm.query` lists under that id, checked on the response (#121), or null where none. */
+/** The id is checked on the response, not trusted to the filter. */
 async function readVmRow(ctx: ToolContext, id: number): Promise<VmEntry | null> {
   const rows = await firstValueFrom(
-    // Inlined for the reason {@link vmReadParams} gives.
     ctx.system.client.api.query('vm.query', [['id', '=', id]]),
   );
   return rows.find((candidate) => numberOrNull(candidate.id) === id) ?? null;
 }
 
 /**
- * How many distinct host CPUs a `cpuset` such as `0-3,6` names, or null where it
- * is not written in that form. A null refuses nothing (#161). Overlapping ranges
- * count each CPU once, as the middleware's `parse_numeric_set` builds a set; the
- * ranges are merged rather than listed, so a wide one costs nothing.
+ * Distinct host CPUs in a `cpuset` such as `0-3,6`, or null for another form
+ * (which refuses nothing). Overlaps count once, as the middleware's
+ * `parse_numeric_set` builds a set; ranges are merged, not expanded.
  */
 function cpusetCount(cpuset: string): number | null {
   const ranges: [number, number][] = [];
@@ -4085,15 +3044,11 @@ function cpusetCount(cpuset: string): number | null {
   return count;
 }
 
-/** The total vCPUs after the call, from the fields sent and the stored ones, or null where one is unread. */
 function newTotalVcpus(args: VmUpdateArgs, now: VmConfig): number | null {
   return totalVcpus(args.vcpus ?? now.vcpus, args.cores ?? now.cores, args.threads ?? now.threads);
 }
 
-/**
- * The refusals the middleware's `validate` makes, where the values it compares
- * were read. Plan-time only (#161).
- */
+/** The middleware `validate` refusals, made only where the compared values were read. */
 function vmUpdateRefusal(args: VmUpdateArgs, now: VmConfig, row: VmEntry, label: string): string | null {
   if (args.memory !== undefined && now.min_memory !== null && now.min_memory > args.memory) {
     return (
@@ -4116,14 +3071,12 @@ function vmUpdateRefusal(args: VmUpdateArgs, now: VmConfig, row: VmEntry, label:
   return null;
 }
 
-/** One field's line in the plan: its value now, and the value it is set to. */
 function vmFieldChange(field: string, now: number | boolean | null, next: number | boolean): string {
   if (now === null) return ` \`${field}\`: not readable now; set to ${next}.`;
   if (now === next) return ` \`${field}\`: already ${next}, so unchanged.`;
   return ` \`${field}\`: ${now} → ${next}.`;
 }
 
-/** The vCPU count the machine sees, before and after, where a CPU field is sent. */
 function vmTotalSentence(args: VmUpdateArgs, now: VmConfig): string {
   if (VM_CPU_FIELDS.every((key) => args[key] === undefined)) return '';
   const after = newTotalVcpus(args, now);
@@ -4139,7 +3092,6 @@ function vmTotalSentence(args: VmUpdateArgs, now: VmConfig): string {
     : `${before} (sockets × cores × threads, as \`vms_list\` reports \`vcpus\`) and will see ${after}.`;
 }
 
-/** The memory line, with the unit it is NOT given and the floor it keeps. */
 function vmMemoryChange(args: VmUpdateArgs, now: VmConfig): string {
   if (args.memory === undefined) return '';
   const floor =
@@ -4152,7 +3104,6 @@ function vmMemoryChange(args: VmUpdateArgs, now: VmConfig): string {
   );
 }
 
-/** When the CPU and memory change reaches the machine, given the state read at plan time. */
 function vmUpdateTimingSentence(args: VmUpdateArgs, now: VmConfig): string {
   if (!changesHardware(args)) return '';
   const rule =
@@ -4171,7 +3122,6 @@ function vmUpdateTimingSentence(args: VmUpdateArgs, now: VmConfig): string {
   );
 }
 
-/** The autostart line, saying what it decides and what it does not. */
 function vmAutostartChange(args: VmUpdateArgs, now: VmConfig): string {
   if (args.autostart === undefined) return '';
   return (
@@ -4180,7 +3130,6 @@ function vmAutostartChange(args: VmUpdateArgs, now: VmConfig): string {
   );
 }
 
-/** Whether the answered configuration holds every field that was sent (#121). */
 function vmUpdateConfirmed(sent: VmUpdateArgs, vm: VmConfig): boolean | null {
   const wanted: Record<string, number | boolean> = {};
   const got: Record<string, number | boolean | null> = {};
@@ -4191,13 +3140,7 @@ function vmUpdateConfirmed(sent: VmUpdateArgs, vm: VmConfig): boolean | null {
   return agreement(wanted, got);
 }
 
-/**
- * Whether the machine was running on its old vCPUs and memory when the call
- * was made: true where one of them was sent and the state read before the call
- * was anything but `STOPPED` (a state this catalog does not know counts as
- * running, #93), false where none was sent or it read `STOPPED`, null where
- * the state was not read.
- */
+/** An unknown state word counts as running, not as stopped. */
 function pendingUntilNextStart(args: VmUpdateArgs, previous: VmConfig | null): boolean | null {
   if (!changesHardware(args)) return false;
   if (previous?.state == null) return null;
@@ -4274,10 +3217,8 @@ export const vmUpdate: MutatingTool = {
   },
   requiredRole: Role.Full,
   mutating: true,
-  // The same call with the earlier values puts every field back, and nothing
-  // is deleted.
   destructiveness: 'reversible',
-  // An id means a different VM on every system (truenas-mcp#73).
+  // An id means a different VM on every system.
   singleSystem: true,
   normalizeArgs(rawArgs) {
     return { ...parseVmUpdateArgs(rawArgs) };
@@ -4324,8 +3265,7 @@ export const vmUpdate: MutatingTool = {
   },
   async execute(ctx, rawArgs) {
     const args = parseVmUpdateArgs(rawArgs);
-    // Caught rather than thrown: it reports the machine before the call, and
-    // nothing branches on it.
+    // Caught: it only reports, and nothing branches on it.
     let previous: VmConfig | null = null;
     let lookupError: string | null = null;
     let lookup: VmLookup = 'NOT_FOUND';

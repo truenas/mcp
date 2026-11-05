@@ -38,16 +38,14 @@ describe('ToolCatalog', () => {
     const register = () =>
       catalog.register(mutating('storage_delete_pool', { destructiveness: 'irreversible' }));
     expect(register).toThrow(/destructive-action policy/);
-    // The message says COMPOSES on purpose (#122): the check rejects a tool that
-    // chooses what is destroyed, and says nothing about one that triggers an
-    // operation an operator authored. Nothing was asserting that wording, so a
-    // message widened back to "keeps such operations out of the catalog" — a
-    // guarantee this check cannot make — would have passed.
+    // The message says COMPOSES on purpose: the check rejects a tool that
+    // chooses what is destroyed, not one that triggers an operation an operator
+    // configured, and the wording must not promise more.
     expect(register).toThrow(/composes an irreversibly destructive operation/);
   });
 
   it('admits pool_create as irreversible, and advertises the value it carries', () => {
-    // The policy's one exception (truenas-mcp#30): the tool chooses which disks
+    // The policy's one exception: the tool chooses which disks
     // are erased, so it composes the destruction and says so.
     const catalog = new ToolCatalog();
     catalog.register(poolCreate);
@@ -64,11 +62,9 @@ describe('ToolCatalog', () => {
   });
 
   it('registers the reversible value, and advertises it', () => {
-    // The other half of the registration outcome, and the value every tool in
-    // the catalog carries — including one that only TRIGGERS an operation
-    // configured elsewhere, which is `cloudsync_run` and is the case #128
-    // decided not to give a value of its own. What such a run does to the data
-    // is in the tool's description and its plan, never in this field.
+    // Including a tool that only TRIGGERS an operation configured elsewhere,
+    // such as `cloudsync_run`: what it does to the data is in its description
+    // and plan, never in this field.
     const catalog = new ToolCatalog();
     const tool = mutating('cloudsync_run', { destructiveness: 'reversible' });
     catalog.register(tool);

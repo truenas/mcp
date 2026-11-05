@@ -116,17 +116,9 @@ describe('services_status', () => {
 });
 
 /**
- * `service_control`'s tests live here under #87's default: `services.spec.ts` is
- * a few hundred lines with this block in it, well under the 1,500-line split
- * trigger, so the tests go in the spec named for the module they cover.
- *
- * The fake system is local rather than `fakeSystem`, for the reason
- * `snapshot-task-run.spec.ts` and `vm-stop.spec.ts` give about theirs: a job is a
- * stream rather than a response, `src/testing/fake-systems.ts` stubs `call` and
- * `query` off one method→response map, and this one has to move the correlation
- * and the tracking independently AND answer two reads of `service.query`
- * differently. That is a fourth caller for a shared job fixture rather than a
- * reason to design one here.
+ * The fake system is local rather than `fakeSystem`: a job is a stream, and
+ * this one has to move the correlation and the tracking independently and
+ * answer two reads of `service.query` differently.
  */
 describe('service_control', () => {
   /** A service row as `service.query` answers with one. */
@@ -561,8 +553,7 @@ describe('service_control', () => {
     });
 
     it('succeeds and reports a service that was already running as already running', async () => {
-      // #164's first acceptance criterion, and it falls out of the read-back
-      // rather than being special-cased: both readings are RUNNING.
+      // Not special-cased: it falls out of the read-back, both readings RUNNING.
       expect(await serviceControl.execute(jobSystem().ctx, startArgs)).toMatchObject({
         previously_state: 'RUNNING',
         resulting_state: 'RUNNING',
@@ -829,10 +820,6 @@ describe('service_control', () => {
   });
 });
 
-/**
- * `service_set_start_on_boot`'s tests live here under #87's default, beside
- * `service_control`'s: the merged file is well under the 1,500-line trigger.
- */
 describe('service_set_start_on_boot', () => {
   /** A service row as `service.query` answers with one. */
   const row = (over: Record<string, unknown> = {}): Record<string, unknown> => ({

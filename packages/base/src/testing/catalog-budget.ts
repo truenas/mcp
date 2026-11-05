@@ -1,8 +1,7 @@
 /**
- * The size budget on what `tools/list` advertises (truenas-mcp#66), checked in
- * `src/tools/index.spec.ts` against the default catalog. Every host renders the
- * whole list into its context on every session, so its size is paid whether or
- * not a tool is called.
+ * The size budget on what `tools/list` advertises, checked in
+ * `src/tools/index.spec.ts`. Every host renders the whole list into its context
+ * on every session, whether or not a tool is called.
  */
 
 /**

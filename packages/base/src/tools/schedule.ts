@@ -1,17 +1,11 @@
 /**
- * The cron rendering: a schedule's five cron fields, and the daily window a
- * periodic snapshot task adds, stated in words.
- *
- * Not a family and not exported from `src/index.ts`. It was the tasks family's
- * own until truenas-mcp#74, when the scrub tasks in `pools.ts` became the second
- * family to report a cron schedule; they had quoted the five fields raw where
- * every task listing put them in words, so two tools answered the same schedule
- * two ways. One rendering means one account of what a cron expression says.
+ * A cron schedule, and a periodic snapshot task's daily window, stated in
+ * words. Shared by the task and scrub task tools so one schedule always reads
+ * one way. Not a family and not exported from `src/index.ts`.
  */
 
 import { listText } from '@/tools/common';
 
-/** The five cron fields every scheduled task carries: a string, or null. */
 export interface CronFields {
   minute: string | null;
   hour: string | null;
@@ -20,23 +14,13 @@ export interface CronFields {
   dow: string | null;
 }
 
-/**
- * The daily window a periodic snapshot task carries and a cloud sync task does
- * not — the client types the latter's schedule as the five cron fields alone.
- * Kept separate so the difference between the two is in the types rather than
- * in two null fields a cloud sync task would report on every call.
- */
+/** The daily window a periodic snapshot task carries; a cloud sync task has none. */
 export interface DailyWindow {
   begin: string | null;
   end: string | null;
 }
 
-/**
- * The daily window a task carries when nothing restricts it. Rendering it into
- * the description would add "between 00:00 and 23:59" to every task on the
- * system, which says only that the task is not restricted — the case worth
- * naming in words is the one where it is.
- */
+/** A window that restricts nothing, which the description leaves unsaid. */
 export const FULL_DAY_BEGIN = '00:00';
 export const FULL_DAY_END = '23:59';
 
@@ -44,18 +28,14 @@ export const FULL_DAY_END = '23:59';
 const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const DAY_ABBREVIATIONS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 
-/** `2` as `"02"`, so an hour and a minute read as a clock time. */
 function pad(value: number): string {
   return String(value).padStart(2, '0');
 }
 
 /**
- * The whole numbers a cron field lists, or null where it is not a plain
- * comma-separated list of numbers within range.
- *
- * Range-checked rather than passed through, because a field out of range is a
- * field this tool has misread — an hour of 47 is not an hour, and rendering it
- * as one would state a time the task never runs at.
+ * The numbers a plain comma-separated cron field lists, or null. Range-checked
+ * because an out-of-range value means the field was misread, and rendering it
+ * would state a time the task never runs at.
  */
 function numberList(field: string, min: number, max: number): number[] | null {
   const values: number[] = [];
@@ -69,14 +49,9 @@ function numberList(field: string, min: number, max: number): number[] | null {
 }
 
 /**
- * The step of a stepped field — the N of `every N` — or null where the field is
- * not a stepped one, or names a step this tool will not state as an interval.
- *
- * A step counts from the start of its unit and then stops rather than wrapping,
- * so it is a true interval only where it divides the unit exactly. An hour
- * field stepping by 5 runs at 00, 05, 10, 15 and 20 and then waits four hours
- * for midnight — "every 5 hours" would name an interval the task does not keep,
- * once a day, which is worse than naming none.
+ * The N of a `*\/N` field, or null. A cron step restarts at each unit rather
+ * than wrapping, so it is a true interval only where it divides the unit: an
+ * hour step of 5 runs at 00..20 and then waits four hours.
  */
 function everyStep(field: string, period: number): number | null {
   const match = /^\*\/(\d{1,2})$/.exec(field);
@@ -85,12 +60,10 @@ function everyStep(field: string, period: number): number | null {
   return step >= 1 && step <= period && period % step === 0 ? step : null;
 }
 
-/** `every 4 hours`, and `every hour` rather than `every 1 hours`. */
 function everyPhrase(step: number, unit: string): string {
   return step === 1 ? `every ${unit}` : `every ${step} ${unit}s`;
 }
 
-/** The full name of a cron day-of-week token, or null where it is not one. */
 function dayName(token: string): string | null {
   const lower = token.toLowerCase();
   // Cron numbers Sunday as both 0 and 7.
@@ -100,15 +73,9 @@ function dayName(token: string): string | null {
 }
 
 /**
- * When in the day the task runs, in words, or null where `minute` and `hour`
- * are in a shape this tool does not render.
- *
- * Four shapes, which are the ones the TrueNAS scheduler produces: a fixed
- * minute of every hour, a fixed minute every N hours, a fixed minute of listed
- * hours, and every N minutes — the two intervals only for an N that divides its
- * unit, per {@link everyStep}. Anything else is not guessed at: a wrong
- * rendering would be restated by a model as fact, where a null sends it to
- * `schedule`, which is always there and always exact.
+ * The time of day in words, for the shapes the TrueNAS scheduler produces.
+ * Anything else is null rather than guessed: a model restates a wrong
+ * rendering as fact, while a null sends it to the exact `schedule` fields.
  */
 function timePhrase(minute: string, hour: string): string | null {
   const minutes = numberList(minute, 0, 59);
@@ -125,12 +92,9 @@ function timePhrase(minute: string, hour: string): string | null {
 }
 
 /**
- * Which days the task runs on, in words, or null where the three day fields are
- * in a shape this tool does not render.
- *
- * A month other than every month is not rendered, and neither is a day of the
- * month set alongside a day of the week: cron runs a task on the union of those
- * two, which reads as an intersection in every plain-English phrasing of it.
+ * The days in words, or null. A day of the month set alongside a day of the
+ * week is not rendered: cron runs on their union, which every plain-English
+ * phrasing reads as an intersection.
  */
 function dayPhrase(dom: string, month: string, dow: string): string | null {
   if (month !== '*') return null;
@@ -150,27 +114,15 @@ function dayPhrase(dom: string, month: string, dow: string): string | null {
   return `on ${listText(names)}`;
 }
 
-/**
- * The daily window, where there is one worth naming. Empty when either end is
- * missing — half a window is not a window, and reporting one end against an
- * assumed other would state a restriction the task does not have.
- */
+/** Empty when either end is missing: one end alone is not a restriction to report. */
 function windowPhrase(begin: string | null, end: string | null): string {
   if (begin === null || end === null) return '';
   return begin === FULL_DAY_BEGIN && end === FULL_DAY_END ? '' : `, between ${begin} and ${end}`;
 }
 
 /**
- * The schedule in words, or null where any of the five cron fields is missing
- * or in a shape this tool does not render.
- *
- * A bare crontab line is a format a model has to decode before it can answer
- * with it, and one it can decode wrongly without anything saying so. This is
- * the same schedule stated so that restating it is reading rather than
- * decoding — and null wherever that cannot be done exactly.
- *
- * The window is optional because a cloud sync task has none, and a schedule
- * without one is rendered exactly as one whose window restricts nothing.
+ * The schedule in words, or null wherever it cannot be stated exactly. A
+ * schedule without a window reads as one whose window restricts nothing.
  */
 export function describeSchedule(schedule: CronFields & Partial<DailyWindow>): string | null {
   const { minute, hour, dom, month, dow } = schedule;

@@ -38,78 +38,20 @@ import {
 } from '@/tools/account-admins';
 
 /**
- * Accounts family: who has an account on this system, what each belongs to,
- * what the groups they belong to are permitted to do, and whether the directory
- * service the non-local ones come from is joined.
- *
- * `users_list` reads two middleware namespaces. `user.query` lists the
- * accounts, local and directory-provided alike, and each account carries its
- * primary group whole; `group.query` lists the groups. The second read is what
- * the auxiliary memberships are resolved against — an account names those by
- * group record id and by nothing else, so without the listing they are numbers
- * with no meaning.
- *
- * `privileges_list` reads `privilege.query`, which is the other half of that
- * question: `users_list` says who belongs to which group and this says what
- * holding a group is worth. The two are joined on the group, not on the
- * account, because a privilege is granted to a group and never to a user.
- *
- * `directory_services_status` reads two more. `directoryservices.status` is the
- * live join state, and it is the tool; `directoryservices.config` is where the
- * domain and the bind method are read from, and it is reported rather than
- * fatal for the reason `readConfig` gives.
- *
- * `user_create` is the family's first mutation, and it reads the same three
- * namespaces from the other side: `group.query` to resolve the groups it is
- * given by name, `privilege.query` to refuse any of them that holds a
- * privilege, and `user.query` for an account already under the username.
- *
- * `user_set_locked` is the second. It reads `user.query` for the account it is
- * given by id, `auth.me` to refuse locking the account the catalog itself is
- * signed in as, and `privilege.query` to name what the account's groups hold.
- * A lock, and `user_update`'s groups change, also read every local account,
- * to refuse a change that leaves no administrator (`account-admins.ts`).
- *
- * `group_create` is the third. It reads `user.query` to resolve the members it
- * is given by username, `group.query` for a group already under the name and
- * for the group it made, and `privilege.query` for a privilege naming a gid no
- * group holds, which a new group given that gid would inherit.
- *
- * `user_update` is the fourth. It reads `user.query` for the account, as
- * `user_set_locked` does, and `group.query` and `privilege.query` as
- * `user_create` does, for the groups it is given by name; `auth.me` to refuse
- * changing the groups of the account the catalog is signed in as.
- *
- * All three payloads are ones where over-returning is a hazard rather than a
- * cost. The account record holds `unixhash`, `smbhash`, `sshpubkey` and
- * `password_history`; the directory services configuration embeds the
- * credential the system binds with — a Kerberos `password`, an LDAP `bindpw`;
- * a privilege embeds whole group entities. Passing any of those rows through
- * would put every one of their fields in front of an LLM. Every field that
- * survives is named here, so a credential a later TrueNAS release adds to any
- * of those records cannot reach a caller without a change to this file.
+ * Accounts family. The account record holds `unixhash`, `smbhash`, `sshpubkey`
+ * and `password_history`, the directory services config embeds the bind
+ * credential, and a privilege embeds whole groups: every field returned is
+ * named here so a credential a later release adds cannot reach a caller.
  */
 
 /**
- * How many accounts and how many groups `users_list` returns when the caller
- * names no bound, and the most it returns however large a bound is asked for.
- *
- * A TrueNAS joined to a directory service answers `user.query` with the
- * directory's accounts as well as its own — tens of thousands of them on a real
- * domain, and `group.query` in proportion. The whole set is neither answerable
- * inside a model's context nor useful once it is there. The same bound is
- * applied to each list separately, both numbers are stated in the tool's
- * description, and the bound actually applied comes back with the result, so a
- * caller never has to infer which one was in force.
- *
- * `snapshots.ts` bounds `pool.snapshot.query` the same way and for the same
- * reason; the numbers are restated here rather than shared for the reason that
- * file gives for restating its own guards: a tool file is read on its own.
+ * A system joined to a directory answers `user.query` with tens of thousands
+ * of accounts. The bound applies to each list separately. The numbers are this
+ * family's own; the bounding is `effectiveLimit` in `common.ts`.
  */
 const DEFAULT_LIMIT = 100;
 const MAX_LIMIT = 1000;
 
-/** One group of the system, as this tool reports it. */
 interface GroupRow {
   id: number;
   gid: number;
@@ -117,65 +59,32 @@ interface GroupRow {
   local: boolean;
 }
 
-/**
- * A group an account named, resolved against the listing where it could be.
- *
- * `id` is what the account itself said. `gid` and `name` come from the group
- * listing, and are null where that id answers to no group in it — which is a
- * membership this tool could not place, never a membership that is not there.
- */
+/** Null `gid`/`name`: a membership that could not be placed, never one that is not there. */
 interface GroupReference {
   id: number | null;
   gid: number | null;
   name: string | null;
 }
 
-/** The group listing, or the failure that stopped it being read. */
 interface Attempt {
   rows: GroupRow[] | null;
   truncated: boolean;
   error: string | null;
 }
 
-/**
- * `textOrNull` reads the account's full name, which the middleware sends as
- * `""` when it is unset; `numberOrNull` reads the primary group's id, which the
- * account record embeds as `Record<string, unknown>` so every field of it
- * arrives as `unknown`. Both come from `common.ts`, as does `errorText` for the
- * group read below.
- */
-
-/**
- * The groups the system knows, with a failure named rather than thrown.
- *
- * Reported rather than fatal because the two reads fail independently: a groups
- * query that fails leaves every account still listed, still identified, and
- * still carrying the primary group its own record embedded. Losing all of that
- * to answer none of the question is the trade this exists to refuse.
- *
- * The tool holds one secondary read, so this names it directly instead of
- * carrying the `failures` list that `shares.ts` and `block.ts` use for their
- * several — a list that could only ever hold zero entries or one says less than
- * the field it would be holding.
- */
+/** Not fatal: a failed group read still leaves every account listed with its embedded primary group. */
 async function readGroups(system: SystemHandle, limit: number): Promise<Attempt> {
   try {
-    // One more row than the bound, as `snapshots.ts` does: that extra row is
-    // what says the system held more than fit, and it is counted and dropped.
-    // No `order_by` — the system applies the bound, so what it is asked to sort
-    // on would decide WHICH groups a truncated listing holds, and no field of a
-    // group orders it by relevance to the accounts being listed.
+    // One row past the bound says the system held more. No `order_by`: it would
+    // decide which groups a truncated listing holds, and no field ranks them.
     const groups = await firstValueFrom(
-      // Options are inlined so the call's own parameter types apply: written to
-      // a `const` first they widen and the result degrades to `Partial<Entry>`.
+      // Inlined: hoisted to a `const`, the options widen and rows become `Partial<Entry>`.
       system.client.api.query('group.query', [], { limit: limit + 1 }),
     );
     return {
       rows: groups.slice(0, limit).map((group) => ({
         id: group.id,
         gid: group.gid,
-        // The entry declares a legacy `group` alias beside this, holding the
-        // same text; only the current name is reported.
         name: textOrNull(group.name),
         local: group.local,
       })),
@@ -183,32 +92,20 @@ async function readGroups(system: SystemHandle, limit: number): Promise<Attempt>
       error: null,
     };
   } catch (reason) {
-    // Not truncated: nothing was read, so nothing was left out of a list.
     return { rows: null, truncated: false, error: errorText(reason) };
   }
 }
 
-/** A group id an account named, with what the listing says about it. */
 function reference(id: number, listing: Map<number, GroupRow>): GroupReference {
   const listed = listing.get(id);
   return { id, gid: listed?.gid ?? null, name: listed?.name ?? null };
 }
 
 /**
- * The group an account owns new files as, from the record embedded in it.
- *
- * The listing is preferred over that record, field by field, because it is the
- * typed source and the one the auxiliary memberships resolve against: a group
- * named in both is named the same way in both. The embedded record is what
- * keeps a primary group reportable at all when the group read failed, when the
- * group is not in the listing, or when the listing holds no name for it — which
- * is why this can name a group that an auxiliary membership of the same id
- * could not, and why the tool's description says so.
- *
- * (unconfirmed) The field names the embedded record spells its gid and name
- * with are not typed by the pinned client, so they are read here as `gid` and
- * `name` on the evidence of the group entry beside it. Getting them wrong costs
- * a null rather than a wrong group.
+ * The listing is preferred field by field, so a group is named as the auxiliary
+ * memberships name it; the embedded record is the fallback where the listing
+ * failed or lacks the group. (unconfirmed) The embedded record's `gid` and
+ * `name` keys are untyped; a wrong guess costs a null, not a wrong group.
  */
 function primaryGroup(
   record: Record<string, unknown>,
@@ -223,15 +120,7 @@ function primaryGroup(
   };
 }
 
-/**
- * The bound this family applies, from whatever the caller asked for.
- *
- * Lenient rather than strict, as `snapshots_list` is about its own limit: a
- * misread bound only changes how many of the right rows come back, and the
- * number applied is returned beside them, so a caller can see that its argument
- * was not taken. The bounding is `common.ts`'s; the two numbers are this
- * family's.
- */
+/** Lenient: a misread bound only changes how many rows come back, and the bound applied is returned. */
 function accountLimit(raw: unknown): number {
   return effectiveLimit(raw, DEFAULT_LIMIT, MAX_LIMIT);
 }
@@ -323,13 +212,8 @@ export const usersList: ReadOnlyTool = {
   mutating: false,
   async handler({ system }, args) {
     const limit = accountLimit(args['limit']);
-    // Both reads are issued before either is awaited, so neither waits on the
-    // other. Only the account read may fail the tool: the groups are what the
-    // memberships resolve against, and with no accounts there is nothing for
-    // them to resolve for.
+    // Only the account read may fail the tool.
     const [users, groups] = await Promise.all([
-      // Options inlined, and one row past the bound, for the reasons
-      // `readGroups` gives.
       firstValueFrom(system.client.api.query('user.query', [], { limit: limit + 1 })),
       readGroups(system, limit),
     ]);
@@ -344,18 +228,11 @@ export const usersList: ReadOnlyTool = {
         full_name: textOrNull(user.full_name),
         local: user.local,
         shell: textOrNull(user.shell),
-        // Not defaulted to false: an account whose lock state was not reported
-        // must not read as one that is definitely able to log in.
+        // Null, never false: an unreported value is not the setting being off.
         locked: user.locked ?? null,
-        // Both optional on the entry, and null where unreported for the reason
-        // `locked` is: an absent value is not the setting being off.
         smb: booleanOrNull(user.smb),
         password_disabled: booleanOrNull(user.password_disabled),
         primary_group: primaryGroup(user.group, listing),
-        // The record names auxiliary groups by record id, and the field is
-        // absent altogether on a system that reported no membership — which is
-        // null here, distinct from the empty list of an account in no group
-        // beyond its primary one.
         auxiliary_groups:
           user.groups === undefined ? null : user.groups.map((id) => reference(id, listing)),
       })),
@@ -368,7 +245,6 @@ export const usersList: ReadOnlyTool = {
   },
 };
 
-/** What `directoryservices.config` contributes, when it could be read. */
 interface DirectoryConfig {
   enabled: boolean;
   domain: string | null;
@@ -377,34 +253,20 @@ interface DirectoryConfig {
   credential_type: string | null;
 }
 
-/** The directory services configuration, or the failure that stopped it. */
 interface ConfigAttempt {
   values: DirectoryConfig | null;
   error: string | null;
 }
 
 /**
- * What the system is configured to join, with a failure named rather than
- * thrown.
- *
- * Reported rather than fatal for the reason `readGroups` is: the two reads fail
- * independently, and the question the tool is asked — is the directory service
- * joined and healthy — is answered by `directoryservices.status` on its own.
- * The status read is the one that may fail the tool, because a domain with no
- * state beside it says nothing about whether the join works.
- *
- * NO CREDENTIAL IS TAKEN OUT OF THIS PAYLOAD. `credential` embeds the secret
- * the system binds with — `password` on a Kerberos user, `bindpw` on an LDAP
- * plain bind — and only its `credential_type` discriminant is read, which names
- * HOW the system binds and never WITH WHAT.
+ * Not fatal: `directoryservices.status` answers whether the join works on its own.
+ * `credential` embeds the bind secret (`password`, `bindpw`); only its
+ * `credential_type` is read, which names how the system binds, never with what.
  */
 async function readConfig(system: SystemHandle): Promise<ConfigAttempt> {
   try {
     const entry = await firstValueFrom(system.client.api.call('directoryservices.config'));
-    // The per-service configuration is a union carrying no discriminant of its
-    // own, so each field is narrowed by the presence of the field itself: an
-    // Active Directory or IPA configuration holds `domain` and an LDAP one does
-    // not; an LDAP one holds `server_urls` and the other two do not.
+    // The union has no discriminant, so each field is narrowed by its own presence.
     const configuration = entry.configuration ?? null;
     return {
       values: {
@@ -470,9 +332,6 @@ export const directoryServicesStatus: ReadOnlyTool = {
   requiredRole: Role.ReadOnly,
   mutating: false,
   async handler({ system }) {
-    // Both reads are issued before either is awaited, so neither waits on the
-    // other. Only the status read may fail the tool, for the reason
-    // `readConfig` gives.
     const [status, config] = await Promise.all([
       firstValueFrom(system.client.api.call('directoryservices.status')),
       readConfig(system),
@@ -480,8 +339,6 @@ export const directoryServicesStatus: ReadOnlyTool = {
 
     return {
       service_type: status.type,
-      // Not defaulted to a state: a status the system did not report must not
-      // read as one it did.
       status: status.status ?? null,
       status_message: textOrNull(status.status_msg),
       enabled: config.values?.enabled ?? null,
@@ -494,10 +351,8 @@ export const directoryServicesStatus: ReadOnlyTool = {
   },
 };
 
-/** One privilege of the system, as the API surface in use types a row of it. */
 type PrivilegeRow = QueryEntity<ApiSurface['call'], 'privilege.query'>;
 
-/** A group the system named, as this tool reports one. */
 interface ResolvedGroup {
   id: number | null;
   gid: number | null;
@@ -507,21 +362,14 @@ interface ResolvedGroup {
   sid: string | null;
 }
 
-/** What a privilege named where the system could not resolve it to a group. */
 interface UnmappedGroup {
   gid: number | null;
   sid: string | null;
 }
 
 /**
- * One entry of a privilege's group list, under the arm it turned out to be.
- *
- * The middleware discriminates this payload — an entry is a `GroupEntry` or an
- * `UnmappedGroupEntry`, and the second carries a `group` of null where the
- * first carries the group's name — so it gets one allowlist per arm with the
- * arm reported, rather than a flattened row unioning both. The two arms share
- * no field that means the same thing: an `UnmappedGroupEntry`'s `gid` is what
- * the privilege ASKED FOR and did not get, while a `GroupEntry`'s is a fact
+ * One allowlist per arm rather than a flattened row: an unmapped entry's `gid`
+ * is what the privilege asked for and did not get, a resolved one's is a fact
  * about a group that exists.
  */
 interface PrivilegeGroup {
@@ -531,43 +379,24 @@ interface PrivilegeGroup {
 }
 
 /**
- * Whether somebody created this privilege on this system, from the stock name.
- *
- * Reduced to a fact rather than left to the caller to infer from a null
- * `builtin_name`, because that null has two causes and only one of them is the
- * interesting one: the system reporting no stock name, which is what an
- * operator-created privilege reports, and the field arriving as something that
- * is neither a name nor null. `textOrNull` answers null for both, so reading
- * the absence as "somebody defined this" would be a claim on the second.
+ * Only an explicit null `builtin_name` means operator-defined; `textOrNull`
+ * would also answer null for a value that is neither a name nor null.
  */
 function operatorDefined(value: unknown): boolean | null {
   if (value === null) return true;
   return textOrNull(value) === null ? null : false;
 }
 
-/**
- * One group list of a privilege, with every entry kept.
- *
- * Null where the field was not a list at all, which is a list the system did
- * not report and never a privilege granted to no group of that kind. Nothing is
- * dropped: an entry that could not be read is reported as one, because a list
- * one entry shorter says one fewer group holds this privilege — understating
- * who has access, which is the direction the entry has to be kept in.
- */
+/** Unreadable entries are kept: a shorter list understates who holds the privilege. */
 function privilegeGroups(value: unknown): PrivilegeGroup[] | null {
   if (!Array.isArray(value)) return null;
   return value.map(privilegeGroup);
 }
 
 /**
- * One entry of a group list, read under whichever arm it is.
- *
- * `group` explicitly null is the unmapped arm, which is the discriminant the
- * client's own union declares. Anything else that is a record is read as a
- * resolved group — including a record carrying no `group` at all, since that
- * field is a legacy alias for the name and every field the resolved arm reports
- * is read through its own guard anyway. An entry that is not a record is
- * neither arm, and says so.
+ * An explicit null `group` is the unmapped arm, the client union's
+ * discriminant. Any other record is read as resolved, even without `group`,
+ * which is only a legacy alias for the name.
  */
 function privilegeGroup(entry: unknown): PrivilegeGroup {
   const record = recordOrNull(entry);
@@ -656,9 +485,7 @@ export const privilegesList: ReadOnlyTool = {
   requiredRole: Role.ReadOnly,
   mutating: false,
   async handler({ system }) {
-    // Unbounded, unlike the account and group listings above: a privilege is
-    // configuration an operator wrote, so the count is a handful whether or not
-    // the system is joined to a directory with tens of thousands of groups.
+    // Unbounded: privileges are operator-written configuration, a handful even on a joined system.
     const privileges = await firstValueFrom(system.client.api.query('privilege.query'));
 
     return {
@@ -667,16 +494,11 @@ export const privilegesList: ReadOnlyTool = {
         name: textOrNull(privilege.name),
         builtin_name: textOrNull(privilege.builtin_name),
         operator_defined: operatorDefined(privilege.builtin_name),
-        // Not defaulted to false: a privilege whose shell access was not
-        // reported must not read as one that definitely grants none.
         web_shell: booleanOrNull(privilege.web_shell),
-        // `hasOwn` rather than `in`, which walks the prototype. The field is
-        // optional on the surface, so its absence is a version that does not
-        // report roles and is a different answer from a list that would not
-        // read — which `roles` alone cannot tell apart, both being null.
+        // `hasOwn`, not `in`, which walks the prototype. Separates a version
+        // that omits `roles` from a list that would not read; both null `roles`.
         roles_reported: Object.hasOwn(privilege, 'roles'),
-        // Strict rather than lenient per the direction rule: a role dropped
-        // silently understates what the group may do, which is a claim.
+        // Strict: a role dropped silently understates what the group may do.
         roles: strictTextList(privilege.roles),
         local_groups: privilegeGroups(privilege.local_groups),
         ds_groups: privilegeGroups(privilege.ds_groups),
@@ -685,10 +507,6 @@ export const privilegesList: ReadOnlyTool = {
   },
 };
 
-/**
- * Why every password route is refused, worded once, and where a person sets one
- * once the account exists. `username` is the argument where it is text.
- */
 function passwordRefused(username: string | null): string {
   return (
     'the account is always created with password login disabled and no password. A password ' +
@@ -698,17 +516,12 @@ function passwordRefused(username: string | null): string {
   );
 }
 
-/** Why the remaining `user.create` and `group.create` arguments are refused. */
 const SCOPE_REFUSED = "out of this tool's scope";
 
 /**
- * What `user_create` was asked to do, with groups still by NAME. Built in a
- * fixed key order and only from what was passed, so it is what `normalizeArgs`
- * returns and what the confirmation token binds.
- *
- * `smb` is not here: the only value it accepts is `false`, which is sent
- * whether or not it was passed, so the two spellings normalize to one.
- * `home_create` is kept only where it is `true`, for the same reason.
+ * Groups still by name. Fixed key order, from what was passed only: this is
+ * what the confirmation token binds. `smb` is absent and `home_create` kept only
+ * where true, so equivalent spellings normalize to one.
  */
 interface UserCreateArgs {
   username: string;
@@ -722,7 +535,6 @@ interface UserCreateArgs {
   sshpubkey?: string;
 }
 
-/** A non-empty string argument, or the error naming it. */
 function requiredText(args: Record<string, unknown>, key: string): string {
   const value = args[key];
   if (value === undefined) throw new Error(`"${key}" is required`);
@@ -730,10 +542,6 @@ function requiredText(args: Record<string, unknown>, key: string): string {
   return value as string;
 }
 
-/**
- * A list argument of names — `user_create`'s auxiliary groups, `group_create`'s
- * members — with none where omitted and each named once.
- */
 function uniqueNames(value: unknown, key: string, what: string): string[] {
   if (value === undefined) return [];
   if (!Array.isArray(value) || value.some((name) => textOrNull(name) === null)) {
@@ -796,10 +604,6 @@ function parseUserCreate(args: Record<string, unknown>): UserCreateArgs {
   return parsed;
 }
 
-/**
- * `home` and `home_create`, as `user_create` and `user_update` both take them:
- * an absolute path, and a create flag kept only where it is `true`.
- */
 function parseHome(args: Record<string, unknown>): { home?: string; home_create?: true } {
   const parsed: { home?: string; home_create?: true } = {};
   const home = args['home'];
@@ -819,40 +623,22 @@ function parseHome(args: Record<string, unknown>): { home?: string; home_create?
   return parsed;
 }
 
-/** A group an account is to be put in, resolved from its name. */
 interface MemberGroup {
   name: string;
   id: number;
   gid: number;
 }
 
-/** How a plan names a group: by name, and by both numbers it was resolved to. */
 function groupText(group: MemberGroup): string {
   return `"${group.name}" (id ${group.id}, gid ${group.gid})`;
 }
 
 /**
- * Every group named, resolved by name to the ids `user.create` takes, or the
- * error naming the first that cannot be.
- *
- * Matched on the RESPONSE, by name, and never on the row count: an
- * unrecognised filter is dropped rather than refused, and the first row of a
- * filter that did not apply is a different group (#121, #153). A read that
- * failed fails the create rather than being stated (#185): an approver would
- * otherwise be shown a number they cannot check.
- *
- * Refused as well as unresolved:
- * - a group that is not LOCAL, because this tool creates a local account in
- *   local groups, and a directory group's membership is the directory's;
- * - a group carrying sudo commands, read here because they are a group's own
- *   field and not a privilege — membership in such a group is administrative
- *   authority exactly as a privilege is, and `sudo_commands` is refused as an
- *   argument for that reason. A list that is present and unreadable is refused
- *   too, since it cannot be ruled out; an absent one is a version that does not
- *   report it. A group whose id is in `held` is exempt: the account is in it
- *   already, so keeping it there hands the account nothing new.
- *
- * `nothing` is what the refusal says is not done, worded by the caller.
+ * Matched on the response by name: a dropped filter returns the whole table.
+ * A failed read refuses, since the approver would otherwise see ids they cannot
+ * check. Refuses a non-local group, and one carrying sudo commands (or an
+ * unreadable sudo list), since that membership is administrative authority.
+ * A group in `held` is exempt: the account is in it already.
  */
 async function resolveGroups(
   ctx: ToolContext,
@@ -918,24 +704,10 @@ async function resolveGroups(
 }
 
 /**
- * Refuses the create if any group named holds a privilege — option 1 of the
- * ticket's privileged-group decision.
- *
- * A privilege is granted to a group and never to an account (`privileges_list`),
- * so an account put in a privileged group holds that privilege's roles from the
- * moment it exists. Refusing names the group and the privilege, and is
- * checkable by the caller from `privileges_list`; allowing it with the roles
- * stated would leave the catalog creating new administrators on an approval.
- *
- * Only `local_groups` is read: every group this tool accepts is local, and a
- * local group is granted a privilege there and nowhere else. An entry is matched
- * on its `gid` OR its `id`, either agreeing with the group's — matching on more
- * refuses more, which is the direction to be wrong in here. Anything that stops
- * the answer being read — the read failing, a privilege that is not a record, a
- * `local_groups` that is not a list, an entry with neither number readable —
- * refuses too, because a privilege that could not be ruled out has not been.
- *
- * `nothing` is what the refusal says is not done, worded by the caller.
+ * An account in a privileged group holds its roles from the moment it exists,
+ * so the catalog refuses rather than creating administrators on an approval.
+ * Only `local_groups` is read, since only local groups are accepted. Matching
+ * on `gid` OR `id` refuses more, the safe direction; anything unreadable refuses.
  */
 async function refusePrivilegedGroups(
   ctx: ToolContext,
@@ -991,7 +763,6 @@ async function refusePrivilegedGroups(
   }
 }
 
-/** What a name is checked against: the read, the field it is compared on, and how the plan words it. */
 interface NameCheck {
   read: () => Promise<unknown>;
   method: 'user.query' | 'group.query';
@@ -1001,12 +772,8 @@ interface NameCheck {
 }
 
 /**
- * What the plan says about an account or group already answering to the name.
- *
- * An exact match fails the plan, naming it. Plan-time only and not a step,
- * since `execute` does not make this read (#119), and a failed read is stated
- * rather than failing the plan (#154): the middleware is where a duplicate is
- * finally refused.
+ * Plan-time only, so not a step. A failed read is stated rather than refusing:
+ * the middleware is where a duplicate is finally refused.
  */
 async function nameSentence(check: NameCheck, name: string): Promise<string> {
   const article = check.noun === 'account' ? 'an' : 'a';
@@ -1032,7 +799,6 @@ async function nameSentence(check: NameCheck, name: string): Promise<string> {
   return ` No ${check.noun} named "${name}" exists on this system now.`;
 }
 
-/** The username check `user_create`'s plan makes. */
 function usernameSentence(ctx: ToolContext, username: string): Promise<string> {
   return nameSentence(
     {
@@ -1046,7 +812,6 @@ function usernameSentence(ctx: ToolContext, username: string): Promise<string> {
   );
 }
 
-/** How the account can be logged in to, which is the question a password-less account raises. */
 function loginSentence(parsed: UserCreateArgs): string {
   const unset = 'Setting a password is not something this catalog does.';
   if (parsed.sshpubkey !== undefined) {
@@ -1063,11 +828,7 @@ function loginSentence(parsed: UserCreateArgs): string {
   );
 }
 
-/**
- * Why the new account cannot reach a share yet, and where that is changed.
- * Worded once, from what `user.create` is always sent, so the plan and the
- * result say the same thing (#33).
- */
+/** From what `user.create` is always sent, so the plan and the result agree. */
 function shareConnection(username: string): string {
   return (
     'THE ACCOUNT CANNOT CONNECT TO SMB SHARES YET: its create is sent with no password and with ' +
@@ -1076,11 +837,6 @@ function shareConnection(username: string): string {
   );
 }
 
-/**
- * The create step's `summary` and `caution`: the account is sent with no
- * password and SMB access off, so it cannot use a share until a person changes
- * both, and signs in only where an SSH key was given.
- */
 function userCreateCard(parsed: UserCreateArgs): { summary: string; caution: string } {
   const { username } = parsed;
   return parsed.sshpubkey === undefined
@@ -1096,7 +852,6 @@ function userCreateCard(parsed: UserCreateArgs): { summary: string; caution: str
       };
 }
 
-/** What the plan says about the home directory. */
 function homeSentence(parsed: UserCreateArgs): string {
   if (parsed.home === undefined) return '';
   if (parsed.home_create === true) {
@@ -1112,14 +867,12 @@ function homeSentence(parsed: UserCreateArgs): string {
   );
 }
 
-/** The optional settings a create did NOT send, which the system then decides. */
 function userDefaultsSentence(parsed: UserCreateArgs): string {
   const unsent = (['email', 'home', 'shell'] as const).filter((key) => parsed[key] === undefined);
   if (unsent.length === 0) return '';
   return ` Not sent, and so left to the system's defaults, which are not read here: ${unsent.join(', ')}.`;
 }
 
-/** Exactly what `user.create` is sent, in one fixed order. */
 function userCreateRequest(parsed: UserCreateArgs, primary: MemberGroup, auxiliary: MemberGroup[]) {
   return {
     username: parsed.username,
@@ -1129,9 +882,8 @@ function userCreateRequest(parsed: UserCreateArgs, primary: MemberGroup, auxilia
     groups: auxiliary.map((group) => group.id),
     group_create: false,
     password_disabled: true,
-    // Sent rather than left out because whether the middleware's own default
-    // is SMB on — which it would then refuse beside a disabled password — is
-    // read from the TrueNAS implementation and not from this surface.
+    // Sent explicitly: the middleware defaults SMB on and refuses it beside a
+    // disabled password (read from its source, not this surface).
     smb: false,
     ...(parsed.home === undefined ? {} : { home: parsed.home }),
     ...(parsed.home_create === undefined ? {} : { home_create: parsed.home_create }),
@@ -1140,17 +892,13 @@ function userCreateRequest(parsed: UserCreateArgs, primary: MemberGroup, auxilia
   };
 }
 
-/** Every name the create resolves, the primary group first. */
 function allGroupNames(parsed: UserCreateArgs): string[] {
   return [parsed.group, ...parsed.groups];
 }
 
 /**
- * An account, field by field: what `user.create` and `user.update` answer
- * with, and the row `user_update` reads first. NAMED, NEVER TRIMMED: the response
- * carries `unixhash` and `smbhash`, which are password hashes, and `password`,
- * which is where a generated password would be returned — none of which may
- * reach a result, since results are recorded verbatim in the audit trail.
+ * Named, never trimmed: the row carries `unixhash`, `smbhash` and a generated
+ * `password`, and a tool result reaches the model and its transcript.
  */
 interface CreatedUser {
   id: number | null;
@@ -1184,7 +932,7 @@ function createdUser(row: Record<string, unknown>): CreatedUser {
   };
 }
 
-/** A membership list as one comparable value, independent of order. */
+/** Order-independent, for `agreement`, which compares scalars. */
 function membershipToken(ids: number[] | null): string | null {
   return ids === null ? null : JSON.stringify([...ids].sort((a, b) => a - b));
 }
@@ -1303,8 +1051,6 @@ export const userCreate: MutatingTool = {
   },
   requiredRole: Role.Full,
   mutating: true,
-  // Additive: the account is a new row and nothing existing is removed. What it
-  // can do is stated in the plan rather than recorded here.
   destructiveness: 'reversible',
   normalizeArgs(rawArgs) {
     return { ...parseUserCreate(rawArgs) };
@@ -1360,9 +1106,8 @@ export const userCreate: MutatingTool = {
   },
   async execute(ctx, rawArgs) {
     const parsed = parseUserCreate(rawArgs);
-    // Read again rather than taken from the plan: the confirmation token binds
-    // the arguments and not the plan, and the arguments are NAMES. A group gone,
-    // or privileged since, fails here, before anything is created (#181).
+    // Re-resolved: the token binds the names, not the plan. A group gone or
+    // privileged since refuses here, before anything is created.
     const [primary, ...auxiliary] = await resolveGroups(ctx, allGroupNames(parsed));
     await refusePrivilegedGroups(ctx, [primary, ...auxiliary]);
     const requested = userCreateRequest(parsed, primary, auxiliary);
@@ -1401,30 +1146,23 @@ export const userCreate: MutatingTool = {
   },
 };
 
-/** The caller's arguments to `user_set_locked`, or the error naming what is wrong with them. */
 function parseUserSetLocked(args: Record<string, unknown>): { id: number; locked: boolean } {
-  // Strict on both, as `share_set_enabled` is: a coerced `"false"` would lock
-  // an account the caller asked to unlock.
+  // Strict: a coerced `"false"` would lock an account the caller asked to unlock.
   const id = accountId(args);
   const locked = args['locked'];
   if (typeof locked !== 'boolean') throw new Error('"locked" is required and must be a boolean');
   return { id, locked };
 }
 
-/** The account's record id argument, strictly: `3.5` is no account's record id. */
 function accountId(args: Record<string, unknown>): number {
   return requiredId(args['id'], ": the account's `id` as `users_list` reports it");
 }
 
-/**
- * Whatever `user.query` answered for this id, unread. The filter is bandwidth
- * and not the control: {@link rowWithId} checks the id on the response.
- */
+/** The filter is bandwidth; {@link rowWithId} checks the id on the response. */
 function readAccount(ctx: ToolContext, id: number): Promise<unknown> {
   return firstValueFrom(ctx.system.client.api.query('user.query', [['id', '=', id]]));
 }
 
-/** An account as a plan or a refusal names it: by username and full name, beside the id. */
 function accountText(row: Record<string, unknown>, id: number): string {
   const username = textOrNull(row['username']);
   const fullName = textOrNull(row['full_name']);
@@ -1434,10 +1172,6 @@ function accountText(row: Record<string, unknown>, id: number): string {
   );
 }
 
-/**
- * The account a plan is about, read by id and matched on the response, or the
- * error saying why there is none — `user_set_locked`'s and `user_update`'s.
- */
 async function targetAccount(
   ctx: ToolContext,
   id: number,
@@ -1459,12 +1193,7 @@ async function targetAccount(
   return row;
 }
 
-/**
- * Refuses an account this tool does not `verb`: one that is not local, and one
- * that is `builtin` or `immutable`, naming the field. A field that cannot be
- * read refuses too, since an account that could not be ruled out has not been
- * — the same direction `user_create`'s privilege check takes.
- */
+/** An unreadable `builtin` or `immutable` refuses too: it has not been ruled out. */
 function refuseProtectedAccount(row: Record<string, unknown>, label: string, verb = 'lock or unlock'): void {
   if (row['local'] !== true) {
     throw new Error(
@@ -1487,16 +1216,8 @@ function refuseProtectedAccount(row: Record<string, unknown>, label: string, ver
 }
 
 /**
- * Refuses to lock the account the catalog is signed in as, which `auth.me`
- * names by `pw_name` and `pw_uid` — not by the record id this tool takes, so
- * the account is matched on its username OR its uid, and matching more refuses
- * more. Whether a lock ends the session already using it is (unconfirmed), and
- * that is exactly why this is refused rather than warned about: if it does, the
- * catalog loses the system part-way through, with nothing left to unlock it.
- *
- * A read that fails or names no user refuses too: the one thing it exists to
- * rule out has not been. Only a lock is checked — unlocking the catalog's own
- * account cannot lock it out.
+ * Refused rather than warned about: whether a lock ends the session in use is
+ * (unconfirmed), and if it does nothing here could unlock it again.
  */
 async function refuseOwnAccount(ctx: ToolContext, row: Record<string, unknown>, label: string): Promise<void> {
   const unread = (why: string) =>
@@ -1514,9 +1235,8 @@ async function refuseOwnAccount(ctx: ToolContext, row: Record<string, unknown>, 
 }
 
 /**
- * Whether `row` is the account this catalog is signed in as, by username OR
- * uid since `auth.me` names neither by record id. A read that fails or names
- * no user throws `unread`'s error: the one thing asked has not been ruled out.
+ * `auth.me` names no record id, so this matches username OR uid; matching more
+ * refuses more. A failed read or no user named throws `unread`'s error.
  */
 async function signedInAs(
   ctx: ToolContext,
@@ -1540,24 +1260,16 @@ async function signedInAs(
 }
 
 /**
- * What the plan says about the privileges the account's groups hold, since
- * locking the last account holding one is a lockout an approver should see.
- *
- * Plan-time only and not a step, since `execute` does not make this read
- * (#119), and every failure is stated rather than failing the plan (#154).
- * The account's groups are its primary group and the ids in `groups`; a
- * privilege's `local_groups` entry is matched on its `id` against those, or
- * on its `gid` against the primary group's — matching on more names more. Where
- * anything stops that from being read in full, the sentence says so rather
- * than claiming none: a shorter list says the account holds less authority.
+ * Failures are stated, never "holds none": a shorter list says the account
+ * holds less authority. An entry matches on `id` against every group, or on
+ * `gid` against the primary group's.
  */
 function privilegeSentence(read: PrivilegeRead, row: Record<string, unknown>, locked: boolean): string {
   const where = '`privileges_list` reports which groups hold which roles.';
   const primary = recordOrNull(row['group']);
   const primaryId = numberOrNull(primary?.['id']);
   const primaryGid = numberOrNull(primary?.['gid']);
-  // Absent is not "no other group": `users_list` reads it as no membership
-  // reported, and a list not reported cannot rule a privilege out.
+  // An absent list cannot rule a privilege out.
   const auxiliary = idList(row['groups']);
   let partial = primaryId === null || auxiliary === null;
   const ids = [...(primaryId === null ? [] : [primaryId]), ...(auxiliary ?? [])];
@@ -1597,7 +1309,6 @@ function privilegeSentence(read: PrivilegeRead, row: Record<string, unknown>, lo
   return ` Its groups hold ${plural(held.length, 'privilege')} ${held.join(', ')}. ${effect}${caveat}`;
 }
 
-/** What the plan says the call will do, given the lock state read now. */
 function lockSentence(current: boolean | null, target: boolean): string {
   if (current === null) return 'Whether it is locked now could not be read, so this may change nothing.';
   if (current === target) {
@@ -1606,37 +1317,28 @@ function lockSentence(current: boolean | null, target: boolean): string {
   return `It is ${current ? 'locked' : 'unlocked'}, so this will ${target ? 'lock' : 'unlock'} it.`;
 }
 
-/** How many API keys the account has, off a row or a response; null where the list could not be read. */
 function apiKeyCount(row: Record<string, unknown> | null): number | null {
   const keys = idList(row?.['api_keys']);
   return keys === null ? null : keys.length;
 }
 
-/**
- * What a lock is and is not shown to do — one text for the description and the
- * plan, so neither can promise more than the other.
- */
+/** Shared by the description and the plan, so neither can promise more than the other. */
 const LOCK_REACH =
   'A lock is understood to bar the account from logging in with a password (unconfirmed). ' +
   "WHETHER IT REVOKES THE ACCOUNT'S API KEYS OR ENDS ITS OPEN SESSIONS IS NOT ESTABLISHED, and " +
   'this tool does neither: a locked account\'s existing API keys and sessions have not been ' +
   'shown to stop working.';
 
-/** The account as a lock leaves it, for the administrator check. */
 const asLocked = (account: Record<string, unknown>) => ({ ...account, locked: true });
 
-/** What a refused lock says is not done. */
 const LOCK_REFUSED = 'The account is not locked';
 
-/** The first step of a lock: one read, made twice. */
+/** One read made twice, so it is listed once. */
 const LOCK_READ =
   'Read this system\'s user account by id, to repeat the checks below when the lock is sent, and ' +
   'again immediately before the call to report whether it was already locked. Changes nothing.';
 
-/**
- * The reads a lock makes again in `execute` before the call: whose session
- * this is, and whether an administrator remains (truenas-mcp#72).
- */
+/** The checks a lock makes again in `execute`, before the call. */
 function lockCheckSteps(): PlanStep[] {
   return [
     {
@@ -1738,9 +1440,8 @@ export const userSetLocked: MutatingTool = {
   },
   requiredRole: Role.Full,
   mutating: true,
-  // One boolean on one row, and the call with it flipped puts it back.
   destructiveness: 'reversible',
-  // An id means a different account on every system (truenas-mcp#73).
+  // An id means a different account on every system.
   singleSystem: true,
   normalizeArgs(rawArgs) {
     return { ...parseUserSetLocked(rawArgs) };
@@ -1775,15 +1476,13 @@ export const userSetLocked: MutatingTool = {
   async execute(ctx, rawArgs) {
     const { id, locked } = parseUserSetLocked(rawArgs);
     if (locked) {
-      // The plan's own-account and administrator checks, made again: the
-      // token binds the id, not what the plan read. A refusal, not a branch.
+      // Re-checked: the token binds the id, not what the plan read. A refusal, not a branch.
       const row = await targetAccount(ctx, id, 'the account is not locked');
       const label = accountText(row, id);
       await refuseOwnAccount(ctx, row, label);
       refuseLockout(await lockout(ctx, id, asLocked), label, LOCK_REFUSED, true);
     }
-    // The response is kept for the API keys as well as handed to the shared
-    // outcome, so the two are read off the one answer rather than two calls.
+    // Kept so the API key count comes off the same response as the outcome.
     let updated: unknown = null;
     const outcome = await switchOutcome(
       () => readAccount(ctx, id),
@@ -1801,17 +1500,11 @@ export const userSetLocked: MutatingTool = {
   },
 };
 
-/** Why sudo is refused, worded once: the #187 rule applied to the group itself. */
 const SUDO_REFUSED =
   'a group granting sudo commands makes every member an administrator, and this catalog creates ' +
   'no administrative authority';
 
-/**
- * What `group_create` was asked to do, with members still by USERNAME. Built in
- * a fixed key order, so it is what `normalizeArgs` returns and what the
- * confirmation token binds. `smb` is always present because it is always sent:
- * an omitted one and an explicit false normalize to one.
- */
+/** Members still by username, in fixed key order for the token. `smb` is always sent, so always present. */
 interface GroupCreateArgs {
   name: string;
   users: string[];
@@ -1830,33 +1523,24 @@ function parseGroupCreate(args: Record<string, unknown>): GroupCreateArgs {
   };
 }
 
-/** An account to be made a member, resolved from its username. */
 interface Member {
   username: string;
   id: number;
   uid: number | null;
 }
 
-/** How a plan names a member: by username, and by the numbers it was resolved to. */
 function memberText(member: Member): string {
   return `"${member.username}" (id ${member.id}, uid ${member.uid ?? 'unread'})`;
 }
 
-/** The read `execute` resolves members with, so the plan step and the call are one filter. */
 function readMembers(ctx: ToolContext, names: string[]): Promise<unknown> {
   return firstValueFrom(ctx.system.client.api.query('user.query', [['username', 'in', names]]));
 }
 
 /**
- * Every username named, resolved to the record id `group.create` takes, or the
- * error naming the first that cannot be — `resolveGroups` from the other side.
- *
- * Matched on the RESPONSE, by username, never on the row count (#121, #153),
- * and a failed read fails the create (#185). An account that is not LOCAL is
- * refused: the group is local, and a directory account's memberships are the
- * directory's. No account is refused for what it is otherwise — a new group
- * carries no authority to hand it, which is what `refuseArgs` on sudo keeps
- * true.
+ * Matched on the response by username; a failed read refuses. Only a non-local
+ * account is refused: a new group carries no authority to hand anyone, which
+ * refusing `sudo_commands` keeps true.
  */
 async function resolveMembers(ctx: ToolContext, names: string[]): Promise<Member[]> {
   if (names.length === 0) return [];
@@ -1904,7 +1588,6 @@ async function resolveMembers(ctx: ToolContext, names: string[]): Promise<Member
   });
 }
 
-/** The group-name check `group_create`'s plan makes. */
 function groupNameSentence(ctx: ToolContext, name: string): Promise<string> {
   return nameSentence(
     {
@@ -1919,15 +1602,9 @@ function groupNameSentence(ctx: ToolContext, name: string): Promise<string> {
 }
 
 /**
- * What the plan says about privileges a new group could inherit by its gid.
- *
- * A privilege names a local group by gid, and one naming a gid no group holds
- * is listed as UNMAPPED (`privileges_list`). The new group's gid is the
- * system's to choose and is not predicted here, so where it is one of those the
- * group holds that privilege's roles from the moment it exists — authority the
- * approver never saw granted. Each such gid is named. Plan-time only and not a
- * step (#119), and a failure is stated rather than failing the plan (#154):
- * the result reads back the group's `roles`, which is where it is established.
+ * A privilege naming a gid no group holds is UNMAPPED; a new group the system
+ * gives that gid inherits its roles. Plan-time only; a failure is stated, and
+ * the result's `roles` is where it is established.
  */
 async function unmappedGidSentence(ctx: ToolContext): Promise<string> {
   const after = " The result's `roles` says what the created group holds.";
@@ -1970,21 +1647,15 @@ async function unmappedGidSentence(ctx: ToolContext): Promise<string> {
   );
 }
 
-/** Exactly what `group.create` is sent, in one fixed order. */
 function groupCreateRequest(parsed: GroupCreateArgs, members: Member[]) {
   return { name: parsed.name, users: members.map((member) => member.id), smb: parsed.smb };
 }
 
-/** The params of the read made after the create, written once for the step and the call. */
+/** Written once for the plan step and the call. */
 function createdGroupFilter(name: string): [['name', '=', string]] {
   return [['name', '=', name]];
 }
 
-/**
- * The created group, field by field, in `users_list`'s group fields plus what
- * the create set and what the group holds. Named rather than trimmed, as every
- * row in this family is.
- */
 interface CreatedGroup {
   id: number | null;
   gid: number | null;
@@ -2003,12 +1674,12 @@ function createdGroup(row: Record<string, unknown>): CreatedGroup {
     local: booleanOrNull(row['local']),
     smb: booleanOrNull(row['smb']),
     users: idList(row['users']),
-    // Strict per #93: a role list one name short says the group holds less.
+    // Strict: a role list one name short says the group holds less.
     roles: strictTextList(row['roles']),
   };
 }
 
-/** The group the create made, read back by name and matched on the id it answered with. */
+/** Read back by name and matched on the id the create answered with. */
 async function readCreatedGroup(
   ctx: ToolContext,
   name: string,
@@ -2097,8 +1768,6 @@ export const groupCreate: MutatingTool = {
   },
   requiredRole: Role.Full,
   mutating: true,
-  // Additive: the group is a new row and nothing existing is removed. What it
-  // may come to hold is stated in the plan rather than recorded here.
   destructiveness: 'reversible',
   normalizeArgs(rawArgs) {
     return { ...parseGroupCreate(rawArgs) };
@@ -2151,12 +1820,11 @@ export const groupCreate: MutatingTool = {
   },
   async execute(ctx, rawArgs) {
     const parsed = parseGroupCreate(rawArgs);
-    // Read again rather than taken from the plan: the confirmation token binds
-    // the arguments, which are USERNAMES (#181).
+    // Re-resolved: the token binds the usernames, not the plan.
     const members = await resolveMembers(ctx, parsed.users);
     const requested = groupCreateRequest(parsed, members);
     const answer: unknown = await firstValueFrom(ctx.system.client.api.call('group.create', [requested]));
-    // Declared a bare id; a record carrying one is read too, as `ui_certificate` is (#102).
+    // Declared a bare id; a record carrying one is read too.
     const groupId = numberOrNull(answer) ?? numberOrNull(recordOrNull(answer)?.['id']);
     const { group, read_error } = await readCreatedGroup(ctx, parsed.name, groupId);
     return {
@@ -2175,16 +1843,12 @@ export const groupCreate: MutatingTool = {
   },
 };
 
-/**
- * The account a `user_update` refusal names, by the id argument where it is
- * one; the refusals are made before the account is read, so no username.
- */
+/** These refusals precede reading the account, so it is named by id, not username. */
 function refusedAccount(args: Record<string, unknown>): AccountRef {
   const id = args['id'];
   return typeof id === 'number' && Number.isInteger(id) ? { id } : null;
 }
 
-/** Why `user_update` refuses every credential argument, and where a person sets one. */
 function credentialRefused(account: AccountRef): string {
   return (
     'passwords, SSH keys and other credentials are never set or changed by this tool. A credential ' +
@@ -2192,7 +1856,6 @@ function credentialRefused(account: AccountRef): string {
   );
 }
 
-/** Why `user_update` takes `smb` only as false, and where a person turns it on. */
 function smbOnRefused(account: AccountRef): string {
   return (
     '"smb" may only be false: TrueNAS turns SMB access on for an account only together with a new ' +
@@ -2200,15 +1863,11 @@ function smbOnRefused(account: AccountRef): string {
   );
 }
 
-/** What a refusal in `user_update` says is not done. */
 const UPDATE_REFUSED = 'the account is not changed';
 
 /**
- * What `user_update` was asked to change, with groups still by NAME. Built in a
- * fixed key order and only from what was passed, so it is what `normalizeArgs`
- * returns and what the confirmation token binds. `groups` is the complete new
- * set of auxiliary groups, so an empty list removes the account from all of
- * them. `smb` is only ever false (`smbOnRefused`).
+ * Groups still by name, in fixed key order for the token. `groups` is the
+ * complete new auxiliary set, so an empty list removes every one.
  */
 interface UserUpdateArgs {
   id: number;
@@ -2220,7 +1879,6 @@ interface UserUpdateArgs {
   smb?: false;
 }
 
-/** The fields `user_update` changes; at least one must be named. */
 const UPDATE_FIELDS = ['full_name', 'shell', 'home', 'groups', 'smb'] as const;
 
 function parseUserUpdate(args: Record<string, unknown>): UserUpdateArgs {
@@ -2252,7 +1910,6 @@ function parseUserUpdate(args: Record<string, unknown>): UserUpdateArgs {
   return parsed;
 }
 
-/** Exactly what `user.update` is sent besides the id: the fields named, and nothing else. */
 function userUpdateRequest(parsed: UserUpdateArgs, groups: MemberGroup[]) {
   return {
     ...(parsed.full_name === undefined ? {} : { full_name: parsed.full_name }),
@@ -2265,10 +1922,8 @@ function userUpdateRequest(parsed: UserUpdateArgs, groups: MemberGroup[]) {
 }
 
 /**
- * Refuses a change to the groups of the account this catalog is signed in as:
- * removing one could take away the authority the catalog is using, with nothing
- * here able to give it back. Plan-time only, for the reason `refuseOwnAccount`
- * is (#188), and an unreadable `auth.me` refuses too.
+ * Removing a group could take away the authority the catalog is using, with
+ * nothing here able to give it back. Made at plan time and again in `execute`.
  */
 async function refuseOwnGroups(ctx: ToolContext, row: Record<string, unknown>, label: string): Promise<void> {
   const unread = (why: string) =>
@@ -2285,11 +1940,7 @@ async function refuseOwnGroups(ctx: ToolContext, row: Record<string, unknown>, l
   }
 }
 
-/**
- * The names of the groups an account is in now, for the plan, or why they
- * could not be read. Plan-time only and not a step (#119), and a failure is
- * stated rather than failing the plan (#154): the ids are still named.
- */
+/** Plan-time only; a failure is stated and the ids are still named. */
 async function heldGroupNames(ctx: ToolContext, ids: number[]): Promise<Map<number, string> | string> {
   if (ids.length === 0) return new Map();
   let rows: unknown;
@@ -2309,24 +1960,18 @@ async function heldGroupNames(ctx: ToolContext, ids: number[]): Promise<Map<numb
   return names;
 }
 
-/** A group the account is in now, as the plan names it. */
 function heldGroupText(id: number, names: Map<number, string> | string): string {
   const name = typeof names === 'string' ? undefined : names.get(id);
   return name === undefined ? `id ${id} (name not read)` : `"${name}" (id ${id})`;
 }
 
-/** A list of groups in a plan sentence, or the words for none. */
 function groupListText(texts: string[]): string {
   return texts.length === 0 ? 'no group beyond its primary one' : texts.join(', ');
 }
 
-/**
- * The shells that refuse an interactive login, by the last part of the path.
- * Whether the web UI or the API also looks at the shell is (unconfirmed).
- */
+/** By the path's last part. Whether the web UI or API also checks the shell is (unconfirmed). */
 const NO_LOGIN_SHELLS = new Set(['nologin', 'false']);
 
-/** The login shell's line in the plan, naming a shell that disables login (truenas-mcp#72). */
 function shellChange(now: unknown, next: string): string {
   const line = fieldChange('Login shell', now, next);
   if (!NO_LOGIN_SHELLS.has(next.split('/').pop() ?? '')) return line;
@@ -2336,21 +1981,16 @@ function shellChange(now: unknown, next: string): string {
   );
 }
 
-/** One text field's line in the plan: its value now, and the value it is set to. */
 function fieldChange(field: string, now: unknown, next: string): string {
   if (typeof now !== 'string') return ` ${field}: not readable now; set to ${JSON.stringify(next)}.`;
   if (now === next) return ` ${field}: already ${JSON.stringify(next)}, so unchanged.`;
   return ` ${field}: ${JSON.stringify(now)} → ${JSON.stringify(next)}.`;
 }
 
-/** What `user.update` stores for an account with no home directory. */
+/** What the middleware stores for an account with no home directory. */
 const NO_HOME = '/var/empty';
 
-/**
- * The home directory's line in the plan. What the middleware does with a moved
- * home is read from the TrueNAS implementation (`user.update`, on `master`),
- * not from this surface, and has not been checked against a live system.
- */
+/** The copy of a moved home is read from the middleware's `user.update`, not checked live. */
 function homeChange(parsed: UserUpdateArgs, now: unknown): string {
   if (parsed.home === undefined) return '';
   const target =
@@ -2373,10 +2013,8 @@ function homeChange(parsed: UserUpdateArgs, now: unknown): string {
 }
 
 /**
- * What the plan says each group removed holds, by privilege name and with
- * FULL_ADMIN called out (truenas-mcp#72). A group is matched on its record id,
- * which is all the account's list names. "None" is said only where every
- * privilege was read.
+ * Matched on record id, which is all the account's list names. "None" is said
+ * only where every privilege was read.
  */
 function removedPrivileges(read: PrivilegeRead, removed: number[], names: Map<number, string> | string): string {
   if ('error' in read) return ` Whether the groups removed hold a privilege could not be read (${read.error}).`;
@@ -2409,7 +2047,6 @@ function removedPrivileges(read: PrivilegeRead, removed: number[], names: Map<nu
   return ` THE ACCOUNT LOSES WHAT THESE GIVE IT, unless another of its groups gives the same: ${texts.join('; ')}.${unread}`;
 }
 
-/** The auxiliary groups' line in the plan: now, afterwards, and what is added and removed. */
 function groupsChange(
   held: number[] | null,
   next: MemberGroup[],
@@ -2441,7 +2078,7 @@ function groupsChange(
   return ` Other groups: ${now} → ${after}.${adds}${removes}${unnamed}`;
 }
 
-/** The SMB line in the plan; `smb` is only ever sent as false. */
+/** `smb` is only ever sent as false. */
 function smbChange(now: boolean | null, account: AccountRef): string {
   if (now === false) return ' SMB access: already off, so unchanged.';
   const lead =
@@ -2453,24 +2090,20 @@ function smbChange(now: boolean | null, account: AccountRef): string {
   );
 }
 
-/** What a refused update says is not done, as a sentence of its own. */
 const UPDATE_REFUSED_LEAD = 'The account is not changed';
 
-/** Whether a change to `next` may remove a group the account is in; unread, it may. */
+/** An unread membership may lose a group. */
 function mayRemove(held: number[] | null, next: MemberGroup[]): boolean {
   return held === null || held.some((id) => !next.some((group) => group.id === id));
 }
 
-/** The account as a groups change leaves it, for the administrator check. */
 function withGroups(next: MemberGroup[]) {
   return (account: Record<string, unknown>) => ({ ...account, groups: next.map((group) => group.id) });
 }
 
 /**
- * The plan's group checks, made again when the change is sent and refusing
- * before anything is: the token binds the arguments, which are NAMES (#181),
- * and not what the plan read (truenas-mcp#72). An account that cannot be read
- * then refuses, since whose it is and what it holds are what is checked.
+ * The plan's group checks, made again before the call: the token binds the
+ * names, not what the plan read. An account that cannot be read then refuses.
  */
 async function checkGroupChange(
   ctx: ToolContext,
@@ -2498,7 +2131,6 @@ async function checkGroupChange(
   return groups;
 }
 
-/** Whether the updated account holds what was sent, field by field (#121). */
 function updateConfirmed(requested: ReturnType<typeof userUpdateRequest>, user: CreatedUser): boolean | null {
   const wanted: Record<string, string | boolean | null> = {};
   const got: Record<string, string | boolean | null> = {};
@@ -2610,10 +2242,9 @@ export const userUpdate: MutatingTool = {
   },
   requiredRole: Role.Full,
   mutating: true,
-  // The same call with the earlier values puts most of it back; what it does
-  // not is stated in the description and the plan rather than recorded here.
+  // The exceptions to reversing it are stated in the description and the plan.
   destructiveness: 'reversible',
-  // An id means a different account on every system (truenas-mcp#73).
+  // An id means a different account on every system.
   singleSystem: true,
   normalizeArgs(rawArgs) {
     return { ...parseUserUpdate(rawArgs) };
@@ -2711,8 +2342,7 @@ export const userUpdate: MutatingTool = {
   async execute(ctx, rawArgs) {
     const parsed = parseUserUpdate(rawArgs);
     const { id } = parsed;
-    // Caught rather than thrown: it reports the state before the call. A
-    // groups change refuses without it, since the checks below are made on it.
+    // Caught: it only reports the prior state, except that a groups change is checked on it.
     let before: Record<string, unknown> | null = null;
     let lookupError: string | null = null;
     try {

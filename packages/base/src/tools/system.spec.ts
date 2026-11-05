@@ -1112,7 +1112,7 @@ describe('system_general_config', () => {
   });
 
   it('nulls a list whole rather than dropping the entry it could not read', async () => {
-    // The #93 direction rule: a protocol list one entry shorter would hide the
+    // A protocol list one entry shorter would hide the
     // old TLS version this field is read for, and an address list one entry
     // shorter would understate what the web UI listens on.
     expect(await field({ ui_httpsprotocols: ['TLSv1', 7] }, 'ui_https_protocols')).toBeNull();
@@ -1134,7 +1134,7 @@ describe('system_general_config', () => {
   });
 
   it('states no verdict about the TLS protocol list', async () => {
-    // The #47 decision: the list is the fact, and "acceptable" is a claim
+    // The list is the fact, and "acceptable" is a claim
     // against a standard nobody supplied. A system still accepting TLSv1 gets
     // the same shape of result as one that does not.
     const legacy = await forConfig({ ui_httpsprotocols: ['TLSv1', 'TLSv1.1'] });
@@ -1251,7 +1251,7 @@ describe('system_ntp_status', () => {
   });
 
   it('reports the polling bounds as the bare numbers they arrive as, keeping a zero', async () => {
-    // No unit is carried in either name, per #96: the API declares none, and a
+    // No unit is carried in either name: the API declares none, and a
     // suffix is a claim a caller converts on.
     expect(await one({ minpoll: 0, maxpoll: 17 })).toMatchObject({ minpoll: 0, maxpoll: 17 });
     for (const unreadable of [undefined, null, '6', Number.NaN, Number.POSITIVE_INFINITY]) {
@@ -1274,7 +1274,7 @@ describe('system_ntp_status', () => {
   });
 
   it('keeps an entry it could not read, as a row of nulls that still counts', async () => {
-    // The #93 direction rule. Dropping it would move the list towards EMPTY,
+    // Dropping it would move the list towards EMPTY,
     // and empty is this tool's one positive finding — so a server this tool
     // cannot read must not read as a server that is not there.
     const nulls = {
@@ -1326,7 +1326,7 @@ describe('system_ntp_status', () => {
 
   it('states that it reports configuration rather than synchronisation', async () => {
     // The tool's central limitation lives in prose, and prose is one edit away
-    // from being undone — so the claim is pinned here (#128).
+    // from being undone — so the claim is pinned here.
     expect(systemNtpStatus.description).toContain('REPORTS INTENT, NOT SYNCHRONISATION');
     expect(systemNtpStatus.description).toContain(
       'NO TOOL IN THIS CATALOG REPORTS THE MEASURED STATE',

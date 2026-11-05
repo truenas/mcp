@@ -5,10 +5,8 @@ import { PlanStep, SystemHandle, ToolContext } from '@/catalog/tool';
 import { vmUpdate } from '@/tools/index';
 
 /**
- * `vm_update`'s tests live here rather than in `vms.spec.ts`, as the other VM
- * mutations' do (#87). The fake system is local for `vm-start.spec.ts`'s
- * reason: the read before the call and the update's answer are separate
- * queues.
+ * The fake system is local: the read before the call and the update's answer
+ * are separate queues.
  */
 
 /** A libvirt-backed VM row as `vm.query` answers with one. */

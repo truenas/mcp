@@ -6,13 +6,6 @@ import { PlanStep, SystemHandle, ToolContext } from '@/catalog/tool';
 import { vmStart } from '@/tools/index';
 
 /**
- * `vm_start`'s tests live here rather than in `vms.spec.ts` under the #87 split
- * trigger, measured rather than felt: `vms.spec.ts` is 840 lines and the three
- * power tools' blocks come to several hundred each, so the merged file would
- * cross 1,500 as it did at #121 and at `snapshot_task_run`. The three listing
- * tools stay in `vms.spec.ts`; re-homing tests this ticket did not touch is a
- * separate change.
- *
  * The fake system is local to this file, as `cloudsync-run.spec.ts`'s and
  * `snapshot-task-run.spec.ts`'s are: `src/testing/fake-systems.ts` stubs `call`
  * and `query` off one method→response map, and half of what is tested here is

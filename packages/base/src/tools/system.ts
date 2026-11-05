@@ -28,10 +28,6 @@ import { tasksRecentRuns } from '@/tools/tasks';
 import { vmsList } from '@/tools/vms';
 import { upsStep } from '@/tools/web-ui';
 
-/**
- * Grounds the LLM on what it is talking to — version, hostname, hardware —
- * before it reasons about anything else.
- */
 export const systemInfo: ReadOnlyTool = {
   name: 'system_info',
   description:
@@ -55,34 +51,17 @@ export const systemInfo: ReadOnlyTool = {
   },
 };
 
-/**
- * `textOrNull` from `common.ts` reads the version, where a string of no
- * characters names nothing a caller could act on. {@link NO_REASON} is imported
- * beside `errorText` because `checkFailure` below reports it directly, for an
- * update check that failed carrying no text of its own.
- */
-
-/** What a system answering the check with no status at all is reported as. */
 const NO_STATUS = 'the system reported no update status';
 
-/** The running version, or the failure that stopped it being read. */
 interface VersionAttempt {
   value: string | null;
   error: string | null;
 }
 
 /**
- * The version the system is running now, with a failure named rather than
- * thrown.
- *
- * `update.status` reports the train and profile the system updates along and
- * the version it could move to, but never the version it is on — its
- * `current_version` names the train, the profile and whether the two agree, and
- * nothing else. So the running version is a second read, and it is reported
- * rather than fatal for the reason `accounts.ts` gives for its configuration
- * read: the question the tool is asked — is an update available, and which — is
- * answered by `update.status` on its own, and losing the version it is moving
- * from must not lose the answer as well.
+ * `update.status` never reports the running version (its `current_version` is
+ * the train), so it is a second read. A failure is returned, not thrown, so
+ * losing the version does not lose the update answer.
  */
 async function readVersion(system: SystemHandle): Promise<VersionAttempt> {
   try {
@@ -94,29 +73,19 @@ async function readVersion(system: SystemHandle): Promise<VersionAttempt> {
 }
 
 /**
- * The `update.status` payload, read through one seam so that its type is taken
- * from the client by inference rather than restated here — the generated types
- * suffix duplicate names, and a hand-written copy of one is a copy that can
- * drift.
- *
- * `code` is the system's own verdict on whether the check itself worked —
- * `NORMAL` or `ERROR` — and `status` carries the answer where it did.
+ * One seam so the payload type is inferred from the client: the generated
+ * entity names carry suffixes that change between releases. `code` (`NORMAL`
+ * or `ERROR`) says whether the check itself worked.
  */
 function readStatus(system: SystemHandle) {
   return firstValueFrom(system.client.api.call('update.status'));
 }
 
-/** What {@link readStatus} answers with. */
 type UpdateReport = Awaited<ReturnType<typeof readStatus>>;
 
 /**
- * Why the check could not answer, in words. Only ever called where it did not.
- *
- * The system's own error is preferred, then its error name — a reason a person
- * can read before a symbol only a machine can — and a check that failed while
- * saying nothing still has to read as one that failed. A system that reported
- * `NORMAL` and then sent no status is a third case: nothing went wrong that it
- * admits to, and there is still no answer in the payload.
+ * Why the check gave no answer: the error text, then its errname. `NORMAL`
+ * with no status is a separate case, reported as {@link NO_STATUS}.
  */
 function checkFailure(report: UpdateReport): string {
   const error = report.error;
@@ -124,17 +93,7 @@ function checkFailure(report: UpdateReport): string {
   return report.code === 'ERROR' ? NO_REASON : NO_STATUS;
 }
 
-/**
- * Whether a TrueNAS update is available, and which.
- *
- * The distinction the tool exists to keep is between a system that is up to
- * date and one that could not be asked. Both have no update to report, and
- * across a fleet they are opposite answers: the first needs nothing, the second
- * has not been checked at all and may have been unchecked for months. So
- * `update_available` is a three-valued answer — false, true, or null for "not
- * established" — rather than a boolean that quietly reads an unreachable update
- * server as good news.
- */
+/** `update_available` is null where the check failed: an unreachable update server is not "up to date". */
 export const updateStatus: ReadOnlyTool = {
   name: 'system_update_status',
   description:
@@ -164,16 +123,11 @@ export const updateStatus: ReadOnlyTool = {
   requiredRole: Role.ReadOnly,
   mutating: false,
   async handler({ system }) {
-    // Both reads are issued before either is awaited, so neither waits on the
-    // other. Only the status read may fail the tool, for the reason
-    // `readVersion` gives.
+    // Only the status read may fail the tool.
     const [report, version] = await Promise.all([readStatus(system), readVersion(system)]);
 
-    // The check has an answer only where the system said the check itself
-    // worked AND sent a status to read. A payload that reports `ERROR` and a
-    // status together is not read as an answer: the system has said its own
-    // check did not complete, and a stale or partial status behind that is
-    // exactly what must not be reported as "up to date".
+    // `ERROR` beside a status is not an answer: a stale status behind a failed
+    // check must not be reported as "up to date".
     const status = report.code === 'NORMAL' ? report.status : null;
     const candidate = status?.new_version ?? null;
     return {
@@ -187,59 +141,20 @@ export const updateStatus: ReadOnlyTool = {
   },
 };
 
-/**
- * An audit row arrives as an open record, so the fields below are read through
- * `common.ts`'s guards. `recordOrNull` excludes an array, which is an object
- * and is never one of the keyed payloads it is used to read here.
- */
-
-/**
- * How far back `audit_log_query` reaches when the caller bounds nothing.
- *
- * The audit trail records every API call the middleware serves, so a system a
- * few people administer holds thousands of entries a day and one nobody touches
- * still holds the ones its own services made. A day is the window that makes
- * "what changed, and who changed it" answerable in one call; a longer one is
- * asked for rather than assumed.
- */
 const AUDIT_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 /**
- * How many audit entries one call returns at most.
- *
- * Fixed rather than a `limit` argument, unlike `snapshots_list` and
- * `users_list`. Those bound a set that is finite and slowly changing, where a
- * caller raising the bound eventually sees all of it; the audit trail grows
- * without limit and no bound reaches the end of it, so the way to see more here
- * is a narrower question — a shorter window, a named user, one service — rather
- * than a bigger page.
+ * Fixed rather than an argument: the trail grows without bound, so seeing more
+ * means a narrower question, not a bigger page.
  */
 const AUDIT_LIMIT = 100;
 
 /**
- * {@link MAX_TIME_MS} is the guard that keeps one absurd recorded time from
- * taking the whole listing down with it, and {@link MiddlewareDate} is the
- * shape an audit row's timestamp arrives in. Both are `common.ts`'s, applied
- * here to an entry's `message_timestamp`.
- */
-
-/**
- * When an audit entry was recorded, in milliseconds since the epoch, or null
- * where the system reported no time this tool can read.
- *
- * Three forms, because the pinned client describes this field two different
- * ways and neither has been checked against a live middleware: the oldest
- * directory types an audit row as an open record, and a later one types
- * `timestamp` as a string. A bare number is accepted beside the
- * `{ "$date": … }` envelope for the reason `tasks.ts` accepts one — the
- * envelope exists to tag a number as a date in transit, and both are epoch
- * milliseconds. A string is read through `timestampMillis`, so one with no zone
- * is read as UTC, which is (unconfirmed) how the middleware records audit times.
- *
- * `message_timestamp` is deliberately not read as a fallback. It is the column
- * this tool asks the system to order by, and it is a number whose unit the
- * client does not state; reading it as milliseconds where it is seconds would
- * date every entry to 1970 while looking exactly like a real answer.
+ * The client types `timestamp` two ways, neither checked against a live
+ * middleware, so a bare number, a `$date` envelope (both epoch ms) and a string
+ * are read. A zoneless string is read as UTC (unconfirmed).
+ * `message_timestamp` is not a fallback: its unit is unstated, and seconds read
+ * as milliseconds would date every entry to 1970.
  */
 function entryMillis(value: unknown): number | null {
   const raw = typeof value === 'object' && value !== null ? (value as MiddlewareDate).$date : value;
@@ -249,22 +164,11 @@ function entryMillis(value: unknown): number | null {
   return typeof raw === 'string' ? timestampMillis(raw) : null;
 }
 
-/**
- * The instant the window starts at, in milliseconds since the epoch — the
- * default window back from `now` where the caller named none.
- */
 function windowStart(raw: unknown, now: number): number {
   return requestedInstant(raw, 'since') ?? now - AUDIT_WINDOW_MS;
 }
 
-/**
- * A filter the caller named, or null where it named none.
- *
- * Strict, as `snapshots_list` is about the dataset it is asked for: a filter
- * this tool could not read must not be dropped, because the result would then
- * answer a wider question than the one asked while looking like the answer to
- * it — every user's activity presented as one person's.
- */
+/** Strict: a dropped filter would present every user's activity as one person's. */
 function requestedText(raw: unknown, name: string): string | null {
   if (raw == null) return null;
   if (typeof raw !== 'string' || raw.length === 0) {
@@ -274,36 +178,20 @@ function requestedText(raw: unknown, name: string): string | null {
 }
 
 /**
- * The services the middleware keeps a separate trail for, as the pinned client
- * spells them.
- *
- * Used only to narrow the query: `audit.query` takes the trails to search as a
- * closed list of names, and a service outside it cannot be passed there. A name
- * this list does not hold is still filtered on — through `query-filters`, which
- * is untyped, and again on the response — so a service a later TrueNAS release
- * adds is answerable rather than refused.
+ * The closed list `audit.query`'s `services` accepts. A name outside it is
+ * still filtered through `query-filters` and on the response, so a trail a
+ * later release adds is answerable rather than refused.
  */
 const AUDIT_SERVICES = ['MIDDLEWARE', 'SMB', 'SUDO', 'SYSTEM'] as const;
 
-/** The named service as `audit.query` spells it, or undefined where it is not one. */
 function namedService(service: string | null): (typeof AUDIT_SERVICES)[number] | undefined {
   return AUDIT_SERVICES.find((known) => known === service);
 }
 
 /**
- * The API method an audit entry records a call to, or null where the entry is
- * not a call or does not name one.
- *
- * (unconfirmed) `event_data` is an open record whose contents differ per event,
- * and the pinned client types it `{ [k: string]: unknown } | null`, so the key
- * holding the method name is read as `method` on the evidence of the middleware
- * event it belongs to. Getting it wrong costs a null rather than a wrong
- * method, and `event` still says what kind of entry it is either way.
- *
- * Nothing else of `event_data` is read, and that is a rule rather than an
- * omission: it carries the PARAMETERS the call was made with, which for an
- * account or a share or a credential is where the password, key or token is.
- * The same refusal `tasks_recent_runs` applies to a job's arguments.
+ * (unconfirmed) The method name is read from `event_data.method`; a wrong key
+ * costs a null. Nothing else of `event_data` is read: it holds the call's
+ * parameters, which carry passwords, keys and tokens.
  */
 function auditMethod(eventData: unknown): string | null {
   if (typeof eventData !== 'object' || eventData === null) return null;
@@ -317,21 +205,7 @@ function byNewestFirst(a: { at: number | null }, b: { at: number | null }): numb
   return b.at - a.at;
 }
 
-/**
- * What changed, and who changed it.
- *
- * The audit trail is the first question of every incident and every compliance
- * review, and it is also how a user checks up on the assistant itself: an MCP
- * tool reaches the system through the same middleware API as a person at the
- * console, so what this tool does lands in the same trail this tool reads. That
- * is the point rather than a side effect — it makes the model auditable through
- * the model.
- *
- * Reads records that name people, and so returns the fields that answer the
- * question and no others. The acting user, when, which service, which method
- * and whether it worked; not the address the call came from, not the session it
- * belonged to, and not the parameters it carried.
- */
+/** Reports who, when, which service and method, and the outcome; never the address, session or parameters. */
 export const auditLogQuery: ReadOnlyTool = {
   name: 'audit_log_query',
   description:
@@ -412,8 +286,6 @@ export const auditLogQuery: ReadOnlyTool = {
   requiredRole: Role.ReadOnly,
   mutating: false,
   async handler({ system }, args) {
-    // Every argument is read before the call, so an unreadable one is an error
-    // rather than a query the system answers and this tool then discards.
     const user = requestedText(args['user'], 'user');
     const service = requestedText(args['service'], 'service');
     const since = windowStart(args['since'], Date.now());
@@ -422,53 +294,35 @@ export const auditLogQuery: ReadOnlyTool = {
     if (service !== null) filters.push(['service', '=', service]);
     const named = namedService(service);
     const answer = await firstValueFrom(
-      // The request is inlined so the call's own parameter types apply, as in
-      // `storage.ts`. `audit.query` is not one of the client's query helpers —
-      // it takes one object rather than filters and options as arguments — so
-      // it goes through `call`, whose second argument is the whole parameter
-      // tuple the method declares rather than the first parameter of it.
+      // Inlined so the call's own parameter types apply. `audit.query` takes one
+      // object rather than filters and options, so it goes through `call`.
       system.client.api.call('audit.query', [
         {
-          // Omitted rather than passed empty where the caller named a service
-          // the client does not list, which would otherwise search no trail at
-          // all.
+          // Omitted for a service the client does not list: an empty list would
+          // search no trail at all.
           ...(named === undefined ? {} : { services: [named] }),
           'query-filters': filters,
           'query-options': {
-            // One more entry than the bound, as `snapshots_list` asks for: that
-            // extra entry is what says more matched than fit, and it is counted
-            // and then dropped.
+            // One more than the bound: the extra entry is what says more matched.
             limit: AUDIT_LIMIT + 1,
-            // Unlike `snapshots_list`, which asks for no order because no field
-            // of a snapshot orders it in time soundly. Here the bound is the
-            // whole question — "recent" — so which entries a truncated result
-            // holds has to be the most recent ones, and `message_timestamp` is
-            // the one field of an audit row the client types as the time the
-            // system recorded it under. The window below is applied to what
-            // comes back, so an ordering the system did not apply costs entries
-            // that fall outside it rather than wrong ones.
+            // So a truncated result keeps the most recent entries. If the system
+            // ignores the order, the window below costs entries, not wrong ones.
             order_by: ['-message_timestamp'],
           },
         },
       ]),
     );
-    // `count: true` answers a number and `get: true` a single entry; neither is
-    // asked for here, so anything but a list is a system answering a question
-    // this tool did not ask. Fatal rather than empty: an empty result is an
-    // answer about the trail, and this is not one.
+    // Fatal rather than empty: an empty result is an answer about the trail.
     if (!Array.isArray(answer)) {
       throw new Error('audit.query did not answer with a list of audit entries');
     }
     const kept = [];
-    // Whether the re-check below removed anything, which is the only evidence
-    // this tool gets that the system did not apply a filter it was given.
+    // Set where the re-check below removed a row: the only evidence the system
+    // ignored a filter.
     let unfiltered = false;
     for (const row of answer) {
       const at = entryMillis(row['timestamp']);
-      // Only an entry whose timestamp reads as older than the bound is dropped.
-      // One with no readable timestamp is kept: nothing places it outside the
-      // window, and an action disappearing because the time it was recorded at
-      // was unreadable is the failure worth avoiding here.
+      // An unreadable timestamp is kept: nothing places it outside the window.
       if (at !== null && at < since) continue;
       const entry = {
         timestamp: isoOrNull(at),
@@ -476,14 +330,11 @@ export const auditLogQuery: ReadOnlyTool = {
         service: textOrNull(row['service']),
         event: textOrNull(row['event']),
         method: auditMethod(row['event_data']),
-        // Not defaulted to false: an outcome the system did not record must not
-        // be presented as an action that failed, or as one that worked.
+        // Not defaulted to false: an unrecorded outcome is neither.
         success: typeof row['success'] === 'boolean' ? row['success'] : null,
       };
-      // Both filters are asked of the system above and checked again here. An
-      // unrecognised query parameter is dropped rather than refused, so a
-      // middleware that did not apply one would otherwise answer about every
-      // account while looking exactly like an answer about the one asked for.
+      // Re-checked: an unrecognised query parameter is dropped rather than
+      // refused, so an ignored filter would answer about every account.
       if (user !== null && entry.user !== user) {
         unfiltered = true;
         continue;
@@ -495,91 +346,37 @@ export const auditLogQuery: ReadOnlyTool = {
       kept.push({ at, entry });
     }
     return {
-      // Sorted before the bound is applied, so the entries dropped are the
-      // oldest of what matched rather than whichever the system sent last.
+      // Sorted before the bound, so the oldest matches are the ones dropped.
       entries: kept
         .sort(byNewestFirst)
         .slice(0, AUDIT_LIMIT)
         .map((held) => held.entry),
-      // Two ways the system can hold more than came back, and the second is
-      // the one this tool cannot see past. Where the system applied the
-      // filters, what it sent IS what matched, so more matched than fit
-      // exactly when more came back than fit. Where it did not — the re-check
-      // above removed something, so the filters reached it and did nothing —
-      // the entries it dropped instead of the system stand between this result
-      // and however many further matches lie beyond the bound, and nothing
-      // here can count them. That is reported as truncated rather than
-      // guessed at: the description tells a caller to narrow the question
-      // until it is false, and the failure worth avoiding is a partial answer
-      // that says it is whole.
-      //
-      // The window is not read that way. It is applied here rather than by the
-      // system, but entries fall outside it in the same order the system was
-      // asked to sort by, so what it removed is the tail — and there is
-      // nothing further inside the window behind it.
+      // Where the system ignored a filter, further matches may lie beyond the
+      // full page it sent, uncounted, so that is reported as truncated. The
+      // window does not do this: it cuts the tail of the sort order.
       truncated: kept.length > AUDIT_LIMIT || (unfiltered && answer.length > AUDIT_LIMIT),
       limit: AUDIT_LIMIT,
-      // The bound actually applied, so that an empty result is readable against
-      // the window it was taken from rather than against an assumed one.
       since: new Date(since).toISOString(),
     };
   },
 };
 
 /**
- * The services the system keeps audit configuration for, with what it listed
- * beside each — or null where it sent no service configuration this tool could
- * read.
- *
- * This is deliberately NOT read as "the services being audited", and the field
- * it becomes is not named that way. The pinned client declares `MIDDLEWARE`,
- * `SMB` and `SUDO` as required members of `enabled_services`, so all three are
- * present on a system auditing none of them: presence is the middleware
- * enumerating what it can audit, and it does not establish that any of it is
- * switched on. Naming the field for the setting would state exactly the
- * guarantee the read cannot deliver, which is what `app/CLAUDE.md` records as
- * this repository's most common defect — and what `fleet_compliance_report`
- * avoided by naming its own field `recording` after the evidence.
- *
- * A service is reported under the name the system spelled it with, so a service
- * a later TrueNAS release begins auditing is answerable here without a change —
- * these are values rather than fields, and the allowlist this file keeps is over
- * the fields of the result.
- *
- * A name the system sent that this tool cannot read nulls the whole list, on
- * the same all-or-nothing reading `strictTextList` takes of a scope and for the
- * same reason: a list quietly one service shorter reads as a service the system
- * does not audit, which is more than the read established.
- *
- * Sorted by name, because the middleware sends a keyed object and the order of
- * its keys means nothing; leaving it alone would make the result differ between
- * two reads of the same unchanged configuration.
+ * NOT "the services being audited": the client declares `MIDDLEWARE`, `SMB`
+ * and `SUDO` required, so all are present on a system auditing none. Names are
+ * passed through so a later release's service is answerable. An unreadable
+ * name nulls the whole list, since a shorter list reads as a service not
+ * audited. Sorted because the key order of the payload means nothing.
  */
 function configuredServices(value: unknown): { service: string; scope: string[] | null }[] | null {
   const services = recordOrNull(value);
   if (services === null) return null;
   const names = Object.keys(services);
   if (names.some((name) => name.length === 0)) return null;
-  // `strictTextList` rather than `textList`: a scope one name shorter reads as
-  // a share that is not audited, which is the opposite of what the read
-  // established, so an entry this tool cannot read nulls the whole scope.
+  // `strictTextList`: a scope one name short reads as a share not audited.
   return names.sort().map((service) => ({ service, scope: strictTextList(services[service]) }));
 }
 
-/**
- * What the system is auditing, rather than what it audited.
- *
- * The counterpart to `audit_log_query`, and the distinction between them is the
- * whole point: the trail says what was recorded, and reading it can never
- * establish that a service is NOT being audited — a service nobody is auditing
- * and a service nobody has used both record nothing. `fleet_compliance_report`
- * says exactly that about its own `auditing` section, which is why this tool
- * exists. The setting is the only place the answer is stated rather than
- * inferred.
- *
- * Reads the configuration and does not change it. `audit.update` is the
- * mutating counterpart and is not in this catalog.
- */
 export const auditConfig: ReadOnlyTool = {
   name: 'audit_config',
   description:
@@ -631,21 +428,15 @@ export const auditConfig: ReadOnlyTool = {
   mutating: false,
   async handler({ system }) {
     const config = await firstValueFrom(system.client.api.call('audit.config'));
-    // The payload is read through this guard rather than reached into, because
-    // a system answering the call with something that is not a configuration
-    // would otherwise throw on the first property access — and the error a
-    // caller then sees names a property rather than the read that failed.
+    // Guarded so a non-configuration fails naming the read, not a property.
     const settings = recordOrNull(config);
     if (settings === null) {
       throw new Error('audit.config did not answer with an audit configuration');
     }
-    // Named one at a time, so a field a later TrueNAS release adds to the audit
-    // configuration does not appear in this result without a change here.
     const space = recordOrNull(settings['space']);
     return {
       services: configuredServices(settings['enabled_services']),
-      // Not defaulted to false: a system that reported no value has not been
-      // shown to be keeping its audit records on the box.
+      // Not defaulted to false: no value has not shown records stay on the box.
       remote_logging_enabled:
         typeof settings['remote_logging_enabled'] === 'boolean'
           ? settings['remote_logging_enabled']
@@ -656,28 +447,15 @@ export const auditConfig: ReadOnlyTool = {
   },
 };
 
-/** One reason the system gave for needing a restart, as this tool reports it. */
 interface RebootReason {
   code: string | null;
   reason: string | null;
 }
 
 /**
- * The reasons the system listed, or null where it reported no list this tool
- * could read.
- *
- * Those are different answers and this tool turns on keeping them apart: an
- * empty list is the system saying nothing is pending, and no list at all is the
- * system having said nothing about it.
- *
- * An entry that could not be read is kept as a pair of nulls rather than
- * dropped, which is the opposite of the all-or-nothing reading `strictTextList`
- * takes of an audit scope and is the same argument arriving at the other
- * answer. There, a list one name shorter understates what is audited and the
- * whole list is nulled to say so. Here, a list one reason shorter runs towards
- * EMPTY — and empty is this tool's one positive finding, "nothing is pending".
- * A reason this tool cannot read is still a reason the system raised, so it
- * stays and it counts.
+ * Null where no list was read; `[]` means nothing is pending. An unreadable
+ * entry is kept as nulls, unlike an audit scope: dropping it moves the list
+ * towards empty, which is this tool's one positive finding.
  */
 function rebootReasons(value: unknown): RebootReason[] | null {
   if (!Array.isArray(value)) return null;
@@ -690,34 +468,7 @@ function rebootReasons(value: unknown): RebootReason[] | null {
   });
 }
 
-/**
- * Whether the system is waiting to be restarted, and what made it necessary.
- *
- * This is the state a system sits in after an update or a configuration change
- * that needs a restart — running, but not running what it is configured to run
- * — and nothing else in this catalog reports it. `system_update_status` answers
- * whether an update is AVAILABLE, and a system that has already taken one and
- * not been restarted answers that with an honest "no": it is up to date, and it
- * is not yet running what it updated to. An assistant summarising such a system
- * from the tools that existed before this one describes it as current.
- *
- * `system.reboot.info` takes no arguments and its payload is already shaped for
- * a reader — a list of reasons, each carrying a code and prose written for a
- * person — so there is almost no normalization to do. What is left is the
- * question of absence, and it is the sharp one here: the middleware's EMPTY
- * list is the answer on a healthy system, so it has to read as a finding rather
- * than as a result the caller is left to interpret. Hence `reboot_required`,
- * derived from the list rather than reported beside it.
- *
- * WHAT THIS TOOL DELIBERATELY DOES NOT DO:
- *
- * - **It does not reboot anything, or schedule or cancel one.** That is
- *   `system_reboot` (#201), whose `boot_id_before` is compared against this
- *   tool's `boot_id`.
- * - **It does not read the other node of an HA pair.**
- *   `failover.reboot.info` answers the same question about the peer, and
- *   `ha_status` is the tool that would grow it.
- */
+/** The HA peer is not read; `failover.reboot.info` would answer for it. */
 export const rebootInfo: ReadOnlyTool = {
   name: 'system_reboot_info',
   description:
@@ -766,20 +517,14 @@ export const rebootInfo: ReadOnlyTool = {
   mutating: false,
   async handler({ system }) {
     const info = await firstValueFrom(system.client.api.call('system.reboot.info'));
-    // Guarded rather than reached into, for the reason `audit_config` gives: a
-    // system answering with something that is not reboot information would
-    // otherwise throw naming a property, and the caller would see the name of a
-    // field rather than the read that failed.
+    // Guarded so a non-record fails naming the read, not a property.
     const payload = recordOrNull(info);
     if (payload === null) {
       throw new Error('system.reboot.info did not answer with reboot information');
     }
     const reasons = rebootReasons(payload['reboot_required_reasons']);
     return {
-      // Derived rather than read: the middleware states the answer by the
-      // length of a list, and a caller should not have to know that. Null where
-      // the list was unreadable, which is the one case that is neither yes nor
-      // no.
+      // The middleware states the answer by the list's length.
       reboot_required: reasons === null ? null : reasons.length > 0,
       reasons,
       boot_id: textOrNull(payload['boot_id']),
@@ -788,119 +533,25 @@ export const rebootInfo: ReadOnlyTool = {
 };
 
 /**
- * Whether the web UI has a certificate configured, and nothing else about it.
- *
- * The record is not forwarded: `certificates_list` is the tool for certificate
- * detail, and a record passed through would carry whatever a later TrueNAS
- * release puts in it. What is left is the one fact this tool is in a position to
- * state.
- *
- * TWO SHAPES ARE READ AS "CONFIGURED", AND THAT IS THE #91 DECISION RATHER THAN
- * DEFENSIVENESS. The pinned surface — `DefaultApiDirectory`, the client's oldest
- * — declares `ui_certificate` as an embedded record; a later directory in the
- * same client declares it `number | null`, the certificate's id, beside a
- * `ui_certificate_name`. So a system on a newer release sends a NUMBER for a web
- * UI that does have a certificate, and reading only the record shape would
- * answer null — "this could not be read" — for exactly the systems where the
- * answer is yes. Both shapes say the same thing at this resolution, which is why
- * this field is a boolean and not the certificate.
- *
- * The explicit null is read FIRST, before either shape: a system that reported
- * NO certificate has said something, and `recordOrNull` alone would collapse it
- * into the same null as a payload this tool could not understand.
+ * Reduced to a boolean, never forwarded. The oldest directory declares
+ * `ui_certificate` a record and a later one the certificate's id, so both read
+ * as configured; reading only the record would answer null on newer systems.
+ * The explicit null (no certificate) is checked first, since `recordOrNull`
+ * would collapse it into "unreadable".
  */
 function certificateConfigured(value: unknown): boolean | null {
   if (value === null) return false;
-  // The newer surface's certificate id. A non-finite number is not an id and
-  // falls through to the record reading, which answers null for it.
+  // The newer surface's id. A non-finite number falls through to null.
   if (numberOrNull(value) !== null) return true;
   return recordOrNull(value) === null ? null : true;
 }
 
 /**
- * The timezone the rest of the catalog's times are relative to, with the web UI
- * and console settings that arrive beside it.
- *
- * The timezone is why this tool exists, and what the description spends its
- * length on is which of the catalog's times it applies to and in which
- * direction. Getting that round the wrong way is worse than not reading the
- * timezone at all.
- *
- * **The rule is keyed on the VALUE, not on the tool that returned it**, and
- * three drafts of this description got that wrong in the same way: each named
- * the tools in each group, and each list was already incomplete when it was
- * written — `describeSchedule` has three callers rather than the two the cron
- * rendering started with, and `toISOString` is reached for in six files. A list
- * of tool names cannot be right for long in a catalog that grows by a tool a
- * ticket, and it is silently wrong rather than loudly so.
- *
- * **A COUNT OF FORMS IS A LIST OF THE SAME KIND**, which is the fourth draft's
- * version of the defect and is why the description states no number now. It
- * said the catalog reported times in three forms and every tool that reported
- * one used them, and `alerts_list` already returned a fourth: it forwards
- * `alert.datetime` unread, and what arrives can be the middleware's own
- * {@link MiddlewareDate} envelope, which this repository's own fixture uses for
- * exactly that field. An envelope carries epoch milliseconds and is absolute,
- * so the only rule it matched on its face was the one for a string carrying no
- * zone — *do not convert* — which is the answer backwards. The rules sort a
- * value by its SHAPE and end in a case for a shape none of them describe, so a
- * form nobody has written down yet is answered honestly rather than absorbed:
- *
- * - **A rendered schedule** — the English a `schedule_description` holds — is
- *   already local, because the system runs the cron expression behind it at that
- *   hour local to itself. Not to be converted.
- * - **A timestamp carrying `Z` or an explicit offset** is absolute, which is
- *   what every `toISOString` in the catalog produces. To be converted into this
- *   zone before anyone is told a wall-clock hour.
- * - **A timestamp carrying neither** was written by the system and passed
- *   through unread. NOTHING in the catalog establishes what zone those are in,
- *   this tool included, so they are not to be converted. Saying otherwise would
- *   assert a frame the sibling tool refuses to state, and would shift a string
- *   already written in local time by this offset a second time.
- * - **An object carrying `$date`** is the middleware's date representation
- *   passed through unread, and the number in it is milliseconds since the epoch
- *   — absolute, and to be converted exactly as the second bullet is. Every tool
- *   that READS one turns it into `Z`-suffixed text and so reports the second
- *   form; this bullet is for the ones that forward it.
- * - **Anything else** is not covered, and is to be reported as what it is with
- *   its frame unstated rather than sorted into the nearest rule.
- *
- * Tools ARE named in the description, under the last three bullets and as
- * examples rather than as the set — the API declares those fields as bare
- * strings and states no format, so what a given one passes through might carry
- * a zone, might not, and might not be a string at all. Naming them tells a
- * caller where to look, and the sorting is still done on the value.
- *
- * One tool reporting the frame once is the deliverable; restating it inside every
- * tool that reports a time is a separate change and is not made here.
- *
- * `system_info` ALREADY RETURNS A `timezone`, off `system.info`, and this tool
- * is not a duplicate of it. What was missing was never the string — it was any
- * statement of what the string is the frame FOR, which `system_info` does not
- * make and which is most of this tool's description.
- *
- * THIS TOOL STATES NO VERDICT, per the #47 decision in `CLAUDE.md` and for the
- * same reason `security_config` states none: a TLS protocol list is a fact, and
- * whether accepting TLSv1 is acceptable is a claim against a standard that lives
- * outside this repository. So `ui_https_protocols` is reported as the system
- * spelled it and no field here scores it.
- *
- * Four fields of the payload do NOT appear under their own names, for three
- * different reasons:
- *
- * - **`id`** is a middleware row id and means nothing outside the middleware —
- *   the same omission `security_config` makes.
- * - **`ui_certificate`** is not dropped but REDUCED: it is an open record, and
- *   {@link certificateConfigured} turns it into the one fact reading it
- *   establishes, reported as `ui_certificate_configured`.
- * - **`wizardshown` and `ds_auth`** are read by nothing here. `wizardshown` is
- *   the setup wizard's own bookkeeping and answers no question about the system;
- *   `ds_auth` is a boolean whose meaning the pinned surface states nowhere, and
- *   reporting a field whose meaning was guessed is worse than leaving it out —
- *   a caller cannot tell a guess from a reading.
- *
- * `system.advanced.config` — serial console, syslog, GPU isolation — is a
- * separate surface and is not read here.
+ * The description's timezone rule sorts a time by its shape, never by which
+ * tool returned it: a list of tools or a count of forms goes stale as tools
+ * are added. No verdict on the TLS protocols: acceptability is a claim against
+ * a standard outside this repository. Left out: `ds_auth`, whose meaning the
+ * surface never states; `wizardshown`, the wizard's bookkeeping; and `id`.
  */
 export const systemGeneralConfig: ReadOnlyTool = {
   name: 'system_general_config',
@@ -1021,32 +672,21 @@ export const systemGeneralConfig: ReadOnlyTool = {
   mutating: false,
   async handler({ system }) {
     const answer = await firstValueFrom(system.client.api.call('system.general.config'));
-    // Guarded rather than reached into, for the reason `audit_config` gives: a
-    // system answering with something that is not a configuration would
-    // otherwise throw naming a property, and the caller would see the name of a
-    // field rather than the read that failed.
+    // Guarded so a non-configuration fails naming the read, not a property.
     const settings = recordOrNull(answer);
     if (settings === null) {
       throw new Error('system.general.config did not answer with a general configuration');
     }
-    // Named one at a time, so a field a later TrueNAS release adds to the
-    // general configuration does not appear in this result without a change
-    // here. Every one is read through a guard even where the client declares it
-    // required, which is the #91 decision: a declared type is a claim about what
-    // the middleware sends and not the value received.
+    // Every field is guarded even where declared required: a declared type is a
+    // claim about what the middleware sends, not the value received.
     return {
-      // First, because it is the field the tool exists for.
       timezone: textOrNull(settings['timezone']),
       keyboard_map: textOrNull(settings['kbdmap']),
       ui_port: numberOrNull(settings['ui_port']),
       ui_https_port: numberOrNull(settings['ui_httpsport']),
       ui_https_redirect: booleanOrNull(settings['ui_httpsredirect']),
-      // `strictTextList` for all four lists rather than `textList`: a dropped
-      // entry here would be a claim in each case. A protocol list one entry
-      // shorter hides the old TLS version this field is read for; an address
-      // list one entry shorter understates what the web UI listens on; an
-      // allowlist one entry shorter says an address may not reach it. The #93
-      // direction rule — drop towards a claim and you must null.
+      // `strictTextList` for all four: a list one entry short would hide an old
+      // TLS version, understate the listen addresses, or narrow the allowlist.
       ui_https_protocols: strictTextList(settings['ui_httpsprotocols']),
       ui_addresses: strictTextList(settings['ui_address']),
       ui_v6_addresses: strictTextList(settings['ui_v6address']),
@@ -1054,15 +694,13 @@ export const systemGeneralConfig: ReadOnlyTool = {
       ui_x_frame_options: textOrNull(settings['ui_x_frame_options']),
       ui_console_messages: booleanOrNull(settings['ui_consolemsg']),
       ui_certificate_configured: certificateConfigured(settings['ui_certificate']),
-      // Both or neither: the second field is the only thing separating "an
-      // administrator switched this off" from "nobody has ever been asked".
+      // Both or neither: `_is_set` separates an administrator's choice from the default.
       usage_collection: booleanOrNull(settings['usage_collection']),
       usage_collection_is_set: booleanOrNull(settings['usage_collection_is_set']),
     };
   },
 };
 
-/** One configured NTP server, as this tool reports it. */
 interface NtpServer {
   address: string | null;
   prefer: boolean | null;
@@ -1073,32 +711,10 @@ interface NtpServer {
 }
 
 /**
- * The servers the system listed, one entry each, in the order it listed them.
- *
- * Not sorted, unlike {@link configuredServices}: that one reads a keyed object,
- * whose key order means nothing and would otherwise make two reads of the same
- * unchanged configuration differ. This reads a list the system itself ordered,
- * and re-ordering it would be this tool's own opinion about a sequence the
- * middleware chose.
- *
- * AN ENTRY THAT COULD NOT BE READ IS KEPT, as a row of nulls, which is the #93
- * direction rule rather than leniency. Dropping it would move the list towards
- * EMPTY — and empty is this tool's one positive finding, "nothing is configured
- * to discipline the clock". A server this tool cannot read is not a server that
- * is not there, so it stays and it still makes `servers_configured` true. Same
- * answer {@link rebootReasons} arrives at about a reason, and the opposite of
- * the all-or-nothing reading `strictTextList` takes of an audit scope.
- *
- * A row that is not a record at all is read as an empty one, so every field
- * lands on the same null the guards already give an absent field, and the entry
- * is still counted.
- *
- * Every field is read through a guard even where the client declares it, which
- * is the #91 decision: a declared type is a claim about what the middleware
- * sends and not the value received. The three booleans are optional on that
- * declaration, so null here covers a field the system did not report as well as
- * one it reported unreadably — and neither is `false`, which is the one reading
- * the ticket names as unacceptable.
+ * In the system's own order. An unreadable entry, a non-record included, is
+ * kept as nulls and still counts: dropping it moves the list towards empty,
+ * which is the finding "nothing disciplines the clock". The booleans are
+ * optional on the declaration, and an absent one is null, never false.
  */
 function ntpServers(rows: readonly unknown[]): NtpServer[] {
   return rows.map((row) => {
@@ -1110,58 +726,14 @@ function ntpServers(rows: readonly unknown[]): NtpServer[] {
       iburst: booleanOrNull(held['iburst']),
       minpoll: numberOrNull(held['minpoll']),
       maxpoll: numberOrNull(held['maxpoll']),
-      // `id` is a middleware row id, dropped by being absent from this
-      // allowlist as `services_status` drops a service's. Nothing in this
-      // catalog takes one: `system.ntpserver.update` and `.delete` are the
-      // methods that would, and both are mutating and not registered here.
-      // Growing this tool the field is what #119 describes doing deliberately,
-      // on the ticket that needs it.
+      // `id` is left out: no tool in this catalog takes one.
     };
   });
 }
 
 /**
- * Which servers the clock is configured to be disciplined against — and,
- * emphatically, not whether it is.
- *
- * Nothing else in the catalog reports time synchronisation at all, and it sits
- * underneath data most of the rest of it returns: every timestamp reported by
- * `audit_log_query`, `snapshots_list`, `tasks_recent_runs` and
- * `storage_scrub_history` is only as trustworthy as the clock that wrote it,
- * and `system_general_config` reports the ZONE those times are expressed in
- * without reporting whether the instant behind them is right.
- *
- * THE CENTRAL LIMITATION IS THE WHOLE DESIGN OF THIS TOOL.
- * `system.ntpserver.query` answers with the configured server list and nothing
- * else: not whether any of them answered, not the offset, not the stratum, not
- * when the clock last stepped. A description implying the clock is correct
- * because servers are listed would be exactly the overpromise this repository's
- * first convention names, so the tool is named and described for what is
- * measured — which servers are configured.
- *
- * **No method on the pinned surface reports the live state**, which is an A2.4
- * finding rather than a gap worked around here. `DefaultApiDirectory` declares
- * `system.ntpserver.create`, `.delete`, `.get_instance`, `.query` and `.update`
- * and nothing else under that namespace, and no method anywhere in the client's
- * declarations names a stratum, an offset or the daemon behind them. So the
- * measured half of "is this system's clock right" is unreachable from this
- * repository, and closing it is an upstream change rather than a normalization
- * this tool could have done. The description says so rather than leaving a
- * caller to infer it from the fields that are missing.
- *
- * `servers_configured` is derived from the list rather than reported beside it,
- * the same move `system_reboot_info` makes: the middleware states the answer by
- * the LENGTH of a list, an empty one is the finding, and a caller should not
- * have to know that an empty array is what "nothing disciplines this clock"
- * looks like.
- *
- * WHAT THIS TOOL DELIBERATELY DOES NOT DO:
- *
- * - **It does not add, change or remove an NTP server.** `system.ntpserver.create`,
- *   `.update` and `.delete` exist and are mutating; no tool here is.
- * - **It does not set or step the clock**, and it does not read the time.
- * - **It does not report the timezone.** That is `system_general_config`, and a
- *   zone is not what keeps a clock correct.
+ * Configuration only: no method on the pinned surface reports offset, stratum
+ * or sync state, so whether the clock is right cannot be read from here.
  */
 export const systemNtpStatus: ReadOnlyTool = {
   name: 'system_ntp_status',
@@ -1223,27 +795,15 @@ export const systemNtpStatus: ReadOnlyTool = {
   requiredRole: Role.ReadOnly,
   mutating: false,
   async handler({ system }) {
-    // No filters and no options, as `services_status` asks for none: a system
-    // holds a handful of NTP servers, every field reported is part of the row
-    // as it stands, and the question this answers is about all of them.
     const answer = await firstValueFrom(system.client.api.query('system.ntpserver.query'));
-    // Guarded rather than mapped straight, and on this tool that is not
-    // defensiveness for its own sake. The client DECLARES a list, and #91's
-    // rule is that a declared type is a claim about what the middleware sends
-    // rather than the value received — so a system answering with something
-    // that is not a list would reach `servers_configured` as a false, which is
-    // this tool's one positive finding and the most costly thing it could get
-    // wrong. Fatal instead, and named for the read rather than for a property.
+    // Fatal, not empty, though a list is declared: a non-list would otherwise
+    // reach `servers_configured` as false, a claim nothing established.
     if (!Array.isArray(answer)) {
       throw new Error('system.ntpserver.query did not answer with a list of NTP servers');
     }
     const servers = ntpServers(answer);
     return {
-      // Derived rather than read, as `system_reboot_info` derives
-      // `reboot_required` from its own list: the middleware states the answer
-      // by the length of a list and a caller should not have to know that.
-      // Never null — a list that could not be read stopped the call above, so
-      // there is no third case here to report.
+      // Never null: an unreadable list threw above.
       servers_configured: servers.length > 0,
       servers,
     };
@@ -1251,87 +811,14 @@ export const systemNtpStatus: ReadOnlyTool = {
 };
 
 /**
- * Whether the system will shut down cleanly when the power fails.
- *
- * Power is the failure mode that produces the damage most of the rest of this
- * catalog reports: `storage_pool_status` shows the aftermath of an unclean
- * shutdown and nothing here said whether the system was set up to avoid one.
- * The question worth answering is narrow — is this appliance going to power
- * down in an orderly way when the battery runs low, or is a UPS plugged in with
- * nothing watching it.
- *
- * TWO FIELDS OF THIS PAYLOAD HOLD A CREDENTIAL AND NEITHER IS READ, WHICH IS
- * #97'S RULE RATHER THAN CAUTION FOR ITS OWN SAKE. `monpwd` is the password the
- * monitoring daemon authenticates with, declared a plain `string` with nothing
- * in the type saying it is a secret; `extrausers` is free-form `upsd` user
- * configuration, which is where further monitoring credentials are written. A
- * tool result is recorded verbatim in the audit trail (S3.3), so naming the
- * fields one by one is what keeps both out — and what keeps out a
- * credential-shaped field a later TrueNAS release adds to this payload.
- *
- * `monpwd` IS NOT REPORTED AS WHETHER ONE IS SET EITHER. That is #100's answer
- * for `VMDisplayDevice.password` and it is taken here deliberately rather than
- * by omission: a presence boolean is this repository asserting something about a
- * credential, on a field whose meaning the surface never states, and it answers
- * no question this tool is asked. `monuser` goes with it. It is a username and
- * not a secret, so it could be reported — but it is of little use to a reader,
- * it sits beside the field that must never be shown, and leaving both halves of
- * one credential out is a boundary a later edit is less likely to widen by
- * accident than a boundary drawn through the middle of it.
- *
- * `shutdowncmd` IS NOT RETURNED EITHER, only whether one is configured
- * (truenas-mcp#89). It is whatever the operator typed and can hold an inlined
- * password, key or token, which is truenas-mcp#83's ground for not returning a
- * task's command. Unlike `monpwd` its presence is reported, because whether the
- * system runs a command on the way down answers this tool's own question, and
- * `web_ui` names where a person reads the command.
- *
- * SIX MORE DECLARED FIELDS ARE LEFT OUT, AND EVERY ONE OF THOSE OMISSIONS IS
- * NAMED IN THE DESCRIPTION per #102's corollary:
- *
- * - **`options` and `optionsupsd`** are free-form driver and daemon option
- *   strings. The surface states nothing about what goes in either, they answer
- *   no question this tool is asked, and an option string is exactly where an
- *   operator inlines a device credential — so they are left out rather than
- *   passed through beside the two fields above.
- * - **`rmonitor` and `hostsync`** are a bare boolean and a bare number the
- *   pinned surface declares and documents nowhere. That is the `ds_auth` case
- *   (#102): reporting a guessed meaning is worse than omitting the field,
- *   because a caller cannot tell a reading from a guess.
- * - **`complete_identifier`** is the same rule one step further in. It is
- *   declared, and nothing on the surface says what makes it complete or how it
- *   relates to `identifier`, so answering that would be this repository's guess
- *   under a name it made up. `identifier` is reported and claims only what its
- *   own name says.
- * - **`id`** is a middleware row id and means nothing outside the middleware —
- *   the same omission `system_ntp_status` and `security_config` make. Nothing
- *   here takes one: `ups.update` is the method that would, and it is mutating
- *   and not registered.
- *
- * NOTHING IN THIS PAYLOAD ESTABLISHES THAT A UPS EXISTS, and that is the
- * ticket's `(unconfirmed)` question answered rather than left open. `ups.config`
- * answers with a full configuration whether or not one has ever been set up —
- * every field is declared and typed, none of them is an `enabled`, and a system
- * with no UPS answers with the same shape carrying defaults. So an
- * empty-looking configuration is the ordinary case and must not read as a fault,
- * and the description says outright that this tool reports the configuration and
- * does not establish that a UPS is attached, that it is reachable, or that the
- * monitoring service is running. That is #133's shape — the measured half of the
- * question is not on this surface — and the caller is pointed at
- * `services_status` for the nearest answerable part rather than left to infer it
- * from fields that are missing.
- *
- * WHAT THIS TOOL DELIBERATELY DOES NOT DO:
- *
- * - **It does not change the UPS configuration.** `ups.update` is mutating and
- *   is not in this catalog.
- * - **It does not report live battery state** — charge, runtime remaining, or
- *   whether the system is on battery right now. Those are reporting graphs
- *   (`upscharge`, `upsruntime`, `upsload`) and so are the reporting family's
- *   question rather than this one's.
- * - **It does not enumerate the drivers or ports the middleware offers.**
- *   `ups.driver_choices` and `ups.port_choices` are form values rather than
- *   facts about this system, the same refusal `system_general_config` makes.
+ * Credential boundary: `monpwd` and `extrausers` hold monitoring credentials
+ * and are not read, not even as whether one is set; `monuser` goes with them so
+ * the line is not drawn through one credential. `shutdowncmd` can hold an
+ * inlined secret, so only its presence is reported. Also left out: the
+ * free-form `options`/`optionsupsd`, where credentials get inlined;
+ * `rmonitor`, `hostsync` and `complete_identifier`, whose meanings the surface
+ * never states; and `id`. A system with no UPS answers with defaults, so
+ * nothing here establishes that one exists.
  */
 export const upsConfig: ReadOnlyTool = {
   name: 'ups_config',
@@ -1421,47 +908,28 @@ export const upsConfig: ReadOnlyTool = {
   mutating: false,
   async handler({ system }) {
     const config = await firstValueFrom(system.client.api.call('ups.config'));
-    // Guarded rather than reached into, for the reason `audit_config` gives: a
-    // system answering with something that is not a configuration would
-    // otherwise throw naming a property, and the caller would see the name of a
-    // field rather than the read that failed.
+    // Guarded so a non-configuration fails naming the read, not a property.
     const settings = recordOrNull(config);
     if (settings === null) {
       throw new Error('ups.config did not answer with a UPS configuration');
     }
-    // Named one at a time, and that is a credential boundary here rather than a
-    // convention: `monpwd`, `extrausers` and `shutdowncmd` are on this
-    // payload, and a mapping written by trimming or spreading would put them in
-    // a result. Every field is read through a guard even where the client
-    // declares it required, which is the #91 decision — a declared type is a
-    // claim about what the middleware sends and not the value received.
+    // Named one at a time: this is what keeps `monpwd`, `extrausers` and
+    // `shutdowncmd` out. Never map this payload by trimming or spreading.
     return {
-      // The five the tool exists for come first: what this system's role is,
-      // what makes it shut down, when, whether it runs a command on the way
-      // down, and whether it cuts the UPS afterwards.
       mode: textOrNull(settings['mode']),
       shutdown: textOrNull(settings['shutdown']),
       shutdown_timer: numberOrNull(settings['shutdowntimer']),
-      // Whether a command is recorded, never its text (truenas-mcp#89).
       shutdown_command_configured: commandConfigured(settings['shutdowncmd']),
       powerdown: booleanOrNull(settings['powerdown']),
-      // No unit suffix, on #96's first ground: the surface declares none, and
-      // nothing about a communication-loss tolerance fixes one the way SMART
-      // fixes a drive temperature in Celsius. Declared `number | null`, so this
-      // null covers the system's own explicit null as well as a value this tool
-      // could not read — the description says the two collapse.
+      // No unit suffix: the surface declares none. The system's own null and an
+      // unreadable value both read as null.
       no_communication_warn_time: numberOrNull(settings['nocommwarntime']),
       identifier: textOrNull(settings['identifier']),
       description: textOrNull(settings['description']),
       driver: textOrNull(settings['driver']),
-      // The device path the driver talks to the UPS on, NOT a network port.
-      // `remote_port` is the network one, and the description says so.
+      // A device path, not a network port; `remote_port` is the network one.
       port: textOrNull(settings['port']),
-      // Read as what the configuration records, and NOT grouped under `mode`.
-      // Nothing in the payload ties either field to it, and grouping fields
-      // under a discriminator the surface does not state is the same defect as
-      // a description promising more than the normalization delivers — the
-      // refusal `automated_tasks_list` makes about an rsync task's remote end.
+      // Not grouped under `mode`: nothing in the payload ties these to it.
       remote_host: textOrNull(settings['remotehost']),
       remote_port: numberOrNull(settings['remoteport']),
       web_ui: upsStep(),
@@ -1479,10 +947,8 @@ function commandConfigured(value: unknown): boolean | null {
 }
 
 /**
- * The arguments `update.run` takes and this tool does not, refused by name
- * (#200). `reboot` above all: the restart is a separate approval, and this tool
- * always sends it as false. The rest choose WHAT is installed, which this tool
- * leaves to the update `system_update_status` reports as available.
+ * `reboot` above all: the restart is a separate approval. The rest choose what
+ * is installed, which is left to the update the system reports as available.
  */
 const UPDATE_RUN_REFUSED = ['reboot', 'train', 'version', 'dataset_name', 'resume'] as const;
 
@@ -1495,24 +961,15 @@ function parseUpdateApplyArgs(args: Record<string, unknown>): void {
   );
 }
 
-/**
- * The params the install is made with. `reboot` is SENT as false rather than
- * left out, because the surface does not state the middleware's default and an
- * omitted field would leave the restart to it (#197).
- */
+/** `reboot` is sent as false, not omitted: the surface does not state the default. */
 function updateRunParams(): JobParams<ApiSurface, 'update.run'> {
   return [{ reboot: false }];
 }
 
 /**
- * Fails the plan unless `failover.licensed` reads as false.
- *
- * An HA pair updates through a failover-aware flow, and whether `update.run` is
- * valid on one is (unconfirmed), so this tool stays off HA systems. That is this
- * catalog's scope line rather than a middleware refusal, so #161's "a state that
- * could not be read does not refuse" does not apply: an unreadable licence has
- * not placed the system outside the line, and the plan refuses it as #198's
- * plan-time checks refuse an unreadable precondition.
+ * Whether `update.run` is valid on an HA pair is (unconfirmed), so this tool
+ * stays off HA systems. That is the catalog's scope line, not a middleware
+ * refusal, so an unreadable licence refuses too.
  */
 async function refuseHaSystem(ctx: ToolContext): Promise<void> {
   let licensed: unknown;
@@ -1538,7 +995,6 @@ async function refuseHaSystem(ctx: ToolContext): Promise<void> {
   }
 }
 
-/** What the plan read about the update it is approving. */
 interface UpdateTarget {
   train: string | null;
   target: string;
@@ -1546,14 +1002,9 @@ interface UpdateTarget {
 }
 
 /**
- * The update the system reports as available, read through
- * `system_update_status`'s own seam — {@link readStatus}, {@link checkFailure}
- * and {@link readVersion} — so the two tools cannot disagree about what
- * "available" means.
- *
- * No update and an update that could not be established both fail the plan,
- * and SAY WHICH: a null check is not "no update" (#93), and neither is a reason
- * to approve an install.
+ * Read through `system_update_status`'s seam so the two cannot disagree about
+ * "available". A check that could not be made is not "no update", and the
+ * refusal says which it was.
  */
 async function readUpdateTarget(ctx: ToolContext): Promise<UpdateTarget> {
   let report: UpdateReport;
@@ -1566,8 +1017,7 @@ async function readUpdateTarget(ctx: ToolContext): Promise<UpdateTarget> {
         'is planned',
     );
   }
-  // The same gate `system_update_status` applies: an answer exists only where
-  // the system said its own check worked and sent a status.
+  // The same gate as `system_update_status`.
   const status = report.code === 'NORMAL' ? report.status : null;
   if (status === null) {
     throw new Error(
@@ -1592,14 +1042,13 @@ async function readUpdateTarget(ctx: ToolContext): Promise<UpdateTarget> {
   return { train, target, current };
 }
 
-/** How long `system_update_apply` watches its job: a ceiling on its patience, not an estimate (#122). */
+/** A ceiling on the watch's patience, not an estimate of the install. */
 const UPDATE_APPLY_WATCH_MS = 30_000;
 const UPDATE_APPLY_WATCH_SECONDS = UPDATE_APPLY_WATCH_MS / 1000;
 
-/** The job state this tool reads as an install that worked. Its own (#86, #161). */
 const UPDATE_JOB_SUCCESS_STATES = new Set(['SUCCESS']);
 
-/** The step for the read `execute` makes after the watch (#153). */
+/** The read `execute` makes after the watch, so the plan names every call. */
 function bootEnvironmentStep(): PlanStep {
   return {
     method: 'boot.environment.query',
@@ -1611,11 +1060,7 @@ function bootEnvironmentStep(): PlanStep {
   };
 }
 
-/**
- * Which boot environment is running and which is marked for the next boot,
- * read after the watch. A failed read is data, not a failed call: the install
- * has already been started (#161).
- */
+/** A failed read is data, not a failed call: the install has already started. */
 async function nextBoot(ctx: ToolContext): Promise<Record<string, unknown>> {
   const environments = await readEnvironments(ctx.system);
   const running = soleMarked(environments.value, 'active');
@@ -1679,10 +1124,8 @@ export const systemUpdateApply: MutatingTool = {
   inputSchema: { type: 'object', properties: {} },
   requiredRole: Role.Full,
   mutating: true,
-  // The previous boot environment stays, and `boot_environment_activate` marks
-  // it for the next boot again.
   destructiveness: 'reversible',
-  // Installs an update (truenas-mcp#73).
+  // Disruptive, so one system per approval.
   singleSystem: true,
   normalizeArgs(rawArgs) {
     parseUpdateApplyArgs(rawArgs);
@@ -1720,8 +1163,7 @@ export const systemUpdateApply: MutatingTool = {
   async execute(ctx, rawArgs) {
     parseUpdateApplyArgs(rawArgs);
     const api = ctx.system.client.api;
-    // `update.run` declares the literal `true` as its answer, which carries
-    // nothing, so no `extra` reads it; the outcome is the job's state (#164).
+    // `update.run` answers a bare `true`, so the outcome is the job's state.
     const job = await watchJob(api, api.callAndGetJobId('update.run', updateRunParams()), {
       watchMs: UPDATE_APPLY_WATCH_MS,
       successStates: UPDATE_JOB_SUCCESS_STATES,
@@ -1731,20 +1173,14 @@ export const systemUpdateApply: MutatingTool = {
 };
 
 /**
- * `delay` is the one argument `system.reboot` takes beside the reason, and it is
- * refused rather than passed through: the surface declares it a bare number with
- * no unit (#96), and an approver acts on "60 seconds" differently from "60
- * minutes". Left out of the first version, as #201 put it.
+ * `delay` has no unit on the surface, and an approver acts on 60 seconds
+ * differently from 60 minutes.
  */
 const REBOOT_REFUSED = ['delay'] as const;
 
 /**
- * The reason the reboot is made with, exactly as the caller wrote it.
- *
- * Non-empty is checked on the text with its whitespace ignored, because a reason
- * of spaces records nothing, but what is SENT is the argument unmodified: it is
- * what TrueNAS records, and a trimmed copy would be this tool editing the
- * caller's words in the audit trail (S3.3).
+ * Checked non-blank but sent unmodified: TrueNAS records it, and a trimmed copy
+ * would edit the caller's words in the audit trail.
  */
 function parseRebootArgs(args: Record<string, unknown>): string {
   refuseArgs(
@@ -1759,35 +1195,25 @@ function parseRebootArgs(args: Record<string, unknown>): string {
   return reason;
 }
 
-/** How long `system_reboot` watches its job: a ceiling on its patience, not an estimate (#122). */
+/** A ceiling on the watch's patience, not an estimate of the reboot. */
 const REBOOT_WATCH_MS = 30_000;
 const REBOOT_WATCH_SECONDS = REBOOT_WATCH_MS / 1000;
 
-/** The job state this tool reads as a reboot job that worked. Its own (#86, #161). */
 const REBOOT_JOB_SUCCESS_STATES = new Set(['SUCCESS']);
 
 /**
- * The job states this tool reads as a job that has ENDED, and so is not one the
- * reboot interrupts. Its own vocabulary (#86): `tasks_recent_runs` states the
- * same words in its description, and this list is what the plan's sentence says.
- * Written as what is EXCLUDED, so a state nobody here has heard of counts as a
- * job that may be running — the direction #93 asks of a list that would
- * otherwise run towards "nothing is interrupted".
+ * Written as the states excluded from "interrupted", so a state not known here
+ * counts as a job the reboot may interrupt.
  */
 const REBOOT_ENDED_JOB_STATES = new Set(['SUCCESS', 'FINISHED', 'FAILED', 'ERROR', 'ABORTED']);
 
-/** The state word each kind reports when it is not running, and so is not interrupted. */
 const VM_NOT_RUNNING = new Set(['STOPPED']);
 const APP_NOT_RUNNING = new Set(['STOPPED', 'CRASHED']);
 
-/** How many names of one kind the plan spells out. Counts are over everything (#44). */
+/** Names per kind in the plan; counts cover everything. */
 const REBOOT_NAMED_MAX = 10;
 
-/**
- * `system.boot_id`, or why it was not read — a rejection, or an answer that is
- * not an identifier. Exactly one of the two is null, so a null boot id always
- * carries its reason.
- */
+/** Exactly one of `value` and `error` is null. */
 async function readBootId(
   system: SystemHandle,
 ): Promise<{ value: string; error: null } | { value: null; error: string }> {
@@ -1816,10 +1242,8 @@ function namedList(names: string[]): string {
 }
 
 /**
- * The rows a composed listing returned that are not reported in a state the
- * kind is known to be stopped in, each as `name (STATE)`. A row whose state
- * could not be read is kept and says so: dropping it would run the list
- * towards "nothing is interrupted", which the read did not establish (#93).
+ * Rows not in a known stopped state, as `name (STATE)`. A row whose state could
+ * not be read is kept: dropping it moves towards "nothing is interrupted".
  */
 function notStopped(rows: unknown[], stopped: ReadonlySet<string>): string[] {
   const kept: string[] = [];
@@ -1833,7 +1257,6 @@ function notStopped(rows: unknown[], stopped: ReadonlySet<string>): string[] {
   return kept;
 }
 
-/** The VM sentence of the plan, from `vms_list`'s answer. */
 function vmSentence(read: { value: unknown; error: string | null }): string {
   const answer = recordOrNull(read.value);
   const vms = answer?.['vms'];
@@ -1855,7 +1278,6 @@ function vmSentence(read: { value: unknown; error: string | null }): string {
     : `${found}; THAT LIST IS INCOMPLETE: ${partial.join('; ')}.`;
 }
 
-/** The app sentence of the plan, from `apps_list`'s answer. */
 function appSentence(read: { value: unknown; error: string | null }): string {
   if (read.error !== null || !Array.isArray(read.value)) {
     return `Applications were NOT READ (apps_list failed: ${read.error ?? 'no list came back'}), so it is not established that none is running.`;
@@ -1866,14 +1288,12 @@ function appSentence(read: { value: unknown; error: string | null }): string {
     : `${plural(running.length, 'application')} not reported STOPPED or CRASHED will be interrupted: ${namedList(running)}.`;
 }
 
-/** The NFS sentence of the plan, from `nfs_clients`'s answer — one clause per version. */
 function nfsSentence(read: { value: unknown; error: string | null }): string {
   if (read.error !== null || recordOrNull(read.value) === null) {
     return `NFS clients were NOT READ (nfs_clients failed: ${read.error ?? 'no answer came back'}), so it is not established that none is connected.`;
   }
   const answer = recordOrNull(read.value) as Record<string, unknown>;
   const failures = Array.isArray(answer['failures']) ? (answer['failures'] as unknown[]) : [];
-  // The reason a version could not be read, as `nfs_clients` named it.
   const why = (source: string): string => {
     const failure = failures.map(recordOrNull).find((held) => textOrNull(held?.['source']) === source);
     return textOrNull(failure?.['error']) ?? NO_REASON;
@@ -1889,7 +1309,6 @@ function nfsSentence(read: { value: unknown; error: string | null }): string {
   return `NFS: ${v3Clause}; ${v4Clause}. Any client connected loses the server while the system is down.`;
 }
 
-/** The job sentence of the plan, from `tasks_recent_runs`'s answer over every job the system holds. */
 function jobSentence(read: { value: unknown; error: string | null }): string {
   if (read.error !== null || !Array.isArray(read.value)) {
     return `Running jobs were NOT READ (tasks_recent_runs failed: ${read.error ?? 'no list came back'}), so it is not established that none is running.`;
@@ -1908,11 +1327,7 @@ function jobSentence(read: { value: unknown; error: string | null }): string {
     : `${plural(running.length, 'job')} not reported as ended will be interrupted: ${namedList(running)}.`;
 }
 
-/**
- * The HA sentence of the plan. Not a refusal, unlike `system_update_apply`'s:
- * rebooting the connected node of a pair is a thing this tool does, and what the
- * plan owes is that the approver knows that is what it is (#201).
- */
+/** Stated, not refused, unlike `system_update_apply`: rebooting one node of a pair is in scope. */
 function haSentence(licensed: { value: unknown; error: string | null }): string {
   if (licensed.error === null && licensed.value === false) return '';
   const pointer = 'whether a failover follows is (unconfirmed) here, and `ha_status` reports the pair.';
@@ -1923,17 +1338,13 @@ function haSentence(licensed: { value: unknown; error: string | null }): string 
   return ` Whether this system is an HA pair could not be read (${why}); if it is one, this reboots the node the catalog is connected to, and ${pointer}`;
 }
 
-/**
- * What the plan's account of interruptions does not cover, said in the plan and
- * the description alike so an account that found nothing is not read as
- * "nothing is interrupted" (#154).
- */
+/** Shared by plan and description, so an empty account is not read as "nothing is interrupted". */
 const UNREAD_SESSIONS =
   'THIS IS NOT EVERYTHING THE REBOOT INTERRUPTS: running incus containers (`container_list` lists them), SMB ' +
   'sessions (`smb_clients` lists them), iSCSI initiators (`iscsi_list` reports its sessions), NVMe-oF hosts and Fibre Channel clients are ' +
   'NOT READ here, and every one of them is stopped or loses the server while the system is down.';
 
-/** The step for the boot id read `execute` makes immediately before the call (#119). */
+/** The read `execute` makes before the call, so the plan names every call. */
 function bootIdStep(): PlanStep {
   return {
     method: 'system.boot_id',
@@ -2000,20 +1411,17 @@ export const systemReboot: MutatingTool = {
   },
   requiredRole: Role.Full,
   mutating: true,
-  // Nothing is destroyed. A reboot is not undone either, which the description
-  // says beside the field (#153).
   destructiveness: 'reversible',
-  // Takes the system down (truenas-mcp#73).
+  // Disruptive, so one system per approval.
   singleSystem: true,
   normalizeArgs(rawArgs) {
     return { reason: parseRebootArgs(rawArgs) };
   },
   async plan(ctx, rawArgs): Promise<PlanStep[]> {
     const reason = parseRebootArgs(rawArgs);
-    // Every read is issued before any is awaited, and none may fail the plan:
-    // each sentence says what its read established, a failed one included.
-    // The four listings are their tools' handlers rather than the API (#44), so
-    // "running" here is read through the same normalization a caller sees.
+    // No read may fail the plan; each sentence states what its read
+    // established. The listings are the tools' own handlers, so "running"
+    // means what those tools report.
     const [licensed, bootId, vms, apps, nfs, jobs] = await Promise.all([
       composed(() => firstValueFrom(ctx.system.client.api.call('failover.licensed'))),
       readBootId(ctx.system),
@@ -2047,13 +1455,10 @@ export const systemReboot: MutatingTool = {
   async execute(ctx, rawArgs) {
     const reason = parseRebootArgs(rawArgs);
     const api = ctx.system.client.api;
-    // Read unconditionally and branched on by nothing, so `execute` stays a
-    // pure function of (args, system) (#119). A failed read is data: the
-    // reboot is still the call that was approved.
+    // Nothing branches on this read, so `execute` stays a function of its
+    // arguments. A failed read is data.
     const before = await readBootId(ctx.system);
-    // `system.reboot` declares `response: null`, so no `extra` reads it (#166).
-    // The connection dropping mid-job is `watchJob`'s second failure era, which
-    // ends the watch rather than failing the call (#122).
+    // The connection dropping mid-job ends the watch rather than failing the call.
     const job = await watchJob(api, api.callAndGetJobId('system.reboot', [reason]), {
       watchMs: REBOOT_WATCH_MS,
       successStates: REBOOT_JOB_SUCCESS_STATES,

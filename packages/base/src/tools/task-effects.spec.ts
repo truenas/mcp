@@ -10,8 +10,8 @@ import {
 } from '@/tools/task-effects';
 
 /**
- * The readings every plan that enables, reschedules or runs a task shares
- * (truenas-mcp#71). The tools' own specs cover the ordinary case of each; these
+ * The readings every plan that enables, reschedules or runs a task shares.
+ * The tools' own specs cover the ordinary case of each; these
  * cover the settings that could not be read, and which way each warns.
  */
 

@@ -101,16 +101,12 @@ describe('ups_config', () => {
   });
 
   it('never reports the UPS monitor password, in any form', async () => {
-    // The acceptance criterion this tool turns on, and the reason the mapping
-    // is an allowlist rather than a trim: a tool result is recorded verbatim in
-    // the audit trail, so `monpwd` reaching one writes a credential into the
-    // trail on every call. Asserted here so that a later edit widening the
-    // mapping cannot reintroduce it silently.
+    // The mapping is an allowlist rather than a trim because a tool result
+    // reaches the model: `monpwd` in one hands it a credential on every call.
     const result = await one({ monpwd: 'monpwd-secret' });
     expect(result).not.toHaveProperty('monpwd');
     expect(JSON.stringify(result)).not.toContain('monpwd-secret');
-    // Not reported as WHETHER one is set either, which is #100's answer for the
-    // display password and is taken here deliberately rather than by omission.
+    // Not even whether one is set, as for a VM's display password.
     expect(Object.keys(result).join(' ')).not.toContain('password');
     expect(Object.keys(result).join(' ')).not.toContain('monpwd');
     // A password of no characters must not turn into a reported field either —

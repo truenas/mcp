@@ -18,12 +18,6 @@ import {
  * into a new dataset, and protecting one from destruction.
  */
 
-/**
- * The one mutating tool in the sketch — exists to exercise the two-phase
- * plan/confirm flow end to end. Snapshot creation is cheap and reversible
- * (snapshots can be deleted), making it the safest possible mutation.
- */
-
 interface SnapshotArgs {
   dataset: string;
   name: string;
@@ -39,9 +33,7 @@ function parseArgs(args: Record<string, unknown>): SnapshotArgs {
   if (typeof name !== 'string' || name.length === 0) {
     throw new Error('"name" is required');
   }
-  // Strict: silently coercing "true" or 1 to false would create a flat
-  // snapshot the user approved as recursive (or vice versa) — the plan and
-  // the execution must stay honestly aligned.
+  // Strict: coercing "true" or 1 would run a call other than the one approved.
   const recursive = args['recursive'];
   if (recursive != null && typeof recursive !== 'boolean') {
     throw new Error('"recursive" must be a boolean');
@@ -54,45 +46,21 @@ function createParams(args: SnapshotArgs): CallParams<ApiSurface, 'pool.snapshot
 }
 
 /**
- * The options every dataset-existence read in this file is made with.
- *
- * Hoisted, where `storage.ts` inlines its filter and #115 requires a `select`
- * to be inlined: neither reason reaches here. The filter below is still
- * inlined, because written to a `const` it widens to `string[][]` and no longer
- * satisfies the filter tuple; `extra` is typed by the client as an open record,
- * so nothing about it is inferred from the literal and there is nothing to
- * widen. What the hoisting buys is that the options {@link datasetExists} reads
- * with and the ones its plan step names cannot drift apart. The FILTER is still
- * written twice — inlined below for the reason above, and again in
- * {@link datasetReadParams} — so that half is held by the spec instead, which
- * takes the read step back out of the plan and asserts `execute` made its call
- * with it. A plan describing a call the tool does not make is the defect #119
- * is about, and only one of these two halves is closed by construction.
+ * Hoisted so the read and its plan step cannot drift apart (`extra` is an open
+ * record, so nothing is lost to widening). The filter cannot be hoisted without
+ * widening out of the filter tuple, so it is written twice and the spec checks
+ * the plan step against the call `execute` makes.
  */
 const DATASET_READ_OPTIONS = { extra: { retrieve_children: false, properties: ['used'] } };
 
-/**
- * The two positional params a dataset-existence read reaches the middleware
- * with, for the plan step that names one.
- *
- * `api.query(method, filters, options)` dispatches `[filters, options]`, so a
- * step naming only the filter would show the user a call one argument shorter
- * than the one that runs.
- */
+/** `api.query` dispatches `[filters, options]`, so the step names both. */
 function datasetReadParams(dataset: string): unknown {
   return [[['id', '=', dataset]], DATASET_READ_OPTIONS];
 }
 
 /**
- * Whether this system lists a dataset under the name given.
- *
- * The filter is bandwidth and the check on the response is the control: an
- * unrecognised query parameter is dropped rather than refused, so a filter that
- * did not apply comes back as every dataset on the system and is
- * indistinguishable from one that matched everything. Reading the length alone
- * would then answer "it exists" for any name at all — which for the two callers
- * below means a listing that never reports a missing dataset, and a clone plan
- * that refuses every destination.
+ * Matched on the response, not counted: a filter that did not apply returns
+ * every dataset, and a length check would answer "it exists" for any name.
  */
 async function datasetExists(ctx: ToolContext, dataset: string): Promise<boolean> {
   const matches = await firstValueFrom(
@@ -102,18 +70,8 @@ async function datasetExists(ctx: ToolContext, dataset: string): Promise<boolean
 }
 
 /**
- * {@link datasetExists} as a failure, for the two tools that need a named
- * dataset to be there. `snapshot_clone` reads the same fact for the opposite
- * question and so calls the guard above directly.
- *
- * For `snapshots_create` it is a plan-time check and advisory by design:
- * execute deliberately does not re-check (the "pure function of (args,
- * system)" contract), so a dataset deleted between approval and confirm
- * surfaces as a safe API error at execute time.
- *
- * For `snapshots_list` it is what separates a dataset that does not exist from
- * one that simply holds no snapshots, and it runs only once the listing has
- * come back empty.
+ * For `snapshots_create` a plan-time check only: a dataset deleted between
+ * approval and confirm surfaces as the middleware's error at execute time.
  */
 async function assertDatasetExists(ctx: ToolContext, dataset: string): Promise<void> {
   if (!(await datasetExists(ctx, dataset))) {
@@ -174,55 +132,23 @@ export const createSnapshot: MutatingTool = {
   },
 };
 
-/**
- * How many snapshots `snapshots_list` returns when the caller names no bound,
- * and the most it returns however large a bound is asked for.
- *
- * A nightly task on a dozen datasets holds tens of thousands of snapshots
- * within a year, and the whole set is neither answerable inside a model's
- * context nor useful once it is there. Both numbers are stated in the tool's
- * description, and the bound actually applied comes back with the result, so a
- * caller never has to infer which one was in force.
- */
+/** Both numbers are stated in the description; the applied bound is returned. */
 const DEFAULT_LIMIT = 100;
 const MAX_LIMIT = 1000;
 
-/**
- * {@link MAX_TIME_MS} from `common.ts` is what keeps one absurd creation time
- * from taking the whole listing down with it.
- */
-
-/**
- * A ZFS property as a snapshot row carries it. `pool.snapshot.query` declares
- * the property object it answers with — `rawvalue` as a string, `parsed` as
- * `unknown` — and both are restated `unknown` here, because a declared type is
- * a claim about what the middleware sends rather than about the value received:
- * the guards below are what decide whether either field is a number or a string
- * at all. The same way `storage.ts` restates a dataset's properties.
- */
+/** Restated `unknown`: the declared types are a claim, and the guards decide. */
 interface SnapshotProperty {
   rawvalue?: unknown;
   parsed?: unknown;
 }
 
 /**
- * When the snapshot was taken, in milliseconds since the epoch, or null where
- * the system reported no time this tool can read.
- *
- * ZFS reports `creation` as whole seconds since the epoch and `rawvalue` is
- * that number as ZFS itself states it, so the raw value is what is read here.
- * `parsed` is the middleware's own rendering of the same instant, whose format
- * has differed between releases; converting the raw seconds once is what lets
- * the description promise one timestamp format rather than pass a string
- * through.
- *
- * Milliseconds rather than the formatted string, because this is also what
- * orders the result — a snapshot has no second field that places it in time.
+ * Read from `rawvalue`, ZFS's own epoch seconds; `parsed` is the middleware's
+ * rendering, whose format has differed between releases.
  */
 function creationMillis(property: unknown): number | null {
   const raw = (property as SnapshotProperty | undefined)?.rawvalue;
-  // Digits or nothing: `Number('')` is 0, which would report a snapshot whose
-  // creation time is an empty string as one taken at the epoch.
+  // Digits or nothing: `Number('')` is 0, which would read as the epoch.
   const seconds =
     typeof raw === 'number'
       ? raw
@@ -234,43 +160,17 @@ function creationMillis(property: unknown): number | null {
   return Number.isFinite(millis) && Math.abs(millis) <= MAX_TIME_MS ? millis : null;
 }
 
-/**
- * The numeric value of a byte-count property, or null where the middleware
- * reported none.
- *
- * The same reading `storage.ts` applies to a dataset's properties, and null for
- * the same reason: a snapshot whose size could not be read must not report as
- * one holding nothing. Local to this file, as `orNull` is to `pools.ts` — the
- * two families read different payloads that happen to share ZFS's property
- * shape, and sharing two lines would couple them.
- */
+/** Null, never 0, where the size could not be read. */
 function propertyBytes(property: unknown): number | null {
   const parsed = (property as SnapshotProperty | undefined)?.parsed;
   return typeof parsed === 'number' && Number.isFinite(parsed) ? parsed : null;
 }
 
-/**
- * A field the middleware sent as a string, or null where it sent something
- * else. Both fields read this way name the snapshot rather than measure it, so
- * there is nothing to coerce: a name that is not a string is not a name.
- *
- * Named for what it does rather than `orNull`, which `pools.ts` already uses
- * for a different reading — that one takes an already-typed `string | null |
- * undefined` and defaults it, where this one is the guard that decides whether
- * an `unknown` is a string at all.
- */
+/** Unlike `textOrNull`, keeps an empty string. */
 function stringOrNull(value: unknown): string | null {
   return typeof value === 'string' ? value : null;
 }
 
-/**
- * One entry of a snapshot's `properties` map, or undefined where the row
- * carries no map to read it from.
- *
- * Guarded rather than asserted: the client declares `properties` a record, and
- * a row that sends something other than an object is exactly the case an
- * assertion resting on that declaration would have got wrong.
- */
 function snapshotProperty(properties: unknown, name: string): unknown {
   return typeof properties === 'object' && properties !== null
     ? (properties as Record<string, unknown>)[name]
@@ -278,20 +178,9 @@ function snapshotProperty(properties: unknown, name: string): unknown {
 }
 
 /**
- * Whether TrueNAS's own hold tag is on the snapshot, or null where the system
- * reported no hold state this tool can read.
- *
- * The middleware answers `holds` as `{ truenas: 1 }` where that tag is present
- * and `{}` where it is not: a hold placed under any other tag never reaches
- * this field, and the count is normalised to 1 whatever the real refcount is.
- * So `false` is "no `truenas` tag" and NOT "no ZFS hold", which is a weaker
- * claim than the field name makes on its own and is why the description says it
- * before it says anything else about the field.
- *
- * A payload that is not a record — including the field being absent, which is
- * what a system that ignored the `holds` request answers with — is null and
- * never false. That is #93's direction rule: `false` says nothing is protecting
- * this snapshot, and a caller acting on that prunes it.
+ * The middleware answers `holds` as `{ truenas: 1 }` or `{}`: a hold under any
+ * other tag never appears, so `false` is "no `truenas` tag", not "no ZFS hold".
+ * A missing or non-record payload is null, never false: false invites pruning.
  */
 function heldOf(value: unknown): boolean | null {
   const holds = recordOrNull(value);
@@ -302,30 +191,13 @@ function heldOf(value: unknown): boolean | null {
   return count === null ? null : count > 0;
 }
 
-/**
- * An ISO 8601 instant carrying an explicit zone. A string with no zone in it is
- * deliberately not matched: reading one as UTC would be a guess that is
- * confidently off by hours, which is the reading `tasks.ts` refuses for the
- * same reason.
- */
+/** A string with no zone is not matched: reading it as UTC could be hours off. */
 const ZONED_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
 
 /**
- * When the middleware says the snapshot is due to be removed, in milliseconds
- * since the epoch, or null where it reported no time this tool can read.
- *
- * Two shapes, because the surface and the wire disagree about this one and
- * neither could be checked against a live middleware: the client declares
- * `datetime` a `string`, while a middleware time reaches this repository as the
- * `{ "$date": … }` envelope every other date-reading tool here unwraps. A
- * reading both shapes satisfy is worth more than one written to whichever
- * arrives (#102), and a bare number is accepted beside the envelope for
- * `tasks.ts`'s reason — the envelope exists only to tag a number as a date in
- * transit, and both are epoch milliseconds.
- *
- * Bounded by {@link MAX_TIME_MS} like every other instant this file reports:
- * one absurd removal date must not take the listing down through
- * `toISOString`.
+ * The client declares `datetime` a string, while middleware times usually
+ * arrive as a `{ $date }` envelope of epoch milliseconds; neither was checked
+ * on a live system, so both are read, and a bare number too.
  */
 function removalMillis(value: unknown): number | null {
   const raw = typeof value === 'object' && value !== null ? (value as MiddlewareDate).$date : value;
@@ -337,7 +209,6 @@ function removalMillis(value: unknown): number | null {
   return Number.isFinite(millis) && Math.abs(millis) <= MAX_TIME_MS ? millis : null;
 }
 
-/** What the system says is scheduled to remove a snapshot. */
 interface ScheduledRemoval {
   at: string | null;
   source: string | null;
@@ -345,23 +216,8 @@ interface ScheduledRemoval {
 }
 
 /**
- * The removal the middleware annotated the snapshot with, or null where it
- * annotated none.
- *
- * `retention` is `null` on a snapshot no ENABLED periodic snapshot task owns,
- * which is the ordinary answer for one taken by hand, and absent where the
- * system was not asked — so null here covers "nothing will remove it", "the
- * payload could not be read" and "the argument was not passed", and the
- * description says so rather than letting a null read as the first.
- *
- * A record whose `datetime` could not be read is NOT nulled: it still says a
- * removal is scheduled and names its source, where a null would say the
- * opposite. Same direction rule as {@link heldOf}, one level in.
- *
- * `source` is passed through as the system spelled it, so a source a later
- * release adds reaches the caller rather than being flattened; the task id is
- * read by name, and is null on the arm that has none — the snapshot's own
- * removal-date property — exactly as it is on one that could not be read.
+ * A record whose `datetime` could not be read is kept, not nulled: it still
+ * says a removal is scheduled, where a null would suggest none is.
  */
 function scheduledRemovalOf(value: unknown): ScheduledRemoval | null {
   const retention = recordOrNull(value);
@@ -369,21 +225,14 @@ function scheduledRemovalOf(value: unknown): ScheduledRemoval | null {
   const millis = removalMillis(retention['datetime']);
   return {
     at: isoOrNull(millis),
-    // `textOrNull` rather than this file's `stringOrNull`: a source is a name,
-    // and an empty one has told the caller nothing.
     source: textOrNull(retention['source']),
     periodic_snapshot_task_id: numberOrNull(retention['periodic_snapshot_task_id']),
   };
 }
 
 /**
- * Whether the caller asked for one of the two opt-in fields.
- *
- * Strict, as `snapshots_create` is about `recursive` and `tasks_recent_runs`
- * about `failed_only`. A coerced `"true"` would leave the flag false, the
- * middleware never asked, and every entry reporting null — which is exactly
- * what a system that does not report the field answers with, so the caller
- * could not tell that its argument had been dropped.
+ * Strict: a coerced `"true"` read as false would report null on every entry,
+ * indistinguishable from a system that does not report the field.
  */
 function requestedField(raw: unknown, name: string): boolean {
   if (raw == null) return false;
@@ -391,14 +240,7 @@ function requestedField(raw: unknown, name: string): boolean {
   return raw;
 }
 
-/**
- * The dataset to restrict the listing to, or null for every dataset.
- *
- * Strict where {@link effectiveLimit} is lenient. A `dataset` argument that is
- * not a dataset name cannot be read as "all of them" without answering a
- * question nobody asked — the caller asked about one dataset, and a system-wide
- * list is a wrong answer rather than a broad one.
- */
+/** Strict: a bad `dataset` read as "all of them" would answer the wrong question. */
 function requestedDataset(raw: unknown): string | null {
   if (raw == null) return null;
   if (typeof raw !== 'string' || raw.length === 0) {
@@ -407,16 +249,7 @@ function requestedDataset(raw: unknown): string | null {
   return raw;
 }
 
-/**
- * The bound this family applies, from whatever the caller asked for.
- *
- * Lenient where {@link requestedDataset} is strict, and what the argument
- * decides is the difference: a misread `dataset` would quietly answer about the
- * wrong snapshots, while a misread `limit` only changes how many of the right
- * ones come back — and the number applied is returned beside them, so a caller
- * can see that its argument was not taken. The bounding is `common.ts`'s; the
- * two numbers are this family's.
- */
+/** Lenient: a misread `limit` changes only how many come back, and the applied one is returned. */
 function snapshotLimit(raw: unknown): number {
   return effectiveLimit(raw, DEFAULT_LIMIT, MAX_LIMIT);
 }
@@ -428,15 +261,6 @@ function byNewestFirst(a: { created: number | null }, b: { created: number | nul
   return b.created - a.created;
 }
 
-/**
- * The snapshots that exist.
- *
- * `snapshots_create` can make a snapshot and nothing in the catalog could see
- * one, which is a safety gap as much as a capability gap: the plan/confirm flow
- * shows the call about to run, and neither the user nor the model could check
- * whether last night's snapshot is there or whether the name collides with one
- * already taken.
- */
 export const snapshotsList: ReadOnlyTool = {
   name: 'snapshots_list',
   description:
@@ -534,50 +358,27 @@ export const snapshotsList: ReadOnlyTool = {
   async handler(ctx, args) {
     const dataset = requestedDataset(args['dataset']);
     const limit = snapshotLimit(args['limit']);
-    // Read before the call, so an unreadable flag is an error rather than a
-    // question the system answers and this tool then discards.
     const reportHeld = requestedField(args['report_held'], 'report_held');
     const reportRemoval = requestedField(
       args['report_scheduled_removal'],
       'report_scheduled_removal',
     );
     const snapshots = await firstValueFrom(
-      // Filters and options are inlined so the call's own parameter types
-      // apply, as in `storage.ts`.
       ctx.system.client.api.query(
         'pool.snapshot.query',
         dataset === null ? [] : [['dataset', '=', dataset]],
         {
-          // No `order_by`, deliberately. The system applies the bound, so what
-          // it is asked to sort on would decide WHICH snapshots a truncated
-          // list holds — and no field of a snapshot row orders it in time
-          // soundly. `createtxg` is a string, so a pool whose transaction
-          // groups have crossed a digit boundary sorts 999999 after 1000000;
-          // it is also the transaction group on the system holding the
-          // snapshot, so on a replication target it orders by when each
-          // snapshot was RECEIVED rather than when it was taken. The creation
-          // time itself is nested inside `properties` behind a dotted path.
-          // Asking for an order that is wrong in those cases would be worse
-          // than asking for none: the description could then claim a truncated
-          // list holds the newest snapshots, and on those systems it would not.
+          // No `order_by`: it would decide which snapshots a truncated list
+          // holds, and no field orders in time soundly. `createtxg` is a string
+          // (999999 sorts after 1000000) and on a replication target orders by
+          // receipt; the creation time is nested inside `properties`.
           //
-          // One more row than the bound. That extra row is what says the system
-          // held more than fit; it is counted and then dropped.
+          // One row over the bound, to detect truncation.
           limit: limit + 1,
-          // Only the two properties this tool reports. A snapshot row
-          // otherwise carries every ZFS property of the snapshot, on every row.
-          //
-          // The two opt-in flags are passed only where the caller asked for
-          // the field they produce: each widens the read the middleware makes
-          // over every snapshot on the system — `holds` reads the ZFS holds,
-          // `retention` reads the user properties and runs zettarepl's
-          // annotation pass — and both are applied before this tool's `limit`
-          // reaches anything, so the cost is not bounded by it. Their names
-          // are the middleware's own and the client types `extra` as an open
-          // record, so nothing here is compiler-checked: a misspelling would
-          // be dropped rather than refused, and the field would read null on
-          // every entry. That is what the tests asserting them populated are
-          // for.
+          // A row otherwise carries every ZFS property. `holds` and `retention`
+          // widen the read over every snapshot before `limit` applies, so they
+          // are opt-in. `extra` is an open record, so a misspelt key would be
+          // dropped silently; the specs assert the fields come back populated.
           extra: {
             properties: ['creation', 'referenced'],
             ...(reportHeld ? { holds: true } : {}),
@@ -586,10 +387,7 @@ export const snapshotsList: ReadOnlyTool = {
         },
       ),
     );
-    // Only when the listing is empty, and only when a dataset was named: the
-    // query answers an empty list for a dataset that does not exist exactly as
-    // it does for one that has never been snapshotted, and those are different
-    // answers. A dataset that has snapshots still costs one call.
+    // An empty list is the same for a missing dataset and one with no snapshots.
     if (snapshots.length === 0 && dataset !== null) {
       await assertDatasetExists(ctx, dataset);
     }
@@ -603,19 +401,14 @@ export const snapshotsList: ReadOnlyTool = {
           dataset: stringOrNull(snapshot['dataset']),
           created: isoOrNull(created),
           referenced_bytes: propertyBytes(snapshotProperty(properties, 'referenced')),
-          // Null where the caller did not ask, rather than absent: a key that
-          // is not there serializes to no key at all, and the description
-          // promises both fields on every entry.
+          // Null rather than absent, which would serialize to no key.
           held: reportHeld ? heldOf(snapshot['holds']) : null,
           scheduled_removal: reportRemoval ? scheduledRemovalOf(snapshot['retention']) : null,
         },
       };
     });
     return {
-      // The order is this tool's own, taken on the creation time it reports,
-      // so that what a caller reads is ordered by a field it can see. It
-      // orders the window rather than choosing it — which is why the
-      // description scopes the ordering to the entries returned.
+      // Orders the window the system returned; it does not choose it.
       snapshots: rows.sort(byNewestFirst).map((entry) => entry.row),
       truncated: snapshots.length > limit,
       limit,
@@ -624,60 +417,22 @@ export const snapshotsList: ReadOnlyTool = {
 };
 
 /**
- * `snapshot_clone`: the additive route back to a snapshot's data.
+ * `snapshot_clone`: the additive route back to a snapshot's data, since
+ * rollback is rejected at registration.
  *
- * "Get back the version from before" is the question a snapshot exists to
- * answer, and the obvious route to it — rolling the dataset back — destroys
- * everything written since. A tool composing that is rejected at registration
- * (`catalog/catalog.ts`) and there is none here. Cloning answers the same
- * question additively: the snapshot's contents appear as a new dataset, the
- * original is untouched, and the caller copies out what it needs. This is what
- * lets the catalog decline rollback without declining recovery.
+ * The clone call answers a bare `true`, so `execute` reads the destination
+ * back afterwards and the plan names that read. The plan refuses a missing
+ * snapshot or an existing destination (the middleware would refuse both) and
+ * leaves the parent and free space to the middleware.
  *
- * WHAT THE PLAN NAMES IS WHAT `execute` CALLS. `pool.snapshot.clone` answers a
- * bare `true` — no entity, so there is nothing to read the outcome off — which
- * places this with `alerts_dismiss` (#119) rather than with
- * `scheduled_task_set_enabled` (#121): `execute` re-reads the destination to
- * establish that the dataset is now there, and the plan names that read as a
- * step. The read runs after the call rather than before it, and the steps are
- * in that order for the same reason they are in `alerts_dismiss` — a plan is a
- * list of the calls `execute` makes, in the order it makes them.
- *
- * PLAN-TIME VALIDATION, AND WHERE IT STOPS. The plan reads the source snapshot
- * to fail on a name no snapshot has, and the destination to fail where a
- * dataset already exists there — the middleware would refuse both, and a plan
- * naming a call certain to fail is a plan wasting an approval. It does NOT
- * check that the destination's parent exists or that the pool has room; those
- * are the middleware's to refuse, and re-implementing them here would be a
- * second opinion that drifts.
- *
- * `dataset_properties` IS DECLARED ON THE CALL AND IS NOT ACCEPTED. It is
- * `{[k: string]: unknown}` — an open record, the same shape and the same reason
- * as `app.upgrade`'s `values`: a tool cannot allowlist what it does not name,
- * and an open record forwarded from a caller is the boundary this repository
- * does not cross. The clone takes the snapshot's own properties.
- *
- * `destructiveness: 'reversible'` RECORDS THE OPERATION, per
- * {@link Destructiveness}'s own declaration. This one is the easy case — the
- * operation adds a dataset and removes nothing, so there is no account of the
- * data to come apart from the field the way `cloudsync_run`'s does. What the
- * description must not do is let that read as "undoing this is easy": undoing a
- * clone means deleting the dataset it made, and no tool here deletes one.
+ * `dataset_properties` is an open record and is never forwarded from a caller.
  */
 
-/** The two arguments the tool takes. */
 interface CloneArgs {
   snapshot: string;
   destination: string;
 }
 
-/**
- * The caller's arguments, or the error naming what is missing.
- *
- * Strict, as `snapshots_create`'s `dataset` is and `alerts_dismiss`'s `uuid`
- * is: neither of these can be read as anything else without cloning a snapshot
- * nobody named, or naming a destination nobody asked for.
- */
 function parseCloneArgs(args: Record<string, unknown>): CloneArgs {
   const snapshot = args['snapshot'];
   const destination = args['destination'];
@@ -690,55 +445,17 @@ function parseCloneArgs(args: Record<string, unknown>): CloneArgs {
   return { snapshot, destination };
 }
 
-/**
- * The clone call's own params.
- *
- * `dataset_properties` is optional on the declared argument and is absent here
- * rather than sent empty — an empty record is a request to set nothing, and
- * omitting the key is the tool never having had an opinion.
- */
 function cloneParams(args: CloneArgs): CallParams<ApiSurface, 'pool.snapshot.clone'> {
   return [{ snapshot: args.snapshot, dataset_dst: args.destination }];
 }
 
 /**
- * Whether this system lists the snapshot the caller named.
- *
- * The response is checked rather than counted, for {@link datasetExists}'s
- * reason: a dropped filter answers with every snapshot on the system, and a
- * length test would then plan a clone of a snapshot that does not exist.
- *
- * BOTH `id` AND `name` ARE COMPARED, AND THE READ ASKS BOTH WAYS. The client
- * declares them as two separate required `string` fields on a snapshot row and
- * states no relationship between them — the same shape as an alert's `uuid` and
- * `id` (#119) — so matching only one of them would fail the plan for a snapshot
- * that is plainly there on a system where they differ. WHETHER
- * `pool.snapshot.clone` ITSELF ACCEPTS EITHER SPELLING IS (unconfirmed): its
- * `snapshot` argument is a bare `string` and the surface states no relationship
- * between the two fields, which is this check's own premise. What the read
- * establishes is that the system lists something under the name given; the
- * string the caller supplied is what `execute` forwards, so a middleware that
- * takes only one of the two would reject at execute time rather than at plan
- * time.
- *
- * The FILTER has to name both fields for that to be true of a read the
- * middleware actually narrowed: filtering on `id` alone and then comparing
- * `name` rescues nothing, because on the system where the two differ and the
- * caller passes the `name` the tool's own description asks for, an honoured
- * `id` filter answers with no row at all and there is nothing left to compare.
- * The disjunction is the client's own declared filter form
- * (`['OR', QueryFilters<T>[]]`), so each arm is a filter LIST rather than a
- * bare condition.
- *
- * The two halves still do different work, and neither replaces the other. The
- * filter is bandwidth and is what a system that honours it narrows on; the
- * comparison is the control, and is what reads a dropped filter's whole-table
- * answer correctly rather than as "every snapshot matches".
- *
- * One property is asked for because this read needs none and the middleware is
- * not documented to read an empty list as "no properties"; a snapshot row
- * otherwise carries every ZFS property of the snapshot, on every row of a
- * listing this filter may not have narrowed.
+ * `id` and `name` are separate declared fields with no stated relationship, so
+ * the filter and the match both cover each (an `id`-only filter would return
+ * nothing to compare where they differ). Whether `pool.snapshot.clone` accepts
+ * either spelling is unconfirmed; the caller's string is what `execute` sends.
+ * Matched on the response, since a dropped filter returns every snapshot. One
+ * property is asked for because an empty list is not documented to mean none.
  */
 async function snapshotExists(ctx: ToolContext, snapshot: string): Promise<boolean> {
   const matches = await firstValueFrom(
@@ -828,16 +545,11 @@ export const snapshotClone: MutatingTool = {
   destructiveness: 'reversible',
   normalizeArgs(rawArgs) {
     const args = parseCloneArgs(rawArgs);
-    // Named one by one, which is also what drops a `dataset_properties` a
-    // caller supplied: an unknown key normalized away never reaches `plan`,
-    // `execute` or the confirmation key.
+    // Named one by one, which also drops a caller's `dataset_properties`.
     return { snapshot: args.snapshot, destination: args.destination };
   },
   async plan(ctx, rawArgs) {
     const args = parseCloneArgs(rawArgs);
-    // Each failure names the argument the caller supplied, because that is the
-    // part of it a caller can check. `assertDatasetExists` fails the same way
-    // for `snapshots_create`.
     if (!(await snapshotExists(ctx, args.snapshot))) {
       throw new Error(`No snapshot named "${args.snapshot}" on this system`);
     }
@@ -867,10 +579,7 @@ export const snapshotClone: MutatingTool = {
   async execute(ctx, rawArgs) {
     const args = parseCloneArgs(rawArgs);
     await firstValueFrom(ctx.system.client.api.call('pool.snapshot.clone', cloneParams(args)));
-    // Caught rather than thrown: this read exists to describe the outcome, and
-    // letting it fail the call would report a clone that was accepted as a
-    // failure. Same seam as `alerts_dismiss`'s lookup, on the other side of
-    // the mutation.
+    // Caught: the clone has landed, and this read only describes the outcome.
     let found: boolean | null = null;
     let readError: string | null = null;
     try {
@@ -888,68 +597,26 @@ export const snapshotClone: MutatingTool = {
 };
 
 /**
- * `snapshot_set_hold`: the one snapshot mutation that PREVENTS data loss.
+ * `snapshot_set_hold`: hold and release take the same params, so one tool with
+ * a discriminator.
  *
- * Deleting a snapshot and rolling a dataset back are both rejected at
- * registration (`catalog/catalog.ts`), so a hold is the only protection this
- * catalog can offer the snapshot an operator would recover from — and the
- * cheapest safety move before anything risky, since retention, a periodic
- * snapshot task or a person can otherwise destroy it while the risky work is
- * still in progress.
+ * The directions are not symmetric: `hold` adds the `truenas` tag only, while
+ * `release` passes no tag, which the middleware documents as removing ALL hold
+ * tags, including ones `snapshots_list` never reports. So a release cannot be
+ * undone from here.
  *
- * ONE TOOL WITH A DISCRIMINATOR, WHICH IS #121's TEST AND NOT #97's.
- * `pool.snapshot.hold` and `pool.snapshot.release` take literally the same
- * params — `(id, { recursive })` in, `null` out — so two tools would be two
- * copies of one `plan`/`execute` pair differing in which method is dialled.
- * Nothing is missing from a mutation, so there is no section to be the finding.
- *
- * THE TWO DIRECTIONS ARE NOT SYMMETRIC, AND THAT IS THE FINDING THIS TOOL
- * CARRIES. `hold` adds the `truenas` tag and only that tag; `release` passes no
- * tag at all, which the middleware documents as removing ALL hold tags. So a
- * release removes holds this tool never placed and that `snapshots_list` never
- * reported — its `held` is the `truenas` tag alone (#155). Reporting a narrower
- * effect than the call has is this repository's most common finding pointed at
- * a mutation, so the description and the plan both say it outright.
- *
- * THE METHOD ANSWERS `null`, SO THE OUTCOME IS READ BY RE-READING. That places
- * this with `alerts_dismiss` (#119) rather than `scheduled_task_set_enabled`
- * (#121): there is no updated entity to read the result off, so `execute` reads
- * the hold state, makes the call, and reads it again. `changed` compares the
- * two READINGS — a `changed` derived from the request would report a call the
- * system accepted and did not apply as having changed something.
- *
- * THE PLAN NAMES TWO STEPS AND `execute` MAKES THREE CALLS, AND THAT IS
- * DELIBERATE. The two reads are ONE call — same method, same params, from
- * {@link holdReadParams} — made twice, so listing it twice would show an
- * approver two entries it cannot tell apart. It is named once, and the step's
- * own description says it runs again after the mutation, which is the seam
- * `cloudsync_run` uses for the `core.get_jobs` its tracking issues (#122).
- * Nothing `execute` calls is hidden from the approval, which is what #119 is
- * about.
- *
- * `destructiveness: 'reversible'` RECORDS THE OPERATION: it destroys no data,
- * and what it changes is what may destroy a snapshot later. It is #153's trap
- * one tool over — a release is NOT undoable from here, because setting the hold
- * again places the `truenas` tag and only that tag, so a foreign tag a release
- * removed is restored by nothing in this catalog. The description says so.
+ * Both methods answer `null`, so `execute` reads the hold state, calls, and
+ * reads again; `changed` compares the readings, not the request. The read is
+ * one plan step whose description says it runs again afterwards.
  */
 
-/** The three arguments the tool takes. */
 interface HoldArgs {
   snapshot: string;
   held: boolean;
   recursive: boolean;
 }
 
-/**
- * The caller's arguments, or the error naming what is wrong with them.
- *
- * `held` is required and strict for the reason it exists: it is the whole
- * difference between protecting a snapshot and removing every hold on it, and a
- * coerced `"false"` would release one the caller asked to hold. `recursive` is
- * strict for {@link parseArgs}'s reason — a silently-dropped `recursive` widens
- * or narrows a call the user approved as the other one.
- */
+/** Strict: a coerced `"false"` would release a snapshot the caller asked to hold. */
 function parseHoldArgs(args: Record<string, unknown>): HoldArgs {
   const snapshot = args['snapshot'];
   if (typeof snapshot !== 'string' || snapshot.length === 0) {
@@ -967,50 +634,22 @@ function parseHoldArgs(args: Record<string, unknown>): HoldArgs {
 }
 
 /**
- * The options every hold-state read in this file is made with.
- *
- * Hoisted for {@link DATASET_READ_OPTIONS}'s reason, and with the same half
- * left open: the FILTER is written twice — inlined in {@link readHoldState}
- * because written to a `const` it widens out of the filter tuple, and again in
- * {@link holdReadParams} for the plan step — so a test takes the read step back
- * out of the plan and asserts `execute` made its call with it.
- *
- * `holds: true` is what makes the middleware report hold state at all, and one
- * property is asked for because this read needs none and an empty list is not
- * documented to mean "no properties" — a snapshot row otherwise carries every
- * ZFS property of the snapshot.
+ * Hoisted, with the filter written twice, as {@link DATASET_READ_OPTIONS} is.
+ * One property is asked for because an empty list is not documented to mean none.
  */
 const HOLD_READ_OPTIONS = { extra: { properties: ['creation'], holds: true } };
 
-/**
- * The two positional params a hold-state read reaches the middleware with, for
- * the plan step that names one.
- */
 function holdReadParams(snapshot: string): unknown {
   return [[['OR', [[['id', '=', snapshot]], [['name', '=', snapshot]]]]], HOLD_READ_OPTIONS];
 }
 
-/** What one hold-state read established. */
 interface HoldReading {
-  /** Whether the system listed a snapshot under the name given. */
   listed: boolean;
-  /**
-   * TrueNAS's own hold tag, as {@link heldOf} reads it — null both where the
-   * snapshot was not listed and where it was listed and reported no hold state
-   * this tool can read.
-   */
+  /** Null where the snapshot was not listed or reported no readable hold state. */
   held: boolean | null;
 }
 
-/**
- * The hold state this system reports for the snapshot named.
- *
- * Both declared name fields are compared and the read asks both ways, for
- * {@link snapshotExists}'s reason: `id` and `name` are two separate required
- * strings with no stated relationship, and the response is checked rather than
- * counted because a dropped filter answers with every snapshot on the system.
- * Reading the first row of that would report a different snapshot's holds.
- */
+/** Matched on both name fields, as {@link snapshotExists} is; never the first row. */
 async function readHoldState(ctx: ToolContext, snapshot: string): Promise<HoldReading> {
   const matches = await firstValueFrom(
     ctx.system.client.api.query(
@@ -1028,36 +667,18 @@ async function readHoldState(ctx: ToolContext, snapshot: string): Promise<HoldRe
     : { listed: true, held: heldOf(row['holds']) };
 }
 
-/** What a hold-state read did, where the reading alone cannot say. */
 function lookupOf(reading: HoldReading | null, error: string | null): string {
   if (error !== null) return 'UNREADABLE';
   return reading !== null && reading.listed ? 'FOUND' : 'NOT_FOUND';
 }
 
 /**
- * What the plan says the call will do to the snapshot, given the state it is in
- * now.
- *
- * Three cases and not two, as `alerts_dismiss`'s is: a snapshot whose hold
- * state could not be read is neither already there nor about to move. The
- * already-released case carries the asymmetry rather than reading as a no-op —
- * "it is not held, so this changes nothing" would be the tool claiming to know
- * about tags it cannot see.
- *
- * `recursive` is taken here for that same reason, one scope out.
- * {@link readHoldState} reads the one snapshot named and the call reaches every
- * child of it, so an already-held snapshot rendered as "this changes nothing"
- * tells an approver a call is a no-op while it places a hold on every child
- * that carries no tag — a state read off one snapshot restated as a guarantee
- * about the operation, in the one text a person reads before approving. Each
- * sentence therefore names the snapshot it is about and says outright that the
- * children were not read; none of them can say more than that, because nothing
- * here read them.
+ * An already-released snapshot is not a no-op: a release still removes tags
+ * this tool cannot see. On a recursive call only the named snapshot was read,
+ * so each sentence names it and says the children were not read.
  */
 function holdEffectSentence(current: boolean | null, target: boolean, recursive: boolean): string {
-  // Spelled out rather than "it" on a recursive call: the scope sentence before
-  // this one has just said the call reaches more than the snapshot named, which
-  // is what makes the pronoun read as the whole operation.
+  // Not "it" on a recursive call, which would read as the whole operation.
   const subject = recursive ? 'The snapshot named' : 'It';
   const scope = recursive ? ' for the snapshot named' : '';
   const unread = recursive
@@ -1080,7 +701,6 @@ function holdEffectSentence(current: boolean | null, target: boolean, recursive:
         `under any other tag would still be removed, and this catalog cannot see one.${unread}`;
 }
 
-/** The scope a recursive call reaches, for the plan step that names it. */
 function recursiveSentence(recursive: boolean): string {
   return recursive
     ? ' RECURSIVELY: this is applied to the snapshot\'s children as well as to it, ' +
@@ -1191,8 +811,6 @@ export const snapshotSetHold: MutatingTool = {
   async plan(ctx, rawArgs) {
     const args = parseHoldArgs(rawArgs);
     const reading = await readHoldState(ctx, args.snapshot);
-    // The failure names the argument the caller supplied, because that is the
-    // part of it a caller can check. `snapshot_clone` fails the same way.
     if (!reading.listed) {
       throw new Error(`No snapshot named "${args.snapshot}" on this system`);
     }
@@ -1223,10 +841,7 @@ export const snapshotSetHold: MutatingTool = {
   },
   async execute(ctx, rawArgs) {
     const args = parseHoldArgs(rawArgs);
-    // Caught rather than thrown, as `alerts_dismiss`'s lookup is: this read
-    // exists to describe the outcome, and letting it fail the call would lose
-    // an approval the user has already given for a mutation that is still safe
-    // to make.
+    // Caught: this read only describes the outcome and must not cost the approval.
     let previous: HoldReading | null = null;
     let previousError: string | null = null;
     try {
@@ -1234,8 +849,7 @@ export const snapshotSetHold: MutatingTool = {
     } catch (reason) {
       previousError = errorText(reason);
     }
-    // Unconditional, whatever the read said. Branching on state read at
-    // execution time is what the confirmation token cannot bind.
+    // Unconditional: the confirmation token cannot bind a branch on fresh state.
     await firstValueFrom(
       args.held
         ? ctx.system.client.api.call('pool.snapshot.hold', [
@@ -1247,8 +861,7 @@ export const snapshotSetHold: MutatingTool = {
             { recursive: args.recursive },
           ]),
     );
-    // The mutation has landed by here, so this read may not fail the tool
-    // either — the result says the resulting state could not be established.
+    // The mutation has landed, so this read may not fail the tool either.
     let resulting: HoldReading | null = null;
     let resultingError: string | null = null;
     try {
@@ -1268,7 +881,6 @@ export const snapshotSetHold: MutatingTool = {
       resulting_lookup: lookupOf(resulting, resultingError),
       resulting_read_error: resultingError,
       resulting_held: resultingHeld,
-      // Both readings or nothing.
       changed:
         previouslyHeld === null || resultingHeld === null ? null : previouslyHeld !== resultingHeld,
     };

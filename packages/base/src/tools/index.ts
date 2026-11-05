@@ -131,7 +131,7 @@ import {
   vmUpdate,
 } from '@/tools/vms';
 
-/** The sketch's catalog: sixty-three read-only tools plus fifty-nine mutating tools. */
+/** The default catalog: every tool this package ships. */
 export function createDefaultCatalog(): ToolCatalog {
   const catalog = new ToolCatalog();
   catalog.register(systemInfo);

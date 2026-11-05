@@ -728,7 +728,7 @@ describe('pool_resilver_config', () => {
 
   it('nulls the whole weekday list rather than returning a shorter one', async () => {
     // A list one day shorter would say the window does not apply on that day,
-    // which is a claim the read did not establish (#93). Every entry that is
+    // which is a claim the read did not establish. Every entry that is
     // not a whole number in range takes the list with it.
     const unreadable = [[1, 8], [1, -1], [1, 2.5], [1, 'monday'], [1, null], [1, NaN]];
     for (const weekday of unreadable) {
@@ -743,7 +743,7 @@ describe('pool_resilver_config', () => {
 
   it('nulls a field the system sent as something other than its declared type', async () => {
     // A declared type is a claim about what the middleware sends, not the value
-    // received (#91), so each field is read through a guard even though the
+    // received, so each field is read through a guard even though the
     // client declares all four.
     const result = await read(config({ enabled: 'yes', begin: 18, end: '' }));
     expect(result['enabled']).toBeNull();
@@ -775,7 +775,7 @@ describe('pool_resilver_config', () => {
     // The one reading that costs an operator something: a caller taking the
     // flag for "resilvering is disabled" would conclude a replaced disk is not
     // being rebuilt. Pinned, because it lives in prose and nothing else asserts
-    // it (#128).
+    // it.
     expect(poolResilverConfig.description).toContain(
       'IT DOES NOT MEAN RESILVERING IS DISABLED',
     );

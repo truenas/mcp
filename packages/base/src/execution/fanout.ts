@@ -3,35 +3,24 @@ import { observeJobs } from '@/execution/job-outcomes';
 import { guardSystem } from '@/execution/system-deadline';
 import { isUnavailable, ResolvedSystem, unavailableMessage } from '@/registry/system-registry';
 
-/** Structured failure for one system's slice of an operation (V5.3). */
+/** Structured failure for one system's slice of an operation. */
 export interface SystemError {
-  /** Human-readable, LLM-interpretable message. Always present. */
   message: string;
-  /**
-   * TrueNAS error name (e.g. `EINVAL`) when the failure carried one. Currently
-   * null for API failures: @truenas/api-client flattens JSON-RPC errors to a
-   * plain message before they reach the core — populating this needs the
-   * client to expose the structured error (upstream change).
-   */
+  /** TrueNAS error name (e.g. `EINVAL`) where the thrown error carries one. */
   errname: string | null;
   /** Numeric errno when the failure carried one. See {@link SystemError.errname}. */
   errno: number | null;
 }
 
-/**
- * Outcome of one system's slice of a multi-system operation. Partial failure
- * is a first-class result, not an exception (V5.5): `A: created, B: failed
- * (parent dataset missing)` comes back as two entries.
- */
+/** Outcome of one system's slice of a multi-system operation. Partial failure is a result, not an exception. */
 export type SystemResult<T> =
   | {
       system: string;
       status: 'SUCCESS';
       value: T;
       /**
-       * Present only where a job this call started ended in a state other than
-       * SUCCESS or FINISHED, one sentence per job. The tool returned, and reports the job in
-       * `value`; this is what keeps the call from counting as a success.
+       * One sentence per job this call started that ended in a state other than
+       * SUCCESS or FINISHED. Keeps a call that returned from counting as a success.
        */
       jobFailures?: string[];
     }
@@ -42,12 +31,7 @@ export function succeeded(result: SystemResult<unknown>): boolean {
   return result.status === 'SUCCESS' && result.jobFailures === undefined;
 }
 
-/**
- * Reads whatever shape the client threw into the one structured form the core
- * reports failures in. Exported so the content seam reads a thrown API error
- * the same way the fan-out does, rather than growing a second reader that can
- * drift from this one.
- */
+/** Reads whatever the client threw into a {@link SystemError}. */
 export function toSystemError(error: unknown): SystemError {
   const message = error instanceof Error ? error.message : String(error);
   const source = (

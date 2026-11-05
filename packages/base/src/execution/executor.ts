@@ -12,15 +12,12 @@ import {
   roleSatisfies,
 } from '@/interfaces';
 
-/**
- * Phase-one output of a mutating tool: what would happen, per system, and the
- * key a confirmation token must be minted against (A2.3).
- */
+/** Phase-one output of a mutating tool: what would happen, per system. */
 export interface Plan {
   tool: string;
   args: Record<string, unknown>;
   systems: string[];
-  /** Per-system inspection outcome — a system can fail to plan (V5.5). */
+  /** Per-system inspection outcome; a system can fail to plan. */
   steps: SystemResult<PlanStep[]>[];
 }
 
@@ -29,10 +26,9 @@ export type ExecutionOutcome =
       type: 'PLAN';
       plan: Plan;
       /**
-       * Canonical key binding tool + args + systems; what
-       * {@link ConfirmationService.mint} takes on user approval. Kept outside
-       * {@link Plan} so adapters can serialize the descriptive plan to the LLM
-       * without leaking the binding string.
+       * Key binding tool + args + systems, for {@link ConfirmationService.mint}
+       * on approval. Kept outside {@link Plan} so an adapter can send the plan
+       * to the LLM without the binding string.
        */
       key: string;
       message: string;
@@ -42,15 +38,10 @@ export type ExecutionOutcome =
       tool: string;
       results: SystemResult<unknown>[];
       /**
-       * The tool's {@link Tool.resultGuidance}, present only on the first
-       * result this executor returns for it that carries any data. An adapter
-       * renders it alongside the results.
-       *
-       * **Absent has three causes and they are not equivalent.** The tool
-       * declares none; it was already delivered earlier in this session; or
-       * this particular result carried no SUCCESS, in which case it is STILL
-       * OWED and arrives with the next result that does. An adapter must not
-       * read absence as "the caller has it".
+       * The tool's {@link Tool.resultGuidance}, on the first result this
+       * executor returns for it that carries a SUCCESS. Absent also where this
+       * result carried none and the guidance is still owed, so an adapter must
+       * not read absence as "the caller has it".
        */
       guidance?: string;
     };
@@ -63,12 +54,7 @@ export interface ToolExecutorOptions {
   roleMapper?: RoleMapper;
   /** Injectable clock for audit timestamps; defaults to Date.now. */
   now?: () => number;
-  /**
-   * Receives audit-sink failures (throw or rejection). Sink errors never
-   * alter control flow — without this hook they are reported via
-   * console.error so they are at least visible. Adapters with a durable
-   * trail should supply their own handler.
-   */
+  /** Receives audit-sink failures (throw or rejection); defaults to console.error. */
   onAuditError?: (error: unknown, event: AuditEvent) => void;
 }
 
@@ -86,13 +72,10 @@ export class ToolExecutor {
   private readonly now: () => number;
   private readonly onAuditError: (error: unknown, event: AuditEvent) => void;
   /**
-   * Tools whose {@link Tool.resultGuidance} has already been delivered. Held
-   * on the instance, which is what makes "once per session" true: both
-   * deployment modes build one executor per session, the same assumption
-   * {@link ConfirmationService} already makes about pending tokens. A
-   * deployment that shared one executor across sessions would leak this — and
-   * would have to re-scope the confirmation store in the same change, so the
-   * two move together or neither does.
+   * Tools whose guidance has been delivered. "Once per session" holds only
+   * because each session builds its own executor, as {@link ConfirmationService}
+   * assumes for pending tokens; sharing an executor across sessions would have
+   * to re-scope both.
    */
   private readonly guidanceDelivered = new Set<string>();
 
@@ -114,20 +97,16 @@ export class ToolExecutor {
     toolName: string,
     rawArgs: Record<string, unknown> = {},
   ): Promise<ExecutionOutcome> {
-    // Pre-flight failures below (unknown tool, invalid selector) throw before
-    // any audit record. TODO: route these to the AuditSink with a dedicated
-    // event shape in the real implementation (S3.3); for the prototype only
-    // role and confirmation refusals are audited.
+    // An unknown tool or an invalid selector throws before any audit record.
+    // TODO: audit these too, with their own event shape.
     const tool = this.catalog.get(toolName);
     const { systems: selector, confirmation_token: token, ...rawToolArgs } = rawArgs;
     const targets = this.registry.resolve(selector);
     const { allowed, denied } = await this.partitionByRole(tool, targets);
 
     if (!tool.mutating) {
-      // Read-only fan-out: a role-denied system is per-system data (V5.5),
-      // alongside whatever the allowed systems return. The denials also get
-      // their own audit event, so the trail distinguishes "the credential
-      // lacked the role" from "the system errored" (S3.3).
+      // A role-denied system is per-system data beside the allowed results, and
+      // gets its own audit event so the trail tells a missing role from an error.
       if (denied.length > 0) {
         this.record(tool, 'denied', rawToolArgs, denied);
       }
@@ -153,23 +132,17 @@ export class ToolExecutor {
       return this.results(tool, results);
     }
 
-    // Mutating: the role gate is all-or-nothing — the plan the user approves
-    // binds the full target set, and executing on a silently reduced subset
-    // would run something other than what was approved. (Execution itself can
-    // still partially fail per system; that stays data, V5.5.) Authorization
-    // runs before argument validation, so this event records the raw args —
-    // they were never validated for an unauthorized caller.
+    // Mutating: the role gate is all-or-nothing, since running on a silently
+    // reduced subset would run something other than what was approved. It runs
+    // before argument validation, so this event records the raw args.
     if (denied.length > 0) {
       this.record(tool, 'denied', rawToolArgs, denied);
       throw new Error(denied.map((d) => d.error.message).join('; '));
     }
     this.assertSingleSystem(tool, selector, targets, rawToolArgs);
 
-    // Canonicalize before the key is computed, so a token minted for a plan
-    // survives LLM argument reformatting (omitted vs explicit-default) on the
-    // confirm call. plan/execute receive the same normalized args. A
-    // validation throw here is a refused mutating attempt and belongs in the
-    // audit trail like any other denial.
+    // Normalize before the key is computed, so a token survives LLM argument
+    // reformatting on the confirm call. A validation throw is audited as a denial.
     let args: Record<string, unknown>;
     try {
       args = tool.normalizeArgs ? tool.normalizeArgs(rawToolArgs) : rawToolArgs;
@@ -189,16 +162,12 @@ export class ToolExecutor {
     }
     const key = planKey({ tool: tool.name, args, systems: targets.map((t) => t.name).sort() });
 
-    // == catches null as well as undefined, and '' is treated the same way:
-    // LLM providers emit unset optional parameters as explicit null or empty
-    // strings, and that first call must yield a plan, not a confusing
-    // "unknown token" rejection.
+    // LLM providers send an unset optional parameter as null or '', and that
+    // first call must yield a plan, not an "unknown token" rejection.
     if (token == null || token === '') {
       const steps = await fanOut(targets, (system) => tool.plan({ system }, args));
       this.record(tool, 'plan', args, steps);
-      // If planning failed everywhere there is nothing meaningful to approve —
-      // returning a confirmable PLAN would let the LLM mint a token for an
-      // execution the core already knows cannot proceed as planned.
+      // Planning failed everywhere: there is nothing to approve.
       if (steps.every((step) => step.status === 'ERROR')) {
         return this.results(tool, steps);
       }
@@ -217,10 +186,8 @@ export class ToolExecutor {
       return {
         type: 'PLAN',
         plan,
-        // "What you approved is what runs": the key binds only the
-        // successfully planned systems. A confirm call that still targets a
-        // failed-to-plan system produces a different key and is rejected, so
-        // execute can never run where no approved plan step exists.
+        // Binds only the planned systems, so a confirm call that still targets
+        // one that failed to plan gets a different key and is rejected.
         key: planKey({ tool: tool.name, args, systems: [...planned].sort() }),
         message:
           'This is a plan — nothing has been executed. Present it to the user; ' +
@@ -237,8 +204,7 @@ export class ToolExecutor {
     try {
       this.confirmations.consume(String(token), key);
     } catch (error) {
-      // A bad token (forged, expired, reused, drifted) is exactly the kind of
-      // attempt the audit trail must show.
+      // A forged, expired, reused or drifted token is audited as a denial.
       const message = error instanceof Error ? error.message : String(error);
       this.record(
         tool,
@@ -261,17 +227,8 @@ export class ToolExecutor {
 
   /**
    * Builds a RESULTS outcome, attaching the tool's result guidance the first
-   * time in this session that it answers with any data.
-   *
-   * **At least one SUCCESS is required, and that is the whole rule.** Guidance
-   * says how to read values; a result carrying none has nothing to read, so
-   * spending the one delivery on it would leave the caller unguided for every
-   * later call that does carry data. It also means a plan that failed on every
-   * system — returned as RESULTS above rather than as an approvable plan —
-   * never consumes it, without that path needing to know this exists.
-   *
-   * Marked delivered only when it is actually attached, so a tool that never
-   * succeeds keeps its guidance for the call that eventually does.
+   * time in this session a result carries a SUCCESS: a result with no data has
+   * nothing to read, so it must not spend the one delivery.
    */
   private results(tool: Tool, results: SystemResult<unknown>[]): ExecutionOutcome {
     const outcome = { type: 'RESULTS' as const, tool: tool.name, results };
@@ -286,10 +243,8 @@ export class ToolExecutor {
   }
 
   /**
-   * Refuses a {@link MutatingTool.singleSystem} tool aimed at `"all"` or at
-   * more than one system, and audits the refusal. `"all"` is refused even
-   * where it resolves to one system, so a call is never approved under a
-   * selector that would reach a system registered later.
+   * Refuses and audits a {@link MutatingTool.singleSystem} tool aimed at more
+   * than one system or at `"all"`, even where `"all"` resolves to one system.
    */
   private assertSingleSystem(
     tool: MutatingTool,
@@ -321,8 +276,7 @@ export class ToolExecutor {
     tool: Tool,
     targets: ResolvedSystem[],
   ): Promise<{ allowed: ResolvedSystem[]; denied: (SystemResult<never> & { status: 'ERROR' })[] }> {
-    // A failed role lookup denies that one system (fail-closed) instead of
-    // rejecting the whole batch — partial failure stays data (V5.5).
+    // A failed role lookup denies that one system rather than the whole batch.
     const checks = await Promise.all(
       targets.map(async (system) => {
         try {
@@ -357,10 +311,9 @@ export class ToolExecutor {
   }
 
   /**
-   * Emits an audit event. Sink failures are routed to onAuditError and never
-   * propagate: after a mutating execute the mutation has already been applied,
-   * and a sink throw surfacing as a tool error would invite a double-applying
-   * retry.
+   * Emits an audit event. Sink failures go to onAuditError and never propagate:
+   * after an execute the mutation has landed, and a tool error would invite a
+   * double-applying retry.
    */
   private record(
     tool: Tool,
@@ -389,7 +342,7 @@ export class ToolExecutor {
 
 /**
  * How many systems a plan changes, where it is more than one, so an approver
- * does not read one system's steps as the whole change (truenas-mcp#73).
+ * does not read one system's steps as the whole change.
  */
 function fleetSentence(planned: string[]): string {
   if (planned.length < 2) return '';

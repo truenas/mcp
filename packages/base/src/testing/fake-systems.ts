@@ -2,13 +2,7 @@ import { vi } from 'vitest';
 import { of, throwError } from 'rxjs';
 import { SystemHandle, ToolContext } from '@/catalog/tool';
 
-/**
- * A SystemHandle answering from a canned method→response map. Both seams are
- * stubbed from the same map: `call` for plain verbs, `query` for the client's
- * query helpers, which return the list directly rather than the union `call`
- * would. Tools pick whichever fits the verb, so a test asserts on whichever
- * spy that tool used.
- */
+/** A SystemHandle answering `call` and `query` from one canned method→response map. */
 export function fakeSystem(responses: Partial<Record<string, unknown>>): {
   ctx: ToolContext;
   call: ReturnType<typeof vi.fn>;
@@ -20,17 +14,7 @@ export function fakeSystem(responses: Partial<Record<string, unknown>>): {
   return { ctx: { system }, call, query };
 }
 
-/**
- * A SystemHandle whose methods answer independently, either with rows or by
- * failing — `fakeSystem` answers every method from one map and has no way to
- * make a call fail, which the tools that read several methods and return a
- * partial answer are largely about.
- *
- * Both seams are stubbed from the same two maps, as `fakeSystem` stubs both
- * from its one: a tool picks `call` or `query` per verb, so a test asserts on
- * whichever spy its tool used and names its failures under the same method
- * either way.
- */
+/** Like {@link fakeSystem}, but a method named in `failures` fails with that error. */
 export function failingSystem(
   rows: Partial<Record<string, unknown>>,
   failures: Partial<Record<string, unknown>> = {},

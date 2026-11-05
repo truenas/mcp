@@ -3,14 +3,10 @@ import { Role } from '@/interfaces';
 import { createDefaultCatalog } from '@/tools/index';
 
 /**
- * Holds every plan the specs make to the approval-card fields of
- * truenas-mcp#54. Registered in `vitest.config.ts` as a setup file, so it wraps
- * `plan` on the catalog's own tool objects before any spec imports them: a plan
- * a spec makes that breaks a rule below rejects, naming the step.
- *
- * Every step of a tool not in {@link WITHOUT_SUMMARY} needs a one-line
- * `summary` and a `kind`. Every step of any tool whose `description` states an
- * erase needs a `caution`.
+ * A vitest setup file that wraps `plan` on the catalog's own tool objects, so
+ * every plan a spec makes is checked against the approval-card rules: every
+ * step of a tool not in {@link WITHOUT_SUMMARY} needs a one-line `summary` and
+ * a `kind`, and every step whose `description` states an erase needs a `caution`.
  */
 
 /**

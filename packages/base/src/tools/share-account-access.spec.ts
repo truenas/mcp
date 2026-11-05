@@ -5,7 +5,7 @@ import { shareAccess } from '@/tools/index';
 import { smbAccessStep, webUiSentence } from '@/tools/web-ui';
 
 /**
- * `share_access` with an `account` named (#32): one account's read and write,
+ * `share_access` with an `account` named: one account's read and write,
  * weighed through every layer in front of the share. Driven through the tool's
  * handler over a fake system, so the layers are read by the same mapping a
  * caller gets.
@@ -295,7 +295,7 @@ describe('share_access — one account', () => {
         'account "alice" is not allowed to use SMB (its smb flag is false). ' +
           webUiSentence(smbAccessStep('alice')),
       ]);
-      // Where a person turns it on, with no password asked for (truenas-mcp#38).
+      // Where a person turns it on, with no password asked for.
       expect(off.read.reasons[0]).toContain('(/ui/credentials/users?username=alice)');
       const locked = await accountOf({ ['user.query']: [user({ locked: true, groups: [42] })] });
       expect(locked.read.reasons).toEqual(['account "alice" is locked']);

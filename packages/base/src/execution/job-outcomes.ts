@@ -11,16 +11,13 @@ export interface ObservedSystem {
 
 /**
  * Wraps a system's client to see how the jobs a call STARTS end, so the
- * executor can tell a call that returned from one whose job failed: a tool
- * reports a failed job as data, and the call itself then looks like success.
+ * executor can tell a call that returned from one whose job failed.
  *
- * A job counts as this call's where its id came from `callAndGetJobId`, or
- * where it came out of `api.job` or a `client.ops` operation, which start the
- * job themselves. `trackJob` on any other id is following someone else's job,
- * as `job_abort` does, and is not counted. A job counts as failed only where its
- * tracking COMPLETED with a readable state that is not SUCCESS or FINISHED,
- * the two the job-backed tools read as success; a watch that
- * ended first established nothing, and is not a failure.
+ * A job is this call's where its id came from `callAndGetJobId`, `api.job` or
+ * a `client.ops` operation; `trackJob` on any other id follows someone else's
+ * job, as `job_abort` does. A job failed only where its tracking COMPLETED with
+ * a readable state other than SUCCESS or FINISHED; a watch that ended first
+ * established nothing.
  */
 export function observeJobs(handle: SystemHandle): ObservedSystem {
   const started = new Set<number>();

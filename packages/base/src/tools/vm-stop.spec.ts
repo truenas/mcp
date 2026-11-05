@@ -5,14 +5,10 @@ import { PlanStep, SystemHandle, ToolContext } from '@/catalog/tool';
 import { vmStop } from '@/tools/index';
 
 /**
- * `vm_stop`'s tests live here rather than in `vms.spec.ts` under the #87 split
- * trigger — see `vm-start.spec.ts` for the measurement. The fake system is
- * local for the reason `snapshot-task-run.spec.ts` gives about its own: a job is
- * a stream rather than a response, and `src/testing/fake-systems.ts` stubs
- * `call` and `query` off one method→response map. This one has to move the
- * correlation and the tracking independently AND answer two reads of `vm.query`
- * differently, which is a third caller for a shared job fixture rather than a
- * reason to design one here.
+ * The fake system is local: a job is a stream rather than a response, and
+ * `src/testing/fake-systems.ts` stubs `call` and `query` off one
+ * method→response map. This one moves the correlation and the tracking
+ * independently and answers two reads of `vm.query` differently.
  */
 
 /** A libvirt-backed VM row as `vm.query` answers with one. */

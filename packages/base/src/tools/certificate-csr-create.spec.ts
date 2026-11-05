@@ -5,11 +5,9 @@ import { SystemHandle, ToolContext } from '@/catalog/tool';
 import { certificateCsrCreate } from '@/tools/index';
 
 /**
- * `certificate_csr_create`'s tests, in a spec named for the tool as the ticket
- * asked (#87). The fake system is local for the reason `vm-stop.spec.ts` gives
- * about its own: a job is a stream rather than a response, so the correlation
- * and the tracking have to move independently of the one `certificate.query`
- * read.
+ * The fake system is local because a job is a stream rather than a response,
+ * so the correlation and the tracking have to move independently of the one
+ * `certificate.query` read.
  */
 
 const PRIVATE_KEY = '-----BEGIN PRIVATE KEY-----\nSEEDED-SECRET\n-----END PRIVATE KEY-----';

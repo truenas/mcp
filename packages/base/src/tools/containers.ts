@@ -14,84 +14,33 @@ import {
 } from '@/tools/common';
 
 /**
- * Containers family: the incus-backed container stack, listed and powered.
+ * Containers family (incus). Written against `client.ops`, not `api.call`,
+ * because every operation changes SHAPE between versions:
  *
- * THE SEAM IS `client.ops` AND NOT `api.call`, and this is the first family in
- * the catalog written that way. `ApiDirectoryByVersion` resolves which methods
- * EXIST; it has nothing for a method that changes SHAPE between versions, and
- * every operation here does:
+ * | operation         | v25.10                                  | v26+                               |
+ * |--------------------|-----------------------------------------|------------------------------------|
+ * | `containerQuery`   | `virt.instance.query`, `type=CONTAINER` | `container.query`                  |
+ * | `containerStart`   | `virt.instance.start`, a job            | `container.start`, synchronous     |
+ * | `containerStop`    | `virt.instance.stop`, a job             | `container.stop`, a job            |
+ * | `containerRestart` | `virt.instance.restart`, a job          | `container.stop` then a sync start |
  *
- * | operation          | v25.10                                    | v26+                              |
- * |--------------------|-------------------------------------------|-----------------------------------|
- * | `containerQuery`   | `virt.instance.query`, `type=CONTAINER`   | `container.query`                 |
- * | `containerStart`   | `virt.instance.start`, a job              | `container.start`, SYNCHRONOUS    |
- * | `containerStop`    | `virt.instance.stop`, a job               | `container.stop`, a job           |
- * | `containerRestart` | `virt.instance.restart`, a job            | `container.stop` then a sync start|
+ * Nothing here branches on the version, but the version is reported: four
+ * `container_list` fields are filled by only one version's mapping, and `force`
+ * means different things on each.
  *
- * The client states the trap on `containerDelete` in its own words: reaching for
- * `api.call('container.delete', …)` is the wrong verb, because the method moved
- * out of the call directory when middleware made it a job — it "does not compile
- * on v26+ and would not track the job if it did". The same reasoning covers the
- * whole family, so nothing in this file dials a middleware method by name.
- *
- * WHAT `ops` ABSORBS IS NOT EVERYTHING, WHICH IS WHY THE VERSION IS STILL
- * REPORTED. Four of `container_list`'s fields are populated by one version's
- * mapping and never set by the other's, and `force` means a different thing on
- * each. A caller cannot read either without knowing which mapping ran, so
- * `container_list` reports the negotiated version and every plan here names it.
- * That is reporting a fact, never dispatching on one: nothing in this file
- * branches on the version, which is the whole point of the seam.
- *
- * THREE VERBS ARE THREE TOOLS HERE, which is #164's test rather than an
- * inconsistency with `service_control`. That tool is one because the middleware
- * offers one method taking a verb; these are three because `ops` offers three
- * operations with three signatures — `containerStart(id)` takes no options at
- * all, and the other two take a REQUIRED `force`. A `verb` enum over them would
- * have to accept options that are meaningless for one of its values.
- *
- * `container_delete` IS ABSENT BY POLICY and is not an oversight. Its
- * `recursive` option destroys the container's dataset, its child datasets, its
- * snapshots, clones of those snapshots wherever they live in the pool, and any
- * holds on them; the client's own docstring says releasing a hold can break a
- * replication task and that none of it is recoverable. A tool exposing that
- * composes an irreversible destruction, which `catalog/tool.ts` refuses at
- * registration.
- *
- * THE TEST SEAM IS THE REAL MAPPING OVER A FAKE `api` (#173's option 2), and the
- * fixture is `src/testing/ops-systems.ts`. Faking `client.ops` instead would
- * have asserted these tools against this repository's own belief about what each
- * version emits — and the beliefs that matter here are not obvious: v26+
- * `containerStart` emits `null` and never a job, v26+ `containerRestart` emits
- * the stop job's updates and THEN a `null`, and it buffers those updates so
- * nothing is emitted at all until the stop job has finished. The fixture's own
- * comment carries the rest of the reasoning.
+ * There is no `container_delete`: its `recursive` option destroys datasets,
+ * snapshots and clones irreversibly, which `catalog/catalog.ts` refuses.
  */
 
-/**
- * The two option types, derived from the operations rather than imported.
- *
- * `ContainerStopOptions` and `ContainerRestartOptions` are declared by the
- * client and are NOT on its barrel, so there is no name to import; and naming a
- * generated type is what #91 rules out anyway. Reading them off
- * `OperationMappings` is the same move `block.ts` and `network.ts` make with
- * `QueryEntity` and `CallResponse`.
- */
+/** Not on the client's barrel, so derived from the operations rather than imported. */
 type StopOptions = Parameters<OperationMappings['containerStop']>[1];
 type RestartOptions = Parameters<OperationMappings['containerRestart']>[1];
 
-/**
- * The negotiated API version of the system being targeted, or null where it
- * could not be read.
- *
- * Read as an open record rather than through the declared `ApiVersion`, per #91:
- * a declared type is a claim about what a connection carries and not the value
- * received, and this one is read for a caller to act on.
- */
+/** Read through a guard: a declared type is not the value received. */
 function negotiatedVersion(ctx: ToolContext): string | null {
   return textOrNull(recordOrNull(ctx.system.client.version)?.['version']);
 }
 
-/** How a plan names the version, in the one wording all three verbs use. */
 function versionSentence(ctx: ToolContext): string {
   const version = negotiatedVersion(ctx);
   return version === null
@@ -101,20 +50,10 @@ function versionSentence(ctx: ToolContext): string {
 }
 
 /**
- * Every container this system reports, as the client's mapping normalized them.
- *
- * NO GUARD OVER THE LIST OR THE ROW SHAPE, and that is #91's rule applied
- * exactly rather than relaxed. `Container` is not a middleware payload reaching
- * this file: the mapping builds each row itself, out of object literals, over a
- * list it has already `map`ped — so a payload that is not a list of records
- * fails inside the client, with the client's own message, before anything here
- * runs. What the mapping does NOT do is narrow the VALUES it copies across, so
- * every field is read through a guard in {@link readContainerRow}. The shape is
- * the client's own construction and the contents are the middleware's.
- *
- * A read that failed is left to fail rather than reported as an empty list: a
- * listing that could not be read is not a system running no containers, and
- * `fanOut` already reports a thrown read as a per-system `ERROR`.
+ * No guard over the list or row shape: the client's mapping builds them, and a
+ * payload that is not a list fails inside the client. The VALUES it copies are
+ * not narrowed, so {@link readContainerRow} guards each field. A failed read
+ * throws rather than reading as no containers.
  */
 async function queryContainers(ctx: ToolContext): Promise<Container[]> {
   return firstValueFrom(ctx.system.client.ops.containerQuery());
@@ -122,17 +61,6 @@ async function queryContainers(ctx: ToolContext): Promise<Container[]> {
 
 // ─── container_list ──────────────────────────────────────────────────────────
 
-/**
- * One container, in the shape this tool reports it.
- *
- * MAPPED FIELD BY FIELD AND NOT BY TRIMMING, which here is not only the house
- * allowlist rule. `Container.image` is DECLARED as `{ description }` and the
- * v25.10 mapping spreads the whole `VirtInstanceImage` into it — architecture,
- * os, release, serial, type, variant, secureboot — so forwarding the object
- * would put seven undeclared fields into a tool result, and a field a later
- * release adds to that payload after them. `image_description` is the one field
- * read out of it.
- */
 interface ContainerRow {
   id: string | null;
   name: string | null;
@@ -145,14 +73,9 @@ interface ContainerRow {
 }
 
 /**
- * `status` IS THE ONE FIELD NOT READ THROUGH A GUARD, and the reason is that a
- * guard there would describe a case that cannot arise. The client maps the
- * middleware's state word through its own total function, which answers
- * `UNKNOWN` for anything it has no word for — so a listed container always
- * carries one of eight strings. A state the middleware sent as something other
- * than a word fails that function and takes THE WHOLE LISTING with it, rather
- * than nulling one row's status; a `textOrNull` here would have promised a null
- * this tool can never answer with.
+ * `status` is not guarded: the client maps the state word through a total
+ * function answering `UNKNOWN` for unknown words, and a non-word fails the
+ * whole listing, so a null could never occur.
  */
 function readContainerRow(row: Container): ContainerRow {
   return {
@@ -162,22 +85,14 @@ function readContainerRow(row: Container): ContainerRow {
     autostart: booleanOrNull(row.autostart),
     description: textOrNull(row.description),
     cpu: textOrNull(row.cpu),
-    // No unit is asserted (#96). The middleware declares this a bare number and
-    // nothing about a container's memory allowance fixes a unit the way SMART
-    // fixes a drive temperature in Celsius.
+    // No unit: the API declares none.
     memory: numberOrNull(row.memory),
-    // The one field read out of the image record, which the v25.10 mapping
-    // populates with the whole `VirtInstanceImage` rather than the single
-    // declared field. Read as an open record for that reason.
+    // v25.10 spreads the whole `VirtInstanceImage` into `image`, despite its
+    // declared `{ description }`; read only that one field.
     image_description: textOrNull(recordOrNull(row.image)?.['description']),
   };
 }
 
-/**
- * How to read a `container_list` result, delivered with it and not advertised
- * (#131, truenas-mcp#66). Its pointer at `vms_list` for the other stack is
- * selection class, and the description states it too.
- */
 const CONTAINER_LIST_RESULT_GUIDANCE =
   '`api_version` is the API version negotiated with this system, and FOUR OF ' +
   'THE FIELDS BELOW CANNOT BE READ WITHOUT IT. The client normalizes two ' +
@@ -246,61 +161,18 @@ export const containerList: ReadOnlyTool = {
 
 // ─── the three power tools ───────────────────────────────────────────────────
 
-/**
- * `container_start`, `container_stop` and `container_restart`: power control for
- * one incus-backed container.
- *
- * THE THREE ARE ONE DELIVERABLE, as the VM power tools are (#161).
- * `destructiveness: 'reversible'` records the operation and is not a promise
- * that this catalog can undo it (#153); a `container_start` shipped alone would
- * again be a `reversible` mutation whose reversal is an obvious, already-typed
- * operation that no tool offers.
- *
- * EVERY OUTCOME IS READ BY RE-READING. None of the three operations answers with
- * an updated entity — they answer with job updates, or with nothing — so each
- * `execute` lists the containers before its call and again after its watch ends.
- * BOTH READS ARE THE SAME CALL, so the plan lists it ONCE and that step says in
- * words that it runs again (#156).
- *
- * NOTHING BRANCHES ON EITHER READ. The operation is invoked whatever the reads
- * said, including where they failed, because `execute` is contractually a pure
- * function of (args, system).
- *
- * WHAT THE `ops` SEAM COSTS IS THE JOB-ID CORRELATION, AND IT IS STATED RATHER
- * THAN HIDDEN. #122 has a job-backed tool call `callAndGetJobId` and `trackJob`
- * apart, so that a failure while FOLLOWING a job is reported as what was
- * established rather than as the call failing, and so that the job id survives
- * it. `ops` pipes those two stages together inside `api.job` and hands back a
- * single `Observable<Job | null>`, so the seam between them is not reachable
- * from here. What this file can separate is coarser: an error after at least one
- * emission ends the watch and reports what was established, and an error before
- * any emission fails the call. A failure in the window between the middleware
- * accepting the operation and the first emission therefore reports as a failed
- * call when the operation is running. That is a real cost of the route and the
- * descriptions say so; it is not a reason to dial the middleware methods
- * directly, which would not compile across the versions this family exists to
- * cover.
- *
- * THE OTHER COST IS THAT THE BOUND CANNOT CUT THE SUBSCRIPTION, and that one is
- * a correctness constraint rather than a reporting one. See
- * {@link watchOperation}: a composed operation has a stage that has NOT been
- * dialled yet when the bound expires, so unsubscribing would cancel half of it.
+/*
+ * The power tools. No operation answers with the updated container, so each
+ * `execute` lists the containers before the call and again when the watch ends;
+ * nothing branches on either read, since the token cannot bind them.
  */
 
-/** Where the ids these three tools take come from, in the one wording used throughout. */
 const CONTAINER_IDS_FROM =
   'the ids these tools take come from `container_list`, read against the system being targeted';
 
 /**
- * The one identifier all three operations take, or the error naming what is
- * wrong with it.
- *
- * A STRING, and a number is refused by name. This is #161's trap in the
- * opposite direction: `vm_start`, `vm_stop` and `vm_restart` take a NUMBER, and
- * a caller holding a VM's numeric id has an identifier these tools cannot take.
- * Refusing it here is clearer than letting it reach an operation that would
- * coerce it — on v26 and later the id is parsed as a decimal integer, so a
- * number arriving as one would name a container rather than fail.
+ * A number is refused: it is a VM id, and v26+ parses the container id as a
+ * decimal integer, so a VM's number would silently name some container.
  */
 function parseContainerId(args: Record<string, unknown>): string {
   const id = args['id'];
@@ -315,15 +187,7 @@ function parseContainerId(args: Record<string, unknown>): string {
   return id;
 }
 
-/**
- * The `force` a caller must choose, or the error naming what is wrong with it.
- *
- * REQUIRED AND NEVER DEFAULTED, because the client's own option type declares it
- * required and because it decides what happens to a guest that does not go. A
- * coerced `"false"` would force a container down under an approval given for the
- * opposite, which is not a narrower answer to the question asked but a different
- * one.
- */
+/** Required by the client's option type, and never coerced: `"false"` is truthy. */
 function parseForce(args: Record<string, unknown>): boolean {
   const force = args['force'];
   if (typeof force !== 'boolean') {
@@ -335,13 +199,7 @@ function parseForce(args: Record<string, unknown>): boolean {
   return force;
 }
 
-/**
- * The optional `timeout`, or the error naming what is wrong with it.
- *
- * Null is the caller naming none, which is NOT the same as zero: the option is
- * then omitted from the operation's arguments entirely and the system's own
- * default applies. Refused rather than rounded, for {@link parseForce}'s reason.
- */
+/** Null (none named) is not zero: the option is then omitted and the system default applies. */
 function parseTimeout(args: Record<string, unknown>): number | null {
   const timeout = args['timeout'];
   if (timeout == null) return null;
@@ -351,29 +209,12 @@ function parseTimeout(args: Record<string, unknown>): number | null {
   return timeout;
 }
 
-/**
- * What one read of a container established, where it found one.
- *
- * A read that completed and listed no such container is the ABSENCE of this
- * rather than a shape with a flag in it, which is what keeps `status` a string:
- * every container the mapping lists carries a state word, so there is no listed
- * container whose state is unknown to this tool.
- */
 interface ContainerReading {
-  /** The name it is configured under, for the plan a person reads. */
   name: string | null;
-  /** The normalized state word, exactly as `container_list` reports it. */
   status: string;
 }
 
-/**
- * The container with that id, as this system reports it, or null where the read
- * completed and listed none.
- *
- * The id is checked on the RESPONSE, which here is the only place it can be:
- * `containerQuery` takes no filter at all, so the read is the whole list and
- * finding the row is this function's own work.
- */
+/** Null where the read completed and listed none. `containerQuery` takes no filter. */
 async function readContainer(ctx: ToolContext, id: string): Promise<ContainerReading | null> {
   const rows = await queryContainers(ctx);
   const row = rows.find((candidate) => textOrNull(candidate.id) === id);
@@ -382,18 +223,14 @@ async function readContainer(ctx: ToolContext, id: string): Promise<ContainerRea
   return { name: mapped.name, status: mapped.status };
 }
 
-/** A read that completed, or the failure that stopped it. */
 interface ContainerAttempt {
   reading: ContainerReading | null;
   error: string | null;
 }
 
 /**
- * One read made by `execute`, with its failure caught and named.
- *
- * Caught rather than thrown: letting the first fail would throw away an approval
- * already given for a mutation that is still safe to make, and letting the
- * second fail would report a mutation that HAS ALREADY LANDED as having failed.
+ * Caught: failing the first read would waste an approval for a still-safe call,
+ * and failing the second would report a landed mutation as failed.
  */
 async function attemptContainer(ctx: ToolContext, id: string): Promise<ContainerAttempt> {
   try {
@@ -403,7 +240,6 @@ async function attemptContainer(ctx: ToolContext, id: string): Promise<Container
   }
 }
 
-/** What one of `execute`'s reads did, where the reading alone cannot say. */
 type ContainerLookup = 'FOUND' | 'NOT_FOUND' | 'UNREADABLE';
 
 function containerLookupOf(attempt: ContainerAttempt): ContainerLookup {
@@ -411,14 +247,6 @@ function containerLookupOf(attempt: ContainerAttempt): ContainerLookup {
   return attempt.reading !== null ? 'FOUND' : 'NOT_FOUND';
 }
 
-/**
- * The half of every result that is about the container rather than about the
- * call: the state before, the state after, and whether they differ.
- *
- * `changed` is two readings or nothing. There is one state vocabulary here, so
- * unlike the VM tools' pair (#161) there is no second field to keep out of the
- * comparison.
- */
 function containerOutcome(
   id: string,
   ctx: ToolContext,
@@ -443,19 +271,13 @@ function containerOutcome(
   };
 }
 
-/**
- * The container as a person approving the plan can recognise it.
- *
- * Named as well as identified, for #126's reason: a caller that reached here
- * with the wrong id can check the id and cannot check anything else.
- */
+/** Named as well as identified, so an approver can spot a wrong id. */
 function describeContainer(reading: ContainerReading, id: string): string {
   return `the container ${
     reading.name === null ? '(the system reported no name)' : `"${reading.name}"`
   } (id \`${id}\`)`;
 }
 
-/** The state the container was in when the plan was made, for the plan step. */
 function containerStateSentence(reading: ContainerReading): string {
   return (
     `Its state read as \`${reading.status}\` when this plan was made. THAT READING IS FROM PLAN ` +
@@ -464,18 +286,10 @@ function containerStateSentence(reading: ContainerReading): string {
 }
 
 /**
- * The plan step for the read `execute` makes on either side of the operation.
- *
- * ONE STEP FOR TWO CALLS, which is #156's rule: a repeated call is not a further
- * call to disclose, and listing it twice would show an approver two entries it
- * cannot tell apart.
- *
- * `method` NAMES THE OPERATION AND NOT A MIDDLEWARE METHOD, which is this
- * family's one deviation from `PlanStep.method`'s usual content and is what
- * keeps the plan TRUE under #119. Which middleware method runs is decided by the
- * version negotiated at connect time; naming one of the two would show an
- * approver a call that may not be the one made, and this file does not read the
- * version in order to choose. The description names both.
+ * One step for the read made on both sides of the call; listing it twice would
+ * show two entries an approver cannot tell apart. `method` names the `ops`
+ * operation, not a middleware method, because which method runs depends on
+ * the version; the description names both.
  */
 function containerReadStep(seconds: number): PlanStep {
   return {
@@ -492,20 +306,11 @@ function containerReadStep(seconds: number): PlanStep {
   };
 }
 
-/**
- * The job states this family reads as a run that worked.
- *
- * ITS OWN SET rather than one shared with `vms.ts` or `tasks.ts`, under #86's
- * line: a state VOCABULARY is a family's own and each tool states its own in its
- * own description. A terminal state this catalog does not recognise is NOT read
- * as a success.
- */
+/** This family's own vocabulary, stated in its own guidance; not shared with other families. */
 const CONTAINER_JOB_SUCCESS_STATES = new Set(['SUCCESS', 'FINISHED']);
 
-/** What kind of answer an operation gave, which differs by version and by verb. */
 type OperationDispatch = 'JOB' | 'SYNCHRONOUS' | 'UNREADABLE' | 'UNESTABLISHED';
 
-/** What a bounded watch of one container operation established. */
 interface WatchedOperation {
   dispatch: OperationDispatch;
   job_id: number | null;
@@ -517,63 +322,18 @@ interface WatchedOperation {
 }
 
 /**
- * Watch one container operation for a bounded time and report what there is.
+ * Not `watchJob`: `ops` pipes the job-id and tracking stages together, so only
+ * a coarser split is possible. An error before any emission fails the call
+ * (even though the operation may have started); one after ends the watch.
  *
- * THE SHAPE IS `watchJob`'S (#166) AND IT IS NOT `watchJob`. That helper takes
- * the two stages apart — a `callAndGetJobId` observable and `api.trackJob` — and
- * neither is reachable through `ops`, which hands back one observable with both
- * inside it. So this is a different pipe over a different input, and it answers
- * one question `watchJob` never has to: whether there was a job at all.
+ * THE BOUND MUST NOT UNSUBSCRIBE. v26+ `containerRestart` is a stop job piped
+ * through `toArray()` into a deferred `container.start`; unsubscribing at the
+ * bound would leave the start NEVER SENT. So the timer races the subscription
+ * and the subscription is left to end with the operation. Late errors are
+ * dropped in the handler so they do not surface as unhandled rejections.
  *
- * IT IS NOT PROMOTED TO `common.ts`, and #86's line is why. There is one family
- * over the `ops` seam; the copies that earned `watchJob` its place there were
- * four. The moment a second `ops`-backed family needs this, it is the promotion
- * to make rather than a fifth copy.
- *
- * WHAT THE FOUR DISPATCH VALUES MEAN, and why three would not do:
- *
- * - `JOB` — a job record arrived. The operation is long-running on this version.
- * - `SYNCHRONOUS` — the operation emitted `null` and nothing else, which is what
- *   a version that performs it inline answers with. There is no job, so a null
- *   `job_id` here is the expected answer rather than a correlation that failed.
- * - `UNREADABLE` — something arrived that was neither. Kept separate for #101's
- *   reason: a shape this mapping has no word for must be an honest answer rather
- *   than a branch presumed unreachable.
- * - `UNESTABLISHED` — nothing arrived inside the bound. The operation may well be
- *   running; nothing about it was seen.
- *
- * THE BOUND MUST NOT UNSUBSCRIBE THE OPERATION, AND THAT IS THE ONE PLACE THIS
- * MUST NOT COPY `watchJob`. That helper ends its watch with
- * `takeUntil(timer(...))`, which is safe there because both of its stages are
- * already in flight when the bound expires: the request was sent by
- * `callAndGetJobId` and `trackJob` only observes, so unsubscribing sends nothing
- * and stops nothing.
- *
- * THAT IS NOT TRUE OF A COMPOSED OPERATION. On v26+ `containerRestart` is
- * `api.job('container.stop', …).pipe(toArray(), switchMap(… api.call(
- * 'container.start', …)))`, and `toArray()` emits only on COMPLETION. Unsubscribing
- * at the bound is not a completion, so the projection never runs — and
- * `api.call` is a `defer`, so the start is not merely unobserved, IT IS NEVER
- * SENT. A `takeUntil` here turned a restart whose stop outlived thirty seconds
- * into a stop, and told the caller the operation was still going. So the
- * subscription is made once, read from, and DELIBERATELY NOT TORN DOWN when the
- * bound expires; the bound races it rather than cutting it.
- *
- * WHAT THAT LEAVES BEHIND IS ONE SUBSCRIPTION PER CALL, and it is not a leak in
- * the ordinary case: the operation ends when its job reaches a terminal state,
- * or errors, and takes the subscription with it. An operation that never
- * terminates holds one for the life of the client, which is the exposure any
- * `api.job` consumer already has. An error arriving after the bound reaches the
- * handler below and is dropped there, which is what keeps it from surfacing as
- * an unhandled rejection.
- *
- * AN ERROR BEFORE ANY EMISSION STILL FAILS THE CALL, and one after it does not:
- * by then the operation is under way, and rejecting would report a failure that
- * did not happen. That is `watchJob`'s split made coarser — see the family
- * comment above on what this seam costs.
- *
- * `operation_ended` REQUIRES BOTH COMPLETION AND AN EMISSION, as `watchJob`'s
- * `ended` does: a completion carrying nothing establishes nothing.
+ * `SYNCHRONOUS` is only `null` emitted (no job to correlate); `UNESTABLISHED`
+ * is nothing seen inside the bound.
  */
 async function watchOperation(
   operation: Observable<unknown>,
@@ -602,9 +362,8 @@ async function watchOperation(
         else if (emitted !== null) sawUnreadable = true;
       },
       error: (reason: unknown) => {
-        // Only the first era's failure is the call's. After the bound this
-        // records nothing and `finish` is a no-op, which is what stops a late
-        // error becoming an unhandled rejection.
+        // Only an error before any emission is the call's. After the bound this
+        // records nothing and `finish` is a no-op.
         if (!sawEmission && !settled) {
           failed = true;
           failure = reason;
@@ -616,8 +375,6 @@ async function watchOperation(
         finish();
       },
     });
-    // Only where the operation did not already settle synchronously, so nothing
-    // schedules a timer it would immediately have to cancel.
     if (!settled) expiry = timer(options.watchMs).subscribe(finish);
   });
   if (failed) throw failure;
@@ -630,14 +387,14 @@ async function watchOperation(
         : sawEmission
           ? 'SYNCHRONOUS'
           : 'UNESTABLISHED';
+  // A completion carrying nothing establishes nothing.
   const ended = completed && sawEmission;
   const state = textOrNull(job?.['state']);
   return {
     dispatch,
     job_id: numberOrNull(job?.['id']),
     job_state: state,
-    // Gated on the operation having been established to be over, so a job whose
-    // last seen state merely LOOKS terminal is not read as a success.
+    // Gated on `ended`: a state that merely looks terminal is not a success.
     job_succeeded: ended && state !== null ? options.successStates.has(state) : null,
     job_error: textOrNull(job?.['error']),
     job_finished_at: ended ? isoOrNull(jobMillis(job?.['time_finished'])) : null,
@@ -645,7 +402,6 @@ async function watchOperation(
   };
 }
 
-/** What every one of these three plans says about the watch, in one wording. */
 function watchSentence(seconds: number): string {
   return (
     `This tool then follows the operation for at most ${seconds} seconds and reports what it ` +
@@ -654,13 +410,6 @@ function watchSentence(seconds: number): string {
   );
 }
 
-/**
- * The account of the result every one of the three shares.
- *
- * One text because every clause of it is true of all three, and because the
- * shape it describes is one shape. What differs between them — what the
- * operation does, and what `force` selects — is written per tool.
- */
 const CONTAINER_OUTCOME_GUIDANCE =
   '`api_version` is the API version negotiated with this system, and it is what ' +
   'makes `dispatch` readable. `dispatch` says WHAT KIND OF ANSWER the operation ' +
@@ -709,7 +458,6 @@ const CONTAINER_OUTCOME_GUIDANCE =
   'NOTHING BRANCHES ON EITHER READ — a read that failed after the call is not a ' +
   'failed call.';
 
-/** What every one of the three says about which stack it is for and where ids come from. */
 const CONTAINER_VERB_PREAMBLE =
   'THIS IS THE INCUS-BACKED CONTAINER STACK AND NOT EITHER VM STACK: `vm_start`, ' +
   '`vm_stop` and `vm_restart` power the libvirt-backed virtual machines and ' +
@@ -733,19 +481,7 @@ const CONTAINER_VERB_PREAMBLE =
 
 // ─── container_start ─────────────────────────────────────────────────────────
 
-/**
- * `container_start`: powering one container on.
- *
- * ITS RESULT SHAPE IS VERSION-DEPENDENT AND THAT IS WHAT THE `dispatch` FIELD IS
- * FOR. `containerStart` emits job updates on TrueNAS 25.10 and a single `null`
- * on 26 and later, where `container.start` is synchronous. A `job_id` that is
- * null because the operation was performed inline is not the same fact as one
- * that is null because no job record was seen, and flattening the two would make
- * one field mean two things (#120). `dispatch` separates them and `api_version`
- * says which to expect.
- */
-
-/** How long {@link containerStart} follows the operation before reporting. */
+/** Each tool keeps its own bound: a ceiling on one tool's patience, not shared. */
 const CONTAINER_START_WATCH_MS = 30_000;
 const CONTAINER_START_WATCH_SECONDS = CONTAINER_START_WATCH_MS / 1000;
 
@@ -785,10 +521,8 @@ export const containerStart: MutatingTool = {
   },
   requiredRole: Role.Full,
   mutating: true,
-  // Starting a container destroys nothing and the named reversal is in this
-  // catalog: `container_stop`.
   destructiveness: 'reversible',
-  // An id means a different container on every system (truenas-mcp#73).
+  // An id means a different container on every system.
   singleSystem: true,
   normalizeArgs(rawArgs) {
     return { id: parseContainerId(rawArgs) };
@@ -830,42 +564,15 @@ export const containerStart: MutatingTool = {
 
 // ─── container_stop ──────────────────────────────────────────────────────────
 
-/**
- * `container_stop`: powering one container off.
- *
- * `force` MEANS A DIFFERENT THING ON EACH VERSION AND THE PLAN STATES BOTH. On
- * TrueNAS 25.10 it is passed to `virt.instance.stop` as that API's own `force`.
- * On 26 and later the operation sets `container.stop`'s `force` AND its
- * `force_after_timeout` from this one boolean, so `force: true` there both
- * refuses to wait and destroys the container if the graceful path is somehow
- * still running. There is NO WAY through this seam to ask for "graceful, then
- * force" on 26 and later, and no way to ask for "graceful, and never force" and
- * have it mean something different from the default.
- *
- * `timeout` IS HONOURED ON 25.10 AND IS NOT SENT AT ALL ON 26 AND LATER, and
- * that is a property of the API rather than an oversight in the mapping:
- * `container.stop`'s options are `force` and `force_after_timeout` and there is
- * no timeout among them. A caller that passed one and was silently not given it
- * would have been told something false about how long its guest was given, so
- * the plan says which of the two applies.
- *
- * NO UNIT IS ASSERTED FOR `timeout` (#96). It is a bare number on the client's
- * option type, nothing there states what it counts, and an approver acts on "10
- * seconds" differently from "10 minutes".
+/*
+ * On v26+ the mapping writes `force` into both `container.stop`'s `force` and
+ * `force_after_timeout`, and does not send `timeout`, which that API lacks.
+ * `timeout` has no declared unit, so none is asserted.
  */
 
-/**
- * How long {@link containerStop} follows the operation before reporting.
- *
- * ITS OWN NUMBER although the three are equal: a bound is a ceiling on one
- * tool's patience rather than an estimate of its operation (#122), so sharing a
- * constant would assert that the three must move together. Share a sentence
- * ({@link watchSentence}), not a number.
- */
 const CONTAINER_STOP_WATCH_MS = 30_000;
 const CONTAINER_STOP_WATCH_SECONDS = CONTAINER_STOP_WATCH_MS / 1000;
 
-/** What `container_stop` was asked to do. */
 interface ContainerStopArgs {
   id: string;
   force: boolean;
@@ -876,30 +583,14 @@ function parseContainerStopArgs(args: Record<string, unknown>): ContainerStopArg
   return { id: parseContainerId(args), force: parseForce(args), timeout: parseTimeout(args) };
 }
 
-/**
- * The options the operation is called with.
- *
- * `timeout` is OMITTED rather than sent as `undefined` where the caller named
- * none, because the plan shows these arguments to a person and a
- * `timeout: undefined` in that text says nothing a reader can act on. The two
- * shapes are what the caller actually chose between, and the step's description
- * says what the absent one means.
- */
+/** `timeout` is omitted, not `undefined`, since the plan shows these params to a person. */
 function stopOptions(args: ContainerStopArgs): StopOptions {
   return args.timeout === null ? { force: args.force } : { force: args.force, timeout: args.timeout };
 }
 
 /**
- * How the OLDER version takes `force`, which is not the same method for the two
- * tools that ask for one.
- *
- * On 25.10 a stop is `virt.instance.stop` and a restart is
- * `virt.instance.restart` — one middleware job that brings the container down
- * and starts it again, taking the same options object under the name
- * `stop_args`. A shared sentence naming the stop's method would put a method
- * the call does not dial into the restart's approval text, which is #161's rule
- * about a step description shared by several tools: parameterise the clause
- * that differs rather than writing the one true of the tool written first.
+ * Per tool because on 25.10 a restart is `virt.instance.restart`, not a stop;
+ * a shared sentence would name a method the restart does not call.
  */
 const STOP_FORCE_ON_2510 =
   "On TrueNAS 25.10 that is `virt.instance.stop`'s own force, which takes the container down " +
@@ -909,7 +600,6 @@ const RESTART_FORCE_ON_2510 =
   'job there, and this is how that job takes the container down, without waiting for it, before ' +
   'starting it again.';
 
-/** What `force` and `timeout` select, in the words both stop and restart use. */
 function forceSentence(force: boolean, timeout: number | null, olderForce: string): string {
   const chosen = force
     ? `FORCE IS TRUE FOR THIS CALL. ${olderForce} On 26 and later this one ` +
@@ -992,13 +682,9 @@ export const containerStop: MutatingTool = {
   },
   requiredRole: Role.Full,
   mutating: true,
-  // The operation is reversible in the sense the field records — the container
-  // can be started again, and `container_start` is in this catalog. What a
-  // forced stop does to data the container had not written is not, and this
-  // field cannot say both: it records the operation, and the account of the
-  // data is in the description and in the plan (#153).
+  // Records the operation; data a forced stop loses is stated in the description and plan.
   destructiveness: 'reversible',
-  // An id means a different container on every system (truenas-mcp#73).
+  // An id means a different container on every system.
   singleSystem: true,
   normalizeArgs(rawArgs) {
     const args = parseContainerStopArgs(rawArgs);
@@ -1046,32 +732,9 @@ export const containerStop: MutatingTool = {
 
 // ─── container_restart ───────────────────────────────────────────────────────
 
-/**
- * `container_restart`: stopping and starting one container.
- *
- * ON TrueNAS 26 AND LATER THERE IS NO `container.restart` AND THE OPERATION
- * COMPOSES ONE, which has three consequences the description states because none
- * of them is on the API surface:
- *
- * - The start half runs when the stop JOB COMPLETES, including where it
- *   completed in a failed state. Only a stop that errors outright stops it.
- * - Nothing at all is emitted until the stop job has finished, because the
- *   composition buffers the stop's updates before re-emitting them. A watch that
- *   expires while the stop is still running therefore sees NOTHING and reports
- *   `dispatch: UNESTABLISHED` — where the same watch against `container_stop`
- *   would have been reporting progress all along.
- * - `force` reaches the stop half alone, on the same doubled reading
- *   {@link forceSentence} describes.
- *
- * On 25.10 the middleware's own `virt.instance.restart` does all of it as one
- * job and none of the three applies.
- */
-
-/** How long {@link containerRestart} follows the operation before reporting. */
 const CONTAINER_RESTART_WATCH_MS = 30_000;
 const CONTAINER_RESTART_WATCH_SECONDS = CONTAINER_RESTART_WATCH_MS / 1000;
 
-/** What `container_restart` was asked to do — the same three as a stop. */
 type ContainerRestartArgs = ContainerStopArgs;
 
 function parseContainerRestartArgs(args: Record<string, unknown>): ContainerRestartArgs {
@@ -1082,14 +745,7 @@ function restartOptions(args: ContainerRestartArgs): RestartOptions {
   return stopOptions(args);
 }
 
-/**
- * What a restart is on each version, in the plan's own words.
- *
- * One string because it is one text and every clause is load-bearing: a plan
- * reading "stop then start" would omit that the start half runs after a FAILED
- * stop on the newer versions, which is #154's shape reached through a
- * composition.
- */
+/** One text so no edit keeps "stop then start" and drops that a failed stop still starts. */
 const RESTART_COMPOSITION =
   'A RESTART IS ONE MIDDLEWARE JOB ON TrueNAS 25.10 AND TWO CALLS ON 26 AND LATER, and the ' +
   'difference is not cosmetic. On 25.10 this is `virt.instance.restart`, which the middleware ' +
@@ -1174,11 +830,9 @@ export const containerRestart: MutatingTool = {
   },
   requiredRole: Role.Full,
   mutating: true,
-  // {@link containerStop}'s reading exactly: the operation is reversible in the
-  // sense the field records — the container is started again by the call itself
-  // — while what a forced stop does to data it had not written is not.
+  // As `container_stop`: the field records the operation, not data a forced stop loses.
   destructiveness: 'reversible',
-  // An id means a different container on every system (truenas-mcp#73).
+  // An id means a different container on every system.
   singleSystem: true,
   normalizeArgs(rawArgs) {
     const args = parseContainerRestartArgs(rawArgs);

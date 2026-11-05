@@ -2,16 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { failingSystem } from '@/testing/fake-systems';
 import { iscsiList } from '@/tools/index';
 
-/**
- * Split out of `block.spec.ts` under #87's exception rather than for tidiness.
- * That file was 1,497 lines with a stated margin of three, and #138 grows two
- * of its three tools — so the merged file would be well over the 1,500-line
- * trigger and the split is by tool, this one taking the spec named for it.
- * `nvmeof_list` and `fc_list` stay in the module's own spec: moving one block is
- * what the file size asked for, moving a block it did not ask for is the
- * re-homing #121 rules out, and a part-split is not a half-finished state to
- * tidy.
- */
+/** `block.ts`'s `iscsi_list`; its other tools are in `block.spec.ts`. */
 describe('iscsi_list', () => {
   /**
    * A target as `iscsi.target.query` reports one. `rel_tgt_id`, `mode`,
@@ -59,7 +50,7 @@ describe('iscsi_list', () => {
 
   /**
    * A portal as `iscsi.portal.query` reports one, listening on one address.
-   * `tag` is the portal group number a target's `groups[].portal` names.
+   * A target's `groups[].portal` names a portal by `id`, not by `tag`.
    */
   const portal = (over: Record<string, unknown> = {}) => ({
     id: 1,
@@ -627,7 +618,7 @@ describe('iscsi_list', () => {
 
     it('reads a listen entry it could not read as a row of nulls, not as absent', async () => {
       // Dropping it would say the service is unreachable at an address it is
-      // bound to, which is a claim this read did not make (#93).
+      // bound to, which is a claim this read did not make.
       const listen = (
         await onlyPortal({
           ['iscsi.portal.query']: [

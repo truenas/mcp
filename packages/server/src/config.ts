@@ -1,6 +1,6 @@
 /**
- * Local config file — the standalone server's CredentialProvider (ER-172 C1.2,
- * C1.7, S3.1): one JSON file the user writes once, no cloud account.
+ * Local config file — the standalone server's CredentialProvider: one JSON
+ * file the user writes once, no cloud account.
  *
  *   {
  *     "systems": [
@@ -20,16 +20,15 @@ export interface ServerConfig {
   /** Optional JSONL audit log path. When unset, audit events go to stderr. */
   auditLog?: string;
   /**
-   * Refuse mutating tool calls from MCP clients that do not support
-   * elicitation, instead of falling back to the in-chat plan+token flow —
-   * that fallback's only human gate is the host's own tool-call prompt.
+   * Refuse mutating calls from clients without elicitation (the default),
+   * rather than fall back to the in-chat plan+token flow, whose only human gate
+   * is the host's own tool-call prompt.
    */
   requireElicitation?: boolean;
   /**
-   * Accept self-signed TLS certificates (TrueNAS ships one by default).
-   * Node's native fetch/WebSocket have no per-connection TLS hook, so this is
-   * necessarily process-wide (NODE_TLS_REJECT_UNAUTHORIZED=0) — it disables
-   * certificate verification for every configured system.
+   * Accept self-signed TLS certificates. Node's fetch/WebSocket have no
+   * per-connection TLS hook, so this sets NODE_TLS_REJECT_UNAUTHORIZED=0 and
+   * disables verification for every configured system.
    */
   allowSelfSigned?: boolean;
 }
@@ -67,10 +66,7 @@ function requireString(value: unknown, label: string): string {
   return value;
 }
 
-/**
- * Unknown keys are rejected rather than ignored: a typo like "apikey" would
- * otherwise silently produce a missing-credential error somewhere else.
- */
+/** Rejected rather than ignored, so a typo like "apikey" is named where it is. */
 function rejectUnknownKeys(value: Record<string, unknown>, known: string[], label: string): void {
   const unknown = Object.keys(value).filter((key) => !known.includes(key));
   if (unknown.length > 0) {
@@ -169,7 +165,7 @@ export function loadConfig(path: string): ServerConfig {
   return parseConfig(text, path);
 }
 
-/** The file holds API keys (S3.1); nag on stderr if others can read it. */
+/** The file holds API keys; warn on stderr if others can read it. */
 function warnIfBroadlyReadable(path: string): void {
   if (process.platform === 'win32') {
     return;

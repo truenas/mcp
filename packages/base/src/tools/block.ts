@@ -19,90 +19,30 @@ import {
 } from '@/tools/common';
 
 /**
- * Block-storage family: what the system serves as block devices rather than as
- * filesystem paths, over each of the three protocols that do it.
+ * Block-storage family: iSCSI, NVMe-oF and Fibre Channel, one listing tool per
+ * protocol because the three share no vocabulary.
  *
- * `shares_list` deliberately excludes all of them, and says so: a target, a
- * subsystem or an FC port exports a block device rather than a filesystem path,
- * and its vocabulary answers a different question. That question is asked here,
- * once per protocol — `iscsi_list` for iSCSI, `nvmeof_list` for NVMe-oF,
- * `fc_list` for Fibre Channel. They are three tools rather than one because
- * they share no vocabulary: targets, extents and initiators on the first side,
- * subsystems, namespaces and hosts on the second, host adapters, ports and
- * WWPNs on the third, with no field meaning the same thing in any two.
- *
- * iSCSI takes five middleware namespaces to answer, and none of them nests
- * inside another. `iscsi.target.query` names the targets; `iscsi.extent.query`
- * names the backing stores; `iscsi.targetextent.query` is the join table that
- * maps an extent onto a target at a LUN; `iscsi.portal.query` names the
- * addresses the service listens on; and `iscsi.global.sessions` is live
- * state from the running service rather than configuration at all — it is the
- * only one that says whether anything is actually connected. The last is the
- * reason the tool exists: a target with no session is the shape of a hypervisor
- * that quietly dropped its storage, and nothing in the others can tell that
- * from a target nobody has ever used.
- *
- * NVMe-oF takes five, and unlike the iSCSI five three of them nest: a namespace
- * carries the subsystem it belongs to, and the host/subsystem and
- * port/subsystem joins carry both sides whole. None of them is live state — the
- * middleware exposes no equivalent of `iscsi.global.sessions` for NVMe-oF in
- * this client, so `nvmeof_list` answers what is configured and cannot say what
- * is attached.
- *
- * Both families read where the service listens, and neither read is allowed to
- * fail its tool: a portal and a port are facts about the protocol rather than
- * parts of a target or a subsystem, which is #135's test answered the way
- * `fc_list` answers it. A target's own record carries the portal group it is
- * published in and this tool does not read it, so where a system has more than
- * one portal, which target is reachable at which address is not answered here.
- *
- * Fibre Channel takes three that do not nest at all, and unlike the other two
- * families one of them is untyped: `fc.fc_host.query` and `fcport.query` are
- * declared entities, while `fcport.status` takes and answers open records and
- * is the one read that says whether a link is up. So the FC tool is the only one
- * here carrying an unconfirmed allowlist and the `unreported_fields` list that
- * makes it checkable (#98), and the only one whose three reads are ALL caught:
- * no one of them names the others' subjects, so none is entitled to fail the
- * tool.
+ * `iscsi.global.sessions` is the only live state here; NVMe-oF has no
+ * equivalent on this client, so `nvmeof_list` reports configuration and cannot
+ * say what is attached. A portal or port is a fact about the protocol rather
+ * than part of a target or subsystem, so its read never fails the tool.
  */
 
-/** Which of the three secondary iSCSI reads failed. */
 type IscsiSource = 'extents' | 'initiators' | 'portals';
 
-/** Which of the four secondary NVMe-oF reads failed. */
 type NvmeofSource = 'namespaces' | 'hosts' | 'ports' | 'port_subsystems';
 
-/**
- * One read that failed, and why, for the caller to act on.
- *
- * Parameterised by the sources of the tool it belongs to rather than holding
- * every source in the file: the two tools read different things, and a failure
- * naming `extents` has no meaning in an NVMe-oF listing.
- */
 interface Failure<S extends string> {
   source: S;
   error: string;
 }
 
-/**
- * `textOrNull` from `common.ts` is what reads a target's alias, which the
- * middleware sends as `""` when it is unset — passing that through would put a
- * field in the result that says nothing.
- */
-
-/** A read that produced a value, or the failure that stopped it. */
 interface Attempt<T, S extends string> {
   value: T | null;
   failure: Failure<S> | null;
 }
 
-/**
- * One read, with a failure caught and named rather than thrown.
- *
- * The read is passed as a thunk so that the call is made inside the `try`,
- * which keeps this correct for a read that throws before it returns a promise
- * at all.
- */
+/** One read, with a failure caught and named; a thunk so a synchronous throw is caught too. */
 async function attempt<T, S extends string>(
   source: S,
   read: () => Promise<T>,
@@ -115,13 +55,9 @@ async function attempt<T, S extends string>(
 }
 
 /**
- * One extent as it is mapped onto a target, which is what a caller can address.
- *
- * `id` and `lun` come from the mapping and are always known; everything else is
- * the extent record the mapping points at. `name` is null in exactly one case —
- * a mapping naming an extent the system did not report — and since a real
- * extent always carries a name, a null there is the marker that every other
- * field below it is absent for that reason rather than genuinely unset.
+ * One extent as mapped onto a target. `id` and `lun` come from the mapping; a
+ * null `name` marks a mapping whose extent the system did not report, since a
+ * real extent always has a name.
  */
 interface Extent {
   id: number;
@@ -134,7 +70,6 @@ interface Extent {
   locked: boolean | null;
 }
 
-/** The fields of a live session this tool reads. */
 interface Session {
   initiator: string;
   initiator_addr: string;
@@ -142,28 +77,19 @@ interface Session {
   target: string;
 }
 
-/** One initiator with at least one open session, and where it reaches from. */
 interface Initiator {
   initiator: string;
   addresses: string[];
   alias: string | null;
 }
 
-/**
- * An initiator this tool could not attribute to any target it listed, carrying
- * the target string the system spelled so a caller can see what was not matched.
- */
 interface UnattributedInitiator extends Initiator {
   target: string;
 }
 
 /**
- * The extents mapped onto each target, indexed by target id.
- *
- * Both reads are issued before either is awaited, so the second is not waiting
- * on the first. They are read as a unit — a mapping with no extent record and an
- * extent record with no mapping are each useless alone — so a failure of either
- * leaves the caller with no extent list rather than half of one.
+ * The extents mapped onto each target, by target id. The two reads are a unit:
+ * a failure of either leaves no extent list rather than half of one.
  */
 async function readExtents(system: SystemHandle): Promise<Map<number, Extent[]>> {
   const [extents, mappings] = await Promise.all([
@@ -173,9 +99,8 @@ async function readExtents(system: SystemHandle): Promise<Map<number, Extent[]>>
   const byId = new Map(extents.map((extent) => [extent.id, extent]));
   const byTarget = new Map<number, Extent[]>();
   for (const mapping of mappings) {
-    // Absent rather than asserted: the two queries are separate round trips, so
-    // an extent deleted between them leaves a mapping pointing at nothing, and
-    // the mapping is still evidence that a LUN was configured.
+    // An extent deleted between the two queries leaves a mapping pointing at
+    // nothing, and the mapping is still evidence a LUN was configured.
     const extent = byId.get(mapping.extent);
     const row: Extent = {
       id: mapping.extent,
@@ -184,8 +109,6 @@ async function readExtents(system: SystemHandle): Promise<Map<number, Extent[]>>
       type: extent?.type ?? null,
       path: extent?.path ?? null,
       disk: extent?.disk ?? null,
-      // Not defaulted to true or false: an extent whose switch was not reported
-      // must not read as one that is definitely serving or definitely not.
       enabled: extent?.enabled ?? null,
       locked: extent?.locked ?? null,
     };
@@ -196,30 +119,14 @@ async function readExtents(system: SystemHandle): Promise<Map<number, Extent[]>>
   return byTarget;
 }
 
-/**
- * One address a portal accepts connections on, and the TCP port on it.
- *
- * Both fields are read rather than trusted, and either is null on its own: an
- * address with no readable port still says which interface the service is bound
- * to, which is the half of the answer a caller most often needs.
- */
 interface Listen {
   ip: string | null;
   port: number | null;
 }
 
 /**
- * One portal: the set of addresses the iSCSI service accepts connections on,
- * under its id — which is what a target's portal group names it by — and its
- * tag.
- *
- * `listen` is null where the portal reported no list at all and an empty list
- * where it reported one naming nothing — a portal listening nowhere, which is a
- * real configuration and not a failed read. An entry inside a list that could
- * not be read is KEPT as a row of nulls rather than dropped, per #93's direction
- * rule: a listen list one entry shorter says the service is not reachable at an
- * address it is in fact bound to, which is a claim, while the kept row of nulls
- * says only that this tool could not read one of them.
+ * One portal. An unreadable `listen` entry is kept as a row of nulls: a shorter
+ * list would say the service is not reachable at an address it is bound to.
  */
 interface Portal {
   id: number | null;
@@ -228,15 +135,11 @@ interface Portal {
   listen: Listen[] | null;
 }
 
-/** Every portal the system reported, each reduced to named fields. */
 async function readPortals(system: SystemHandle): Promise<Portal[]> {
   const portals = await firstValueFrom(system.client.api.query('iscsi.portal.query'));
   return portals.map((portal) => ({
     id: numberOrNull(portal.id),
-    // The portal group number the system knows the portal by. A target's
-    // `groups[].portal` names the portal by `id` instead, which is what
-    // `iscsi_target_create` resolves it against; this tool does not make that
-    // join, and says so in its description.
+    // A target's `groups[].portal` names the portal by `id`, not by this tag.
     tag: numberOrNull(portal.tag),
     comment: textOrNull(portal.comment),
     listen: Array.isArray(portal.listen)
@@ -252,19 +155,8 @@ async function readPortals(system: SystemHandle): Promise<Portal[]> {
 }
 
 /**
- * One entry per initiator, rather than one per session.
- *
- * A multipathed initiator opens a session down each path — that is what
- * multipath is — and the running service reports each of them, with a different
- * address every time. Passing those through one-to-one would make a single host
- * with two NICs read as two hosts connected to the target, so the sessions are
- * grouped under the initiator name that is common to them and every address it
- * reaches the target from is kept beside it. That is also what makes the count
- * of this list the number of initiators the caller asked for.
- *
- * `alias` is taken from the first session that carries one: it is a property of
- * the initiator rather than of the path, so a service that reports it on one
- * session and not another is describing the same host either way.
+ * One entry per initiator rather than per session: a multipathed initiator
+ * opens a session per path, and one host must not read as several.
  */
 function groupInitiators(sessions: Session[]): Initiator[] {
   const byName = new Map<string, Initiator>();
@@ -286,10 +178,6 @@ function groupInitiators(sessions: Session[]): Initiator[] {
   return [...byName.values()];
 }
 
-/**
- * The unattributable sessions, grouped by the target string they named and then
- * by initiator, so that a multipathed initiator counts once here too.
- */
 function groupUnattributed(sessions: Session[]): UnattributedInitiator[] {
   const byTargetString = new Map<string, Session[]>();
   for (const session of sessions) {
@@ -304,21 +192,10 @@ function groupUnattributed(sessions: Session[]): UnattributedInitiator[] {
 
 /**
  * The one target a session's `target` string names, or null where no single
- * target answers to it.
- *
- * A session names its target by a string rather than by the id the other three
- * queries join on, and which string that is has not been confirmed against a
- * live system: it is the target's own `name` beside a `target_alias` that
- * matches its `alias`, which reads as the bare name, but the running service
- * knows targets by their full IQN — `iqn.2005-10.org.freenas.ctl:<name>` — and
- * either spelling is plausible in that field. Both are therefore accepted, and
- * neither can produce a match the other would have got wrong: target names are
- * unique, so an exact match is decided before a suffix is considered at all.
- *
- * The suffix form is required to name exactly one target. A target name may
- * itself contain a colon, so `a:b` and `b` can both be suffixes of one IQN —
- * rare, and the wrong answer either way, so the session is left unattributed
- * where it happens rather than being reported against both.
+ * target does. Whether that string is the bare name or the full IQN
+ * (`iqn.2005-10.org.freenas.ctl:<name>`) is unconfirmed, so both are accepted:
+ * an exact match first, then a `:name` suffix that must match exactly one
+ * target, since a name may itself contain a colon.
  */
 function targetOf(sessionTarget: string, byName: Map<string, number>): number | null {
   const exact = byName.get(sessionTarget);
@@ -414,20 +291,14 @@ export const iscsiList: ReadOnlyTool = {
   requiredRole: Role.ReadOnly,
   mutating: false,
   async handler({ system }) {
-    // Every read is issued before any is awaited, so none waits on another.
-    // Only the target query is allowed to fail the tool: an extent or a session
-    // describes a target, and with no targets there is nothing for either to
-    // describe — while a system whose targets listed and whose sessions did not
-    // still has a partial answer worth returning, which is what `failures` is.
+    // Only the target read fails the tool: extents and sessions describe
+    // targets, so without targets there is nothing for them to describe.
     const [targets, extents, sessions, portals] = await Promise.all([
       firstValueFrom(system.client.api.query('iscsi.target.query')),
       attempt('extents', () => readExtents(system)),
       attempt('initiators', () =>
         firstValueFrom(system.client.api.query('iscsi.global.sessions')),
       ),
-      // A portal is where the service listens rather than a fact about any one
-      // target, so it is caught like the other two: a system whose portals did
-      // not read still has targets and sessions worth reporting.
       attempt('portals', () => readPortals(system)),
     ]);
 
@@ -455,22 +326,14 @@ export const iscsiList: ReadOnlyTool = {
         id: target.id,
         name: target.name,
         alias: textOrNull(target.alias),
-        // Reported because it decides whether an empty `initiators` means
-        // anything: an `FC` target is not served over iSCSI at all, so it can
-        // never hold a session, and without this field that reads identically
-        // to an `ISCSI` target nothing is using.
+        // An `FC` target never holds an iSCSI session, so this is what says
+        // whether an empty `initiators` means anything.
         mode: target.mode ?? null,
-        // Null for a read that failed, and an empty list for one that succeeded
-        // and found none — the distinction the description promises, and the
-        // reason neither defaults to the other.
+        // Null is a failed read; [] is a read that found none.
         extents: extents.value === null ? null : (extents.value.get(target.id) ?? []),
         initiators:
           sessions.value === null ? null : groupInitiators(byTarget.get(target.id) ?? []),
       })),
-      // Null for a read that failed and a list for one that succeeded, as the
-      // per-target lists above are — a system with no portal accepts no
-      // connection anywhere, and that must not read the same as a portal read
-      // that did not happen.
       portals: portals.value,
       failures,
       unattributed_initiators: groupUnattributed(unattributed),
@@ -478,16 +341,6 @@ export const iscsiList: ReadOnlyTool = {
   },
 };
 
-/**
- * The NVMe-oF reads below need `numberOrNull` where the iSCSI ones do not: a
- * subsystem's id is what the other two reads are joined on, and the client
- * declaring it `number` is a claim about what the middleware sends rather than
- * about the value received, so it is read rather than trusted. Non-finite is
- * excluded there for a reason this family feels directly: an id that is `NaN`
- * joins nothing and a size that is `NaN` measures nothing.
- */
-
-/** One namespace of a subsystem: a block device, as an initiator addresses it. */
 interface Namespace {
   id: number | null;
   nsid: number | null;
@@ -499,16 +352,9 @@ interface Namespace {
 }
 
 /**
- * One row of a secondary read, with the subsystem its record named.
- *
- * Both reads name their subsystem with the whole subsystem record nested inside
- * the row rather than with a bare id, so the join is on a value read out of that
- * untyped record. `subsystem_id` is that value and `subsystem` the name beside
- * it, kept because it is all there is left to report the row by where the id is
- * missing or answers to no subsystem in the listing.
- *
- * `value` is what the row says, and is null for a row that carries nothing
- * statable even where its subsystem is known — a host grant with no NQN.
+ * One row of a secondary read, with the subsystem id and name read out of the
+ * subsystem record the row embeds. `value` is null for a row with nothing
+ * statable, such as a host grant with no NQN.
  */
 interface Claim<T> {
   value: T;
@@ -516,23 +362,15 @@ interface Claim<T> {
   subsystem: string | null;
 }
 
-/** Rows filed under the subsystem each named, and the ones that could not be. */
 interface Attribution<T> {
   bySubsystem: Map<number, T[]>;
   unattributed: Claim<T>[];
 }
 
 /**
- * The rows of one read, each filed under the subsystem it named where that can
- * be done and set aside where it cannot.
- *
- * A row is set aside where its record named no readable subsystem id, where
- * that id answers to no subsystem in the listing, or where the row itself says
- * nothing statable. Filing any of those under a subsystem anyway would report a
- * namespace on the wrong device, or a host as allowed onto one it is not — but
- * dropping them outright is the failure this exists to prevent: a subsystem's
- * empty list would then say the rows are not there, when what is true is that
- * they could not be placed. The caller reports them beside the listing instead.
+ * Files each row under the subsystem it named, and sets aside one that cannot
+ * be placed. Dropping it would leave a subsystem's empty list saying the row is
+ * not there, when it only could not be placed.
  */
 function attribute<T>(rows: Claim<T>[], listed: Set<number>): Attribution<T> {
   const bySubsystem = new Map<number, T[]>();
@@ -550,31 +388,18 @@ function attribute<T>(rows: Claim<T>[], listed: Set<number>): Attribution<T> {
   return { bySubsystem, unattributed };
 }
 
-/**
- * Every namespace the system reported, each with the subsystem its row named.
- *
- * The rows are not grouped here because grouping needs the subsystem listing to
- * decide what a named id attributes to, and this read is issued before that
- * listing has arrived.
- */
 async function readNamespaces(system: SystemHandle): Promise<Claim<Namespace>[]> {
   const namespaces = await firstValueFrom(system.client.api.query('nvmet.namespace.query'));
   const claims: Claim<Namespace>[] = [];
   for (const namespace of namespaces) {
     const row: Namespace = {
       id: numberOrNull(namespace.id),
-      // The identifier an initiator addresses the namespace by, which is not
-      // the middleware's own record id above and does not follow it.
+      // What an initiator addresses the namespace by; unrelated to `id`.
       nsid: numberOrNull(namespace.nsid),
       device_type: namespace.device_type ?? null,
       device_path: textOrNull(namespace.device_path),
-      // The size of a FILE namespace's backing file. A ZVOL namespace takes its
-      // size from the zvol and carries none here, so null is a size this read
-      // did not learn rather than a namespace of no size.
+      // A FILE namespace's backing file; a ZVOL namespace carries no size here.
       size_bytes: numberOrNull(namespace.filesize),
-      // Not defaulted to true or false, as with an iSCSI extent above: a
-      // namespace whose switch was not reported must not read as one that is
-      // definitely serving or definitely not.
       enabled: booleanOrNull(namespace.enabled),
       locked: booleanOrNull(namespace.locked),
     };
@@ -588,16 +413,9 @@ async function readNamespaces(system: SystemHandle): Promise<Claim<Namespace>[]>
 }
 
 /**
- * The NQN of every host grant the system reported, each with the subsystem its
- * row named.
- *
- * `nvmet.host_subsys.query` is the join table and it embeds both sides whole:
- * the host record it points at carries the NQN, so the hosts do not have to be
- * read separately and no row can point at a host that was not returned.
- *
- * A grant whose host carries no NQN is not the host any initiator connects as,
- * so its `value` is null: it cannot go in a list whose whole content is names,
- * and `attribute` sets it aside rather than putting a nameless entry there.
+ * The NQN of every host grant, from the join table, which embeds the host
+ * record whole. A grant with no NQN has a null `value`, which `attribute` sets
+ * aside.
  */
 async function readHosts(system: SystemHandle): Promise<Claim<string | null>[]> {
   const joins = await firstValueFrom(system.client.api.query('nvmet.host_subsys.query'));
@@ -609,56 +427,36 @@ async function readHosts(system: SystemHandle): Promise<Claim<string | null>[]> 
 }
 
 /**
- * One subsystem a port publishes, reduced from the record the join embeds.
- *
- * Named for what it is rather than for the entity it came from, and carrying
- * the same pair the unattributable rows above carry, so the two accounts of a
- * subsystem cannot be read as two facts. The NQN an initiator connects to is
- * NOT repeated here: it is reported once, on the subsystem itself, and a caller
- * reaches it through `subsystem_id`.
+ * One subsystem a port publishes. The NQN is not repeated here; it is reported
+ * once, on the subsystem, reached through `subsystem_id`.
  */
 interface PortSubsystem {
   subsystem_id: number | null;
   subsystem: string | null;
 }
 
-/** One row of the port/subsystem join, with the port its record named. */
 interface PortClaim {
   value: PortSubsystem;
   port_id: number | null;
 }
 
 /**
- * The service identifier a port answers on, as the system spelled it.
- *
- * `addr_trsvcid` is declared `number | string | null`, which is the surface
- * refusing to fix a meaning: it is a TCP port number on a TCP port and
- * something else on an FC one. Both spellings are passed through as themselves
- * and NEITHER IS COERCED — reading a string as a number would be this
- * repository asserting a meaning it never read, which is #96's rule about a
- * unit reaching a value.
+ * `addr_trsvcid` is declared `number | string | null`: a TCP port number on a
+ * TCP port and something else on an FC one. Neither spelling is coerced, since
+ * that would assert a meaning the surface does not state.
  */
 function serviceId(value: unknown): string | number | null {
   return typeof value === 'number' ? numberOrNull(value) : textOrNull(value);
 }
 
-/** The transports a port can be carried over, as the pinned surface declares them. */
 const TRANSPORTS = ['TCP', 'RDMA', 'FC'] as const;
 
-/** The address families a port's address can be in, on the same surface. */
 const ADDRESS_FAMILIES = ['IPV4', 'IPV6', 'FC'] as const;
 
 /**
  * One member of a declared string union, or null for anything else.
- *
- * The union is read rather than passed through, which is #101's rule about a
- * mapping keyed off `ApiSurface`: that surface is the OLDEST supported TrueNAS
- * directory, so a later release can send a transport these three do not name
- * with nothing failing to compile. Passing the value through would put a fourth
- * value in a field whose type says it holds one of three, and a caller
- * switching on it would fall through every arm. Null is the honest answer, and
- * the description says it covers a value this catalog does not recognise as
- * well as one the system did not report.
+ * `ApiSurface` is the oldest supported directory, so a later release can send
+ * a value the union does not name with nothing failing to compile.
  */
 function oneOf<T extends string>(allowed: readonly T[], value: unknown): T | null {
   return typeof value === 'string' && (allowed as readonly string[]).includes(value)
@@ -667,14 +465,9 @@ function oneOf<T extends string>(allowed: readonly T[], value: unknown): T | nul
 }
 
 /**
- * One NVMe-oF port: an address the system accepts NVMe-oF connections on, and
- * the subsystems published through it.
- *
- * `enabled` is optional on the declared entity, so `enabled_reported` splits
- * its null the way `npiv_reported` splits an FC adapter's (#134) — a release
- * that does not report the field at all from one that reported something this
- * tool could not read as a boolean. Both read the row's own key, so a value can
- * never sit beside a `false` there.
+ * One NVMe-oF port. `enabled` is optional on the declared entity, so
+ * `enabled_reported` separates a release that does not send it from a value
+ * that could not be read as a boolean.
  */
 interface Port {
   id: number | null;
@@ -688,16 +481,13 @@ interface Port {
   subsystems: PortSubsystem[] | null;
 }
 
-/** Every port the system reported, before any join row has been attributed. */
 async function readPorts(system: SystemHandle): Promise<Omit<Port, 'subsystems'>[]> {
   const ports = await firstValueFrom(system.client.api.query('nvmet.port.query'));
   return ports.map((port) => {
     const reported = Object.hasOwn(port, 'enabled');
     return {
       id: numberOrNull(port.id),
-      // The system's own ordinal for the port, which is not its record id and
-      // does not follow it — the same pairing a namespace's `nsid` and `id`
-      // have above.
+      // The system's own ordinal for the port; unrelated to `id`.
       index: numberOrNull(port.index),
       transport: oneOf(TRANSPORTS, port.addr_trtype),
       address_family: oneOf(ADDRESS_FAMILIES, port.addr_adrfam),
@@ -710,16 +500,9 @@ async function readPorts(system: SystemHandle): Promise<Omit<Port, 'subsystems'>
 }
 
 /**
- * Every port/subsystem publication the system reported, each with the port its
- * record named.
- *
- * `nvmet.port_subsys.query` embeds BOTH sides whole — a full port record and a
- * full subsystem record on every row — and neither is forwarded (#100): each is
- * reduced to the identifiers that let a caller attach one to the other, which
- * is what keeps a field a later release adds to either entity out of a tool
- * result. Both are read through `recordOrNull` first, so a row that embedded
- * something other than a record is a row that names nothing rather than a read
- * that throws and takes the whole publication list with it.
+ * Every port/subsystem publication. The join embeds both records whole; each is
+ * reduced to its identifiers, never forwarded, and a non-record embed names
+ * nothing rather than throwing.
  */
 async function readPortSubsystems(system: SystemHandle): Promise<PortClaim[]> {
   const joins = await firstValueFrom(system.client.api.query('nvmet.port_subsys.query'));
@@ -736,23 +519,15 @@ async function readPortSubsystems(system: SystemHandle): Promise<PortClaim[]> {
   });
 }
 
-/** Publications filed under the port each named, and the ones that could not be. */
 interface PortAttribution {
   byPort: Map<number, PortSubsystem[]>;
   unattributed: (PortSubsystem & { port_id: number | null })[];
 }
 
 /**
- * The join rows filed under the port each named, where that names a port this
- * listing reports, and set aside where it does not.
- *
- * Set aside rather than dropped, for `attribute`'s reason one read over: a
- * dropped row leaves an empty `subsystems` behind that says the port publishes
- * nothing, which is a claim this read did not make. A row naming a port and no
- * readable subsystem is KEPT UNDER THAT PORT as a pair of nulls, because
- * dropping it moves the same list towards empty and says the same wrong thing;
- * what it costs is a row a caller cannot join against `subsystems[]`, which the
- * description states.
+ * Files each publication under its port, or sets it aside, for `attribute`'s
+ * reason. A row naming a port and no readable subsystem stays under that port
+ * as a pair of nulls, since dropping it would say the port publishes less.
  */
 function attributePorts(rows: PortClaim[], listed: Set<number>): PortAttribution {
   const byPort = new Map<number, PortSubsystem[]>();
@@ -770,30 +545,16 @@ function attributePorts(rows: PortClaim[], listed: Set<number>): PortAttribution
   return { byPort, unattributed };
 }
 
-/** A read that produced rows, or the rejection that stopped it, kept whole. */
 interface Read<T> {
   rows: T | null;
   reason: unknown;
 }
 
-/** One NVMe-oF subsystem, as the API surface in use types a row of it. */
 type SubsystemRow = QueryEntity<ApiSurface['call'], 'nvmet.subsys.query'>;
 
 /**
- * The subsystems, with a rejection kept as it arrived rather than reduced to
- * text.
- *
- * `attempt` is the right shape for every other read here and the wrong one for
- * this: whether this failure is raised or reported turns on what kind of
- * rejection it is, and `attempt` has already thrown that away by the time its
- * caller sees a `Failure`.
- *
- * The rows are named off the call through the client's own `QueryEntity` rather
- * than by importing the generated entity: the surface decides which version's
- * shape that is, and a regeneration that renames the interface does not reach
- * this file. It is a claim about what the middleware sends and not one this
- * tool acts on — every field below is still read through a guard, because a
- * declared type is not a received value.
+ * The subsystems, with a rejection kept whole rather than reduced to text as
+ * `attempt` does: whether it is raised or reported depends on its kind.
  */
 function readSubsystems(system: SystemHandle): Promise<Read<SubsystemRow[]>> {
   return firstValueFrom(system.client.api.query('nvmet.subsys.query')).then(
@@ -935,34 +696,26 @@ export const nvmeofList: ReadOnlyTool = {
   requiredRole: Role.ReadOnly,
   mutating: false,
   async handler({ system }) {
-    // Every read is issued before any is awaited, so none waits on another, and
-    // as in `iscsi_list` only the first is allowed to fail the tool: a namespace
-    // and a host describe a subsystem, and with no subsystems there is nothing
-    // for either to describe.
+    // Only the subsystem read can fail the tool, as in `iscsi_list`.
     const [subsystems, namespaces, hosts, ports, publications] = await Promise.all([
       readSubsystems(system),
       attempt('namespaces', () => readNamespaces(system)),
       attempt('hosts', () => readHosts(system)),
-      // Caught like the other three, and for `iscsi_list`'s reason: a port is
-      // where the service listens rather than a part of any one subsystem, so a
-      // system whose ports did not read still has subsystems worth reporting.
       attempt('ports', () => readPorts(system)),
       attempt('port_subsystems', () => readPortSubsystems(system)),
     ]);
 
     if (subsystems.rows === null) {
-      // Raised rather than reported unless the system said the method is not
-      // there: "this system has no NVMe-oF" is a claim about the system, and a
-      // denied or dropped read is evidence for no such claim.
+      // Only a missing method means "no NVMe-oF"; a denied or dropped read
+      // establishes nothing about support, so it is raised.
       if (!isMissingMethod(subsystems.reason)) throw subsystems.reason;
       return {
         supported: false,
         unsupported_reason: errorText(subsystems.reason),
         subsystems: null,
         ports: null,
-        // The other four reads fail the same way on such a system. Naming them
-        // would report one absent feature five times, as five defects — and
-        // no row was read, so nothing was left out of a list either.
+        // The other reads fail the same way here; listing them would report
+        // one absent feature as several defects.
         failures: [],
         unattributed_namespaces: [],
         unattributed_hosts: [],
@@ -976,25 +729,15 @@ export const nvmeofList: ReadOnlyTool = {
     if (ports.failure !== null) failures.push(ports.failure);
     if (publications.failure !== null) failures.push(publications.failure);
 
-    // Read rather than trusted, and read once: the id is both the reported
-    // identity and what the other two reads are attributed by, so a subsystem
-    // the system did not number is one nothing can be attached to.
     const identified = subsystems.rows.map((subsystem) => ({
       subsystem,
       id: numberOrNull(subsystem['id']),
     }));
-    // What a namespace or host row has to name to be filed under a subsystem
-    // this listing actually reports. A row naming anything else is set aside
-    // rather than dropped, because a dropped row leaves an empty list behind
-    // that says the subsystem has none.
     const listed = new Set(identified.flatMap(({ id }) => (id === null ? [] : [id])));
     const attributed = namespaces.value === null ? null : attribute(namespaces.value, listed);
     const allowed = hosts.value === null ? null : attribute(hosts.value, listed);
 
-    // What a publication has to name to be filed under a port. Built from the
-    // ports that were read: where the port read failed there is nothing to file
-    // against, and every publication is reported unattributed instead — the
-    // same shape `fc_list` gives an unattributable status row.
+    // Where the port read failed, every publication is reported unattributed.
     const listedPorts = new Set(
       (ports.value ?? []).flatMap((port) => (port.id === null ? [] : [port.id])),
     );
@@ -1008,12 +751,9 @@ export const nvmeofList: ReadOnlyTool = {
         id,
         name: textOrNull(subsystem['name']),
         nqn: textOrNull(subsystem['subnqn']),
-        // Reported because it decides whether `hosts` means anything: where
-        // it is true the list does not restrict, and without this field an
-        // empty one reads as a subsystem nobody may attach to.
+        // Where true, `hosts` does not restrict anything.
         allow_any_host: booleanOrNull(subsystem['allow_any_host']),
-        // Null for a read that failed and for a subsystem with no id to join
-        // on; an empty list for a read that succeeded and found none.
+        // Null for a failed read or a subsystem with no id to join on.
         hosts: allowed === null || id === null ? null : (allowed.bySubsystem.get(id) ?? []),
         namespaces:
           attributed === null || id === null ? null : (attributed.bySubsystem.get(id) ?? []),
@@ -1023,19 +763,13 @@ export const nvmeofList: ReadOnlyTool = {
           ? null
           : ports.value.map((port) => ({
               ...port,
-              // Null for a publication read that failed and for a port the
-              // system did not number, which is what a publication is joined
-              // on; an empty list for a read that succeeded and placed nothing
-              // here.
+              // Null for a failed read or a port with no id to join on.
               subsystems:
                 published === null || port.id === null
                   ? null
                   : (published.byPort.get(port.id) ?? []),
             })),
       failures,
-      // Flat rather than nested, as `iscsi_list` reports its own unattributable
-      // rows: what the row said is beside what it named, so a caller reading one
-      // entry sees both the namespace and why it is here rather than in a list.
       unattributed_namespaces: (attributed?.unattributed ?? []).map((row) => ({
         ...row.value,
         subsystem_id: row.subsystem_id,
@@ -1051,18 +785,12 @@ export const nvmeofList: ReadOnlyTool = {
   },
 };
 
-/** Which of the three Fibre Channel reads failed. */
 type FcSource = 'hosts' | 'ports' | 'port_status';
 
 /**
- * One Fibre Channel host adapter.
- *
- * `wwpn` and `wwpn_b` are the two CONTROLLERS' port names on an HA appliance,
- * not two ports of one adapter: `wwpn` is this controller's and `wwpn_b` the
- * peer's, and a single-controller system carries none for a peer it does not
- * have. That is why both are reported and why the description says which is
- * which — an operator shown one null would otherwise read a correctly
- * configured adapter as half-configured.
+ * One Fibre Channel host adapter. `wwpn` and `wwpn_b` are understood to be the
+ * two HA controllers' port names, this one's and the peer's (unconfirmed: the
+ * surface does not say).
  */
 interface FcHost {
   id: number | null;
@@ -1074,27 +802,14 @@ interface FcHost {
 }
 
 /**
- * The keys of an `fcport.status` row whose values this tool reports.
- *
- * **(unconfirmed) in its entirety.** `fcport.status` takes and answers open
- * records — `QueryFilters<Record<string, unknown>>` in, `unknown[]` out — so
- * unlike every other read in this file there is no declared shape to name
- * fields off, and no live system with FC hardware was available to read the real
- * keys from. These four are taken from what a Linux FC host publishes per port
- * (`/sys/class/fc_host/<host>/`), plus the port name the other two reads are
- * spelled with, and they are a considered guess rather than a reading.
- *
- * #98 is what makes the guess checkable instead of hidden: every key a row
- * actually carried whose value is not reported lands in `unreported_fields`,
- * built from the keys that PRODUCED A VALUE and never from this list. A wrong
- * key name and a right key over an unexpected value type then look different
- * from the outside, and the second is the likelier failure here — a status
- * record assembled from a sysfs tree sends numbers as text about as readily as
- * it sends them as numbers.
+ * The keys of an `fcport.status` row this tool reports, all (unconfirmed):
+ * the method answers `unknown[]`, so these are taken from what a Linux FC host
+ * publishes under `/sys/class/fc_host/<host>/`. `unreported_fields` is built
+ * from the keys that produced a value, so a right key over a value of an
+ * unexpected type shows up there too.
  */
 const PORT_STATUS_KEYS = ['port', 'port_type', 'port_state', 'speed'] as const;
 
-/** One row of `fcport.status`, read through the allowlist above. */
 interface FcPortStatus {
   port: string | null;
   port_type: string | null;
@@ -1104,14 +819,9 @@ interface FcPortStatus {
 }
 
 /**
- * One status row, or a row of nulls for an entry that was not a record.
- *
- * An unreadable entry is KEPT rather than dropped, per #93's direction rule: the
- * per-port `status` lists are what a caller reads to find a link that is down,
- * so a list one entry shorter says a port reported nothing about its link when
- * what is true is that this tool could not read what it reported. It carries no
- * `port`, so it is reported beside the listing rather than under a port, and its
- * null `unreported_fields` is what tells it from a record that named no port.
+ * One status row, or a row of nulls for an entry that was not a record. That
+ * row is kept, not dropped, so no port reads as having reported nothing; its
+ * null `unreported_fields` tells it from a record that named no port.
  */
 function readPortStatus(entry: unknown): FcPortStatus {
   const record = recordOrNull(entry);
@@ -1133,26 +843,16 @@ function readPortStatus(entry: unknown): FcPortStatus {
   };
 }
 
-/** Status rows filed under the port each named, and the ones that could not be. */
 interface StatusAttribution {
   byPort: Map<string, FcPortStatus[]>;
   unattributed: FcPortStatus[];
 }
 
 /**
- * The status rows filed under the port each named, where that names a port this
- * listing actually reports, and set aside where it does not.
- *
- * Set aside rather than dropped, for `attribute`'s reason one family over: a
- * dropped row leaves an empty `status` behind that says the port reported no
- * link state, which is a claim this read did not make. A row is set aside where
- * it named no readable `port` and where it named one no listed port answers to.
- *
- * The join is on the port NAME because that is the only field the two reads
- * plausibly share — and it is part of the same unconfirmed guess as the
- * allowlist above. Getting it wrong empties every `status` list and fills
- * `unattributed_status`, which is the one shape that says so rather than
- * reading as ports with nothing to report.
+ * Files each status row under its port, or sets it aside, for `attribute`'s
+ * reason. The join on the port NAME is part of the same unconfirmed guess as
+ * `PORT_STATUS_KEYS`; if it is wrong, every row lands in `unattributed_status`
+ * rather than vanishing.
  */
 function attributeStatus(rows: FcPortStatus[], listed: Set<string>): StatusAttribution {
   const byPort = new Map<string, FcPortStatus[]>();
@@ -1170,20 +870,10 @@ function attributeStatus(rows: FcPortStatus[], listed: Set<string>): StatusAttri
 }
 
 /**
- * Every host adapter the system reported.
- *
- * `npiv` is optional on the declared entity, so its null covers a release that
- * does not report the field at all as well as one that reported something this
- * tool could not read as a count. `npiv_reported` separates the first from the
- * second, which is #134's companion-field shape over the same `field?: T`
- * signature — `Object.hasOwn` and not `in`, which walks the prototype (#101).
- *
- * BOTH FIELDS READ THE ROW'S OWN KEY, and that pairing is the point rather than
- * a flourish. Plain property access walks the prototype too, so reading the
- * value that way beside a membership test that does not would let a non-null
- * `npiv` sit beside `npiv_reported: false` — a value presented as one the
- * system did not report. No JSON payload carries such a chain, which is exactly
- * why the two would be trusted to agree and never checked.
+ * Every host adapter. `npiv` is optional on the declared entity, so
+ * `npiv_reported` separates a release that does not send it from a value that
+ * could not be read as a count. The value is read only where `Object.hasOwn`
+ * found the key, so it can never sit beside `npiv_reported: false`.
  */
 async function readFcHosts(system: SystemHandle): Promise<FcHost[]> {
   const hosts = await firstValueFrom(system.client.api.query('fc.fc_host.query'));
@@ -1201,15 +891,9 @@ async function readFcHosts(system: SystemHandle): Promise<FcHost[]> {
 }
 
 /**
- * One Fibre Channel port, and the iSCSI target it is mapped to reduced to that
- * target's id.
- *
- * `target` is an open record on the declared entity, so it is REDUCED rather
- * than forwarded (#102): a caller gets the one fact reading it establishes and
- * nothing a later release adds to that record reaches a tool result.
- * `target_mapped` is the companion that splits the reduction's null — a port
- * mapped to no target at all is a different answer from one whose target record
- * could not be read, and only the first says the port serves nothing.
+ * One Fibre Channel port. Its `target` is an open record, so it is reduced to
+ * the target's id rather than forwarded; `target_mapped` separates a port
+ * mapped to nothing from one whose target record could not be read.
  */
 interface FcPort {
   id: number | null;
@@ -1221,7 +905,6 @@ interface FcPort {
   status: FcPortStatus[] | null;
 }
 
-/** Every port the system reported, before any status row has been attributed. */
 async function readFcPorts(system: SystemHandle): Promise<Omit<FcPort, 'status'>[]> {
   const ports = await firstValueFrom(system.client.api.query('fcport.query'));
   return ports.map((port) => {
@@ -1232,17 +915,14 @@ async function readFcPorts(system: SystemHandle): Promise<Omit<FcPort, 'status'>
       port: textOrNull(port.port),
       wwpn: textOrNull(port.wwpn),
       wwpn_b: textOrNull(port.wwpn_b),
-      // Three answers rather than two: a record is a mapping, an explicit null
-      // is the system saying there is none, and anything else established
-      // neither — `recordOrNull` alone answers null for the last two alike,
-      // which is the reading this field exists to separate (#102).
+      // A record is a mapping, an explicit null is none, and anything else
+      // established neither; `recordOrNull` alone would merge the last two.
       target_mapped: record !== null ? true : target === null ? false : null,
       target_id: record === null ? null : numberOrNull(record['id']),
     };
   });
 }
 
-/** Every `fcport.status` row the system reported, each read through #98's allowlist. */
 async function readPortStatuses(system: SystemHandle): Promise<FcPortStatus[]> {
   const rows = await firstValueFrom(system.client.api.call('fcport.status'));
   return rows.map(readPortStatus);
@@ -1340,11 +1020,8 @@ export const fcList: ReadOnlyTool = {
   requiredRole: Role.ReadOnly,
   mutating: false,
   async handler({ system }) {
-    // Every read is issued before any is awaited, so none waits on another —
-    // and unlike the two tools above, ALL THREE are caught. There is no primary
-    // read here: an adapter, a port and a link state are three separate facts
-    // about a protocol rather than three parts of one entity, so no one of them
-    // failing leaves the others with nothing to describe.
+    // All three are caught: an adapter, a port and a link state are separate
+    // facts about the protocol, so none leaves the others nothing to describe.
     const [hosts, ports, status] = await Promise.all([
       attempt('hosts', () => readFcHosts(system)),
       attempt('ports', () => readFcPorts(system)),
@@ -1356,9 +1033,7 @@ export const fcList: ReadOnlyTool = {
     if (ports.failure !== null) failures.push(ports.failure);
     if (status.failure !== null) failures.push(status.failure);
 
-    // What a status row has to name to be filed under a port. Built from the
-    // ports that were read: where the port read itself failed there is nothing
-    // to file against, and every status row is reported unattributed instead.
+    // Where the port read failed, every status row is reported unattributed.
     const listed = new Set(
       (ports.value ?? []).flatMap((port) => (port.port === null ? [] : [port.port])),
     );
@@ -1371,64 +1046,36 @@ export const fcList: ReadOnlyTool = {
           ? null
           : ports.value.map((port) => ({
               ...port,
-              // Null for a read that failed and for a port the system did not
-              // name, which is what a status row is joined on; an empty list
-              // for a read that succeeded and placed nothing here.
+              // Null for a failed read or a port with no name to join on.
               status:
                 attributed === null || port.port === null
                   ? null
                   : (attributed.byPort.get(port.port) ?? []),
             })),
       failures,
-      // Named for the concept the two tools above already use: an entity that
-      // was read and could not be placed under the thing it named.
       unattributed_status: attributed?.unattributed ?? [],
     };
   },
 };
 
 /**
- * `iscsi_target_create` and `iscsi_target_update`: making one iSCSI target, and
- * changing an existing one's name, alias, portal groups and authorised networks.
+ * `iscsi_target_create` and `iscsi_target_update`.
  *
- * TWO TOOLS AND NOT ONE, for the reason the share pairs are two (#183, #184): a
- * create says what the new target will and will not serve; an update names each
- * value beside the one it replaces.
+ * In a group, `portal` and `initiator` are row ids, while `auth` is a CHAP
+ * credential TAG that several `iscsi.auth` rows may share; the middleware
+ * validates it by querying on `tag` (read from the TrueNAS implementation; the
+ * surface types all three as bare numbers). Every reference is resolved at plan
+ * time and a plan naming one that does not resolve fails. A CHAP row carries
+ * `secret` and `peersecret`, so only `tag` and `user` are read from it.
  *
- * A GROUP IS THREE REFERENCES, AND EACH IS RESOLVED AT PLAN TIME. `portal` and
- * `initiator` are ROW IDS into `iscsi.portal` and `iscsi.initiator`; `auth` is a
- * CHAP credential TAG in `iscsi.auth`, not a row id — several credentials can
- * share one tag, and the middleware validates `auth` by querying on `tag`.
- * That reading is from the TrueNAS implementation rather than the API surface,
- * which types all three as bare numbers. A reference that does not resolve
- * fails the plan naming its table, and every resolved one is named in human
- * terms: an approver cannot check a number.
- *
- * A CHAP CREDENTIAL ROW CARRIES `secret` AND `peersecret`, and is read through
- * an allowlist of `tag` and `user` and nothing else (#97, #100). Nothing that
- * reaches a plan or a result is built from the row itself.
- *
- * ACCESS IS STATED IN WORDS, NEVER LEFT TO A NULL. `initiator: null` admits any
- * initiator, `authmethod: NONE` is no CHAP, and an empty `auth_networks` is
- * read here as unrestricted — each one reads as "restricted" to an approver
- * who sees nothing, which is #154's costly direction.
- *
- * THE RESOLUTION READS ARE PLAN-TIME ONLY AND NOT STEPS (#119), and so is
- * `iscsi.target.validate_name`: `execute` makes none of them. The confirmation
- * token binds the arguments, and the ids are the arguments, so what runs is
- * the call the plan named; a portal deleted between the two is the
- * middleware's to refuse.
- *
- * THE ROLE IS `Role.Sharing`, with `share_set_enabled`'s caveat: that the
- * sharing-admin role grants `iscsi.target.create` and `iscsi.target.update` is
- * (unconfirmed) against a live system's `privilege.roles`.
+ * The resolution reads and `iscsi.target.validate_name` are plan-time only and
+ * not steps: `execute` makes none of them. That `Role.Sharing` grants the two
+ * calls is (unconfirmed).
  */
 
-/** The authentication methods a group accepts. */
 const ISCSI_AUTHMETHODS = ['NONE', 'CHAP', 'CHAP_MUTUAL'] as const;
 type IscsiAuthmethod = (typeof ISCSI_AUTHMETHODS)[number];
 
-/** One portal group as sent: the keys passed, in this order and no others. */
 interface TargetGroup {
   portal: number;
   initiator?: number | null;
@@ -1436,10 +1083,8 @@ interface TargetGroup {
   auth?: number | null;
 }
 
-/** The keys a group may carry, in the order a parsed group holds them. */
 const GROUP_KEYS = ['portal', 'initiator', 'authmethod', 'auth'] as const;
 
-/** The settings both tools send. Every one is optional on update. */
 type TargetFields = {
   name?: string;
   alias?: string | null;
@@ -1447,15 +1092,12 @@ type TargetFields = {
   auth_networks?: string[];
 };
 
-/** The order the plan states the fields in, which is the schema's. */
 const TARGET_FIELDS = ['name', 'alias', 'groups', 'auth_networks'] as const;
 
-/** Why `mode` and `iscsi_parameters` are refused, worded once for both tools. */
 const TARGET_REFUSED =
   "a target's mode and its iSCSI parameters are out of this tool's scope; a target is created " +
   'with mode ISCSI';
 
-/** The one mode this catalog creates a target with. */
 const ISCSI_MODE = 'ISCSI' as const;
 
 function isWholeNumber(value: unknown): value is number {
@@ -1505,8 +1147,7 @@ function parseGroups(value: unknown): TargetGroup[] {
       }
       parsed.auth = auth;
     }
-    // The middleware refuses CHAP with no credential, so the plan does too
-    // rather than promising a call that will be rejected (#161).
+    // The middleware refuses CHAP with no credential, so the plan does too.
     if (parsed.authmethod !== undefined && parsed.authmethod !== 'NONE' && (parsed.auth ?? null) === null) {
       throw new Error(`${at}.auth" is required where authmethod is ${parsed.authmethod}: a CHAP credential's tag`);
     }
@@ -1514,10 +1155,7 @@ function parseGroups(value: unknown): TargetGroup[] {
   });
 }
 
-/**
- * The target settings, each validated where it was passed and left out where
- * it was not, in the schema's order — so the record is exactly what is sent.
- */
+/** The target settings passed, validated; the record is exactly what is sent. */
 function parseTargetFields(args: Record<string, unknown>): TargetFields {
   refuseArgs(args, ['mode', 'iscsi_parameters'], TARGET_REFUSED);
   const fields: TargetFields = {};
@@ -1546,13 +1184,10 @@ function parseTargetFields(args: Record<string, unknown>): TargetFields {
   return fields;
 }
 
-/** What `iscsi_target_create` was asked to do. */
 type TargetCreateArgs = TargetFields & { name: string };
 
-/** What `iscsi_target_create` sends: the settings passed, with mode ISCSI. */
 type TargetCreate = TargetCreateArgs & { mode: typeof ISCSI_MODE };
 
-/** The create's arguments, without the mode it adds — which it would refuse. */
 function parseTargetCreateArgs(args: Record<string, unknown>): TargetCreateArgs {
   const fields = parseTargetFields(args);
   if (fields.name === undefined) throw new Error('"name" is required');
@@ -1563,7 +1198,6 @@ function parseTargetCreate(args: Record<string, unknown>): TargetCreate {
   return { ...parseTargetCreateArgs(args), mode: ISCSI_MODE };
 }
 
-/** What `iscsi_target_update` was asked to do. */
 interface TargetUpdate {
   id: number;
   fields: TargetFields;
@@ -1579,7 +1213,6 @@ function parseTargetUpdate(args: Record<string, unknown>): TargetUpdate {
   return { id, fields };
 }
 
-/** One group as these tools report it off a target row. */
 interface TargetGroupRow {
   portal: number;
   initiator: number | null;
@@ -1588,12 +1221,9 @@ interface TargetGroupRow {
 }
 
 /**
- * A target's groups, all of them or none. Null where the field was not a list,
- * AND where any one group could not be read — #93's direction: a group list one
- * entry shorter says the target is not published through that portal, and a
- * group whose `initiator` would not read cannot be told from one admitting any
- * initiator, which is the reading that costs. An absent `initiator` or `auth`
- * is read as null, which is what the system stores for none.
+ * A target's groups, all or none: null where any group could not be read, since
+ * a shorter list says the target is not published through that portal. An
+ * absent `initiator` or `auth` is read as null, what the system stores for none.
  */
 function readGroups(value: unknown): TargetGroupRow[] | null {
   if (!Array.isArray(value)) return null;
@@ -1650,17 +1280,15 @@ function targetRow(row: Record<string, unknown>): TargetRow {
 }
 
 /**
- * An alias as stored: the alias, `''` where the target has none — which the
- * system may spell as null or as an empty string — and null where it could not
- * be read. #184's `storedMapping`, for the same reason: a cleared alias could
- * otherwise never be confirmed.
+ * An alias as stored: `''` for none (null or empty), null where unreadable.
+ * Without the token a cleared alias could never confirm, since `agreement`
+ * reads null as unread.
  */
 function storedAlias(value: unknown): string | null {
   if (value === null || value === undefined || value === '') return '';
   return typeof value === 'string' ? value : null;
 }
 
-/** What `agreement` compares a group list as, where the comparison holds. */
 const AS_SENT = 'as sent';
 
 /**
@@ -1734,9 +1362,8 @@ function storedTargetValue(raw: Record<string, unknown>, key: string): string {
 }
 
 /**
- * A CHAP credential as a plan may name it: its tag and its user, and nothing
- * else. THIS IS THE CREDENTIAL BOUNDARY — the row carries `secret` and
- * `peersecret`, and only these two keys are ever read off it.
+ * A CHAP credential as a plan may name it. Credential boundary: the row
+ * carries `secret` and `peersecret`, and only these two keys are read off it.
  */
 interface ChapLabel {
   tag: number | null;
@@ -1751,7 +1378,7 @@ function portalLabel(row: Record<string, unknown>): string {
         const ip = textOrNull(held?.['ip']);
         const port = numberOrNull(held?.['port']);
         const where = `${ip ?? NONE_REPORTED}:${port ?? NONE_REPORTED}`;
-        // The wildcard reads as a placeholder and is the opposite (#138).
+        // The wildcard reads as a placeholder and means every address.
         return ip === '0.0.0.0'
           ? `${where} (every IPv4 address)`
           : ip === '::'
@@ -1795,13 +1422,9 @@ function unresolved(at: string, what: string, lookup: Lookup, hint: string): Err
 }
 
 /**
- * Every group sent, resolved against the tables it names and described in
- * words — or a refusal naming the first reference that does not resolve.
- *
- * Each table is read only where some group refers into it, and once. A table
- * that could not be read fails the plan exactly as a missing row does: the
- * plan cannot name what it cannot read, and an approver shown a bare id is
- * approving something they cannot check.
+ * Every group sent, resolved and described in words, or a refusal naming the
+ * first reference that does not resolve. A table that could not be read fails
+ * the plan as a missing row does: an approver cannot check a bare id.
  */
 async function groupsSentence(ctx: ToolContext, groups: TargetGroup[]): Promise<string> {
   if (groups.length === 0) {
@@ -1841,7 +1464,6 @@ async function groupsSentence(ctx: ToolContext, groups: TargetGroup[]): Promise<
   return ` It is published ${parts.join('; and ')}.`;
 }
 
-/** The three tables a group refers into, each read at most once per plan. */
 interface Tables {
   portals: () => Promise<Lookup>;
   initiators: () => Promise<Lookup>;
@@ -1887,11 +1509,7 @@ async function authPhrase(group: TargetGroup, tables: Tables, at: string): Promi
   return `${method === 'CHAP' ? 'CHAP' : 'mutual CHAP'} required${credential}`;
 }
 
-/**
- * The CHAP credentials a group's `auth` tag names, by tag and user, or nothing
- * where it names none. Matched on TAG, not id: several credential rows can
- * share one tag, and the middleware validates `auth` against the tag.
- */
+/** The CHAP credentials a group's `auth` names, matched on TAG, not id. */
 async function chapPhrase(tag: number | null | undefined, tables: Tables, at: string): Promise<string> {
   if (!isWholeNumber(tag)) return '';
   const lookup = await tables.auths();
@@ -1909,7 +1527,6 @@ async function chapPhrase(tag: number | null | undefined, tables: Tables, at: st
   );
 }
 
-/** Which networks initiators may connect from, in words, given what is sent. */
 function networksSentence(networks: string[] | undefined): string {
   if (networks === undefined) {
     return (
@@ -1927,9 +1544,8 @@ function networksSentence(networks: string[] | undefined): string {
 }
 
 /**
- * What the system's own name check said, which is a refusal where it names a
- * problem. Plan-time only and not a step (#119). A check that could not be
- * called is stated, never read as either answer.
+ * The system's own name check: a refusal where it names a problem, and stated,
+ * never read as either answer, where it could not be called. Plan-time only.
  */
 async function nameCheckSentence(ctx: ToolContext, name: string, id: number | null): Promise<string> {
   let answer: unknown;
@@ -1958,12 +1574,10 @@ async function nameCheckSentence(ctx: ToolContext, name: string, id: number | nu
   );
 }
 
-/** What both plans say about where a target's portal relationship can be seen. */
 const GROUPS_UNLISTED =
   ' `iscsi_list` does not report a target\'s groups, so which portal serves this target is ' +
   "visible in this tool's own result and not in that listing.";
 
-/** The JSON schema for each target setting, shared by both tools. */
 const TARGET_FIELD_SCHEMA = {
   alias: {
     oneOf: [{ type: 'string' }, { type: 'null' }],
@@ -2057,8 +1671,6 @@ export const iscsiTargetCreate: MutatingTool = {
   },
   requiredRole: Role.Sharing,
   mutating: true,
-  // Additive: the target is a new row and nothing existing is removed. What it
-  // admits is stated in the plan rather than recorded here.
   destructiveness: 'reversible',
   normalizeArgs(rawArgs) {
     return parseTargetCreateArgs(rawArgs);
@@ -2091,8 +1703,7 @@ export const iscsiTargetCreate: MutatingTool = {
   },
   async execute(ctx, rawArgs) {
     const body = parseTargetCreate(rawArgs);
-    // The resolution and the name check are the plan's and are not made again
-    // here, as `nfs_share_create`'s path check is not.
+    // The resolution and the name check are plan-time only.
     const created: unknown = await firstValueFrom(ctx.system.client.api.call('iscsi.target.create', [body]));
     const held = recordOrNull(created);
     return {
@@ -2160,11 +1771,9 @@ export const iscsiTargetUpdate: MutatingTool = {
   },
   requiredRole: Role.Sharing,
   mutating: true,
-  // Every field it sends can be sent back, and the plan states the value each
-  // held. What a rename or a narrower group does to connected initiators is
-  // stated in the plan rather than recorded here.
+  // The plan states each field's current value, which is what undoes it.
   destructiveness: 'reversible',
-  // An id means a different target on every system (truenas-mcp#73).
+  // An id means a different target on every system.
   singleSystem: true,
   normalizeArgs(rawArgs) {
     const { id, fields } = parseTargetUpdate(rawArgs);
@@ -2229,9 +1838,8 @@ export const iscsiTargetUpdate: MutatingTool = {
     } catch (reason) {
       lookupError = errorText(reason);
     }
-    // Issued whatever the read said: skipping it for a target the read no
-    // longer lists would be `execute` branching on state the confirmation
-    // token cannot bind.
+    // Issued whatever the read said: branching on it would be `execute`
+    // depending on state the confirmation token cannot bind.
     const updated: unknown = await firstValueFrom(ctx.system.client.api.call('iscsi.target.update', [id, fields]));
     const resulting = recordOrNull(updated);
     const keys = Object.keys(fields);
@@ -2247,9 +1855,7 @@ export const iscsiTargetUpdate: MutatingTool = {
         },
       ]),
     );
-    // `changed` compares the two READINGS on the fields that were sent, never
-    // the request: a response still holding the old value is a call that did
-    // not apply, not one that changed nothing.
+    // `changed` compares the two readings, never the request.
     const same =
       previous === null || resulting === null
         ? null
@@ -2273,56 +1879,27 @@ function readTarget(ctx: ToolContext, id: number): Promise<unknown> {
 }
 
 /**
- * `nvmeof_subsystem_create` and `nvmeof_subsystem_update`: making one NVMe-oF
- * subsystem, and changing an existing one's name, NQN and whether it admits any
- * host.
+ * `nvmeof_subsystem_create` and `nvmeof_subsystem_update`.
  *
- * TWO TOOLS AND NOT ONE, for the iSCSI pair's reason above.
- *
- * WHETHER THE METHODS EXIST DEPENDS ON THE SYSTEM. `nvmeof_list` reports
- * `supported: false` off an absent-method rejection of `nvmet.subsys.query`, and
- * both plans read that same call and fail on that same rejection, saying NVMe-oF
- * is not supported there — rather than letting an approver approve a call the
- * system has no method for. Any other rejection is not read as unsupported, for
- * `nvmeof_list`'s reason.
- *
- * `subnqn` OMITTED IS THE MIDDLEWARE'S TO DERIVE, by a rule the surface does not
- * state, so the create plan does not predict it and the result reads it back off
- * the response (#170's rule for an identifier the middleware invents). `serial`
- * is always the middleware's, and is read back the same way.
- *
- * `allow_any_host` TRUE ADMITS EVERY HOST THAT CAN REACH A PUBLISHED PORT, and
- * both plans say so in words wherever it would be true after the call. Hosts,
- * namespaces and port publication are out of scope, so a subsystem created here
- * serves nothing until something outside this catalog gives it a namespace and
- * publishes it on a port — which the create plan says.
- *
- * `pi_enable`, `qid_max`, `ieee_oui` and `ana` are refused by name: tuning fields
- * whose meaning the surface does not state (#102).
- *
- * THE ROLE IS `Role.Sharing`, with the iSCSI pair's caveat: that the
- * sharing-admin role grants `nvmet.subsys.create` and `nvmet.subsys.update` is
- * (unconfirmed) against a live system's `privilege.roles`.
+ * Both plans read `nvmet.subsys.query` and, on an absent-method rejection,
+ * fail with the verdict `nvmeof_list` reports as `supported: false`, so the two
+ * cannot disagree about one system. An omitted `subnqn` is derived by the
+ * middleware by a rule the surface does not state, so it is read back rather
+ * than predicted. That `Role.Sharing` grants the two calls is (unconfirmed).
  */
 
-/** The settings both tools send. Every one is optional on update. */
 type SubsystemFields = {
   name?: string;
   subnqn?: string;
   allow_any_host?: boolean;
 };
 
-/** The order the plan states the fields in, which is the schema's. */
 const SUBSYSTEM_FIELDS = ['name', 'subnqn', 'allow_any_host'] as const;
 
-/** Why the tuning fields are refused, worded once for both tools. */
 const SUBSYSTEM_REFUSED =
   "a subsystem's tuning fields are out of this tool's scope, because the surface does not state what they mean";
 
-/**
- * The subsystem settings, each validated where it was passed and left out where
- * it was not, in the schema's order — so the record is exactly what is sent.
- */
+/** The subsystem settings passed, validated; the record is exactly what is sent. */
 function parseSubsystemFields(args: Record<string, unknown>): SubsystemFields {
   refuseArgs(args, ['pi_enable', 'qid_max', 'ieee_oui', 'ana'], SUBSYSTEM_REFUSED);
   const fields: SubsystemFields = {};
@@ -2333,9 +1910,8 @@ function parseSubsystemFields(args: Record<string, unknown>): SubsystemFields {
   }
   const subnqn = args['subnqn'];
   if (subnqn !== undefined) {
-    // Omitting it is how the system is asked to derive one; an empty or null one
-    // is refused rather than read as that, so a caller who meant one is not told
-    // the other happened.
+    // Omitting it asks the system to derive one; empty or null is refused
+    // rather than read as that.
     if (textOrNull(subnqn) === null) {
       throw new Error('"subnqn" must be a non-empty string, an NVMe Qualified Name; omit it to let the system derive one');
     }
@@ -2349,7 +1925,6 @@ function parseSubsystemFields(args: Record<string, unknown>): SubsystemFields {
   return fields;
 }
 
-/** What `nvmeof_subsystem_create` sends: the settings passed, with a name. */
 type SubsystemCreate = SubsystemFields & { name: string };
 
 function parseSubsystemCreate(args: Record<string, unknown>): SubsystemCreate {
@@ -2358,7 +1933,6 @@ function parseSubsystemCreate(args: Record<string, unknown>): SubsystemCreate {
   return { ...fields, name: fields.name };
 }
 
-/** What `nvmeof_subsystem_update` was asked to do. */
 interface SubsystemUpdate {
   id: number;
   fields: SubsystemFields;
@@ -2375,9 +1949,8 @@ function parseSubsystemUpdate(args: Record<string, unknown>): SubsystemUpdate {
 }
 
 /**
- * An NVMe-oF subsystem as these tools report it, field by field. The tuning
- * fields are not reported, for the reason they are refused, and neither are the
- * host, namespace and port id lists — `nvmeof_list` reports what those name.
+ * An NVMe-oF subsystem as these tools report it. The tuning fields and the
+ * host, namespace and port id lists are left out.
  */
 interface SubsystemResult {
   id: number | null;
@@ -2409,7 +1982,6 @@ function storedSubsystemValue(row: Record<string, unknown>, key: string): string
   return value === null ? NONE_REPORTED : JSON.stringify(value);
 }
 
-/** What a plan says where the system has no NVMe-oF, as `nvmeof_list` would. */
 function unsupported(reason: unknown): Error {
   return new Error(
     `NVMe-oF is not supported on this system: it has no nvmet.subsys methods (${errorText(reason)}), ` +
@@ -2417,16 +1989,13 @@ function unsupported(reason: unknown): Error {
   );
 }
 
-/** The words for a subsystem that admits any host. */
 const ANY_HOST =
   'ANY HOST THAT CAN REACH A PORT THIS SUBSYSTEM IS PUBLISHED ON CAN CONNECT (allow_any_host true)';
 
-/** The words for a subsystem that admits only the hosts allowed onto it. */
 const LISTED_HOSTS =
   'only hosts explicitly allowed onto it may connect (allow_any_host false); `nvmeof_list` reports which ' +
   'hosts those are, and no tool in this catalog allows one';
 
-/** Who the new subsystem admits, in words, given what is sent. */
 function createHostSentence(anyHost: boolean | undefined): string {
   if (anyHost === true) return ` ${ANY_HOST}.`;
   if (anyHost === false) return ` It admits ${LISTED_HOSTS}.`;
@@ -2436,7 +2005,6 @@ function createHostSentence(anyHost: boolean | undefined): string {
   );
 }
 
-/** Who the subsystem will admit after the update, in words. */
 function updateHostSentence(sent: boolean | undefined, now: boolean | null): string {
   if (sent === true) return ` ${ANY_HOST}.`;
   if (sent === false) {
@@ -2500,16 +2068,13 @@ export const nvmeofSubsystemCreate: MutatingTool = {
   },
   requiredRole: Role.Sharing,
   mutating: true,
-  // Additive: the subsystem is a new row and nothing existing is removed. Who it
-  // admits is stated in the plan rather than recorded here.
   destructiveness: 'reversible',
   normalizeArgs(rawArgs) {
     return parseSubsystemCreate(rawArgs);
   },
   async plan(ctx, rawArgs): Promise<PlanStep[]> {
     const body = parseSubsystemCreate(rawArgs);
-    // Plan-time only and not a step (#119): it is read for whether the method
-    // exists, and no row of it is used, so one row is all it asks for.
+    // Plan-time only and not a step: read only for whether the method exists.
     let support = '';
     try {
       await firstValueFrom(ctx.system.client.api.query('nvmet.subsys.query', [], { limit: 1 }));
@@ -2606,11 +2171,9 @@ export const nvmeofSubsystemUpdate: MutatingTool = {
   },
   requiredRole: Role.Sharing,
   mutating: true,
-  // Every field it sends can be sent back, and the plan states the value each
-  // held. What a new NQN or a narrower admission does to connected hosts is
-  // stated in the plan rather than recorded here.
+  // The plan states each field's current value, which is what undoes it.
   destructiveness: 'reversible',
-  // An id means a different subsystem on every system (truenas-mcp#73).
+  // An id means a different subsystem on every system.
   singleSystem: true,
   normalizeArgs(rawArgs) {
     const { id, fields } = parseSubsystemUpdate(rawArgs);
@@ -2667,9 +2230,7 @@ export const nvmeofSubsystemUpdate: MutatingTool = {
     } catch (reason) {
       lookupError = errorText(reason);
     }
-    // Issued whatever the read said: skipping it for a subsystem the read no
-    // longer lists would be `execute` branching on state the confirmation token
-    // cannot bind.
+    // Issued whatever the read said, as in `iscsi_target_update`.
     const updated: unknown = await firstValueFrom(ctx.system.client.api.call('nvmet.subsys.update', [id, fields]));
     const resulting = recordOrNull(updated);
     const keys = Object.keys(fields);
@@ -2685,9 +2246,7 @@ export const nvmeofSubsystemUpdate: MutatingTool = {
         },
       ]),
     );
-    // `changed` compares the two READINGS on the fields that were sent, never
-    // the request: a response still holding the old value is a call that did
-    // not apply, not one that changed nothing.
+    // `changed` compares the two readings, never the request.
     const same =
       previous === null || resulting === null
         ? null

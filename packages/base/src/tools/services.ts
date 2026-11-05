@@ -13,64 +13,21 @@ import {
 } from '@/tools/common';
 
 /**
- * Services family: which of the system's services are meant to run, which are
- * running, and — since #164 — starting, stopping and restarting one, and since
- * truenas-mcp#22 choosing whether one starts at boot.
- *
- * Every other tool that touches a served protocol reports the CONFIGURATION and
- * stops there — `shares_list` says an SMB share exists, `iscsi_list` says a
- * target and its extents exist, `network_config` says which addresses the box
- * answers on. None of them can say whether the daemon serving any of it is up,
- * which is the first thing "why can't I reach my share?" turns on.
- *
- * `service.query` answers exactly that and nothing else: one row per service,
- * carrying whether it starts at boot and what state it is in now. The two are
- * independent facts and the interesting reading is where they disagree, so they
- * are reported as two fields and never folded into one verdict — see the
- * description.
- *
- * WHAT THIS FAMILY DELIBERATELY DOES NOT DO:
- *
- * - **It does not remap the service names.** The middleware calls SMB `cifs`
- *   and iSCSI `iscsitarget`, which is not what a person calls them, and the
- *   description carries those examples so a caller can match. A translation
- *   table here would be a second vocabulary to keep in step with TrueNAS's
- *   own, and the allowlist convention is to report what the API reports. That
- *   holds for {@link serviceControl} too: the name it takes is the name
- *   {@link servicesStatus} reported, and nothing between them translates.
- * - **It does not read or change a service's own configuration.** `smb.config`,
- *   `nfs.config` and `ssh.config` answer a different question and are not
- *   called, and nothing here writes one. RUNNING NOW AND STARTING AT BOOT ARE
- *   THE TWO INDEPENDENT FACTS THIS FAMILY IS BUILT AROUND, and each has its own
- *   tool: {@link serviceControl} moves the first and never the second, and
- *   {@link serviceSetStartOnBoot} moves the second and never the first.
+ * Services family: whether each service runs now and whether it starts at
+ * boot. Those are independent facts, reported apart and each moved by its own
+ * tool. Service names are the middleware's own (`cifs`, `iscsitarget`) and are
+ * never translated: a mapping would be a second vocabulary to keep in step.
  */
 
-/** One service, as {@link servicesStatus} reports it. */
 interface ServiceStatus {
   service: string | null;
   start_on_boot: boolean | null;
   state: string | null;
 }
 
-/** One service row as `service.query` answers with one, derived from the call (#91). */
 type ServiceEntry = ApiSurface['call']['service.query']['entity'];
 
-/**
- * One service row, read through the allowlist both tools in this file share.
- *
- * ONE NORMALIZATION PER SUBJECT (#44). {@link serviceControl} reads the same
- * rows to report the state before and after its call, and reading them a second
- * way there would be a second opinion about what state a service is in — so the
- * two words it compares are the two words `services_status` reports, by
- * construction rather than by having been written to match.
- *
- * `id` is a middleware row id with nothing on the other side of it to join to,
- * and `pids` is process detail that says nothing a caller reasoning about
- * availability can use — `state` already carries that. Both are dropped by
- * being absent from this allowlist rather than by being removed from a copy, so
- * a field a later release adds cannot reach a caller without a change here.
- */
+/** The one reading of a service row, shared by every tool here so their state words agree. */
 function serviceStatusOf(entry: ServiceEntry): ServiceStatus {
   return {
     service: textOrNull(entry.service),
@@ -125,104 +82,44 @@ export const servicesStatus: ReadOnlyTool = {
   requiredRole: Role.ReadOnly,
   mutating: false,
   async handler({ system }) {
-    // No filters and no options: a system holds a few dozen services at most,
-    // all three fields reported are part of a service row as it stands, and the
-    // question this answers is about all of them rather than a named one —
-    // there is nothing to bound and no option that changes how they arrive.
     const services = await firstValueFrom(system.client.api.query('service.query'));
     return services.map(serviceStatusOf);
   },
 };
 
-/**
- * `service_control`: starting, stopping and restarting one of the system's
- * services, and the first mutation this family offers.
+/*
+ * `service_control`: one tool over `service.control(verb, service)`, a JOB
+ * method (`service.start`/`stop`/`restart` do not exist on this surface). The
+ * verbs differ only in one enum value, so they are not three tools. `RELOAD` is
+ * not offered: it leaves the service running and its effect per service is not
+ * stated on the surface.
  *
- * ONE TOOL AND NOT THREE, WHICH IS WHERE THIS DIVERGES FROM `vm_start` /
- * `vm_stop` / `vm_restart` (#161) DESPITE ANSWERING THE SAME KIND OF QUESTION.
- * The VM power tools are three because they are three METHODS: `vm.start` is a
- * plain call taking `overcommit`, `vm.stop` is a job taking two shutdown-path
- * booleans, and `vm.restart` is a job taking nothing — different params,
- * different failure shapes, different things to tell an approver. Here the three
- * verbs are literally one call, `service.control(verb, service)`, differing in
- * one enum member. Three tools would be three copies of one `plan`/`execute`
- * pair differing in a string, which is what `common.ts` was cut to stop, and it
- * is #121's test applied: the kinds differ only in which value is dialled, not
- * in what the caller is told.
- *
- * `service.start`, `service.stop` AND `service.restart` DO NOT EXIST ON THIS API
- * SURFACE. They are what an older middleware offered and what this file's own
- * comment used to name; the surface these tools are typed against carries one
- * method, `service.control`, in the JOB directory. Anything written against the
- * three-method shape is out of date rather than merely more verbose.
- *
- * `RELOAD` IS THE FOURTH VERB AND IS DELIBERATELY NOT OFFERED. The ticket's
- * subject is starting, stopping and restarting, and a reload is none of those —
- * the daemon keeps running and re-reads its configuration, so it does not change
- * the run state this tool reports on, and what it actually does differs per
- * service in ways nothing on this surface states. Refusing it in the schema is
- * #121's rule: the reachable surface is not the scope. It is named in the
- * description so a caller can tell a deliberate omission from a verb nobody saw
- * (#102).
- *
- * THE CALL ANSWERS A BOOLEAN AND THE STATE IS STILL READ BACK. `service.control`
- * declares `response: boolean`, so unlike `vm.stop` (#161) there IS a verdict on
- * the job to read, and it is reported as `control_result`. It is not what the
- * outcome is taken from: the middleware's own boolean says whether the control
- * operation reported success, and the acceptance criteria ask for the state the
- * service ended in, which is a separate reading. So both are reported and the
- * description says which is which.
- *
- * NOTHING BRANCHES ON EITHER READ, for the reason the VM power tools give one
- * family over: `execute` is contractually a pure function of (args, system),
- * since the confirmation token binds tool + args + systems rather than the plan
- * steps. The service is read before the call and again when the watch ends, the
- * call is made whatever those reads said, and the only state check that can
- * refuse anything is the plan-time one that the named service exists at all.
+ * The state is read before the call and when the watch ends; nothing branches
+ * on either read, because the confirmation token binds the arguments, not what
+ * was read. The only refusal is plan-time: the service must exist.
  */
 
-/** Where the names this tool takes come from, in the one wording used throughout. */
 const SERVICE_NAMES_FROM =
   "the names are the middleware's own internal ones, as `services_status` reports them in its " +
   '`service` field — SMB is `cifs` and iSCSI is `iscsitarget`, and nothing here translates them';
 
-/**
- * The params `service.control` takes, typed off the JOB directory — a key space
- * disjoint from the call directory, so `CallParams` cannot name them.
- */
+/** Typed off the JOB directory, which `CallParams` cannot name. */
 type ServiceControlParams = JobParams<ApiSurface, 'service.control'>;
 
-/** Every verb the method declares, derived from the call rather than named (#91). */
 type ServiceControlVerb = ServiceControlParams[0];
 
-/**
- * The three verbs this tool offers, checked against the method's own union.
- *
- * `satisfies` rather than a bare literal so that a client release renaming or
- * dropping one of these fails to compile here, rather than leaving a schema
- * offering a verb the middleware no longer takes.
- */
+/** `satisfies`, so a client release dropping one of these fails to compile. */
 const CONTROL_VERBS = ['START', 'STOP', 'RESTART'] as const satisfies readonly ServiceControlVerb[];
 
-/** One of the three verbs this tool offers. */
 type ControlVerb = (typeof CONTROL_VERBS)[number];
 
-/**
- * The run state each verb aims to leave the service in.
- *
- * These are the two words `services_status` names as the ones seen in practice,
- * and its own description says THE SET IS NOT CLOSED — so this is what the verb
- * is aiming at rather than an enumeration of what a system may answer with. A
- * service that ends in any other word has not been shown to have reached the
- * state asked for, which is what {@link reachedStateFailure} is about.
- */
+/** What each verb aims at; the state set is not closed, so any other word has not reached it. */
 const EXPECTED_STATE: Record<ControlVerb, string> = {
   START: 'RUNNING',
   STOP: 'STOPPED',
   RESTART: 'RUNNING',
 };
 
-/** Each verb as the control step's `summary` opens with it. */
 const CONTROL_SUMMARY_VERBS: Record<ControlVerb, string> = {
   START: 'Start',
   STOP: 'Stop',
@@ -230,45 +127,27 @@ const CONTROL_SUMMARY_VERBS: Record<ControlVerb, string> = {
 };
 
 /**
- * The params the job is started with.
- *
- * The method's third parameter is a `ServiceOptions` record carrying
- * `ha_propagate`, `silent` and `timeout`, and THIS TOOL PASSES NONE OF THEM —
- * so the middleware's own defaults apply and this catalog asserts nothing about
- * what they are. Sending an empty record instead would look like a choice that
- * had been made. `timeout` in particular is a bare number on this surface with
- * no unit stated (#96), and offering it would mean this repository naming one.
+ * The third `ServiceOptions` param is not sent, so the middleware's defaults
+ * apply; its `timeout` has no stated unit.
  */
 function serviceControlParams(args: ServiceControlArgs): ServiceControlParams {
   return [args.verb, args.service];
 }
 
-/** How long {@link serviceControl} watches the job it started before reporting what it has. */
 const SERVICE_CONTROL_WATCH_MS = 30_000;
 
-/** Seconds, for the result, so the bound is reported in the unit it is stated in. */
 const SERVICE_CONTROL_WATCH_SECONDS = SERVICE_CONTROL_WATCH_MS / 1000;
 
-/** What `service_control` was asked to do. */
 interface ServiceControlArgs {
   service: string;
   verb: ControlVerb;
 }
 
-/** Whether a word is one of the three verbs this tool offers. */
 function isControlVerb(value: string): value is ControlVerb {
   return (CONTROL_VERBS as readonly string[]).includes(value);
 }
 
-/**
- * The caller's arguments, or the error naming what is wrong with them.
- *
- * Strict on the verb rather than case-folding it: the middleware's own members
- * are upper case, a lower-case `start` is a caller working from a different
- * vocabulary, and answering it silently would leave them believing this tool
- * accepts words it does not. The message lists the three that work, which is the
- * same courtesy {@link missingServiceError} extends for a name.
- */
+/** The verb is matched exactly, not case-folded. */
 function parseServiceControlArgs(args: Record<string, unknown>): ServiceControlArgs {
   const service = args['service'];
   if (typeof service !== 'string' || service.length === 0) {
@@ -285,48 +164,25 @@ function parseServiceControlArgs(args: Record<string, unknown>): ServiceControlA
   return { service, verb };
 }
 
-/** What one read of the system's services established about the one named. */
 interface ServiceReading {
-  /** Whether the system listed a service under the name given. */
   listed: boolean;
-  /** The run state, as `services_status` reports it. */
   state: string | null;
-  /** Whether the service is set to start at boot, as `services_status` reports it. */
   start_on_boot: boolean | null;
-  /**
-   * Every service name the read listed, so that a name nothing matches can be
-   * refused with the names that would have worked (#164's acceptance criteria).
-   */
+  /** Every name listed, to refuse an unmatched name with the ones that would work. */
   names: string[];
 }
 
 /**
- * The positional params every service read reaches the middleware with, for the
- * plan step that names one.
- *
- * THE TWO EMPTIES ARE NOT PADDING, which is `vms.ts`'s reading of the same call:
- * `api.query(method, filters)` dispatches `[filters ?? [], options ?? {}]`, so
- * the read carries two positional params although this caller passes neither. A
- * step naming fewer would show an approver a call shorter than the one that runs
- * — #119's defect in the one artefact a person reads before approving.
+ * The params the read actually sends: `api.query` dispatches
+ * `[filters ?? [], options ?? {}]`, so the plan step shows both.
  */
 export function serviceReadParams(): unknown {
   return [[], {}];
 }
 
 /**
- * What this system reports about the service with that name.
- *
- * UNFILTERED, for the reason {@link servicesStatus} gives: a system holds a few
- * dozen services at most and there is nothing to bound. That also removes the
- * dropped-filter trap (#121) rather than handling it — there is no filter to be
- * silently ignored — and it is what makes {@link ServiceReading.names} free,
- * which is what a name that matches nothing is refused with.
- *
- * The match is exact, on the middleware's own name. A fuzzy or case-folded match
- * would be the translation table this family refuses, one level down, and it
- * would be doing it in the one place where guessing wrong stops the wrong
- * daemon.
+ * Unfiltered (a few dozen rows), so no dropped filter can mislead. The match
+ * is exact: a fuzzy match could stop the wrong daemon.
  */
 async function readService(ctx: ToolContext, name: string): Promise<ServiceReading> {
   const rows = await firstValueFrom(ctx.system.client.api.query('service.query'));
@@ -342,21 +198,15 @@ async function readService(ctx: ToolContext, name: string): Promise<ServiceReadi
   };
 }
 
-/** A service read that completed, or the failure that stopped it. */
 export interface ServiceAttempt {
   reading: ServiceReading | null;
   error: string | null;
 }
 
 /**
- * One service read made by `execute`, with its failure caught and named.
- *
- * Caught rather than thrown, as the VM power tools' two reads are (#161):
- * letting the first fail the call would lose an approval already given for a
- * mutation that is still safe to make, and letting the second fail it would
- * report a mutation that HAS ALREADY LANDED as having failed. `smb_share_create`
- * reads the SMB service through it too (truenas-mcp#55), so a service has one
- * reading.
+ * A read made in `execute`, its failure caught: failing before the call would
+ * waste an approval, and failing after it would report a landed mutation as
+ * failed.
  */
 export async function attemptService(ctx: ToolContext, name: string): Promise<ServiceAttempt> {
   try {
@@ -366,7 +216,6 @@ export async function attemptService(ctx: ToolContext, name: string): Promise<Se
   }
 }
 
-/** What one of `execute`'s two reads did, where the reading alone cannot say. */
 export type ServiceLookup = 'FOUND' | 'NOT_FOUND' | 'UNREADABLE';
 
 export function serviceLookupOf(attempt: ServiceAttempt): ServiceLookup {
@@ -374,16 +223,6 @@ export function serviceLookupOf(attempt: ServiceAttempt): ServiceLookup {
   return attempt.reading !== null && attempt.reading.listed ? 'FOUND' : 'NOT_FOUND';
 }
 
-/**
- * The error a name that matches no service is refused with, naming the ones that
- * would have worked.
- *
- * The list comes from the read that just happened rather than from anything
- * written down here, so it is this system's own services and stays right as
- * TrueNAS adds and removes them. A system that listed no service at all says so
- * instead of offering an empty list, which would read as "none of them would
- * have worked".
- */
 function missingServiceError(name: string, names: string[]): string {
   return (
     `No service named "${name}" on this system. ` +
@@ -394,14 +233,6 @@ function missingServiceError(name: string, names: string[]): string {
   );
 }
 
-/**
- * The state the service was in when the plan was made, for the plan step.
- *
- * It says outright that the reading is a plan-time one and is not re-checked,
- * because nothing this tool does at execute time branches on state — a service
- * that moves between the plan and the confirmation is handled by the middleware
- * rather than by an `execute` that reads and decides.
- */
 function serviceStateSentence(reading: ServiceReading): string {
   if (reading.state === null) {
     return (
@@ -416,29 +247,10 @@ function serviceStateSentence(reading: ServiceReading): string {
 }
 
 /**
- * What the plan adds where the service is already in the state the verb aims at.
- *
- * #119's convention, stated rather than acted on: already-in-the-target-state is
- * not an error here, the plan does not refuse it, and the result says which it
- * was through `previously_state` and `changed`.
- *
- * WHAT THIS SENTENCE MUST NOT DO IS PREDICT EITHER OF THOSE FIELDS. They are
- * read at execute time — `previously_state` by a fresh read immediately before
- * the call — so a plan promising `changed: false` is false for a service someone
- * moves between the plan and its confirmation, and false again wherever that
- * read cannot be made at all, which the specs exercise. The clause before this
- * one already says the plan-time reading is not re-checked, and predicting the
- * result would contradict it in the one text a person reads before approving.
- * The sibling tools stop at what the CALL will do for the same reason.
- *
- * What the MIDDLEWARE does with
- * such a call is a separate question and is marked `(unconfirmed)` in
- * `pool_resilver_config`'s form (#141) — `vm_start` refuses a running VM because
- * `start_vm` is KNOWN to raise for one (#161), and nothing readable from this
- * repository says whether `service.control` no-ops or rejects. Guessing the
- * reassuring direction is #154's costly one, and guessing the other would refuse
- * a plan the middleware would have accepted (#154's reading of a task's
- * `enabled`).
+ * Already in the target state is not refused. The sentence must not predict
+ * `previously_state` or `changed`: both are read at execute time. Whether the
+ * middleware no-ops or rejects such a call is unknown, so it is stated
+ * `(unconfirmed)` rather than refused or promised.
  */
 function alreadyInStateSentence(args: ServiceControlArgs, reading: ServiceReading): string {
   if (args.verb === 'RESTART' || reading.state !== EXPECTED_STATE[args.verb]) return '';
@@ -455,16 +267,7 @@ function alreadyInStateSentence(args: ServiceControlArgs, reading: ServiceReadin
   );
 }
 
-/**
- * What the boot setting means for this call, which is the reading an operator is
- * most likely to get wrong.
- *
- * `start_on_boot` and `state` are the two independent facts this family exists
- * to keep apart, and a person who has just started a service by hand is exactly
- * the person about to assume it will come back after a reboot. This call does
- * not write that setting, so the plan says so and names the tool that does,
- * rather than leaving the silence to be read as "both were dealt with".
- */
+/** Says the boot setting is untouched, since silence would read as "both were dealt with". */
 function bootSettingSentence(reading: ServiceReading): string {
   if (reading.start_on_boot === null) {
     return (
@@ -480,7 +283,6 @@ function bootSettingSentence(reading: ServiceReading): string {
         'now does not make it survive a reboot. `service_set_start_on_boot` is what sets that.';
 }
 
-/** What this call does to whatever the service was serving, per verb. */
 function controlEffectSentence(verb: ControlVerb): string {
   if (verb === 'START') {
     return (
@@ -502,17 +304,8 @@ function controlEffectSentence(verb: ControlVerb): string {
 }
 
 /**
- * The plan step for the read `execute` makes on either side of the call.
- *
- * ONE STEP FOR TWO CALLS, which is #156's rule rather than an exception to
- * #119's: a repeated call is not a further call to disclose, it is the same one
- * happening twice, and the step says so in words. Listing it twice would show an
- * approver two entries it has no way to tell apart.
- *
- * WHEN the second read happens is stated because it is not "immediately after
- * the call": this is a job-backed tool, so the read is made when the WATCH ends,
- * which can be the full bound later and is not when the operation finished
- * (#161).
+ * One step for the read made on both sides of the call, saying so. The second
+ * read is when the watch ends, not when the operation does.
  */
 function serviceReadStep(name: string, seconds: number): PlanStep {
   return {
@@ -529,10 +322,7 @@ function serviceReadStep(name: string, seconds: number): PlanStep {
   };
 }
 
-/**
- * The web UI's name for the services a person is likeliest to meet, for a plan
- * step's `summary`; any other service is named as the middleware names it.
- */
+/** Web UI names for a plan `summary`; any other service keeps the middleware's name. */
 const SERVICE_LABELS: Record<string, string> = {
   cifs: 'SMB',
   nfs: 'NFS',
@@ -548,10 +338,6 @@ function serviceLabel(name: string): string {
   return Object.hasOwn(SERVICE_LABELS, name) ? SERVICE_LABELS[name] : name;
 }
 
-/**
- * The control step's `caution`: who is disconnected, and whether the service
- * comes back after a reboot, which this call does not change.
- */
 function controlCaution(args: ServiceControlArgs, reading: ServiceReading): string | undefined {
   const label = serviceLabel(args.service);
   if (args.verb === 'START') {
@@ -566,7 +352,6 @@ function controlCaution(args: ServiceControlArgs, reading: ServiceReading): stri
     : disconnects;
 }
 
-/** What the plan says about the watch, in this tool's own wording. */
 function serviceWatchSentence(seconds: number): string {
   return (
     'This starts a background job; the job is then followed through the ' +
@@ -577,64 +362,24 @@ function serviceWatchSentence(seconds: number): string {
 }
 
 /**
- * The job states this file reads as a run that worked.
- *
- * ITS OWN SET rather than one shared with `tasks.ts` or `vms.ts`, under #86's
- * line: a state VOCABULARY is a family's own and each tool states its own in its
- * own description, where a shared constant would put the words in one file and
- * the sentence about them in another. It is passed to {@link watchJob}, which
- * holds the pipe and none of the words, the way `effectiveLimit` takes its two
- * bounds (#166).
- *
- * A terminal state this catalog does not recognise is NOT read as a success: a
- * run that cannot be shown to have worked has not been shown to have worked.
+ * This family's own success vocabulary, passed to {@link watchJob}. An
+ * unrecognised terminal state is never read as success.
  */
 export const SERVICE_JOB_SUCCESS_STATES = new Set(['SUCCESS', 'FINISHED']);
 
 /**
- * What a bounded watch of one control job established: the fields every
- * job-backed tool reports, and the one this method has that the others do not.
- *
- * `control_result` IS THIS TOOL'S OWN RATHER THAN INHERITED, which is why it is
- * read through {@link watchJob}'s `extra` and is not in {@link WatchedJob}.
- * `service.control` declares `response: boolean` where every other job this
- * catalog starts declares `response: null`, so there IS a result to read here
- * and nothing to read there — and it is read only where the job was established
- * to have ended, since a job still running has not produced one.
+ * `service.control` declares `response: boolean`, read through `extra` only
+ * where the job ended.
  */
 type WatchedServiceJob = WatchedJob & { control_result: boolean | null };
 
 /**
- * The failure message for a control that finished with the service somewhere
- * other than the state asked for, or null where nothing establishes that.
- *
- * THIS IS THE ONE PLACE A COMPLETED MUTATION IS REPORTED AS AN ERROR, and #164
- * asks for it in those words: a service that fails to reach the requested state
- * is an error saying which state it is in instead. It is deliberately narrow,
- * because three other outcomes look like this one and none of them is a failure:
- *
- * - **The watch ran out before the job did.** Nothing was established about
- *   where the service ended up, so a state that is not yet the one asked for is
- *   a service still on its way. Requires `ended`.
- * - **The read after the watch failed, or listed no such service.** That is this
- *   tool being unable to say, not the system saying no. Requires a `FOUND`
- *   reading.
- * - **The service reported a state this tool could not read.** There is then no
- *   word to put in the message, and "it is in null" is not an answer. Requires a
- *   non-null state.
- *
- * The message carries the job id and the job's own error text where there is
- * one, because throwing is what discards the rest of the result — a caller left
- * with only this sentence still has the number that names the run and the reason
- * the system gave.
- *
- * WHETHER `service.query` REPORTS THE NEW STATE THE MOMENT THE JOB ENDS IS
- * `(unconfirmed)` here, in `pool_resilver_config`'s form (#141): it was not read
- * off a live system and nothing on this surface says. A daemon still tearing
- * down when its job reported success would be read here as not having reached
- * the state asked for. The ticket asks for this failure in these words, so it is
- * implemented; what #120 requires is that the unestablished half be STATED
- * rather than settled, and the description says it.
+ * The error thrown after the call where the job ended and the service was read
+ * in a state other than the one asked for; null otherwise. Narrow on purpose:
+ * a watch that ran out, a read that failed or found nothing, and an unreadable
+ * state are not failures. The message keeps the job id and error, since
+ * throwing discards the result. Whether `service.query` reflects the new state
+ * the moment the job ends is (unconfirmed).
  */
 function reachedStateFailure(
   args: ServiceControlArgs,
@@ -648,8 +393,7 @@ function reachedStateFailure(
   return (
     `The ${args.verb} of "${args.service}" on this system finished and the service did NOT reach ` +
     `\`${expected}\`: it is in \`${state}\` instead. The call was made and the job ended in ` +
-    // Never null here: `ended` is only true where a state was read, so a branch
-    // for the null case would be one nothing can reach.
+    // Never null: `ended` implies a state was read.
     `state \`${job.job_state}\`` +
     (job.job_id === null ? '' : `, job id ${job.job_id}`) +
     '. ' +
@@ -790,15 +534,10 @@ export const serviceControl: MutatingTool = {
   },
   requiredRole: Role.Full,
   mutating: true,
-  // The operation is reversible in the sense `Destructiveness` names — a stopped
-  // service is started again, a started one stopped, and both verbs are this
-  // tool. What a stop does to the clients that were connected through it is NOT
-  // reversible, and this field cannot say both: it records the operation, and
-  // the account of the interrupted sessions is in the description and in the
-  // plan, which is where the person approving reads it. That division is #122's
-  // and is stated at the field's own declaration in `catalog/tool.ts`.
+  // The operation is reversible; the interrupted client sessions are not, and
+  // the description and plan carry that account.
   destructiveness: 'reversible',
-  // Stopping or restarting a service interrupts its clients (truenas-mcp#73).
+  // Stopping or restarting a service interrupts its clients.
   singleSystem: true,
   normalizeArgs(rawArgs) {
     const args = parseServiceControlArgs(rawArgs);
@@ -839,9 +578,7 @@ export const serviceControl: MutatingTool = {
         }),
       },
     );
-    // Read when the watch ends, not when the operation ends: the two are the
-    // same only where the job ended inside the bound, which is why
-    // `resulting_state` is described as the state when the watch ended.
+    // Read when the watch ends, which is not necessarily when the operation does.
     const resulting = await attemptService(ctx, args.service);
     const failure = reachedStateFailure(args, job, resulting);
     if (failure !== null) throw new Error(failure);
@@ -867,40 +604,19 @@ export const serviceControl: MutatingTool = {
   },
 };
 
-/**
- * `service_set_start_on_boot`: whether one service starts at boot, the other of
- * the two facts {@link servicesStatus} reports.
- *
- * `service.update(id_or_name, { enable })` is the method, and `ServiceUpdate`
- * declares `enable` and nothing else, so the boot setting is the whole of what
- * is sent. It takes the service's NAME, which the method accepts beside the row
- * id: that is the identifier {@link serviceControl} takes and `services_status`
- * reports, and the row id is dropped from that listing on purpose.
- *
- * THE METHOD ANSWERS A NUMBER, NOT THE UPDATED ROW, so `switchOutcome` in
- * `common.ts` does not fit — it reads the resulting value off the response. The
- * setting is read back with a second `service.query` instead, which is #161's
- * shape for a method with nothing to read an outcome off, without a job: the
- * second read is made on the next line after the call. Both reads go through
- * {@link attemptService}, so neither can fail the call.
- *
- * Both reads also carry the run `state`, and it is reported on both sides. The
- * plan says this call does not start or stop the service; the two readings are
- * what lets a caller see that held, rather than taking the plan's word for it.
+/*
+ * `service_set_start_on_boot`: `service.update(name, { enable })`. The method
+ * answers the row id, not the updated row, so `switchOutcome` does not fit and
+ * `service.query` is read on both sides instead. The run state is reported on
+ * both sides too, so a caller can see the call did not start or stop it.
  */
 
-/** What `service_set_start_on_boot` was asked to do. */
 interface StartOnBootArgs {
   service: string;
   start_on_boot: boolean;
 }
 
-/**
- * The caller's arguments, or the error naming what is wrong with them.
- *
- * `start_on_boot` is required and a boolean: there is no toggle, because a
- * toggle's effect depends on a reading the confirmation token does not bind.
- */
+/** No toggle: its effect would depend on a reading the token does not bind. */
 function parseStartOnBootArgs(args: Record<string, unknown>): StartOnBootArgs {
   const service = args['service'];
   if (typeof service !== 'string' || service.length === 0) {
@@ -913,24 +629,15 @@ function parseStartOnBootArgs(args: Record<string, unknown>): StartOnBootArgs {
   return { service, start_on_boot: startOnBoot };
 }
 
-/** The params `service.update` is called with: the name, and the one field this tool sends. */
 function startOnBootParams(args: StartOnBootArgs): CallParams<ApiSurface, 'service.update'> {
   return [args.service, { enable: args.start_on_boot }];
 }
 
-/** "set" or "not set", for a boot setting in a sentence. */
 function bootWords(startOnBoot: boolean): string {
   return startOnBoot ? 'set to start at boot' : 'not set to start at boot';
 }
 
-/**
- * What the plan says about the setting as it read when the plan was made.
- *
- * Three cases, as `switchSentence` has: a setting that could not be read is
- * neither already there nor about to move. Already-there is not refused
- * (#119), and the sentence says what the CALL does rather than what the result
- * will hold (#164), since both readings in the result are made at execute time.
- */
+/** Says what the call does, never what the result will hold: both readings are made at execute time. */
 function startOnBootSentence(current: boolean | null, wanted: boolean): string {
   if (current === null) {
     return (
@@ -947,11 +654,6 @@ function startOnBootSentence(current: boolean | null, wanted: boolean): string {
   return `It read as ${bootWords(current)} when this plan was made, and this call changes that.`;
 }
 
-/**
- * What the plan says about the service's run state, which this call leaves
- * alone — the ticket's second criterion, and the reading a person setting a
- * boot flag is most likely to get wrong in one direction or the other.
- */
 function runNowSentence(reading: ServiceReading): string {
   const now =
     reading.state === null
@@ -963,10 +665,7 @@ function runNowSentence(reading: ServiceReading): string {
   );
 }
 
-/**
- * The plan step for the read `execute` makes on either side of the call: one
- * call made twice, listed once (#156), saying when the second happens (#161).
- */
+/** One step for the read made on both sides of the call, saying so. */
 function startOnBootReadStep(name: string): PlanStep {
   return {
     method: 'service.query',
@@ -982,10 +681,6 @@ function startOnBootReadStep(name: string): PlanStep {
   };
 }
 
-/**
- * The boot step's `caution`: the service is not started or stopped now, which
- * is the reading a person setting this flag is likeliest to get wrong.
- */
 function startOnBootCaution(args: StartOnBootArgs, reading: ServiceReading): string | undefined {
   const label = serviceLabel(args.service);
   const wanted = args.start_on_boot;
@@ -994,12 +689,10 @@ function startOnBootCaution(args: StartOnBootArgs, reading: ServiceReading): str
   return undefined;
 }
 
-/** Both readings or nothing, as `switchOutcome` derives it. */
 function comparedOrNull<T>(before: T | null, after: T | null): boolean | null {
   return before === null || after === null ? null : before !== after;
 }
 
-/** How to read `service_set_start_on_boot`'s result: its `resultGuidance` (#131). */
 const SERVICE_SET_START_ON_BOOT_GUIDANCE =
   'THE SETTING IS READ BACK FROM THE SYSTEM RATHER THAN INFERRED FROM THE ' +
   'CALL BEING ACCEPTED: the method answers the service\'s row id and nothing ' +
@@ -1069,7 +762,6 @@ export const serviceSetStartOnBoot: MutatingTool = {
   },
   requiredRole: Role.Full,
   mutating: true,
-  // One boolean on one row, and the call with it flipped puts it back.
   destructiveness: 'reversible',
   normalizeArgs(rawArgs) {
     const args = parseStartOnBootArgs(rawArgs);
@@ -1098,8 +790,7 @@ export const serviceSetStartOnBoot: MutatingTool = {
   async execute(ctx, rawArgs) {
     const args = parseStartOnBootArgs(rawArgs);
     const previous = await attemptService(ctx, args.service);
-    // The answer is the row id and says nothing about the setting, so it is not
-    // read; the outcome is the read below.
+    // Answers the row id; the outcome is the read below.
     await firstValueFrom(ctx.system.client.api.call('service.update', startOnBootParams(args)));
     const resulting = await attemptService(ctx, args.service);
     const before = previous.reading?.start_on_boot ?? null;

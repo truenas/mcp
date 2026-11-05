@@ -22,7 +22,7 @@ describe('shares_list', () => {
     const answer = (method: string) =>
       method in failures ? throwError(() => failures[method]) : of(rows[method]);
     const query = vi.fn(answer);
-    // The system's names, read for the addresses (truenas-mcp#56).
+    // The system's names, read for the addresses.
     const call = vi.fn(answer);
     const connection = { hostname$: of(host) };
     const system = { name: 'nas', client: { api: { query, call }, connection } } as unknown as SystemHandle;
@@ -269,9 +269,7 @@ describe('shares_list', () => {
   it('names a failure however the rejection arrived', async () => {
     for (const [reason, text] of [
       ['nfs is down', 'nfs is down'],
-      // The two carrier shapes the client documents. This file used to read
-      // neither, so a real middleware rejection reported as having said
-      // nothing; it now reads them the way every other tool family does.
+      // The two carrier shapes the client documents.
       [{ reason: 'nfs service is not running' }, 'nfs service is not running'],
       [{ message: 'connection reset' }, 'connection reset'],
       [new Error(''), 'the system reported no reason'],
@@ -1197,7 +1195,7 @@ describe('share_access', () => {
 describe('share_access — result guidance', () => {
   it('does not advertise its guidance, and ends both fields with what it does not read', () => {
     // What the tool does not read bears on choosing it, so the description
-    // keeps it (truenas-mcp#66); one const backs both, so they cannot drift.
+    // keeps it; one const backs both, so they cannot drift.
     expect(shareAccess.description).not.toContain(shareAccess.resultGuidance ?? '');
     expect(shareAccess.description).not.toContain('AN EMPTY LIST MEANS UNRESTRICTED');
     const limits = 'this is an upper bound on access rather than a proof of it.';

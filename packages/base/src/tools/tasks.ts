@@ -37,78 +37,12 @@ import { CronFields, DailyWindow, describeSchedule, FULL_DAY_BEGIN, FULL_DAY_END
 import { cronJobStep, initShutdownStep, WebUiStep } from '@/tools/web-ui';
 
 /**
- * Tasks family: the work a system does to itself on a schedule, with nobody
- * asking.
- *
- * `snapshots_list` says what protection exists; `snapshot_tasks_list` says what
- * protection is automatic. The two are not visible in each other: a dataset
- * with a month of snapshots and no periodic task is protected up to the last
- * manual action and no further, and a snapshot taken by hand looks exactly like
- * one a schedule took. The task is the only place the difference is recorded.
- *
- * `cloudsync_tasks_list` is the same argument one step further out. A snapshot
- * is on the same hardware as what it protects, so the copy that survives losing
- * the system is the one a cloud sync task made — and a task that stopped
- * succeeding announces itself nowhere until someone needs the copy.
- *
- * `automated_tasks_list` covers the four remaining kinds at once — cron jobs,
- * rsync tasks, cloud backup tasks and init/shutdown scripts. Those two above
- * are two of six, so before it "what runs on this system without anyone asking"
- * had a confident and incomplete answer, with nothing in the response saying
- * which categories were never looked at.
- *
- * `tasks_recent_runs` comes at all of it from the other end. The three above
- * list what is *arranged*; that one lists what actually *ran*, of every kind at
- * once — scrubs, replication, cloud sync, app upgrades, updates — because every
- * long-running operation on TrueNAS is a job and they all land in the same
- * place.
- *
- * `scheduled_task_set_enabled` is the first tool here that changes anything, and
- * it is the only one that acts on a kind another family lists: reading a task
- * and then switching it off is one question, and which file the listing lives
- * in is not part of it. It is written beside the schedule rendering above
- * because a plan naming a task has to name it the way its listing tool does.
- *
- * `cloudsync_run` is the second, and it is here for the same reason one step
- * on: it starts one of the tasks `cloudsync_tasks_list` reports, and its plan
- * names that task in the terms that listing already uses — description, path,
- * direction, the remote end, and the credential by name and id.
- *
- * `automated_task_set_enabled` is the third, and it exists because the tool
- * above it deliberately refuses a kind: an init/shutdown script is not
- * scheduled, so `scheduled_task_set_enabled`'s name cannot carry it. The two
- * together are what makes every `enabled` in this family's listings actionable;
- * neither name covers what the other does, and each description says so.
- *
- * `snapshot_task_run` is the fourth, and it is `cloudsync_run` for the family's
- * other job-backed kind: it starts one of the tasks `snapshot_tasks_list`
- * reports and names it in that listing's terms. What is not `cloudsync_run` is
- * the plan, because a periodic snapshot run also applies retention, and the
- * retention it applies is the system's rather than the task's.
- *
- * `scheduled_task_set_schedule` is the fifth, and it is
- * `scheduled_task_set_enabled` with `schedule` in place of `enabled`: the same
- * six kinds through the same update methods, which is why it is written beside
- * that tool and reads through its kind table — and why its plan can state the
- * current and the requested schedule in the words the listings above use.
- *
- * `snapshot_task_create` makes the kind those two act on, for one dataset, and
- * takes the schedule the tool above takes for it.
- *
- * `job_abort` is the sixth, and it is here because this family owns the job
- * vocabulary `tasks_recent_runs` reads: it stops one running job, by the
- * `job_id` the job-backed tools return, where the job's method is on a fixed
- * list of data-movement jobs and the job reports itself abortable.
+ * Tasks family: the work a system does to itself on a schedule, and the jobs
+ * it runs. The mutating tools act on kinds other families list too, and name a
+ * task in its listing's terms.
  */
 
-/**
- * A schedule as a task row carries one, restated with every field optional and
- * untyped.
- *
- * The client types these as optional strings, and the guards below hold anyway:
- * the reading has to survive a row that does not honour the type, and a cron
- * field that is not a string is not a cron field.
- */
+/** A task row's schedule, every field untyped: a row need not honour the client's type. */
 interface Cron {
   minute?: unknown;
   hour?: unknown;
@@ -120,28 +54,15 @@ interface Cron {
 }
 
 
-/** The seven cron fields a periodic snapshot task reports. */
 type Schedule = CronFields & DailyWindow;
 
 
-/**
- * The task's schedule, or null where the row carries nothing to read one from.
- *
- * Guarded rather than asserted: a row that sends something other than an object
- * is exactly the case an assertion would have got wrong, as it is for a state
- * record in `replication.ts`.
- */
 function cronOf(schedule: unknown): Cron | null {
   return typeof schedule === 'object' && schedule !== null ? (schedule as Cron) : null;
 }
 
 
-/**
- * The five cron fields of a schedule, normalized. Named field by field rather
- * than spread from the row, so that a field a later TrueNAS release adds to the
- * schedule does not reach the caller without a change here — the same rule the
- * task rows themselves are built under.
- */
+/** Named field by field, so a schedule field a later release adds does not reach the caller. */
 function cronFieldsOf(cron: Cron): CronFields {
   return {
     minute: textOrNull(cron.minute),
@@ -153,12 +74,8 @@ function cronFieldsOf(cron: Cron): CronFields {
 }
 
 /**
- * A periodic snapshot task's schedule: the five cron fields and the daily
- * window, or null where the row carries no schedule record. The window is read
- * here rather than in {@link cronFieldsOf}, which is shared with the cloud sync
- * task and whose schedule carries none. Shared by `snapshot_tasks_list` and
- * `snapshot_task_create`, so the created task is reported in the listing's
- * reading of the same field.
+ * The cron fields and the daily window, which a cloud sync schedule does not
+ * carry. Shared by `snapshot_tasks_list` and `snapshot_task_create`.
  */
 function snapshotScheduleOf(value: unknown): Schedule | null {
   const cron = cronOf(value);
@@ -200,26 +117,16 @@ export const snapshotTasksList: ReadOnlyTool = {
   requiredRole: Role.ReadOnly,
   mutating: false,
   async handler({ system }) {
-    // No filters and no options: a system holds tens of snapshot tasks at most,
-    // and every field this tool reads is part of a task row as it stands —
-    // there is nothing to bound and no option that changes how it arrives.
     const tasks = await firstValueFrom(system.client.api.query('pool.snapshottask.query'));
     return tasks.map((task) => {
       const schedule = snapshotScheduleOf(task.schedule);
       return {
         id: task.id,
         dataset: task.dataset,
-        // Optional on the client's own type, so a middleware that omits either
-        // reports null rather than a default. Not defaulted to false: a task
-        // whose switch cannot be read must not be presented as one that is
-        // definitely off, and one whose recursion cannot be read must not be
-        // presented as protecting only the dataset it names.
+        // Null, not false: an unread switch is not a task that is off.
         enabled: task.enabled ?? null,
         recursive: task.recursive ?? null,
         schedule,
-        // Rendered from the normalized fields rather than from the row, so
-        // that what is described and what is reported cannot be two different
-        // readings of the same schedule.
         schedule_description: schedule === null ? null : describeSchedule(schedule),
         lifetime_value: task.lifetime_value ?? null,
         lifetime_unit: task.lifetime_unit ?? null,
@@ -229,42 +136,15 @@ export const snapshotTasksList: ReadOnlyTool = {
 };
 
 /**
- * The job states that describe a run that has ENDED, and so the only ones under
- * which the recorded finish time is a finish time.
- *
- * This is the middleware's own terminal set, which the client spells out in
- * `isJobFinished`. Under a state outside it the job is still going or still
- * waiting, and its `time_finished` is whatever the record held before the
- * current run started — reporting that as the last finish would name a real
- * timestamp as something it is not, which is worse than reporting none.
+ * The states of a run that has ENDED, the same set as the client's
+ * `isJobFinished`. Under any other state `time_finished` belongs to an earlier
+ * run, so it is not reported as the last finish.
  */
 const ENDED_JOB_STATES = new Set(['SUCCESS', 'FAILED', 'ABORTED', 'ERROR', 'FINISHED']);
 
 /**
- * {@link jobMillis} and {@link isoOrNull} are in `common.ts` rather than here:
- * reading the middleware's `{ "$date": … }` envelope says the same thing for
- * every family, and `vms.ts` reads the same job records for `vm_stop` and
- * `vm_restart`. The bound {@link jobMillis} applies is `MAX_TIME_MS`, which was
- * already there. What stays below is this family's own — which states end a run
- * and which count as a success are vocabularies each tool states in its own
- * description, so they are not shared.
- */
-
-/**
- * The job record a cloud sync task carries for its last run, restated with
- * every field optional and untyped.
- *
- * The client declares `job` as `{ [k: string]: unknown } | null` — an open
- * record naming nothing — so every field of it arrives as `unknown`, the same
- * way a replication task's state record does. Only the three fields read here
- * are named.
- *
- * A `core.get_jobs` row satisfies this too, and `tasks_recent_runs` passes one
- * straight to {@link jobFinishedAt} and {@link jobError}: it is the same job
- * record, reached by listing the jobs rather than by reading the task that
- * started one. The client types that row's fields where this does not, and
- * every field named here is optional and `unknown`, so the typed row is
- * assignable and the guards below cost it nothing.
+ * A job record: a cloud sync task's open `job` record, or a `core.get_jobs`
+ * row, which is assignable since every field here is optional and `unknown`.
  */
 interface LastRun {
   state?: unknown;
@@ -272,35 +152,14 @@ interface LastRun {
   error?: unknown;
 }
 
-/**
- * The task's job record, or null where the row carries nothing to read one
- * from.
- *
- * Guarded rather than asserted: the record arrives as `unknown`, and a row that
- * sends something other than an object is exactly the case an assertion would
- * have got wrong.
- */
 function lastRunOf(job: unknown): LastRun | null {
   return typeof job === 'object' && job !== null ? (job as LastRun) : null;
 }
 
 /**
- * The state of the task's last run: the job's own state string, or
- * `NEVER_RUN`, or null.
- *
- * `job: null` is what a task carries until the system has run it. The field is
- * declared non-optional and nullable, so null is the middleware saying there is
- * no run record rather than that it could not send one — and that is the answer
- * this tool exists to keep separate from a failure.
- *
- * Null is neither of those: a job record in a shape this tool cannot read, or
- * one naming no state. It must not read as a task the system has never run,
- * which is a fact about the task rather than about this tool. A task in either
- * has not been shown to be working.
- *
- * Any other state is passed through as the system spelled it, so a state a
- * later TrueNAS release adds reaches the caller rather than being flattened
- * into one of these.
+ * `job: null` (declared non-optional) is a task never run, so `NEVER_RUN`; an
+ * unreadable record is null, which must not read as never run. Any other state
+ * passes through as the system spelled it.
  */
 function lastRunState(job: unknown): string | null {
   if (job === null) return 'NEVER_RUN';
@@ -308,48 +167,20 @@ function lastRunState(job: unknown): string | null {
   return typeof reported === 'string' && reported.length > 0 ? reported : null;
 }
 
-/**
- * When the last run ended, as an ISO 8601 UTC timestamp, or null where nothing
- * this tool can read says a run ended.
- *
- * The state must be one that describes an ended run — see
- * {@link ENDED_JOB_STATES} — before the recorded time is read as a finish time
- * at all.
- */
 function jobFinishedAt(run: LastRun | null, reported: string | null): string | null {
   if (run === null || reported === null || !ENDED_JOB_STATES.has(reported)) return null;
   return isoOrNull(jobMillis(run.time_finished));
 }
 
-/**
- * The error text recorded with the last run, or null where none was recorded.
- *
- * An empty string is read as no text rather than as an error message of no
- * characters: it names nothing a caller could act on, and reporting it beside a
- * `FAILED` state would suggest the reason is available when it is not.
- */
+/** An empty string is no error text, not an error message of no characters. */
 function jobError(run: LastRun | null): string | null {
   const error = run?.error;
   return typeof error === 'string' && error.length > 0 ? error : null;
 }
 
 /**
- * One named string field of a record this file reads without leaning on the
- * client's type for it, or null where the record or the field is not readable.
- *
- * Each of the places this is used needs it for its own reason, and the reason
- * is not that the client describes nothing: it declares a cloud sync task's
- * `description`, and declares `bucket` and `folder` on the attributes object
- * beside it. Every one of those is optional on its own declaration, and a
- * declared type is a claim about what the middleware sends rather than about
- * the value received — so a row that carries something else reads as
- * unreadable here rather than as a string it is not. The cloud backup and
- * rsync sections reach the same kind of field through a row this file reads as
- * `unknown`, which puts whatever the client declares for those rows out of
- * reach at that seam. A task's credential IS declared, with a `name` typed a
- * string — but the middleware
- * also sends the id-only form, so a row that does not honour the type is the
- * case a direct read would have got wrong.
+ * One string field of a record, read without trusting the client's type for
+ * it: a credential's declared `name`, for one, can arrive in the id-only form.
  */
 function stringField(record: unknown, field: string): string | null {
   if (typeof record !== 'object' || record === null) return null;
@@ -357,13 +188,8 @@ function stringField(record: unknown, field: string): string | null {
 }
 
 /**
- * The credential's numeric id, or null where the row carries nothing to read
- * one from.
- *
- * The client types `credentials` as a whole credential record, and the
- * middleware also has an id-only form, so both are read. Nothing else of the
- * credential is: its `provider` is where the access key, token or password
- * lives, and this tool never looks inside it.
+ * Reads the whole-record and the id-only forms. Nothing else of the credential
+ * is read: its `provider` holds the access key, token or password.
  */
 function credentialId(credentials: unknown): number | null {
   const id =
@@ -421,17 +247,10 @@ export const cloudsyncTasksList: ReadOnlyTool = {
   requiredRole: Role.ReadOnly,
   mutating: false,
   async handler({ system }) {
-    // No filters and no options: a system holds tens of cloud sync tasks at
-    // most, and every field this tool reads is part of a task row as it stands
-    // — there is nothing to bound and no option that changes how it arrives.
     const tasks = await firstValueFrom(system.client.api.query('cloudsync.query'));
     return tasks.map((task) => {
       const cron = cronOf(task.schedule);
       const schedule = cron === null ? null : cronFieldsOf(cron);
-      // Both derived from `task.job` rather than from each other, and the state
-      // reported is then passed to `jobFinishedAt` — so whether the recorded
-      // time counts as a finish time is decided from the state the caller is
-      // given, not from a second reading of the record.
       const run = lastRunOf(task.job);
       const reported = lastRunState(task.job);
       return {
@@ -439,25 +258,12 @@ export const cloudsyncTasksList: ReadOnlyTool = {
         description: stringField(task, 'description'),
         direction: task.direction,
         path: task.path,
-        // Named rather than passed through: `attributes` holds whatever the
-        // provider a task uses needs, and the client declares one object
-        // covering every provider, so a field a later TrueNAS release adds to
-        // it does not reach the caller without a change here.
         bucket: stringField(task.attributes, 'bucket'),
         folder: stringField(task.attributes, 'folder'),
-        // The credential by id and name and nothing else — its `provider` holds
-        // the access key, token or password, and is never read.
         credential_id: credentialId(task.credentials),
         credential_name: stringField(task.credentials, 'name'),
-        // Optional on the client's own type, so a middleware that omits it
-        // reports null rather than a default. Not defaulted either way: a task
-        // whose switch cannot be read must not be presented as one that is
-        // definitely on or definitely off.
         enabled: task.enabled ?? null,
         schedule,
-        // Rendered from the normalized fields rather than from the row, so that
-        // what is described and what is reported cannot be two different
-        // readings of the same schedule.
         schedule_description: schedule === null ? null : describeSchedule(schedule),
         state: reported,
         finished_at: jobFinishedAt(run, reported),
@@ -467,34 +273,16 @@ export const cloudsyncTasksList: ReadOnlyTool = {
   },
 };
 
-/**
- * One section read, or the reason it could not be — the per-family attempt pair
- * `boot.ts`, `system.ts` and `fleet.ts` each keep, generic over a list of this
- * family's own rows and no further. It stays in this file rather than moving to
- * `common.ts`: what the files holding one of these share is the shape, not the
- * function, and generalising over the failure type would couple every family to
- * one signature. See the decision in `CLAUDE.md`.
- */
+/** One section read, or the reason it could not be. */
 interface Attempt<T> {
   value: T | null;
   error: string | null;
 }
 
 /**
- * One task type's rows, with a failure named rather than thrown.
- *
- * `automated_tasks_list` reads four unrelated middleware methods, and a system
- * that refuses one of them — a role that cannot reach it, a release that does
- * not carry it — must still answer for the other three. So each read is a
- * section carrying its own reason, and none of them can fail the tool.
- *
- * An answer that is not a list is reported as the section being unreadable
- * rather than as the system holding none of that task type. Those are opposite
- * answers to the question this tool exists for: "nothing is arranged here" and
- * "nothing was established about what is arranged here".
- *
- * The read is a thunk rather than a promise so that a verb throwing
- * synchronously is caught here too, alongside one that rejects.
+ * One task type's rows, with a failure named rather than thrown. An answer that
+ * is not a list is unreadable, never "none of that type". The read is a thunk
+ * so a verb throwing synchronously is caught too.
  */
 async function readTasks<T>(
   read: () => Promise<unknown>,
@@ -513,27 +301,18 @@ async function readTasks<T>(
 }
 
 /**
- * The fields of a row read through guards, or an empty record where the system
- * sent something that is not a row at all.
- *
- * An unreadable entry is KEPT, as a row of nulls, rather than dropped — the
- * reading `boot.ts` gives its environments, and for the same reason one step
- * sharper here. A listing one entry shorter says the system runs one fewer
- * command on its own, which is a claim about the system rather than about this
- * tool, and it runs towards the one answer this tool must never state without
- * having established it.
+ * An unreadable entry is kept as a row of nulls: a listing one entry short
+ * would say the system runs one fewer task on its own.
  */
 function rowFields(row: unknown): Record<string, unknown> {
   return recordOrNull(row) ?? {};
 }
 
-/** The five cron fields of a row's schedule, or null where it carries none. */
 function scheduleOf(row: Record<string, unknown>): CronFields | null {
   const cron = cronOf(row['schedule']);
   return cron === null ? null : cronFieldsOf(cron);
 }
 
-/** One cron job as this tool reports it. */
 interface CronJobRow {
   id: number | null;
   description: string | null;
@@ -545,18 +324,10 @@ interface CronJobRow {
 }
 
 /**
- * One cron job: a shell command the system runs on a schedule, as a user.
- *
- * The `command` is NOT reported (truenas-mcp#83). It is whatever the operator
- * typed and can hold an inlined password, key or token, and a tool result
- * reaches the model, the transcript and the audit trail. `user` and the
- * schedule identify the job without it, and `web_ui` names where a person
- * reads the command.
- *
- * `stdout` and `stderr` are on the row and are not reported: they switch
- * whether the job's output is discarded or mailed, the client declares them as
- * bare booleans with no statement of which way round that is, and a field named
- * for a meaning this tool cannot state exactly is worse than an absent one.
+ * The `command` is NOT reported: it can hold an inlined password, key or token,
+ * and a tool result reaches the model and the audit trail. `stdout` and
+ * `stderr` are left out because the surface does not state which way round
+ * they switch output.
  */
 function mapCronJob(row: unknown): CronJobRow {
   const held = rowFields(row);
@@ -569,15 +340,11 @@ function mapCronJob(row: unknown): CronJobRow {
     user: textOrNull(held['user']),
     enabled: booleanOrNull(held['enabled']),
     schedule,
-    // Rendered from the normalized fields rather than from the row, so that
-    // what is described and what is reported cannot be two different readings
-    // of the same schedule — as in the two tools above.
     schedule_description: schedule === null ? null : describeSchedule(schedule),
     web_ui: cronJobStep(description, id),
   };
 }
 
-/** One rsync task as this tool reports it. */
 interface RsyncTaskRow {
   id: number | null;
   description: string | null;
@@ -600,26 +367,17 @@ interface RsyncTaskRow {
 }
 
 /**
- * One rsync task: a scheduled copy between this system and a remote one.
- *
- * The SSH credential is read by id and name and no further, exactly as a cloud
- * sync task's is. Its `attributes` hold an SSH PRIVATE KEY, so reading anything
- * else off it would put a secret in a tool result — and tool results are
- * recorded verbatim in the audit trail.
+ * The SSH credential is read by id and name only: its `attributes` hold an SSH
+ * private key, and a tool result reaches the model and its transcript.
  */
 function mapRsyncTask(row: unknown): RsyncTaskRow {
   const held = rowFields(row);
   const schedule = scheduleOf(held);
-  // Both derived from the row's job record rather than from each other, and the
-  // state reported is then passed to `jobFinishedAt` — so whether the recorded
-  // time counts as a finish time is decided from the state the caller is given.
   const run = lastRunOf(held['job']);
   const reported = lastRunState(held['job']);
   return {
     id: numberOrNull(held['id']),
-    // The middleware names this one `desc` where a cloud sync task's is
-    // `description`; it is reported under the sibling name so that one field
-    // means one thing across the four sections.
+    // The middleware's `desc`, under the name the other sections use.
     description: textOrNull(held['desc']),
     path: textOrNull(held['path']),
     user: textOrNull(held['user']),
@@ -640,7 +398,6 @@ function mapRsyncTask(row: unknown): RsyncTaskRow {
   };
 }
 
-/** One cloud backup task as this tool reports it. */
 interface CloudBackupRow {
   id: number | null;
   description: string | null;
@@ -659,16 +416,9 @@ interface CloudBackupRow {
 }
 
 /**
- * One cloud backup task: a different backup engine from cloud sync, with its
- * own tasks and its own schedule.
- *
- * A cloud backup row carries `password` — the passphrase the backup repository
- * itself is encrypted with, declared a plain string — beside the stored
- * credential whose `provider` holds the access key. NEITHER IS READ HERE, and
- * naming the fields one by one is what keeps it that way: a row mapped by
- * trimming would have put both in a tool result, and tool results are recorded
- * verbatim in the audit trail. `pre_script` and `post_script` are left out
- * under the same rule for the same reason.
+ * The row carries `password`, the repository's encryption passphrase, and a
+ * credential whose `provider` holds the access key; naming fields one by one
+ * keeps both, and `pre_script`/`post_script`, out of the result.
  */
 function mapCloudBackup(row: unknown): CloudBackupRow {
   const held = rowFields(row);
@@ -679,9 +429,6 @@ function mapCloudBackup(row: unknown): CloudBackupRow {
     id: numberOrNull(held['id']),
     description: textOrNull(held['description']),
     path: textOrNull(held['path']),
-    // Named rather than passed through, as in `cloudsync_tasks_list`:
-    // `attributes` holds whatever the provider a task uses needs, and it is
-    // reached here through a row this function reads as `unknown`.
     bucket: stringField(held['attributes'], 'bucket'),
     folder: stringField(held['attributes'], 'folder'),
     credential_id: credentialId(held['credentials']),
@@ -696,7 +443,6 @@ function mapCloudBackup(row: unknown): CloudBackupRow {
   };
 }
 
-/** One init/shutdown script as this tool reports it. */
 interface InitShutdownScriptRow {
   id: number | null;
   comment: string | null;
@@ -708,24 +454,13 @@ interface InitShutdownScriptRow {
 }
 
 /**
- * One init/shutdown script: work the system runs at a POINT IN ITS LIFECYCLE
- * rather than at a time of day.
- *
- * It carries no `schedule` field and none is invented for it. A cron rendering
- * here would be this tool's own fiction about when the work happens, and a
- * `schedule: null` beside the three sections that do carry one would read as a
- * script whose schedule could not be read rather than as one that has none by
- * construction.
- *
- * Neither its `command` nor its `script` path is reported, for
- * {@link mapCronJob}'s reason (truenas-mcp#83); `type` says which of the two
- * it runs.
+ * No `schedule` key at all: the script runs at a lifecycle point, and a null
+ * schedule would read as one that could not be read. Neither `command` nor the
+ * `script` path is reported, for {@link mapCronJob}'s reason.
  */
 function mapInitShutdownScript(row: unknown): InitShutdownScriptRow {
   const held = rowFields(row);
   const id = numberOrNull(held['id']);
-  // The middleware's own name for the free-text label on these; there is no
-  // `description` on the row.
   const comment = textOrNull(held['comment']);
   return {
     id,
@@ -733,31 +468,16 @@ function mapInitShutdownScript(row: unknown): InitShutdownScriptRow {
     type: textOrNull(held['type']),
     when: textOrNull(held['when']),
     enabled: booleanOrNull(held['enabled']),
-    // The middleware's own name, kept unsuffixed: the pinned surface declares a
-    // bare number and states no unit for it, and nothing about a timeout fixes
-    // one. Suffixing it would assert a unit this tool never read — see the
-    // decision in `CLAUDE.md`.
+    // Unsuffixed: the surface states no unit.
     timeout: numberOrNull(held['timeout']),
     web_ui: initShutdownStep(comment, id),
   };
 }
 
 /**
- * The four remaining kinds of work a TrueNAS system starts on its own.
- *
- * ONE TOOL RATHER THAN FOUR, and the reason is the defect being fixed rather
- * than the size of the response. What was wrong before was not that four
- * listings were missing; it was that "what runs on this system without anyone
- * asking" got a confident answer with whole categories silently absent from it.
- * Four separate tools reproduce that at a smaller scale — a caller that reaches
- * three of them still gets an answer with nothing in it saying what the fourth
- * would have added. Four sections in one response, each carrying its own
- * `unavailable`, is the shape where the gap is IN the answer.
- *
- * It is named `automated_tasks_list` and not `scheduled_…` because one of the
- * four is not scheduled: an init/shutdown script runs at a point in the
- * system's lifecycle. A name promising a schedule for a section that has none
- * is the failure `storage_scrub_history` was reviewed for, in advance.
+ * One tool with four sections rather than four tools, so a kind that could not
+ * be read is visible in the answer. Not `scheduled_…`: an init/shutdown script
+ * is not scheduled.
  */
 export const automatedTasksList: ReadOnlyTool = {
   name: 'automated_tasks_list',
@@ -870,10 +590,6 @@ export const automatedTasksList: ReadOnlyTool = {
   requiredRole: Role.ReadOnly,
   mutating: false,
   async handler({ system }) {
-    // All four reads are issued before any is awaited, so none waits on
-    // another, and none can fail the tool. No filters and no options on any of
-    // them: a system holds tens of each at most, and every field read here is
-    // part of a row as it stands.
     const [cronJobs, rsyncTasks, cloudBackups, scripts] = await Promise.all([
       readTasks(
         () => firstValueFrom(system.client.api.query('cronjob.query')),
@@ -905,33 +621,14 @@ export const automatedTasksList: ReadOnlyTool = {
   },
 };
 
-/**
- * How far back `tasks_recent_runs` looks when the caller bounds nothing.
- *
- * The middleware holds every job it has run since it last started, which on a
- * system that has been up for weeks is thousands of them, nearly all of which
- * succeeded and are nobody's question. A day is the window that makes "what has
- * this system been doing, and what went wrong" answerable in one call; a longer
- * one is asked for rather than assumed.
- */
+/** The middleware holds every job since it started, often thousands. */
 const DEFAULT_WINDOW_MS = 24 * 60 * 60 * 1000;
 
-/**
- * The instant the result is bounded at, in milliseconds since the epoch — the
- * default window back from `now` where the caller named none.
- */
 function windowStart(raw: unknown, now: number): number {
   return requestedInstant(raw, 'since') ?? now - DEFAULT_WINDOW_MS;
 }
 
-/**
- * Whether the caller asked for failures alone.
- *
- * Strict, as `snapshots_create` is about `recursive`: coercing `"false"` or `0`
- * would answer a different question from the one asked — every job the system
- * ran, where the caller asked what went wrong — and a listing that is wrong in
- * that direction is one a model will summarise as fact.
- */
+/** Strict: coercing `"false"` or `0` would answer a different question. */
 function failedOnly(raw: unknown): boolean {
   if (raw == null) return false;
   if (typeof raw !== 'boolean') throw new Error('"failed_only" must be a boolean');
@@ -939,42 +636,18 @@ function failedOnly(raw: unknown): boolean {
 }
 
 /**
- * The job states that describe a run that SUCCEEDED, and those that describe
- * one still under way. Between them they are every state middleware defines —
- * the client's own `JobState` — that is not a failure, and
- * {@link ENDED_JOB_STATES} above is the first of these two together with
- * `FAILED`, `ERROR` and `ABORTED`.
- *
- * Written as what `failed_only` EXCLUDES rather than as the failures it keeps,
- * and that direction is the whole point. A failure state a later TrueNAS
- * release adds is in neither set, so it survives the filter instead of being
- * dropped from the one answer this tool exists to give. The reverse — listing
- * the failures — would go quiet about exactly the runs nobody here has heard
- * of yet.
+ * What `failed_only` EXCLUDES, rather than the failures it keeps, so a failure
+ * state a later release adds survives the filter.
  */
 const SUCCEEDED_JOB_STATES = new Set(['SUCCESS', 'FINISHED']);
 const UNDER_WAY_JOB_STATES = new Set(['RUNNING', 'WAITING', 'PENDING', 'HOLD', 'LOCKED']);
 
-/**
- * Whether `failed_only` keeps this job: one that has not succeeded and is not
- * still going.
- *
- * A state this tool could not read counts as not succeeded. A job that cannot
- * be shown to have worked has not been shown to have worked, and hiding it from
- * the failure listing is the one mistake here that matters.
- */
+/** An unreadable state counts as not succeeded, so it is never hidden from the failures. */
 function notSucceeded(state: string | null): boolean {
   return state === null || !(SUCCEEDED_JOB_STATES.has(state) || UNDER_WAY_JOB_STATES.has(state));
 }
 
-/**
- * How far through the job is, as a percentage, or null where the system
- * reported none this tool can read.
- *
- * Not defaulted to zero: a job whose progress could not be read must not report
- * as one that has not started, which is a claim about the job rather than about
- * this tool.
- */
+/** Null, never zero: unread progress is not a job that has not started. */
 function progressPercent(progress: unknown): number | null {
   const percent =
     typeof progress === 'object' && progress !== null
@@ -983,10 +656,7 @@ function progressPercent(progress: unknown): number | null {
   return typeof percent === 'number' && Number.isFinite(percent) ? percent : null;
 }
 
-/**
- * Whether the caller asked for jobs still running alone. Strict for the reason
- * {@link failedOnly} is.
- */
+/** Strict for the reason {@link failedOnly} is. */
 function runningOnly(raw: unknown): boolean {
   if (raw == null) return false;
   if (typeof raw !== 'boolean') throw new Error('"running_only" must be a boolean');
@@ -994,24 +664,17 @@ function runningOnly(raw: unknown): boolean {
 }
 
 /**
- * Whether `running_only` keeps this job: one not in a state that ends a run.
- *
- * Written as what it excludes, as {@link notSucceeded} is, and for the
- * mirrored reason: a shorter list here says less is running, so a state this
- * tool does not recognise or could not read is kept rather than dropped (#93).
+ * Written as what it excludes: a shorter list says less is running, so an
+ * unknown or unread state is kept.
  */
 function notEnded(state: string | null): boolean {
   return state === null || !ENDED_JOB_STATES.has(state);
 }
 
 /**
- * The one job the caller named, or null where none was named.
- *
- * Strict as `job_abort`'s `id` is: a coerced `"4"` or a `4.5` names no job.
- * It answers about that job wherever it stands, so the arguments that narrow a
- * listing are refused beside it rather than applied: the default window alone
- * would hide the long job a caller most needs to follow. A flag sent as
- * `false`, its advertised default, narrows nothing and is accepted.
+ * The arguments that narrow a listing are refused beside a named job rather
+ * than applied: the default window would hide a long-running job. A flag sent
+ * as `false` narrows nothing and is accepted.
  */
 function namedJob(args: Record<string, unknown>): number | null {
   const raw = args['job_id'];
@@ -1031,21 +694,16 @@ function namedJob(args: Record<string, unknown>): number | null {
 }
 
 /**
- * The filter `core.get_jobs` is sent: the named job, or every job.
- *
- * Bandwidth only. An unrecognised query parameter is dropped rather than
- * refused, so the handler matches the id on the response as well (#121).
+ * Bandwidth only: an unrecognised query parameter is dropped rather than
+ * refused, so the handler matches the id on the response as well.
  */
 function jobFilter(id: number | null): [['id', '=', number]] | [] {
   return id === null ? [] : [['id', '=', id]];
 }
 
 /**
- * The instant the listing is bounded at, or null for no bound.
- *
- * A named job and `running_only` without a `since` take no bound: a job still
- * running is still running however long ago it started, and the default day
- * would drop exactly the long one worth following (#201).
+ * A named job, and `running_only` without a `since`, take no bound: the default
+ * day would drop exactly the long-running job worth following.
  */
 function listingStart(
   args: Record<string, unknown>,
@@ -1058,27 +716,9 @@ function listingStart(
 }
 
 /**
- * What the system has been doing, and what went wrong doing it.
- *
- * Every long-running operation on TrueNAS is a job, so one call reaches across
- * scrubs, replication, cloud sync, app upgrades and updates at once — where the
- * per-family tools each answer for their own kind of task and none of them
- * answers for a job nothing on the board started.
- *
- * A job row is the largest payload in this catalog: it carries the full
- * arguments the job was called with, its whole result, and an excerpt of its
- * logs. None of the three is reported. `arguments` and `credentials` are
- * refused on the catalog's own rule that secrets do not pass through tools —
- * a job that mounts a share or authenticates to a remote was called with the
- * password — and `result` and `logs_excerpt` are refused for size, being
- * unbounded and per-job. The query asks for the named fields alone, so on a
- * middleware that honours `select` none of them is even fetched; the mapping
- * below is what guarantees it either way.
- *
- * It is also how a job-backed tool's `job_id` is followed after its watch ends:
- * `job_id` reads that one job, and `running_only` what is still going. Both are
- * arguments here rather than a second tool so that one mapping, and one
- * account of what is withheld, covers every way a job is read.
+ * A job row's `arguments` and `credentials` can hold passwords, and `result`
+ * and `logs_excerpt` are unbounded; none is reported. The mapping, not
+ * `select`, is what guarantees that.
  */
 export const tasksRecentRuns: ReadOnlyTool = {
   name: 'tasks_recent_runs',
@@ -1170,8 +810,6 @@ export const tasksRecentRuns: ReadOnlyTool = {
   requiredRole: Role.ReadOnly,
   mutating: false,
   async handler({ system }, args) {
-    // Every argument is read before the call, so an unreadable one is an
-    // error rather than a query the system answers and this tool then discards.
     const id = namedJob(args);
     const failed = failedOnly(args['failed_only']);
     const running = runningOnly(args['running_only']);
@@ -1180,13 +818,8 @@ export const tasksRecentRuns: ReadOnlyTool = {
     }
     const since = listingStart(args, id, running);
     const jobs = await firstValueFrom(
-      // Options are inlined so the call's own parameter types apply, as in
-      // `storage.ts`. `select` names the fields this tool reports and no
-      // others, which keeps the arguments, result and logs of every job off
-      // the wire entirely on a middleware that applies it. It is defence in
-      // depth rather than the control: an unrecognised query option is dropped
-      // rather than refused, so the mapping below is what actually decides
-      // what a caller sees.
+      // `select` is bandwidth, not the boundary: an unrecognised option is
+      // dropped rather than refused.
       system.client.api.query('core.get_jobs', jobFilter(id), {
         select: ['id', 'method', 'state', 'progress', 'time_started', 'time_finished', 'error'],
       }),
@@ -1198,22 +831,16 @@ export const tasksRecentRuns: ReadOnlyTool = {
       if (failed && !notSucceeded(state)) continue;
       if (running && !notEnded(state)) continue;
       const startedMillis = jobMillis(job.time_started);
-      // Only a job whose start time reads as older than the bound is dropped.
-      // One with no readable start time is kept: it cannot be shown to fall
-      // outside the window, and a failure that disappears because its
-      // timestamp was unreadable is the failure mode worth avoiding here.
+      // A job with no readable start time is kept: nothing places it outside.
       if (since !== null && startedMillis !== null && startedMillis < since) continue;
       rows.push({
         id: job.id,
         method: job.method,
         state,
-        // Named field by field rather than passed through: `progress` also
-        // carries `extra`, which is per-method and unbounded.
+        // Not passed through: `progress.extra` is per-method and unbounded.
         progress_percent: progressPercent(job.progress),
         progress_description: stringField(job.progress, 'description'),
         started_at: isoOrNull(startedMillis),
-        // The job row is the run record, so it is read as one — and the state
-        // passed is the one the caller is given, not a second reading of it.
         finished_at: jobFinishedAt(job, state),
         error: jobError(job),
       });
@@ -1223,119 +850,48 @@ export const tasksRecentRuns: ReadOnlyTool = {
 };
 
 /**
- * `scheduled_task_set_enabled`: turning one scheduled task on or off, and the
- * fourth mutating tool in the catalog.
- *
- * ONE TOOL OVER SIX KINDS, and unlike `automated_tasks_list` the reason is that
- * the shape really is identical rather than that the missing kind is the
- * finding. All six methods take `(id, { enabled })` and answer with the updated
- * entity, so six tools would be six copies of one `plan`/`execute` pair
- * differing in two strings — the eleven copies of `textOrNull` behind
- * `common.ts` are what that becomes.
- *
- * THE KIND IS A REQUIRED ARGUMENT AND IS NEVER INFERRED. Task ids are
- * per-table integers, so id `3` exists in all six tables and names six
- * different things; a tool taking only an id would be ambiguous in the one way
- * that matters, silently disabling the wrong task. Every kind's enum value
- * names the tool its ids come from, in the description and in the failure.
- *
- * INIT/SHUTDOWN SCRIPTS ARE NOT A KIND HERE, and that is the #97 naming rule
- * rather than a limit of the API — `InitShutdownScriptUpdate` carries `enabled`
- * exactly as the six below do, and was checked. An init/shutdown script is not
- * scheduled: it runs at a point in the system's lifecycle, carries no cron
- * fields and reports no `schedule` at all, which is why `automated_tasks_list`
- * is not called `scheduled_tasks_list`. Accepting one under a tool named
- * `scheduled_task_set_enabled` would put that promise back one level down. The
- * tool whose name does not claim a schedule is
- * {@link automatedTaskSetEnabled}, below, and both descriptions name the other
- * — a caller routing on this one alone would otherwise refuse a request the
- * catalog can serve.
- *
- * ONLY `enabled` IS SENT. These are partial updates, so a tool that round-trips
- * more of the row than it was asked to change can silently revert a concurrent
- * edit — and every one of these update types declares fields this repository
- * has no business writing.
- *
- * WHAT THE PLAN NAMES IS WHAT `execute` CALLS, INCLUDING THE READ, which is
- * `alerts_dismiss`'s seam (#119) reached for the same reason: the prior state
- * is only readable immediately before the call, and a plan naming only the
- * mutation would omit a call the user is approving. The read is issued
- * unconditionally and nothing branches on it, so `execute` stays a pure
- * function of (args, system).
+ * `scheduled_task_set_enabled`: one tool over six kinds, since all six take
+ * `(id, { enabled })` and answer with the updated entity. The kind is required
+ * and never inferred: task ids are per-table, so id 3 names a different task
+ * under each kind. Init/shutdown scripts are not a kind here because they are
+ * not scheduled; {@link automatedTaskSetEnabled} takes them. Only `enabled` is
+ * sent, so a concurrent edit to other fields is not reverted.
  */
 
 /**
- * One kind of scheduled task, and everything that differs between them.
- *
- * The two methods are literal strings inside {@link TaskKind.read} and
- * {@link TaskKind.update} rather than fields the caller passes to `api.query`,
- * so the client's own parameter and response types apply at each call site —
- * the same reason `storage.ts` inlines its filters. `readMethod` and
- * `updateMethod` restate them for the plan, which shows the caller what will
- * run.
+ * One kind of scheduled task. The methods are literal strings inside `read` and
+ * `update` so the client's parameter types apply; `readMethod` and
+ * `updateMethod` restate them for the plan.
  */
 interface TaskKind {
-  /** The `kind` argument's value, which is also what the failure names. */
   kind: string;
-  /** What one of these is, in words, for the plan and for the failure. */
   noun: string;
   /** The catalog tool whose rows carry the `id` this tool takes. */
   listedBy: string;
   /**
-   * The catalog tool that reports this kind's cron fields, or null where no
-   * tool here reports them.
-   *
-   * It is {@link TaskKind.listedBy} for five of the six and null for
-   * `replication`: `replication_status` answers about a task's state and its
-   * last run and carries no `schedule` at all, so the fallback in
-   * {@link schedulePhrase} pointing at it would send the person approving the
-   * plan to a field that is not there. Listing a kind's id and reporting its
-   * schedule are two different promises, and only the first is what `listedBy`
-   * makes.
+   * The tool that reports this kind's cron fields: null for `replication`,
+   * since `replication_status` carries no `schedule`.
    */
   cronFieldsListedBy: string | null;
-  /** The middleware method the plan's read step names. */
   readMethod: string;
-  /** The middleware method the plan's mutation step names. */
   updateMethod: string;
-  /** Whatever the listing method answered with, unread. */
   read(ctx: ToolContext, id: number): Promise<unknown>;
-  /** The updated entity the update method answered with, unread. */
   update(ctx: ToolContext, id: number, enabled: boolean): Promise<unknown>;
-  /**
-   * Whether this kind's schedule declares a daily window — `begin` and `end` —
-   * as well as the five cron fields. True for the two whose schedule type does,
-   * `PoolSnapshotTaskCron` and `ReplicationTimeCronModel`; the other four
-   * declare the five fields alone.
-   */
+  /** Whether the schedule declares a daily window (`begin`/`end`) as well. */
   hasWindow: boolean;
-  /**
-   * The same update method as {@link TaskKind.update}, sending `schedule`
-   * instead of `enabled`. The updated entity it answered with, unread.
-   */
   setSchedule(ctx: ToolContext, id: number, schedule: SentSchedule): Promise<unknown>;
   /**
-   * The task in the terms its listing tool names it, label by label. A null
-   * value is stated as absent rather than dropped, as `describeAlert`'s three
-   * fields are: a plan that silently omits the description reads as a task
-   * without one, and the person approving cannot tell which.
+   * The task in its listing's terms. A null value is stated as absent rather
+   * than dropped, so a missing description is visible to the approver.
    */
   label(row: Record<string, unknown>): [string, string | null][];
-  /**
-   * What the task deletes each time it runs, stated wherever a plan re-arms it:
-   * enabling it or changing its schedule (truenas-mcp#71).
-   */
+  /** What the task deletes each run, stated wherever a plan re-arms it. */
   effect(row: Record<string, unknown>, scope: RunScope): TaskEffect;
 }
 
 /**
- * The task's schedule with its daily window where it has one, ready for
- * {@link describeSchedule}.
- *
- * The window is read for every kind rather than only for the two that carry
- * one: a kind whose schedule has no `begin` reads it as null, and
- * `windowPhrase` in `schedule.ts` renders nothing for a half window — so one reading
- * covers all six without claiming a restriction a task does not have.
+ * The window is read for every kind: one without `begin` reads it as null, and
+ * `describeSchedule` renders nothing for a half window.
  */
 function taskSchedule(row: Record<string, unknown>): (CronFields & Partial<DailyWindow>) | null {
   const cron = cronOf(row['schedule']);
@@ -1344,37 +900,15 @@ function taskSchedule(row: Record<string, unknown>): (CronFields & Partial<Daily
 }
 
 /**
- * The schedule for the plan, in words.
- *
- * A schedule this tool does not render in words is stated as exactly that,
- * never as one the system reported none of: `describeSchedule` answers null for
- * both a missing field and a shape it will not put into English, and the two
- * are a limit of this tool rather than a task without a schedule.
- *
- * Where a tool here does report the cron fields exactly, the caller is pointed
- * at it — and that is {@link TaskKind.cronFieldsListedBy} rather than
- * {@link TaskKind.listedBy}, because for `replication` no tool does. A pointer
- * naming a tool that answers nothing about the schedule is worse than no
- * pointer: it reads as the exact account being one call away, and the approver
- * who makes that call finds no such field and cannot tell a tool that omits it
- * from a task that has none.
- *
- * It takes the pointer rather than the whole {@link TaskKind} so that
- * {@link snapshotTaskRun}, which has no `TaskKind` to hand, renders this
- * sentence through the same function instead of writing a second account of it.
- * Two spellings of "the schedule could not be put into words" in one file is
- * exactly the drift `common.ts` was cut to stop, one level down.
+ * A schedule not rendered in words is stated as that, never as no schedule, and
+ * points at the tool reporting its cron fields where one does. Takes the
+ * pointer rather than a {@link TaskKind} so {@link snapshotTaskRun} can share it.
  */
 function schedulePhrase(cronFieldsListedBy: string | null, row: Record<string, unknown>): string {
   return `schedule ${scheduleWordsOf(cronFieldsListedBy, row)}`;
 }
 
-/**
- * {@link schedulePhrase} without the word "schedule" in front, for a sentence
- * that has already named it — `scheduled_task_set_schedule`'s plan states the
- * current schedule beside the requested one, and the two have to be in the
- * same words.
- */
+/** {@link schedulePhrase} without the word "schedule" in front. */
 function scheduleWordsOf(cronFieldsListedBy: string | null, row: Record<string, unknown>): string {
   const schedule = taskSchedule(row);
   const words = schedule === null ? null : describeSchedule(schedule);
@@ -1384,41 +918,18 @@ function scheduleWordsOf(cronFieldsListedBy: string | null, row: Record<string, 
     : `(not rendered in words here; \`${cronFieldsListedBy}\` reports its cron fields)`;
 }
 
-/**
- * The task's labels as its listing tool names them, each with its value or the
- * stated absence of one — everything {@link describeTask} says except the
- * schedule.
- */
 function taskLabels(spec: TaskKind, row: Record<string, unknown>): string[] {
   return spec
     .label(row)
     .map(([name, value]) => `${name} ${value === null ? NONE_REPORTED : `"${value}"`}`);
 }
 
-/**
- * The task in the terms its listing tool shows it, for the human approving the
- * plan.
- *
- * An integer is not a thing anyone recognises, so the plan step names the task
- * the way the tool that listed it does — its description or name, its dataset
- * or path, and its schedule in the same English `tasks.ts` already produces.
- */
+/** The task as its listing names it, so the approver recognises more than an id. */
 function describeTask(spec: TaskKind, row: Record<string, unknown>, id: number): string {
   const labelled = taskLabels(spec, row);
   return `the ${spec.noun} with ${[...labelled, schedulePhrase(spec.cronFieldsListedBy, row)].join(', ')} (id ${id})`;
 }
 
-/**
- * The six kinds, in the order the `kind` enum advertises them: the three with a
- * listing tool of their own first, then the three `automated_tasks_list` covers
- * in the order its sections are returned in. It is not the order
- * `createDefaultCatalog` registers those tools in, and nothing depends on
- * either — the enum is a set, and the order is only what a caller reads.
- *
- * Every one of the six update methods is on `DefaultApiDirectory`, checked
- * there rather than on a later directory, since that is the surface these tools
- * are written against (#91).
- */
 const TASK_KINDS: TaskKind[] = [
   {
     kind: 'periodic_snapshot',
@@ -1465,8 +976,6 @@ const TASK_KINDS: TaskKind[] = [
     kind: 'replication',
     noun: 'replication task',
     listedBy: 'replication_status',
-    // The one kind whose listing tool reports no schedule: `replication_status`
-    // answers what the task's last run did, not when the next one is due.
     cronFieldsListedBy: null,
     readMethod: 'replication.query',
     updateMethod: 'replication.update',
@@ -1497,11 +1006,7 @@ const TASK_KINDS: TaskKind[] = [
     hasWindow: false,
     setSchedule: (ctx, id, schedule) =>
       firstValueFrom(ctx.system.client.api.call('cronjob.update', [id, { schedule }])),
-    // The `command` is deliberately NOT among these: it is whatever the
-    // operator typed and can hold a password someone inlined, and a plan is
-    // shown to a person and then recorded. The description and the user
-    // identify the job without repeating it; {@link cronEffect} does not quote
-    // it, and `automated_tasks_list` does not return it (truenas-mcp#83).
+    // Never the `command`: it can hold an inlined secret, and a plan is recorded.
     label: (row) => [
       ['description', textOrNull(row['description'])],
       ['user', textOrNull(row['user'])],
@@ -1522,9 +1027,6 @@ const TASK_KINDS: TaskKind[] = [
     hasWindow: false,
     setSchedule: (ctx, id, schedule) =>
       firstValueFrom(ctx.system.client.api.call('rsynctask.update', [id, { schedule }])),
-    // `desc` is the middleware's own name for this one, reported under the
-    // sibling label so that one word means one thing across the six kinds — as
-    // `mapRsyncTask` already does for the listing.
     label: (row) => [
       ['description', textOrNull(row['desc'])],
       ['path', textOrNull(row['path'])],
@@ -1554,37 +1056,15 @@ const TASK_KINDS: TaskKind[] = [
   },
 ];
 
-/** The kinds by name, which is also what the argument is validated against. */
 const TASK_KINDS_BY_NAME = new Map(TASK_KINDS.map((spec) => [spec.kind, spec]));
 
-/**
- * The three arguments this tool takes, with the kind already resolved to the
- * definition behind it — so nothing downstream has to look one up again and
- * decide what to do if it is not there.
- */
 interface TaskSwitch {
   spec: TaskKind;
   id: number;
   enabled: boolean;
 }
 
-/**
- * The two arguments every switching tool here takes, or the error naming what
- * is wrong with them.
- *
- * Strict on both, as `snapshots_create` is about `recursive` and for a sharper
- * version of the same reason: coercing `"false"` to true would switch ON a
- * backup task the caller asked to switch off. There is nothing here a wrong
- * reading answers a narrower question — it answers a different one.
- *
- * `id` must be a whole number: the middleware holds these under integer primary
- * keys, and `3.5` is not one of them.
- *
- * Shared by {@link parseSwitch} and {@link automatedTaskSetEnabled} rather than
- * written twice. Two copies of a validation are two wordings of one refusal the
- * moment either is edited, which is the drift `common.ts` was cut to stop; it
- * is not in `common.ts` because the argument names are this family's own.
- */
+/** Strict: coercing `"false"` would switch ON a task the caller asked to switch off. */
 function parseIdAndEnabled(args: Record<string, unknown>): { id: number; enabled: boolean } {
   const id = parseTaskId(args);
   const enabled = args['enabled'];
@@ -1594,17 +1074,11 @@ function parseIdAndEnabled(args: Record<string, unknown>): { id: number; enabled
   return { id, enabled };
 }
 
-/** The `id` every tool here acting on one task takes; see {@link parseIdAndEnabled}. */
 function parseTaskId(args: Record<string, unknown>): number {
   const id = requiredId(args['id']);
   return id;
 }
 
-/**
- * The `kind` argument resolved to its definition, or the error naming the
- * kinds there are. Shared by both tools that take one, so the refusal is worded
- * once.
- */
 function parseTaskKind(args: Record<string, unknown>): TaskKind {
   const kind = args['kind'];
   const spec = typeof kind === 'string' ? TASK_KINDS_BY_NAME.get(kind) : undefined;
@@ -1616,24 +1090,12 @@ function parseTaskKind(args: Record<string, unknown>): TaskKind {
   return spec;
 }
 
-/**
- * The caller's arguments, or the error naming what is wrong with them.
- *
- * The kind is checked first and separately, because a kind read loosely would
- * act on a different table's id `3` — and it is checked before the other two so
- * that the message a caller gets names the argument that is most likely wrong.
- */
+/** The kind is checked first, so the error names the argument most likely wrong. */
 function parseSwitch(args: Record<string, unknown>): TaskSwitch {
   return { spec: parseTaskKind(args), ...parseIdAndEnabled(args) };
 }
 
-/**
- * The failure for an id no task of the kind asked for has. It names the kind
- * as well as the id, because a caller that reached here with the right id and
- * the wrong kind sees an id it can check and a kind it cannot.
- * `assertDatasetExists` fails the same way for `snapshots_create`, with one
- * fewer thing to get wrong.
- */
+/** Names the kind as well as the id: the right id under the wrong kind is the likely mistake. */
 function noSuchTask(spec: TaskKind, id: number): Error {
   return new Error(
     `No ${spec.noun} with id ${id} on this system — the kind searched was ` +
@@ -1741,7 +1203,7 @@ export const scheduledTaskSetEnabled: MutatingTool = {
   requiredRole: Role.Full,
   mutating: true,
   destructiveness: 'reversible',
-  // An id means a different task on every system (truenas-mcp#73).
+  // An id means a different task on every system.
   singleSystem: true,
   normalizeArgs(rawArgs) {
     const { spec, id, enabled } = parseSwitch(rawArgs);
@@ -1783,41 +1245,20 @@ export const scheduledTaskSetEnabled: MutatingTool = {
 };
 
 /**
- * `scheduled_task_set_schedule`: changing WHEN one scheduled task runs, across
- * the same six kinds `scheduled_task_set_enabled` switches, through the same six
- * update methods. It is that tool's `plan`/`execute` pair with `schedule` in
- * place of `enabled`, so it reads through the same {@link TaskKind} table, the
- * same read step and the same per-table id check — a seventh copy of any of
- * those would be the drift `common.ts` was cut to stop.
+ * `scheduled_task_set_schedule`: `scheduled_task_set_enabled` with `schedule`
+ * in place of `enabled`, over the same {@link TaskKind} table.
  *
- * ALL FIVE CRON FIELDS ARE REQUIRED, AND NOTHING PARTIAL IS SENT. Whether the
- * middleware merges a partial `schedule` with the stored one or fills what is
- * missing with defaults is not established from here; either way a caller who
- * said "2am" and sent only `hour` would get a schedule nobody showed them. The
- * daily window is the one place that cannot be closed the same way, because
- * the four kinds without one must not be sent one and the two with one may
- * reasonably leave it alone — so where it is not sent, the plan says the
- * stored window may not survive, rather than asserting either outcome.
+ * All five cron fields are required: whether the middleware merges a partial
+ * `schedule` or fills defaults is not established. Where a window-bearing kind
+ * is sent no window, the plan says the stored one may not survive.
  *
- * A REPLICATION TASK'S `schedule` IS NULLABLE, and null is how a task that runs
- * after its periodic snapshot task is stored (that reading is the TrueNAS UI's,
- * unconfirmed here). Setting a schedule on one changes what triggers it, not
- * only when, and the plan says so. This tool does NOT set it back to null:
- * `schedule` is required, so the change is one-way from here, and the
- * description says so rather than offering a null that would be a different
- * operation under the same name.
- *
- * A PERIODIC SNAPSHOT TASK'S SCHEDULE DECIDES WHICH SNAPSHOTS ITS RETENTION
- * OWNS. So the plan asks the middleware's own
- * `pool.snapshottask.update_will_change_retention_for`, which the webui calls
- * before the same edit, and states what it answered — #154's "the effect
- * reaches past the task named" — or that it could not be read. That read is
- * PLAN-TIME ONLY and is not a step: `execute` does not make it, and a step is a
- * call `execute` makes (#119), exactly as `snapshot_task_run`'s plan-time read
- * of the task is not one.
+ * A replication task's null `schedule` means it runs after its snapshot task
+ * (the UI's reading, unconfirmed), so setting one changes the trigger, and this
+ * tool cannot set it back to null. The retention-change read is plan-time only,
+ * so it is not a step.
  */
 
-/** A schedule as this tool sends it: the five cron fields, and a window only where one was asked for. */
+/** The five cron fields, and a window only where one was asked for. */
 interface SentSchedule {
   minute: string;
   hour: string;
@@ -1828,16 +1269,12 @@ interface SentSchedule {
   end?: string;
 }
 
-/** The five cron fields, in the order a crontab line and the plan both state them. */
 const CRON_FIELD_NAMES = ['minute', 'hour', 'dom', 'month', 'dow'] as const;
 
-/** `HH:MM` on a 24-hour clock, which is the form both window-bearing kinds store. */
 const CLOCK_TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 
-/** The kinds a window is accepted for, named in the refusal so a caller can see where it is. */
 const WINDOW_KINDS = TASK_KINDS.filter((spec) => spec.hasWindow).map((spec) => spec.kind);
 
-/** The caller's arguments with the kind resolved, as {@link TaskSwitch} is for the switching tool. */
 interface ScheduleChange {
   spec: TaskKind;
   id: number;
@@ -1845,14 +1282,8 @@ interface ScheduleChange {
 }
 
 /**
- * The `schedule` argument as it will be sent, or the error naming what is wrong
- * with it.
- *
- * A key that is not one of the seven is REFUSED rather than dropped, which is
- * what the schema's `additionalProperties: false` advertises. Dropping it would
- * be quiet in the worst place: a window misspelled `start`/`stop` would vanish,
- * and the plan would then say no window was sent — true of the call, and not
- * what the caller asked for.
+ * An unknown key is refused rather than dropped: a window misspelled
+ * `start`/`stop` would otherwise vanish silently.
  */
 function parseSentSchedule(spec: TaskKind, raw: unknown): SentSchedule {
   const given = recordOrNull(raw);
@@ -1899,7 +1330,6 @@ function parseSentSchedule(spec: TaskKind, raw: unknown): SentSchedule {
   return { ...schedule, begin, end };
 }
 
-/** The caller's arguments, or the error naming what is wrong with them — kind first, as {@link parseSwitch}. */
 function parseScheduleChange(args: Record<string, unknown>): ScheduleChange {
   const spec = parseTaskKind(args);
   const id = parseTaskId(args);
@@ -1907,10 +1337,8 @@ function parseScheduleChange(args: Record<string, unknown>): ScheduleChange {
 }
 
 /**
- * A schedule in words through {@link describeSchedule}, or — where it will not
- * render — its fields exactly as given. Only ever called on what the CALLER
- * sent, which is theirs to see verbatim; a stored schedule that will not render
- * goes through {@link scheduleWordsOf} and its pointer instead.
+ * Falls back to the fields verbatim: only ever called on what the caller sent.
+ * A stored schedule goes through {@link scheduleWordsOf} instead.
  */
 function requestedWords(schedule: SentSchedule): string {
   const words = describeSchedule({ ...schedule, begin: schedule.begin ?? null, end: schedule.end ?? null });
@@ -1923,11 +1351,8 @@ function requestedWords(schedule: SentSchedule): string {
 }
 
 /**
- * What a schedule read off a row or a response holds, for the result: the five
- * cron fields, plus the window for the two kinds that have one — never two
- * null fields on a kind that cannot carry them. Null where there is no record
- * to read, which covers both an explicit null and a value that is not a
- * schedule; {@link isExplicitNull} is what separates the two.
+ * The window only for kinds that have one. Null for both an explicit null and
+ * an unreadable value; {@link isExplicitNull} separates them.
  */
 function readSchedule(spec: TaskKind, value: unknown): Record<string, string | null> | null {
   const cron = cronOf(value);
@@ -1937,12 +1362,7 @@ function readSchedule(spec: TaskKind, value: unknown): Record<string, string | n
     : { ...cronFieldsOf(cron) };
 }
 
-/**
- * The fields this call sends, keyed as {@link readSchedule} keys a reading —
- * the window only where one was sent. What `confirmed` and the plan's
- * already-there sentence compare against, so neither compares a window nobody
- * asked for.
- */
+/** The window only where one was sent, so no comparison checks a window nobody asked for. */
 function sentFields(schedule: SentSchedule): Record<string, string> {
   const { minute, hour, dom, month, dow, begin, end } = schedule;
   return begin === undefined || end === undefined
@@ -1950,16 +1370,11 @@ function sentFields(schedule: SentSchedule): Record<string, string> {
     : { minute, hour, dom, month, dow, begin, end };
 }
 
-/** Whether a schedule was stored as null outright, as a replication task's may be. */
 function isExplicitNull(value: unknown): boolean {
   return value === null;
 }
 
-/**
- * Whether two readings agree on every key the first names, or null where any
- * of those keys is null in either — a field one reading could not read is not
- * a field the two have been shown to agree or disagree on.
- */
+/** Null where any compared key is null in either reading. */
 function sameFields(
   wanted: Record<string, string | null>,
   got: Record<string, string | null>,
@@ -1971,15 +1386,8 @@ function sameFields(
 }
 
 /**
- * What the plan says about the schedule the task has now.
- *
- * Three readings and not two. A task storing `null` is a task with no schedule
- * of its own, which is a different answer from a schedule this tool could not
- * read — and the same answer `previously_unscheduled` gives in the result, on
- * every kind, so the plan and the result cannot disagree about it. Only
- * replication declares the null, and only there does it mean something more:
- * that this call changes what triggers the task, not only when. The UI's
- * reading of that is stated as the UI's.
+ * A stored null is no schedule of its own, not an unreadable one, matching
+ * `previously_unscheduled`. Only for replication does it change the trigger.
  */
 function currentScheduleSentence(spec: TaskKind, row: Record<string, unknown>): string {
   if (!isExplicitNull(row['schedule'])) {
@@ -1996,13 +1404,8 @@ function currentScheduleSentence(spec: TaskKind, row: Record<string, unknown>): 
 }
 
 /**
- * What the plan says about the daily window where the caller sent none, for the
- * two kinds that have one; empty for the other four, and wherever one was sent.
- *
- * Neither outcome is asserted. The stored window surviving an update that does
- * not name it, and its being reset to the whole day, are both plausible readings
- * of a middleware this repository cannot read — and the reassuring one is the
- * costly one to be wrong with (#154).
+ * Whether an unsent window survives the update is unconfirmed, so neither
+ * outcome is asserted.
  */
 function windowSentence(spec: TaskKind, schedule: SentSchedule, row: Record<string, unknown>): string {
   if (!spec.hasWindow || schedule.begin !== undefined) return '';
@@ -2021,22 +1424,12 @@ function windowSentence(spec: TaskKind, schedule: SentSchedule, row: Record<stri
   );
 }
 
-/** At most this many datasets are named in the retention sentence; the counts cover all of them. */
+/** The counts cover every dataset; only this many are named. */
 const RETENTION_DATASETS_NAMED = 5;
 
 /**
- * What `pool.snapshottask.update_will_change_retention_for` answered, as one
- * sentence of the plan.
- *
- * ALL OR NOTHING, by #93's direction: a dataset or a snapshot dropped from the
- * count moves the sentence towards "this changes nothing about retention",
- * which is the reassuring claim. So an answer any part of which is not a record
- * of name lists is stated as unreadable rather than counted around.
- *
- * A failure does not fail the plan. The read describes the change, and a plan
- * refused because it could not be described is an approval the person never got
- * to give for a change the middleware would have made (#154's reading of an
- * unreadable `enabled`).
+ * All or nothing: a count one short would read as fewer snapshots affected. A
+ * failure is stated and does not fail the plan.
  */
 async function retentionChangeSentence(
   ctx: ToolContext,
@@ -2091,10 +1484,6 @@ async function retentionChangeSentence(
   );
 }
 
-/**
- * The account of the result, delivered with it and not advertised (#131,
- * truenas-mcp#66).
- */
 const SCHEDULE_SET_GUIDANCE =
   '`requested_schedule` is exactly what was sent. `previous_schedule` is the ' +
   "task's schedule as read immediately before the call, and `resulting_schedule` " +
@@ -2227,7 +1616,7 @@ export const scheduledTaskSetSchedule: MutatingTool = {
   requiredRole: Role.Full,
   mutating: true,
   destructiveness: 'reversible',
-  // An id means a different task on every system (truenas-mcp#73).
+  // An id means a different task on every system.
   singleSystem: true,
   normalizeArgs(rawArgs) {
     const { spec, id, schedule } = parseScheduleChange(rawArgs);
@@ -2268,8 +1657,8 @@ export const scheduledTaskSetSchedule: MutatingTool = {
     } catch (reason) {
       lookupError = errorText(reason);
     }
-    // Issued whatever the read said, for `switchOutcome`'s reason: skipping it
-    // would be `execute` branching on state the confirmation token cannot bind.
+    // Issued whatever the read said: skipping it would be `execute` branching
+    // on state the confirmation token cannot bind.
     const updated = recordOrNull(await spec.setSchedule(ctx, id, schedule));
     const previous = row === null ? null : readSchedule(spec, row['schedule']);
     const previouslyUnscheduled = row === null ? null : isExplicitNull(row['schedule']);
@@ -2303,36 +1692,18 @@ export const scheduledTaskSetSchedule: MutatingTool = {
 };
 
 /**
- * `snapshot_task_create`: setting up periodic snapshots for one dataset
- * (truenas-mcp#16). It sits beside `scheduled_task_set_schedule` because its
- * `schedule` is that tool's argument for `periodic_snapshot`, parsed by the same
- * function, so the two cannot come to accept different schedules.
- *
- * NOTHING THE TASK STORES IS LEFT TO THE MIDDLEWARE'S DEFAULTS WHERE THE PLAN
- * NAMES IT (#180). `recursive` and `enabled` are always sent, and a schedule
- * sent without a window is sent the whole day, `00:00`–`23:59`, which is how
- * `windowPhrase` in `schedule.ts` already reads an unrestricted task. The fields this tool
- * does not take — naming schema, exclusions, `allow_empty`, `vmware_sync` — are
- * not sent, and the plan says the system's defaults apply to them.
- *
- * THE PLAN LEADS WITH WHAT THE TASK DESTROYS. Retention is the point of a
- * periodic task and is also a deletion nobody approves again: every scheduled
- * run ends in the system-wide retention pass `snapshot_task_run` describes. No
- * `create_will_change_retention_for` exists to ask which existing snapshots the
- * new task's naming schema will claim, so that is stated `(unconfirmed)` and
- * pointed at `snapshots_list` rather than computed (#154).
- *
- * The dataset is checked at plan time only, as `snapshots_create` checks it
- * (#119), so `execute` is the one create call and nothing else. The result
- * reports the created task through `snapshot_tasks_list`'s fields (#191).
+ * `snapshot_task_create`. Its `schedule` is parsed by `parseSentSchedule`, so
+ * it and `scheduled_task_set_schedule` accept the same schedules. Every field
+ * the plan names is sent, never left to a default: a schedule without a window
+ * is sent `00:00`–`23:59`. The plan leads with the retention, a deletion nobody
+ * approves again. The dataset check is plan-time only.
  */
 
-/** What `pool.snapshottask.create` takes, derived off the call (#91). */
 type SnapshotTaskCreatePayload = CallParams<ApiSurface, 'pool.snapshottask.create'>[0];
 
 type LifetimeUnit = NonNullable<SnapshotTaskCreatePayload['lifetime_unit']>;
 
-/** The retention units, over the declared union so a unit the client adds or drops fails to compile (#190). */
+/** Over the declared union, so a unit the client adds or drops fails to compile. */
 const LIFETIME_UNITS: Record<LifetimeUnit, true> = {
   HOUR: true,
   DAY: true,
@@ -2343,7 +1714,6 @@ const LIFETIME_UNITS: Record<LifetimeUnit, true> = {
 
 const LIFETIME_UNIT_NAMES = Object.keys(LIFETIME_UNITS) as LifetimeUnit[];
 
-/** The payload as sent: every field this tool decides, and the whole schedule. */
 interface SnapshotTaskCreate {
   dataset: string;
   recursive: boolean;
@@ -2353,11 +1723,7 @@ interface SnapshotTaskCreate {
   schedule: Required<SentSchedule>;
 }
 
-/**
- * The caller's arguments as the payload they become, or the error naming what
- * is wrong with them. Strict on `recursive` for `snapshots_create`'s reason: a
- * coerced `"false"` would snapshot every child dataset.
- */
+/** Strict on `recursive`: a coerced `"false"` would snapshot every child dataset. */
 function parseSnapshotTaskCreate(args: Record<string, unknown>): SnapshotTaskCreate {
   const dataset = textOrNull(args['dataset']);
   if (dataset === null) {
@@ -2387,11 +1753,7 @@ function parseSnapshotTaskCreate(args: Record<string, unknown>): SnapshotTaskCre
   };
 }
 
-/**
- * Whether the system lists the dataset under that name. The match is made on
- * the response, never on the row count: a filter that did not apply comes back
- * as every dataset (#121).
- */
+/** Matched on the response, never the row count: an unapplied filter returns every dataset. */
 async function snapshotDatasetExists(ctx: ToolContext, dataset: string): Promise<boolean> {
   const rows: unknown = await firstValueFrom(
     ctx.system.client.api.query('pool.dataset.query', [['id', '=', dataset]], {
@@ -2401,12 +1763,10 @@ async function snapshotDatasetExists(ctx: ToolContext, dataset: string): Promise
   return Array.isArray(rows) && rows.some((row) => textOrNull(recordOrNull(row)?.['id']) === dataset);
 }
 
-/** The retention, in the words the plan and `snapshot_task_run` state it in. */
 function retentionText(task: SnapshotTaskCreate): string {
   return `${task.lifetime_value} ${task.lifetime_unit}`;
 }
 
-/** What the task destroys, which the plan states before anything else about it. */
 function creationRetentionSentence(task: SnapshotTaskCreate): string {
   return (
     'SNAPSHOTS OLDER THAN THE RETENTION PERIOD ARE REMOVED AUTOMATICALLY: each snapshot this task ' +
@@ -2419,11 +1779,7 @@ function creationRetentionSentence(task: SnapshotTaskCreate): string {
   );
 }
 
-/**
- * One created task through `snapshot_tasks_list`'s fields, in that tool's key
- * order, each read through a guard: the response is a declared type, and #91
- * says that is a claim about what arrives rather than the value received.
- */
+/** `snapshot_tasks_list`'s fields, in its key order, each through a guard. */
 function createdSnapshotTask(row: Record<string, unknown>): Record<string, unknown> {
   const schedule = snapshotScheduleOf(row['schedule']);
   return {
@@ -2438,7 +1794,6 @@ function createdSnapshotTask(row: Record<string, unknown>): Record<string, unkno
   };
 }
 
-/** The values `confirmed` compares, flat: every field sent, the schedule's included. */
 function comparableTask(
   task: Record<string, unknown>,
 ): Record<string, string | number | boolean | null> {
@@ -2579,95 +1934,32 @@ export const snapshotTaskCreate: MutatingTool = {
 };
 
 /**
- * `cloudsync_run`: starting one cloud sync task now, and the catalog's first
- * job-backed tool.
+ * `cloudsync_run`: starts one cloud sync task and watches the job for a bounded
+ * time through {@link watchJob}, reporting how it ended or that it is still
+ * going, with the job id either way. Awaiting completion would outlive the
+ * host's timeout and lose the only handle on the run. Ending the watch does
+ * not end the sync: `trackJob` only observes.
  *
- * THE JOB SEAM NEEDED NOTHING NEW IN THIS REPOSITORY. `ApiSurface` is
- * `DefaultApiDirectory`, whose shape is `{ call, job, event }`, so
- * `system.client.api.job(...)` was already available to every handler and typed
- * off the job directory — the client sends the request, correlates the job id
- * off the job events, tracks the job and completes the observable at a terminal
- * state. Earlier discussion here treated job support as a core prerequisite;
- * it is not, and that framing was wrong.
- *
- * TERMINAL DOES NOT MEAN SUCCEEDED, and on this method there is nothing else to
- * read. `cloudsync.sync` declares `response: null`, so the job's `result` is
- * null on success and on failure alike and cannot tell them apart — the client
- * says so itself, that "reaching a terminal state is not on its own enough to
- * assume a result". The outcome is read from `state`, against the same
- * {@link SUCCEEDED_JOB_STATES} the rest of this family reads a run's state
- * against, and `result` is not read at all. A tool that awaited completion and
- * reported success would have reported every failed sync as a success.
- *
- * THE DURATION DECISION IS ROUTE 3 OF THE THREE THE TICKET NAMED: watch the job
- * for a bounded time, then report either how it ended or that it is still
- * going — with the job id either way. Why not the other two:
- *
- * - AWAITING COMPLETION holds the tool call open for as long as the copy takes,
- *   which is minutes for a delta and hours for a first upload. The host times
- *   out, and the call it times out on is the only one that ever knew the job
- *   id, so the sync runs on with nothing able to name it afterwards.
- * - STARTING AND RETURNING THE ID is what this degrades to when the bound
- *   passes, so it is the floor rather than an alternative — and it is not the
- *   bound-free route it looks like: the id itself arrives from the first job
- *   event carrying this request's id, so that route waits on the network too
- *   and needs a bound of its own, spent before any outcome could be known.
- *   Route 3 spends the same wait on an answer that is sometimes complete.
- *
- * THE BOUND IS THE ONE NUMBER THIS TOOL HAS TO DEFEND. It must sit comfortably
- * inside the MCP host's own timeout, because a bound that outlives the host's
- * never gets to report anything at all; the host's is not readable from here —
- * `src/interfaces.ts` is the whole environment boundary and carries no deadline
- * — so {@link SYNC_WATCH_MS} is chosen to be shorter than the shortest in
- * ordinary use rather than tuned to any one of them. It is returned as
- * `watched_seconds`, so a caller never has to infer which bound applied, the
- * same way `snapshots_list` returns the `limit` it actually used.
- *
- * ENDING THE WATCH DOES NOT END THE SYNC, and that is read off the client
- * rather than assumed: `api.job` is `callAndGetJobId` piped into `trackJob`,
- * and `trackJob` only observes — it filters the job event stream and reads
- * `core.get_jobs`. Unsubscribing from it sends nothing to the middleware. A
- * bound that silently aborted a half-finished upload would be the worst defect
- * this tool could have, so it is the one property here established before the
- * route was taken rather than after.
- *
- * THE PLAN NAMES ONE CALL, WHICH IS #119'S DISTINCTION RATHER THAN A LAPSE.
- * `scheduled_task_set_enabled` names its read as a step because `execute` makes
- * that read; this tool reads only at plan time — to name the task, and to fail
- * on an id no task has — and `execute` re-reads nothing, exactly as
- * `snapshots_create` does not re-check its dataset. The `core.get_jobs` the
- * client's own tracking issues while following the job is named in the step's
- * description instead of as a step, because a step's `params` are the exact
- * params a call runs with and the job id does not exist until the approved call
- * has been made.
+ * `cloudsync.sync` declares `response: null`, so the outcome is read from
+ * `state` and `result` is never read. The plan names one call: `execute`
+ * re-reads nothing, and the tracking's `core.get_jobs` is named in the step's
+ * description, since its params do not exist until the call is made.
  */
 
 /**
- * How long {@link cloudsyncRun} watches the job it started before reporting
- * what it has and returning. Thirty seconds; see the note above for why the
- * number is a ceiling on this tool's own patience rather than an estimate of
- * how long a sync takes.
+ * A ceiling on this tool's patience, not an estimate of a sync: it has to sit
+ * inside the host's timeout, which is not readable from here.
  */
 const SYNC_WATCH_MS = 30_000;
 
-/** Seconds, for the result, so the bound is reported in the unit it is stated in. */
 const SYNC_WATCH_SECONDS = SYNC_WATCH_MS / 1000;
 
-/** The two arguments this tool takes, with `dry_run` already defaulted. */
 interface SyncRun {
   id: number;
   dryRun: boolean;
 }
 
-/**
- * The caller's arguments, or the error naming what is wrong with them.
- *
- * Strict on both, as {@link parseSwitch} is and for the same reason: coercing
- * `"false"` to true would move real data to a remote under an approval given
- * for a dry run, which is not a narrower answer to the question asked but a
- * different one. `id` must be a whole number, since the middleware holds these
- * tasks under integer primary keys.
- */
+/** Strict: a coerced `dry_run` would move real data under an approval for a dry run. */
 function parseRun(args: Record<string, unknown>): SyncRun {
   const id = requiredId(args['id']);
   const dryRun = args['dry_run'];
@@ -2678,34 +1970,17 @@ function parseRun(args: Record<string, unknown>): SyncRun {
 }
 
 /**
- * The params the job is started with, typed off the job directory — a disjoint
- * key space from the call directory, so `CallParams` cannot name them.
- *
- * The options object is always sent rather than omitted when `dry_run` is
- * false: the plan shows the params, and a plan whose second argument appears
- * only on a dry run would be showing two different call shapes for one tool.
+ * Typed off the job directory, which `CallParams` cannot name. The options are
+ * always sent, so the plan shows one call shape.
  */
 function syncParams(run: SyncRun): JobParams<ApiSurface, 'cloudsync.sync'> {
   return [run.id, { dry_run: run.dryRun }];
 }
 
 /**
- * The task in the terms `cloudsync_tasks_list` reports it, for the human
- * approving the plan.
- *
- * The remote end is named because that is what makes the approval meaningful —
- * "run cloud sync task 4" says nothing about where the data is about to go. The
- * credential is identified and nothing more: its `provider` holds the access
- * key, token or password, exactly as in the listing this borrows its terms
- * from.
- *
- * That listing identifies it TWO ways — `credential_name` and `credential_id` —
- * and so does this, under those names, because {@link credentialId} exists for
- * a reason this plan is subject to as well: the middleware also sends the
- * id-only form, where there is no `name` to read. One label would then render
- * as {@link NONE_REPORTED} for a task that named its credential perfectly well,
- * which is a stated absence in the text a person approves rather than a field
- * left out.
+ * Names the remote end, and the credential by name AND id: the id-only form
+ * has no name, and a lone name label would state an absence that is not one.
+ * Nothing else of the credential is read.
  */
 function describeCloudSyncTask(task: Record<string, unknown>, id: number): string {
   const credentials = task['credentials'];
@@ -2844,16 +2119,10 @@ export const cloudsyncRun: MutatingTool = {
   },
   requiredRole: Role.Full,
   mutating: true,
-  // THIS TOOL TRIGGERS AN OPERATION IT DOES NOT AUTHOR, which is the case
-  // `Destructiveness` names at its own declaration in `catalog/tool.ts`:
-  // everything a run deletes was decided by
-  // whoever configured the task — the mode, the paths, the direction — and the
-  // system does the same thing on its own at the next scheduled window. What
-  // this changes is WHEN, not WHAT. The account of what the run does to the
-  // data is in the description above and named in the plan, which is where the
-  // person approving it reads it, and where that declaration says it belongs.
+  // Triggers an operation the task's owner authored: this changes when, not
+  // what. The data account is in the description and the plan.
   destructiveness: 'reversible',
-  // An id means a different task on every system (truenas-mcp#73).
+  // An id means a different task on every system.
   singleSystem: true,
   normalizeArgs(rawArgs) {
     const run = parseRun(rawArgs);
@@ -2861,9 +2130,6 @@ export const cloudsyncRun: MutatingTool = {
   },
   async plan(ctx, rawArgs): Promise<PlanStep[]> {
     const run = parseRun(rawArgs);
-    // The id is checked on the response and not only asked for in the filter,
-    // for the reason {@link rowWithId} gives: a filter that did not apply comes
-    // back as the whole table, and the first row of that is a different task.
     const rows = await firstValueFrom(
       ctx.system.client.api.query('cloudsync.query', [['id', '=', run.id]]),
     );
@@ -2899,13 +2165,6 @@ export const cloudsyncRun: MutatingTool = {
   async execute(ctx, rawArgs) {
     const run = parseRun(rawArgs);
     const api = ctx.system.client.api;
-    // The pipe is {@link watchJob}'s, which this tool's own inline copy was
-    // promoted into (#166) — the two failure eras, the bound that does not stop
-    // the job, `ended` read from the tracking completing, and the job id taken
-    // from the correlation and never from the tracking's last emission. Every
-    // reason for every one of those is in the note above and in that function.
-    // What stays here is what is this family's: the states it counts as a
-    // success, the bound it is prepared to wait, and the names it reports under.
     const job = await watchJob(api, api.callAndGetJobId('cloudsync.sync', syncParams(run)), {
       watchMs: SYNC_WATCH_MS,
       successStates: SUCCEEDED_JOB_STATES,
@@ -2913,38 +2172,16 @@ export const cloudsyncRun: MutatingTool = {
     return {
       task_id: run.id,
       dry_run: run.dryRun,
-      // The id the client correlated off the job event, NOT the `id` on
-      // whatever the tracking last reported. They are the same number — the
-      // tracking filters on it — and only the first survives a watch that ends
-      // with nothing having been read about the job, which is exactly when a
-      // caller most needs something to name the run with. One fact, one
-      // derivation.
       job_id: job.job_id,
       watched_seconds: SYNC_WATCH_SECONDS,
       ended: job.ended,
-      // The state and nothing else. `result` is null on this method whatever
-      // happened, so reading it could only ever have produced a wrong answer —
-      // which is why this tool passes no `extra` and there is no `result` field
-      // to mislead a caller. The direction is `notSucceeded`'s: a terminal state
-      // this catalog does not recognise is not read as a success.
+      // No `extra`: `result` is null on this method whatever happened.
       succeeded: job.succeeded,
-      // Reported as `state`, which is this family's name for it, and
-      // deliberately NOT read through `lastRunState`, whose null case means "the
-      // task has never run" — an answer about a task, where this is an answer
-      // about one job that has just been started.
+      // Not through `lastRunState`, whose null means a task never run.
       state: job.job_state,
       error: job.error,
-      // Gated on `ended` and NOT through {@link jobFinishedAt}, which reads
-      // {@link ENDED_JOB_STATES}. The two agree on the PINNED client and are
-      // not the same reading: the client's `terminalStates` — what
-      // `isJobFinished` tests, and so what completes the tracking — holds
-      // exactly these five, checked in its `dist/index.js` rather than assumed,
-      // while the set here is this repository's own. Two independently
-      // maintained lists that happen to be equal today, and a client release
-      // that widens its own would leave this result calling a run ended and
-      // refusing to say when. `ended` is the claim this tool has already made,
-      // so the finish time follows it and cannot contradict it. The listings
-      // keep reading the set: none of them carries an `ended` to disagree with.
+      // Gated on `ended`, not on {@link ENDED_JOB_STATES}, so it cannot
+      // contradict `ended` if the client's terminal set ever widens.
       finished_at: job.finished_at,
       watch_error: job.watch_error,
     };
@@ -2952,72 +2189,18 @@ export const cloudsyncRun: MutatingTool = {
 };
 
 /**
- * `automated_task_set_enabled`: switching one init/shutdown script on or off,
- * and the other half of {@link scheduledTaskSetEnabled}.
- *
- * THE NAME IS THE DECISION HERE, and it is the one thing about this tool worth
- * arguing over. `scheduled_task_set_enabled` covers the six kinds that run on a
- * schedule and refuses this one because its own name promises a schedule an
- * init/shutdown script does not have (#121); the kind it refuses then needs a
- * name that claims no schedule, and `automated_task_set_enabled` is the one
- * that matches `automated_tasks_list`, which is the tool these ids come from.
- *
- * WHAT THAT NAME COSTS, STATED RATHER THAN GLOSSED. `automated_tasks_list` has
- * FOUR sections and this tool acts on ONE of them: a cron job, an rsync task
- * and a cloud backup task are all listed there, are all automated tasks by any
- * ordinary reading, and are all switched by the OTHER tool. So the name is
- * broader than the tool, which is the house's most common review finding —
- * `storage_scrub_history` promising history the data cannot hold — pointed at a
- * tool name instead of a field. Three things carry that weight instead of the
- * name, and all three are load-bearing:
- *
- * - The description says outright, first, which of the four sections this
- *   takes ids from and which tool takes the other three.
- * - `id` is documented as coming from `init_shutdown_scripts` specifically.
- *   Task ids are per-table integers, so a cron job's id 3 is also an
- *   init/shutdown script's id 3 and this tool cannot tell that it was handed
- *   the wrong one — there is no discriminator to require, because there is only
- *   one kind here.
- * - The plan therefore has to be recognisable, which is what actually stops a
- *   mis-aimed id: an approver reading "the init/shutdown script with comment
- *   ..." sees a thing that is not the cron job they meant, and refuses.
- *
- * The alternative name — `init_shutdown_script_set_enabled` — says exactly what
- * the tool does and would need renaming the day a second non-scheduled kind
- * arrives. The ticket chose breadth; this comment is here so the next reader
- * knows it was a choice and what pays for it.
- *
- * ONLY `enabled` IS SENT, for {@link scheduledTaskSetEnabled}'s reason:
- * `initshutdownscript.update` takes a partial `InitShutdownScriptUpdate`, so
- * round-tripping more of the row than was asked for can revert a concurrent
- * edit — and that type declares `command`, `script`, `when` and `timeout`,
- * every one of which this tool has no business writing.
- *
- * NO SCHEDULE IS RENDERED AND NONE MAY BE INVENTED. {@link describeTask} ends
- * every task with a schedule phrase; this one cannot, because there is no cron
- * record to read and a phrase in its place would be this tool's own fiction
- * about when the work happens (#97). What replaces it is the lifecycle point
- * the script actually carries, and a pointer at the tool that says what each
- * point means.
+ * `automated_task_set_enabled`: the init/shutdown scripts that
+ * {@link scheduledTaskSetEnabled} refuses, under a name that claims no
+ * schedule. The name is broader than the tool: `automated_tasks_list` has four
+ * sections and this acts on one. Ids are per-table and there is no `kind` to
+ * require, so a cron job's id is accepted silently; the description states the
+ * boundary first, and the plan names the script so an approver can spot the
+ * wrong one. Only `enabled` is sent.
  */
 
 /**
- * How the plan states when in the system's lifecycle a script runs, or that the
- * system reported nothing this tool could read.
- *
- * The three values are NOT glossed here. `automated_tasks_list`'s description
- * already says what `PREINIT`, `POSTINIT` and `SHUTDOWN` name, and a second
- * account of them written into a plan is a second opinion that can drift from
- * the first — the same reason `TRANSFER_ENDS` in `task-effects.ts` restates
- * `cloudsync_tasks_list`'s reading of `direction` rather than deriving its own.
- * The value is passed through as the system spelled it and the approver is
- * pointed at the tool that describes it, which is {@link schedulePhrase}'s move
- * for a schedule it will not put into English.
- *
- * A `when` this tool could not read says exactly that. It is not defaulted to
- * startup: an approver told nothing would read the silence as the script
- * running at boot, and a script that runs on the way DOWN is the one where
- * switching it off at the wrong moment matters most.
+ * The lifecycle point is passed through, not glossed: `automated_tasks_list`
+ * describes it. An unread `when` is stated, never defaulted to startup.
  */
 function lifecycleSentence(row: Record<string, unknown>): string {
   const when = textOrNull(row['when']);
@@ -3033,28 +2216,11 @@ function lifecycleSentence(row: Record<string, unknown>): string {
 }
 
 /**
- * The script in the terms `automated_tasks_list` reports it, for the human
- * approving the plan.
- *
- * NEITHER `command` NOR `script` IS AMONG THESE, which is #121's call for a
- * cron job's `command` reaching both fields of the one entry that has them: a
- * `command` is whatever an operator typed and can hold a password someone
- * inlined, a `script` is a path this repository never reads the contents of,
- * and a plan is shown to a person and then recorded. `initShutdownEffect` does
- * not quote them either. `comment`, `when` and `type` identify the entry
- * without repeating either. `type` is carried because it is what says WHICH of
- * the two is in use, which is the part of them an approver needs and the part
- * that holds no secret.
- *
- * A label the system named no value for is stated as {@link NONE_REPORTED}
- * rather than dropped, as {@link describeTask}'s are: a plan silently omitting
- * the comment reads as a script without one, and the approver cannot tell
- * which.
+ * Never `command` or `script`: a command can hold an inlined secret, and a plan
+ * is recorded. `type` says which of the two is in use without either.
  */
 function describeInitShutdownScript(row: Record<string, unknown>, id: number): string {
   const labelled: [string, string | null][] = [
-    // The middleware's own name for the free-text label on these; there is no
-    // `description` on the row, exactly as `mapInitShutdownScript` records.
     ['comment', textOrNull(row['comment'])],
     ['when', textOrNull(row['when'])],
     ['type', textOrNull(row['type'])],
@@ -3065,18 +2231,9 @@ function describeInitShutdownScript(row: Record<string, unknown>, id: number): s
   return `the init/shutdown script with ${named.join(', ')} (id ${id})`;
 }
 
-/** Where the ids this tool takes come from, in the one wording used throughout. */
 const SCRIPT_IDS_FROM = 'the `init_shutdown_scripts` section of `automated_tasks_list`';
 
-/**
- * Whatever `initshutdownscript.query` answered with for this id, unread.
- *
- * The filter is written here once and the call is the same in `plan` and in
- * `execute`, which is what {@link TaskKind.read} does for the six kinds. It is
- * bandwidth and not the control: {@link rowWithId} checks the id on the
- * response, because an unrecognised query parameter is dropped rather than
- * refused and a filter that did not apply comes back as the whole table.
- */
+/** The filter is bandwidth only; callers check the id with {@link rowWithId}. */
 function readScript(ctx: ToolContext, id: number): Promise<unknown> {
   return firstValueFrom(
     ctx.system.client.api.query('initshutdownscript.query', [['id', '=', id]]),
@@ -3175,14 +2332,8 @@ export const automatedTaskSetEnabled: MutatingTool = {
   },
   requiredRole: Role.Full,
   mutating: true,
-  // The operation is a boolean on one row and the inverse call puts it back, so
-  // this is the plain case `reversible` was written for — the distinction
-  // `Destructiveness` draws at its own declaration, between a tool that authors
-  // a destruction and one that only triggers an operator's, does not arise
-  // here. What the script itself does when it next runs is the operator's, and
-  // this tool neither reads nor changes it.
   destructiveness: 'reversible',
-  // An id means a different script on every system (truenas-mcp#73).
+  // An id means a different script on every system.
   singleSystem: true,
   normalizeArgs(rawArgs) {
     const { id, enabled } = parseIdAndEnabled(rawArgs);
@@ -3191,10 +2342,7 @@ export const automatedTaskSetEnabled: MutatingTool = {
   async plan(ctx, rawArgs): Promise<PlanStep[]> {
     const { id, enabled } = parseIdAndEnabled(rawArgs);
     const row = rowWithId(await readScript(ctx, id), id);
-    // Naming where the ids come from matters more here than it does for the
-    // six kinds: there is no `kind` to have got wrong, so a caller that reaches
-    // this failure has most likely handed over an id from one of the other
-    // three sections of the same listing.
+    // Likeliest cause: an id from another section of the same listing.
     if (row === null) {
       throw new Error(
         `No init/shutdown script with id ${id} on this system — the ids this ` +
@@ -3235,111 +2383,37 @@ export const automatedTaskSetEnabled: MutatingTool = {
 };
 
 /**
- * `snapshot_task_run`: taking one periodic snapshot task's snapshot now, and
- * the catalog's SECOND job-backed tool.
+ * `snapshot_task_run`: starts one periodic snapshot task and watches the job
+ * through {@link watchJob}, as {@link cloudsyncRun} does.
  *
- * THE JOB SHAPE IS {@link cloudsyncRun}'S AND IS COPIED RATHER THAN REDERIVED.
- * `callAndGetJobId` and `trackJob` are called apart rather than through
- * `api.job`, so the two failure eras stay separable; the watch is bounded and
- * ending it does not end the job; `ended` is read from the tracking COMPLETING
- * rather than from {@link ENDED_JOB_STATES}; `job_id` comes from the
- * correlation and never from the tracking's last emission. Every reason for
- * every one of those is written out at {@link cloudsyncRun} and in
- * `CLAUDE.md`'s #122 decision, and none of them is re-argued here — what is
- * written below is only what this tool has to decide for itself.
+ * A run PRUNES: `pool.snapshottask.run` goes round zettarepl's loop and ends in
+ * the retention pass, which applies EVERY periodic snapshot task's retention,
+ * not only this one's. The plan states that mechanism and scope and points at
+ * `snapshots_list` rather than computing which snapshots go; the account comes
+ * from the TrueNAS implementation, not the API surface, and says so.
  *
- * WHAT IT HAS TO DECIDE FOR ITSELF IS THE PLAN, because a run of a periodic
- * snapshot task PRUNES. `pool.snapshottask.run` does not stop at creating a
- * snapshot: it interrupts zettarepl's scheduler with the task, which then goes
- * round the same loop a scheduled fire goes round, ending in the retention
- * pass. So a plan reading "this takes a snapshot now" would be a plan that
- * omits a deletion — `transferModeSentence`'s defect in a second family,
- * and the one reading that costs data.
- *
- * AND THE BLAST RADIUS IS WIDER THAN THE TASK NAMED. That retention pass builds
- * its owners from every periodic snapshot task on the system, so running task A
- * can destroy snapshots owned by task B whose retention had lapsed and whose
- * own tick had not yet come round. The plan states the SCOPE, in those words.
- *
- * IT STILL DOES NOT SAY WHICH SNAPSHOTS. Two reasons, and they are different
- * from each other. The middleware already computes that per snapshot, with the
- * same owner-class retention the pass itself uses, and `snapshots_list` reports
- * it as `scheduled_removal` — re-deriving it here would be the drifting second
- * opinion composites exist to prevent (#44). And it could not be done soundly
- * from this side anyway: that listing is bounded, and its own description says a
- * truncated list cannot show a snapshot is absent. So this tool names the
- * mechanism and its scope and POINTS, which is `TRANSFER_MODE_EFFECT`'s
- * posture — say what the operation does, do not compute the outcome.
- *
- * THE ACCOUNT OF THE PRUNING IS NOT READ OFF THE API SURFACE, and that is
- * stated in the description rather than glossed. Nothing the client declares
- * says a run applies retention, says it applies system-wide, or says which
- * snapshots survive; the account comes from the TrueNAS implementation. It is
- * the strongest true thing this tool can tell a person before they approve, and
- * it is not a normalization this repository can check — the same shape as
- * `system_ntp_status` saying outright that the measured half of its question is
- * not on this surface (#133).
- *
- * A DISABLED TASK IS REFUSED BY THE MIDDLEWARE, so the plan reads `enabled` and
- * fails at plan time naming the task, rather than letting a raw rejection reach
- * the caller at execute time. `enabled: false` is a positive claim and null is
- * not, so ONLY AN EXPLICIT FALSE FAILS: a task whose switch could not be read is
- * not a task that is off, and the plan says exactly that instead of guessing —
- * `snapshot_tasks_list`'s own reading of the same field.
+ * The middleware refuses a disabled task, so the plan fails on an explicit
+ * `enabled: false` only; an unread switch is stated, not refused.
  */
 
-/**
- * How long {@link snapshotTaskRun} watches the job it started before reporting
- * what it has and returning.
- *
- * ITS OWN NUMBER RATHER THAN {@link SYNC_WATCH_MS}, although the two are equal.
- * The bound is a ceiling on a TOOL's patience and not an estimate of its job
- * (#122), so sharing one constant between two tools would assert that the two
- * ceilings must move together, which nothing here requires. Both are chosen to
- * sit comfortably inside the shortest MCP host timeout in ordinary use, and the
- * host's own deadline is not readable from here — `src/interfaces.ts` is the
- * whole environment boundary and carries none.
- */
+/** Its own bound, equal to {@link SYNC_WATCH_MS}: the two need not move together. */
 const SNAPSHOT_RUN_WATCH_MS = 30_000;
 
-/** Seconds, for the result, so the bound is reported in the unit it is stated in. */
 const SNAPSHOT_RUN_WATCH_SECONDS = SNAPSHOT_RUN_WATCH_MS / 1000;
 
-/** Where the ids this tool takes come from, in the one wording used throughout. */
 const SNAPSHOT_TASK_IDS_FROM = 'the ids this tool takes come from `snapshot_tasks_list`';
 
-/** The tool that switches a periodic snapshot task on, named the one way. */
 const SNAPSHOT_TASK_SWITCH = '`scheduled_task_set_enabled` with `kind` `periodic_snapshot`';
 
-/**
- * The one argument this tool takes, or the error naming what is wrong with it.
- *
- * Strict for {@link parseRun}'s reason: the middleware holds these tasks under
- * integer primary keys, and a coerced `"4"` or a `4.5` names no task.
- */
 function parseSnapshotTaskId(args: Record<string, unknown>): number {
   const id = requiredId(args['id']);
   return id;
 }
 
-/**
- * The params the job is started with, typed off the job directory — a disjoint
- * key space from the call directory, so `CallParams` cannot name them.
- */
 function snapshotRunParams(id: number): JobParams<ApiSurface, 'pool.snapshottask.run'> {
   return [id];
 }
 
-/**
- * The task in the terms `snapshot_tasks_list` reports it, for the human
- * approving the plan.
- *
- * The dataset and the schedule are what make the approval meaningful — "run
- * periodic snapshot task 4" says nothing about what is about to be snapshotted
- * or how often the system does it unasked. The schedule goes through
- * {@link schedulePhrase} so that a shape this file will not put into English
- * reads as that rather than as a task without a schedule.
- */
 function describePeriodicSnapshotTask(task: Record<string, unknown>, id: number): string {
   const dataset = textOrNull(task['dataset']);
   return `the periodic snapshot task with dataset ${
@@ -3347,14 +2421,7 @@ function describePeriodicSnapshotTask(task: Record<string, unknown>, id: number)
   }, ${schedulePhrase('snapshot_tasks_list', task)} (id ${id})`;
 }
 
-/**
- * How much of the tree this run snapshots, or that it could not be read.
- *
- * Not defaulted to the narrow reading. An approver told nothing reads the
- * silence as "just that dataset", and a recursive task on a pool root is the
- * case where that assumption is most wrong — the same refusal
- * `transferModeSentence` makes about a mode it cannot read.
- */
+/** An unread `recursive` is stated, never defaulted to "just that dataset". */
 function recursionSentence(task: Record<string, unknown>): string {
   const recursive = booleanOrNull(task['recursive']);
   if (recursive === null) {
@@ -3368,15 +2435,7 @@ function recursionSentence(task: Record<string, unknown>): string {
     : 'It snapshots that dataset only, not its children.';
 }
 
-/**
- * How long this task's own snapshots are kept, or that the retention could not
- * be read.
- *
- * A task whose retention is unreadable is NOT a task that keeps its snapshots
- * forever, and the sentence says so — the reading `snapshot_tasks_list` already
- * spells out for the same two fields. Both are needed: a value with no unit
- * names no duration, and a unit with no value names no duration either.
- */
+/** An unreadable retention is stated as such, never as snapshots kept forever. */
 function retentionSentence(task: Record<string, unknown>): string {
   const value = numberOrNull(task['lifetime_value']);
   const unit = textOrNull(task['lifetime_unit']);
@@ -3393,15 +2452,7 @@ function retentionSentence(task: Record<string, unknown>): string {
   );
 }
 
-/**
- * What the plan says about the switch, given that an explicit `false` has
- * already failed the plan.
- *
- * So there are two cases here and not three: read as enabled, or not read at
- * all. The second is stated as the rejection it may become rather than as a
- * task that is fine — the middleware refuses a disabled task, and this tool
- * cannot tell whether it is about to be refused.
- */
+/** An explicit `false` has already failed the plan; an unread switch may be rejected. */
 function snapshotTaskEnabledSentence(task: Record<string, unknown>): string {
   return booleanOrNull(task['enabled']) === null
     ? 'Whether the task is enabled could not be read, and the middleware REFUSES to run a ' +
@@ -3411,14 +2462,10 @@ function snapshotTaskEnabledSentence(task: Record<string, unknown>): string {
 }
 
 /**
- * What the run does beyond taking a snapshot, in the plan's own words.
- *
- * One string because it is one text: it says the same thing whatever the task
- * is, and every clause in it is load-bearing. The scope sentence is what stops
- * an approver reading "retention" as "this task's old snapshots"; the two
- * protections are what stop the scope sentence reading as "anything may go";
- * and the pointer is what a caller does instead of asking this tool to
- * enumerate, which it must not.
+ * One text, so no edit keeps the system-wide scope and drops the two
+ * protections that bound it, or the reverse. The name-schema protection is a
+ * condition on the NAME: a hand-taken snapshot whose name matches a schema is
+ * not protected.
  */
 const RETENTION_PASS =
   'RUNNING THIS DOES NOT ONLY TAKE A SNAPSHOT. The run ends in the same retention pass a ' +
@@ -3556,27 +2603,16 @@ export const snapshotTaskRun: MutatingTool = {
   },
   requiredRole: Role.Full,
   mutating: true,
-  // THIS TOOL TRIGGERS AN OPERATION IT DOES NOT AUTHOR, which is the case
-  // `Destructiveness` names at its own declaration in `catalog/tool.ts` and the
-  // same reading {@link cloudsyncRun} takes. The dataset, the recursion, the
-  // naming schema and the retention were all decided by whoever configured the
-  // task, and the system does exactly this on its own at the next scheduled
-  // window; what this changes is WHEN, not WHAT. The account of what the run
-  // does to the data — including that its retention pass destroys snapshots
-  // across every task on the system — is in the description above and in the
-  // plan, which is where the person approving reads it, and where that
-  // declaration says it belongs.
+  // Triggers what the task's owner configured: this changes when, not what.
+  // The pruning is accounted for in the description and the plan.
   destructiveness: 'reversible',
-  // An id means a different task on every system (truenas-mcp#73).
+  // An id means a different task on every system.
   singleSystem: true,
   normalizeArgs(rawArgs) {
     return { id: parseSnapshotTaskId(rawArgs) };
   },
   async plan(ctx, rawArgs): Promise<PlanStep[]> {
     const id = parseSnapshotTaskId(rawArgs);
-    // The id is checked on the response and not only asked for in the filter,
-    // for the reason {@link rowWithId} gives: a filter that did not apply comes
-    // back as the whole table, and the first row of that is a different task.
     const rows = await firstValueFrom(
       ctx.system.client.api.query('pool.snapshottask.query', [['id', '=', id]]),
     );
@@ -3586,10 +2622,7 @@ export const snapshotTaskRun: MutatingTool = {
         `No periodic snapshot task with id ${id} on this system — ${SNAPSHOT_TASK_IDS_FROM}`,
       );
     }
-    // Only an explicit false. `enabled` is optional on the entity and null is
-    // "the system reported no value", which is not the same answer as off —
-    // failing on it would refuse a plan the middleware would have accepted, and
-    // the sentence in the step states the uncertainty instead.
+    // Only an explicit false: an unread switch is not a task that is off.
     if (booleanOrNull(task['enabled']) === false) {
       throw new Error(
         `The periodic snapshot task with id ${id} on this system is disabled, and the ` +
@@ -3616,11 +2649,6 @@ export const snapshotTaskRun: MutatingTool = {
   async execute(ctx, rawArgs) {
     const id = parseSnapshotTaskId(rawArgs);
     const api = ctx.system.client.api;
-    // The pipe is {@link watchJob}'s, as {@link cloudsyncRun}'s is: completion
-    // rather than a state list is what says the run ended, the job having been
-    // seen is what divides the two failure eras, and the correlated id is the
-    // one thing that survives a watch establishing nothing else. The states and
-    // the bound stay here, because they are this family's and this tool's.
     const job = await watchJob(
       api,
       api.callAndGetJobId('pool.snapshottask.run', snapshotRunParams(id)),
@@ -3631,21 +2659,10 @@ export const snapshotTaskRun: MutatingTool = {
       job_id: job.job_id,
       watched_seconds: SNAPSHOT_RUN_WATCH_SECONDS,
       ended: job.ended,
-      // `pool.snapshottask.run` declares `response: null`, so the job's
-      // `result` is null whether the run worked or failed and the state is the
-      // only thing there is to read — which is why no `extra` is passed and no
-      // `result` field is reported. A terminal state this catalog does not
-      // recognise is not read as a success.
+      // No `extra`: `result` is null on this method whatever happened.
       succeeded: job.succeeded,
-      // Deliberately not {@link lastRunState}, whose null case means "the task
-      // has never run" — an answer about a task, where this is an answer about
-      // one job that has just been started.
       state: job.job_state,
       error: job.error,
-      // Gated on `ended` rather than through {@link jobFinishedAt}, so the
-      // finish time follows the claim this tool has already made and cannot
-      // contradict it — {@link cloudsyncRun} spells out why the two readings
-      // are not the same one.
       finished_at: job.finished_at,
       watch_error: job.watch_error,
     };
@@ -3654,15 +2671,9 @@ export const snapshotTaskRun: MutatingTool = {
 
 /**
  * The job methods `job_abort` stops, each with what an aborted run leaves
- * behind (#202). One constant, so the plan's refusal, the plan's account and the
- * description cannot list different methods.
- *
- * DATA-MOVEMENT JOBS ONLY: runs whose partial state the next scheduled run
- * already has to cope with. A pool replace, an update or a certificate create
- * stopped half-way can leave state worse than either end, so it is not here.
- * `satisfies` checks every key against the JOB directory of `ApiSurface`, so a
- * method that is not a job there does not compile. None of the accounts was
- * read from the middleware, so each says `(unconfirmed)`.
+ * behind. Data-movement jobs only, whose partial state the next run already
+ * copes with; a pool replace or an update stopped half-way can be worse than
+ * either end. `satisfies` makes a method that is not a job fail to compile.
  */
 const ABORTABLE_JOB_METHODS = {
   'cloudsync.sync':
@@ -3690,39 +2701,33 @@ const ABORTABLE_JOB_METHODS = {
 
 type AbortableJobMethod = keyof typeof ABORTABLE_JOB_METHODS;
 
-/** `Object.hasOwn` rather than `in`, which would accept `'constructor'` (#101). */
+/** `Object.hasOwn` rather than `in`, which would accept `'constructor'`. */
 function isAbortableJobMethod(method: string): method is AbortableJobMethod {
   return Object.hasOwn(ABORTABLE_JOB_METHODS, method);
 }
 
-/** The allowlist in words, for the refusal and the description. */
 const ABORTABLE_JOB_NAMES = Object.keys(ABORTABLE_JOB_METHODS)
   .map((method) => `\`${method}\``)
   .join(', ');
 
-/** Where the ids this tool takes come from, in the one wording used throughout. */
 const JOB_IDS_FROM =
   'the ids this tool takes are the `job_id` a job-backed tool such as `cloudsync_run` returns, or `id` in ' +
   '`tasks_recent_runs`';
 
-/** How long `job_abort` follows the job after the call: a ceiling on its patience (#122). */
+/** A ceiling on this tool's patience after the call. */
 const ABORT_WATCH_MS = 30_000;
 const ABORT_WATCH_SECONDS = ABORT_WATCH_MS / 1000;
 
-/** The one state this tool reads as the abort having taken. Its own (#86, #161). */
 const ABORTED_JOB_STATES = new Set(['ABORTED']);
 
-/** The one argument, strictly: a coerced `"4"` or a `4.5` names no job. */
 function parseJobId(args: Record<string, unknown>): number {
   const id = requiredId(args['id']);
   return id;
 }
 
 /**
- * The job as the plan, and then `execute`, reads it, or null where the system
- * listed none with this id. Matched on the response (#121), and `select` keeps the job's arguments,
- * credentials, result and logs off the wire where the middleware honours it —
- * the named reads below are what keep them out of the plan either way (#115).
+ * Matched on the response. `select` is bandwidth; the named reads are what keep
+ * the job's arguments, credentials, result and logs out of the plan.
  */
 async function readJob(ctx: ToolContext, id: number): Promise<Record<string, unknown> | null> {
   const rows = await firstValueFrom(
@@ -3733,7 +2738,6 @@ async function readJob(ctx: ToolContext, id: number): Promise<Record<string, unk
   return rowWithId(rows, id);
 }
 
-/** The job in human terms: its method, description, progress and start time. */
 function describeJob(job: Record<string, unknown>, id: number, method: string): string {
   const description = textOrNull(job['description']);
   const percent = progressPercent(job['progress']);
@@ -3749,15 +2753,9 @@ function describeJob(job: Record<string, unknown>, id: number, method: string): 
 }
 
 /**
- * The job as {@link readJob} found it and as this tool's scope allows it, or
- * the error naming why it is outside that scope — in the order the ticket lists
- * them, each naming what was read. Checked at plan time AND again by `execute`,
- * because the token binds the id and not the job: a job id can name a
- * different job by the time the call is made (#181's re-resolution, for the
- * same reason).
- *
- * `abortable` refuses unless it is an explicit `true`: the scope is a job that
- * REPORTS ITSELF abortable, and one that reports nothing has not.
+ * Checked at plan time AND again by `execute`: the token binds the id, not the
+ * job, and an id may name a different job by then. `abortable` refuses unless
+ * it is an explicit `true`.
  */
 function jobInScope(
   job: Record<string, unknown> | null,
@@ -3785,10 +2783,9 @@ function jobInScope(
 }
 
 /**
- * The params {@link readJob} reaches the middleware with, for the plan step
- * naming it. Written out a second time because a hoisted `select` widens out of
- * the call's types (#115); the spec asserts the read was made with exactly
- * these, which is what keeps the two copies in step (#153).
+ * {@link readJob}'s params, written twice because a hoisted `select` widens out
+ * of the call's types. The spec asserts the read used exactly these, which is
+ * what keeps the two in step.
  */
 function readJobParams(id: number): unknown {
   return [
@@ -3852,11 +2849,10 @@ export const jobAbort: MutatingTool = {
   },
   requiredRole: Role.Full,
   mutating: true,
-  // It stops an operation an operator authored and authors no destruction of
-  // its own (#122's test). What the run already did is not undone, which the
-  // description says beside the field (#153).
+  // Authors no destruction; what the run already did is not undone, which the
+  // description says.
   destructiveness: 'reversible',
-  // An id means a different job on every system (truenas-mcp#73).
+  // An id means a different job on every system.
   singleSystem: true,
   normalizeArgs(rawArgs) {
     return { id: parseJobId(rawArgs) };
@@ -3864,9 +2860,8 @@ export const jobAbort: MutatingTool = {
   async plan(ctx, rawArgs): Promise<PlanStep[]> {
     const id = parseJobId(rawArgs);
     const { job, method } = jobInScope(await readJob(ctx, id), id);
-    // A state that could not be read refuses nothing: it is not a job read as
-    // ended, and the step says so instead (#161). Plan-time only — a job that
-    // ends before the confirmation is reported, not refused.
+    // An unread state refuses nothing. Plan-time only: a job that ends before
+    // the confirmation is reported, not refused.
     const state = textOrNull(job['state']);
     if (state !== null && isJobFinished({ state: state as JobState })) {
       throw new Error(`Job ${id} (\`${method}\`) has already ended, in ${state}; there is nothing to abort`);
@@ -3907,25 +2902,19 @@ export const jobAbort: MutatingTool = {
   async execute(ctx, rawArgs) {
     const id = parseJobId(rawArgs);
     const api = ctx.system.client.api;
-    // The scope is checked again because the token binds the id and not the
-    // job. That is a refusal before anything is sent, not a branch to another
-    // call (#181); a read that fails refuses too, since nothing then shows the
-    // id still names a job on the list. Whether the job has ended is NOT
-    // re-checked — that is reported below rather than refused.
+    // A refusal before anything is sent, not a branch; a failed read refuses
+    // too. Whether the job has ended is reported below, not refused.
     jobInScope(await readJob(ctx, id), id);
-    // A rejection is data rather than a failure: a job that finished first
-    // may be why, and the read below is what says how the job ended.
+    // A rejection is data: a job that finished first may be why.
     let abortError: string | null = null;
     try {
       await firstValueFrom(api.call('core.job_abort', [id]));
     } catch (reason) {
       abortError = errorText(reason);
     }
-    // The abort is followed rather than read once: whether the job is already
-    // `ABORTED` when the call answers is (unconfirmed), and one read made too
-    // early would report a working abort as `confirmed: false`. The job
-    // exists already, so the id goes straight to the tracking, and an error
-    // while following it ends the watch rather than failing the call (#166).
+    // Followed, not read once: whether the job is already `ABORTED` when the
+    // call answers is unconfirmed. The job exists, so the id goes straight to
+    // the tracking and no watch error can fail the call.
     const job = await watchJob(api, of(id), {
       watchMs: ABORT_WATCH_MS,
       successStates: ABORTED_JOB_STATES,

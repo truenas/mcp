@@ -12,59 +12,43 @@ import type { AccessEntry, Acl, NfsExport, ShareAclEntry } from '@/tools/shares'
 import { smbAccessStep, webUiSentence } from '@/tools/web-ui';
 
 /**
- * `share_access`'s answer for one named account: whether it can read and write
- * the share, and which layer decided (#32).
+ * One account's read and write access to a share, weighed over the layers
+ * `shares.ts` already read (no layer is read twice here).
  *
- * Not a family and not a tool. `share_access` reads every layer in front of a
- * share; this module reads the account and its groups and then weighs those
- * layers for that account alone, so the reading of each layer stays in
- * `shares.ts` and is not repeated here. `smb_share_create`'s plan weighs the
- * accounts a share is meant for through the same functions, over the layers
- * that exist before the share does (`plannedSmbAccess`).
- *
- * EVERY ANSWER IS THREE-VALUED. A right is allowed, refused, or not
- * established, and the third is never collapsed into either of the others: a
- * caller told "no access" goes and changes something, and a caller told
- * "access" tells a person to connect. A layer that refuses decides the answer
- * whatever the others could not settle, because access is the narrowest of the
- * layers; a layer that could not be weighed makes the answer UNKNOWN only where
- * none refused. Allowed is the weaker claim of the two: no layer this reads
- * refuses it, which leaves what is not read (the dataset's own `readonly`, an
- * encryption lock, whether the service is running) able to refuse it still.
+ * A right is allowed, refused or UNKNOWN, and UNKNOWN is never collapsed into
+ * either: a caller told "no access" changes something, one told "access" tells
+ * a person to connect. A refusing layer decides whatever the others could not
+ * settle. Allowed is the weaker claim: no layer read here refuses it, but the
+ * dataset's `readonly`, an encryption lock or a stopped service still could.
  */
 
-/** The two rights this answers about. */
 type Right = 'read' | 'write';
 
 const RIGHTS: readonly Right[] = ['read', 'write'];
 
-/** One group the account is in, as far as the membership check needs it. */
 interface AccountGroup {
   name: string | null;
   gid: number;
   sid: string | null;
 }
 
-/** The account, read once and weighed against every layer. */
 interface Account {
   username: string;
   uid: number | null;
   sid: string | null;
   smb: boolean | null;
   locked: boolean | null;
-  /** Every group the account is in, primary first; null where that could not be read. */
+  /** Primary first; null where the memberships could not be read. */
   groups: AccountGroup[] | null;
-  /** Why `groups` is null, in words. */
   groupsError: string | null;
 }
 
-/** What one layer says about one right. A null reason is a layer that lets it through silently. */
+/** A null reason is a layer that lets the right through silently. */
 interface Finding {
   allowed: boolean | null;
   reason: string | null;
 }
 
-/** The answer for one right, and the reasons behind it. */
 export interface RightAnswer {
   allowed: boolean | null;
   reasons: string[];
@@ -80,7 +64,6 @@ export interface AccountAccess {
   write: RightAnswer;
 }
 
-/** Everything `share_access` has read about the share, as this check weighs it. */
 export interface ShareLayers {
   protocol: 'SMB' | 'NFS';
   enabled: boolean | null;
@@ -92,28 +75,23 @@ export interface ShareLayers {
   aclError: string | null;
 }
 
-/** The account, or the reason it could not be read. */
 export type AccountRead = { account: Account } | { username: string; error: string };
 
-/** The SID every principal holds, which a share-level ACL names to mean anyone. */
 const EVERYONE_SID = 'S-1-1-0';
 
 const allow = (reason: string | null = null): Finding => ({ allowed: true, reason });
 const refuse = (reason: string): Finding => ({ allowed: false, reason });
 const unknown = (reason: string): Finding => ({ allowed: null, reason });
 
-/** `a` and `b` both, over three values: a refusal wins over an unknown. */
 function and3(a: boolean | null, b: boolean | null): boolean | null {
   if (a === false || b === false) return false;
   return a === null || b === null ? null : true;
 }
 
-/** Whether the account is the principal with this uid, or null where either id is unknown. */
 function isAccount(account: Account, uid: number | null): boolean | null {
   return account.uid === null || uid === null ? null : account.uid === uid;
 }
 
-/** Whether the account is in the group with this gid, or null where that cannot be told. */
 function inGroup(account: Account, gid: number | null): boolean | null {
   if (account.groups === null || gid === null) return null;
   return account.groups.some((group) => group.gid === gid);
@@ -127,13 +105,10 @@ function idList(value: unknown): number[] | null {
 }
 
 /**
- * The groups behind a list of group record ids, in that order.
- *
- * The filter is bandwidth, not the control: each id is found on the response,
- * so a filter the middleware did not apply cannot attribute another group's gid
- * to the account. A group missing from the answer, or one whose gid would not
- * read, makes the whole membership unreadable rather than shorter — a list one
- * group short would answer "not a member" for the group that decides.
+ * Each id is found on the response, so a filter the middleware dropped cannot
+ * attribute another group's gid to the account. One missing or unreadable group
+ * nulls the whole membership: a list one short answers "not a member" for the
+ * group that decides.
  */
 async function readGroups(
   system: SystemHandle,
@@ -159,23 +134,16 @@ async function readGroups(
 }
 
 /**
- * The named account and every group it is in.
- *
- * `user.query` lists the accounts this system holds; a directory-service account
- * is not among them, and a name it does not list is an error rather than an
- * answer, since an account that does not exist and an account with no access
- * are opposite answers. A failed read is not an error: the share's own layers
- * are still worth returning, and the account's answer says why it is unknown.
- *
- * The primary group is a record on the row and the others a list of record ids;
- * both are resolved through `group.query` because a gid, not a record id, is
- * what an ACL names.
+ * Directory-service accounts are not searched. A name the system does not list
+ * throws, since "no such account" and "no access" are opposite answers; a failed
+ * read does not, so the share's own layers are still returned. Groups are
+ * resolved through `group.query` because an ACL names a gid, not a record id.
  */
 export function readAccount(system: SystemHandle, username: string): Promise<AccountRead> {
   return readAccountWhere(system, ['username', '=', username], `named "${username}"`, username);
 }
 
-/** The account with this uid, read as `readAccount` reads one by name: `app_install`'s run-as user (#52). */
+/** For `app_install`'s run-as user. */
 export function readAccountByUid(system: SystemHandle, uid: number): Promise<AccountRead> {
   return readAccountWhere(system, ['uid', '=', uid], `with user ID ${uid}`, `user ID ${uid}`);
 }
@@ -222,13 +190,8 @@ async function readAccountWhere(
 }
 
 /**
- * What the share and the account say before any ACL is consulted: a disabled
- * share, an account SMB will not authenticate, an NFS mapping that replaces the
- * account's identity, and a read-only switch.
- *
- * The host rules on either protocol are not weighed: they decide which
- * MACHINES may connect, and nothing about an account says which machine it
- * will connect from.
+ * Host rules are not weighed: they decide which machines may connect, and
+ * nothing about an account says which machine it will connect from.
  */
 function gates(layers: ShareLayers, account: Account): Record<Right, Finding[]> {
   const share = shareGates(layers);
@@ -238,11 +201,7 @@ function gates(layers: ShareLayers, account: Account): Record<Right, Finding[]> 
   return { read: both, write: [...both, ...share.writeOnly] };
 }
 
-/**
- * The gates that do not depend on the account: whether the share is enabled,
- * which bars both rights, and whether it is served read-only, which bars
- * writing. They still decide where the account could not be read.
- */
+/** Independent of the account, so they still decide where it could not be read. */
 function shareGates(layers: ShareLayers): { both: Finding[]; writeOnly: Finding[] } {
   const both: Finding[] = [];
   if (layers.enabled === false) both.push(refuse('the share is disabled (enabled false)'));
@@ -253,17 +212,15 @@ function shareGates(layers: ShareLayers): { both: Finding[]; writeOnly: Finding[
   return { both, writeOnly };
 }
 
-/** A switch the system sent no value for. */
 function unreported(what: string): Finding {
   return unknown(`the system reported no value for ${what}`);
 }
 
-/** Whether SMB will authenticate the account at all. */
 function smbAccountGates(account: Account): Finding[] {
   const found: Finding[] = [];
   const name = `account "${account.username}"`;
   if (account.smb === false) {
-    // No tool turns SMB on, so the refusal names where a person does (truenas-mcp#38).
+    // No tool turns SMB on, so the refusal names where a person does.
     const step = webUiSentence(smbAccessStep(account.username));
     found.push(refuse(`${name} is not allowed to use SMB (its smb flag is false). ${step}`));
   }
@@ -273,11 +230,7 @@ function smbAccountGates(account: Account): Finding[] {
   return found;
 }
 
-/**
- * An NFS mapping that replaces the identity a request arrives with. The ACL
- * then answers for the mapped account, which is not read here, so the answer
- * names it rather than weighing this account's entries.
- */
+/** The ACL then answers for the mapped account, which is not read here, so the answer names it. */
 function nfsMappingGates(nfs: NfsExport, account: Account): Finding[] {
   const mapped = (field: string, value: string) =>
     unknown(
@@ -287,9 +240,8 @@ function nfsMappingGates(nfs: NfsExport, account: Account): Finding[] {
   const found: Finding[] = [];
   if (nfs.mapall_user !== null) found.push(mapped('mapall_user', nfs.mapall_user));
   if (nfs.mapall_group !== null) found.push(mapped('mapall_group', nfs.mapall_group));
-  // Root is squashed to an anonymous account unless the export maps it, so
-  // what a request from root arrives as is decided by the server's squashing
-  // rather than by any field here, and the maproot fields alone do not settle it.
+  // What root's requests arrive as is decided by the server's squashing; the
+  // maproot fields alone do not settle it.
   const root = account.uid === null ? null : account.uid === 0;
   if (root !== false) {
     const squashed =
@@ -305,7 +257,6 @@ function nfsMappingGates(nfs: NfsExport, account: Account): Finding[] {
   return found;
 }
 
-/** A share-level ACL entry as a reason names it. */
 function shareEntryLabel(entry: ShareAclEntry, index: number): string {
   const who =
     entry.name ?? entry.sid ?? (entry.id === null ? 'an unnamed principal' : `id ${entry.id}`);
@@ -313,7 +264,6 @@ function shareEntryLabel(entry: ShareAclEntry, index: number): string {
   return `share ACL entry ${index + 1} (${who}: ${access} ${entry.permission ?? 'unreadable'})`;
 }
 
-/** Whether a share-level ACL entry names the account or a group it is in. */
 function shareEntryMatches(entry: ShareAclEntry, account: Account): boolean | null {
   if (entry.kind === 'USER' && entry.id !== null) return isAccount(account, entry.id);
   if (entry.kind === 'GROUP' && entry.id !== null) return inGroup(account, entry.id);
@@ -325,7 +275,6 @@ function shareEntryMatches(entry: ShareAclEntry, account: Account): boolean | nu
   return account.groups?.some((group) => group.sid === entry.sid) ? true : null;
 }
 
-/** Whether a share-level permission includes the right. */
 function shareEntryCovers(permission: string | null, right: Right): boolean | null {
   if (permission === 'FULL' || permission === 'CHANGE') return true;
   if (permission === 'READ') return right === 'read';
@@ -333,11 +282,9 @@ function shareEntryCovers(permission: string | null, right: Right): boolean | nu
 }
 
 /**
- * The SMB share-level ACL, weighed in order as Samba's access check walks it:
- * the first entry naming the account and the right decides, so a deny after an
- * allow that already granted the right changes nothing, and a principal no
- * entry allows is refused. An entry this check cannot place is counted against
- * the answer only where it could have changed it.
+ * Walked in order as Samba's access check walks it: the first entry naming the
+ * account and the right decides, and a principal no entry allows is refused. An
+ * unplaceable entry counts only where it could have changed the answer.
  */
 function shareAclFinding(layers: ShareLayers, account: Account, right: Right): Finding {
   if (layers.shareAcl === null) {
@@ -359,29 +306,23 @@ function shareAclFinding(layers: ShareLayers, account: Account, right: Right): F
   return finding;
 }
 
-/** What a share-level ACL entry that applies answers. */
 function shareEntryEffect(entry: ShareAclEntry, label: string): Finding {
   if (entry.access === 'ALLOWED') return allow(`${label} allows it`);
   if (entry.access === 'DENIED') return refuse(`${label} denies it`);
   return unweighed(label, 'may decide it');
 }
 
-/**
- * An entry that may or may not apply: the answer stands where its effect and
- * the entries after it agree, and is not established where they differ.
- */
+/** An entry that may or may not apply: the answer stands only where both outcomes agree. */
 function eitherWay(effect: Finding, rest: Finding, label: string): Finding {
   if (effect.allowed !== null && effect.allowed === rest.allowed) return rest;
   if (effect.allowed === null) return unweighed(label, 'may decide it');
   return unweighed(label, effect.allowed ? 'may allow it' : 'may deny it');
 }
 
-/** An entry that could have decided the answer and could not be weighed. */
 function unweighed(label: string, could: string): Finding {
   return unknown(`${label} ${could}, and could not be weighed for this account`);
 }
 
-/** A filesystem ACL entry as a reason names it. */
 function aclEntryLabel(entry: AccessEntry, index: number, acl: Acl): string {
   const owner: Record<string, string | null> = {
     'owner@': acl.owner_user,
@@ -406,10 +347,7 @@ const NFS4_KNOWN = new Set([
   'WRITE_OWNER', 'SYNCHRONIZE', 'FULL_CONTROL', 'MODIFY', 'READ', 'TRAVERSE', 'NOPERM',
 ]);
 
-/**
- * Whether an NFS4 entry's permissions include the right, or null where a name
- * is not one this reads.
- */
+/** Null where a permission name is not one this reads. */
 function nfs4Covers(permissions: string[] | null, right: Right): boolean | null {
   if (permissions === null) return null;
   const granting = right === 'read' ? NFS4_READ : NFS4_WRITE;
@@ -417,7 +355,6 @@ function nfs4Covers(permissions: string[] | null, right: Right): boolean | null 
   return permissions.every((name) => NFS4_KNOWN.has(name)) ? false : null;
 }
 
-/** Whether an NFS4 entry names the account, by its tag. */
 function nfs4Matches(entry: AccessEntry, acl: Acl, account: Account): boolean | null {
   switch (entry.tag) {
     case 'owner@':
@@ -436,10 +373,9 @@ function nfs4Matches(entry: AccessEntry, acl: Acl, account: Account): boolean | 
 }
 
 /**
- * An NFS4 ACL, weighed in order: the first entry naming the account and the
- * right decides it, and a right no entry grants is refused. An entry that
- * might have decided and could not be weighed stops the walk, since every
- * entry after it might never have been reached.
+ * First entry naming the account and the right decides. An entry that might
+ * have decided and could not be weighed stops the walk, since the entries
+ * after it might never have been reached.
  */
 function nfs4Finding(acl: Acl, entries: AccessEntry[], account: Account, right: Right): Finding {
   for (const [index, entry] of entries.entries()) {
@@ -456,7 +392,7 @@ function nfs4Finding(acl: Acl, entries: AccessEntry[], account: Account, right: 
 
 const POSIX_TAGS = new Set(['USER_OBJ', 'USER', 'GROUP_OBJ', 'GROUP', 'MASK', 'OTHER']);
 
-/** Whether a POSIX entry's permissions include the right. */
+/** An absent entry (no `MASK`) caps nothing. */
 function posixCovers(entry: AccessEntry | undefined, right: Right): boolean | null {
   if (entry === undefined) return true;
   if (entry.permissions === null) return null;
@@ -464,11 +400,9 @@ function posixCovers(entry: AccessEntry | undefined, right: Right): boolean | nu
 }
 
 /**
- * A POSIX ACL, weighed the way the kernel does: the owner's entry if the
- * account owns the path, else its own named entry, else every group entry it
- * matches — where a match that grants nothing refuses, and does not fall
- * through — else `OTHER`. Every entry but the owner's and `OTHER` is capped by
- * the `MASK` entry where there is one.
+ * As the kernel does: owner, else named user, else every matching group entry
+ * (a match granting nothing refuses rather than falling through), else `OTHER`.
+ * `MASK` caps all but the owner and `OTHER`.
  */
 function posixFinding(acl: Acl, labelled: Labelled[], account: Account, right: Right): Finding {
   const posix: PosixAcl = {
@@ -501,20 +435,17 @@ function posixFinding(acl: Acl, labelled: Labelled[], account: Account, right: R
     : posixDecide(posix, other, false);
 }
 
-/** An entry beside the label a reason names it by. */
 interface Labelled {
   entry: AccessEntry;
   label: string;
 }
 
-/** A POSIX ACL's entries, its `MASK`, and the right being weighed. */
 interface PosixAcl {
   labelled: Labelled[];
   mask: AccessEntry | undefined;
   right: Right;
 }
 
-/** What one POSIX entry gives the right, capped by the `MASK` where `masked`. */
 function posixDecide(posix: PosixAcl, found: Labelled, masked: boolean): Finding {
   const own = posixCovers(found.entry, posix.right);
   const covers = masked ? and3(own, posixCovers(posix.mask, posix.right)) : own;
@@ -524,11 +455,7 @@ function posixDecide(posix: PosixAcl, found: Labelled, masked: boolean): Finding
   return refuse(`${found.label} does not allow it${capped}`);
 }
 
-/**
- * The group class of a POSIX ACL, or null where no group entry names the
- * account. Any matching entry that grants the right is enough; a match that
- * grants nothing refuses rather than falling through to `OTHER`.
- */
+/** Null where no group entry names the account, so `OTHER` decides. */
 function posixGroupClass(posix: PosixAcl, acl: Acl, account: Account): Finding | null {
   const candidates = posix.labelled
     .filter((found) => found.entry.tag === 'GROUP_OBJ' || found.entry.tag === 'GROUP')
@@ -551,7 +478,6 @@ function posixGroupClass(posix: PosixAcl, acl: Acl, account: Account): Finding |
   return matched.find((finding) => finding.allowed === null) ?? matched[0];
 }
 
-/** The filesystem ACL on the path, for one right. */
 function aclFinding(
   layers: Pick<ShareLayers, 'acl' | 'aclError'>,
   account: Account,
@@ -571,10 +497,8 @@ function aclFinding(
   if (acl.type !== 'POSIX1E') {
     return unknown("the system named no ACL type the filesystem ACL's entries can be weighed in");
   }
-  // A POSIX `default` entry never applies to the path itself, and one whose
-  // kind could not be read might be either. An entry whose tag is not one this
-  // weighs might be the `MASK` or the account's own entry, either of which
-  // changes the answer for every account.
+  // A `default` entry never applies to the path itself. An unknown tag might be
+  // the `MASK` or the account's own entry, so it cannot be skipped.
   if (acl.entries.some((entry) => entry.children_only === null)) {
     return unknown('an entry of the filesystem ACL could not be told apart from a default entry');
   }
@@ -582,15 +506,14 @@ function aclFinding(
   if (untagged >= 0) {
     return unweighed(aclEntryLabel(acl.entries[untagged], untagged, acl), 'may decide it');
   }
-  // Labelled before the default entries are dropped, so a reason names an entry
-  // by its position in `acl.entries` as the result reports it.
+  // Labelled before default entries are dropped, so positions match the result's `acl.entries`.
   const labelled = acl.entries
     .map((entry, index) => ({ entry, label: aclEntryLabel(entry, index, acl) }))
     .filter(({ entry }) => entry.children_only === false);
   return posixFinding(acl, labelled, account, right);
 }
 
-/** Every layer's say on one right, folded into one answer. */
+/** A refusal outranks an unknown. */
 function combine(findings: Finding[]): RightAnswer {
   const reasons = (list: Finding[]) =>
     list.flatMap((finding) => (finding.reason === null ? [] : [finding.reason]));
@@ -601,14 +524,13 @@ function combine(findings: Finding[]): RightAnswer {
   return { allowed: true, reasons: reasons(findings) };
 }
 
-/** The level a caller asked for, from the two rights. */
 function level(read: boolean | null, write: boolean | null): AccountAccess['access'] {
   if (read === null || write === null) return 'UNKNOWN';
   if (read) return write ? 'READ_WRITE' : 'READ';
   return write ? 'WRITE_ONLY' : 'NONE';
 }
 
-/** The answer for an account that could not be read, beside the gates that refuse everyone. */
+/** Gates that refuse everyone still refuse an account that could not be read. */
 function unreadAccount(read: { username: string; error: string }, both: Finding[], writeOnly: Finding[]): AccountAccess {
   const unread = unknown(read.error);
   const readAnswer = combine([...both, unread]);
@@ -623,7 +545,6 @@ function unreadAccount(read: { username: string; error: string }, both: Finding[
   };
 }
 
-/** The `account` section's shape, from an account and its two answers. */
 function answered(account: Account, answers: Record<Right, RightAnswer>): AccountAccess {
   return {
     username: account.username,
@@ -635,27 +556,18 @@ function answered(account: Account, answers: Record<Right, RightAnswer>): Accoun
   };
 }
 
-/** What `smb_share_create` weighs an account through before the share exists. */
+/** Null `enabled`/`readOnly`: the create sends none. */
 export interface PlannedSmbShare {
-  /** What the create sends as `enabled`, or null where it sends none. */
   enabled: boolean | null;
-  /** What the create sends as `readonly`, or null where it sends none. */
   readOnly: boolean | null;
   acl: Acl | null;
   aclError: string | null;
 }
 
 /**
- * An account's access to an SMB share that `smb_share_create` is about to make
- * (truenas-mcp#35): the account's own SMB gates and the filesystem ACL on the
- * path, which exist before the share does.
- *
- * The share-level ACL is NOT weighed, because a share that does not exist yet
- * has none to read; the plan says so beside the answer. A `readonly` the create
- * does not send is the system's default, which is not read, so it leaves the
- * write answer unknown rather than allowed. An `enabled: false` refuses both
- * rights, as a disabled share does in `share_access`; an `enabled` not sent is
- * not weighed, and the plan says its answers are for the share switched on.
+ * For a share `smb_share_create` is about to make. No share-level ACL exists
+ * yet, so none is weighed. A `readonly` not sent is the system's unread
+ * default, so writing stays unknown; an `enabled` not sent is not weighed.
  */
 export function plannedSmbAccess(share: PlannedSmbShare, read: AccountRead): AccountAccess {
   const both: Finding[] = [];
@@ -678,11 +590,7 @@ export function plannedSmbAccess(share: PlannedSmbShare, read: AccountRead): Acc
   return answered(account, answers);
 }
 
-/**
- * An account's access to a path through its filesystem ACL alone, with no share
- * in front of it: what an app's run-as account reaches in a folder attached to
- * it (`app_install`, #52).
- */
+/** The filesystem ACL alone, with no share in front: an app's run-as user on a folder. */
 export function pathAccess(layers: Pick<ShareLayers, 'acl' | 'aclError'>, read: AccountRead): AccountAccess {
   if (!('account' in read)) return unreadAccount(read, [], []);
   const account = read.account;
@@ -692,18 +600,14 @@ export function pathAccess(layers: Pick<ShareLayers, 'acl' | 'aclError'>, read: 
   return answered(account, answers);
 }
 
-/** The account's access to the share, weighed through every layer. */
 export function accountAccess(layers: ShareLayers, read: AccountRead): AccountAccess {
   if (!('account' in read)) {
-    // A share that refuses everyone refuses this account too, read or not.
     const share = shareGates(layers);
     return unreadAccount(read, share.both, share.writeOnly);
   }
   const account = read.account;
   const gated = gates(layers, account);
-  // A mapping that replaces the account's identity leaves its ACL entries with
-  // nothing to say: a refusal of this account there is not a refusal of the
-  // identity the request actually arrives as.
+  // Under an identity mapping the ACL answers for the mapped identity, not this account.
   const mapped = layers.nfs !== null && nfsMappingGates(layers.nfs, account).length > 0;
   const answers = Object.fromEntries(
     RIGHTS.map((right) => {

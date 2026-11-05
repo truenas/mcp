@@ -2,8 +2,8 @@
 
 A Yarn 4 workspace with two packages, each with its own conventions:
 
-- `packages/base` (`@truenas/mcp-base`): the core library. Its `CLAUDE.md` is
-  the reference for the catalog and the design decisions behind it.
+- `packages/base` (`@truenas/mcp-base`): the core library. Its `CLAUDE.md` holds
+  the conventions and rules for changing the catalog, by topic.
 - `packages/server` (`@truenas/mcp`): the standalone stdio server over the base.
 
 The server depends on the base through `workspace:*` and reads its `dist/`, so

@@ -3,13 +3,7 @@ import { Role } from '@/interfaces';
 import { fakeSystem, failingSystem } from '@/testing/fake-systems';
 import { scheduledTaskSetSchedule } from '@/tools/index';
 
-/**
- * `scheduled_task_set_schedule`'s tests live here rather than in
- * `tasks.spec.ts`, which is the #87 split exception CHECKED rather than felt:
- * `tasks.spec.ts` is 1,352 lines and this block is several hundred more, so the
- * merged file would cross the 1,500-line trigger. The split is by tool, as
- * `scheduled-task-set-enabled.spec.ts` already is.
- */
+/** Split out of `tasks.spec.ts` by tool, to keep that file under 1,500 lines. */
 
 const RETENTION = 'pool.snapshottask.update_will_change_retention_for';
 
@@ -633,7 +627,7 @@ describe('scheduled_task_set_schedule', () => {
       const { ctx, call } = system(snapshots);
       const steps = await scheduledTaskSetSchedule.plan(ctx, toThree(snapshots));
       expect(call).toHaveBeenCalledWith(RETENTION, [3, { schedule: AT_THREE }]);
-      // Not a step: `execute` does not make it (#119).
+      // Not a step: `execute` does not make it.
       expect(steps.map((step) => step.method)).not.toContain(RETENTION);
     });
 
@@ -715,7 +709,7 @@ describe('scheduled_task_set_schedule', () => {
 
   describe('what the plan and the result leave out', () => {
     it("does not repeat a cron job's command, which can hold an inlined secret, in the plan or the result", async () => {
-      // #121, kept by truenas-mcp#71: not in any step, the card's line included.
+      // Not in any step, the card's line included.
       const { ctx } = system(cron);
       const plan = JSON.stringify(await scheduledTaskSetSchedule.plan(ctx, toThree(cron)));
       expect(plan).not.toContain('hunter2');

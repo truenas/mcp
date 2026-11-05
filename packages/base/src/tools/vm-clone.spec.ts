@@ -5,19 +5,9 @@ import type { PlanStep, SystemHandle, ToolContext } from '@/catalog/tool';
 import { vmClone } from '@/tools/index';
 
 /**
- * `vm_clone`'s tests live here rather than in `vms.spec.ts` under the #87 split
- * trigger, measured rather than felt: `vms.spec.ts` is 840 lines and this block
- * is 671, so the merged file comes to 1,511 and crosses 1,500 as it did at #121
- * and when the three power tools arrived. They were written in `vms.spec.ts`
- * first, on an estimate of the block's size that came in 11 lines under the
- * trigger — the number is what decides and it was re-checked once the block was
- * written. The three listing tools stay in `vms.spec.ts`; re-homing tests this
- * ticket did not touch is a separate change.
- *
- * The fake system is local to this file, as `vm-start.spec.ts`'s is:
- * `src/testing/fake-systems.ts` stubs `query` off one method→response map, and
- * most of what is tested here is two reads of `vm.query` answering DIFFERENTLY —
- * before the clone and after it — which one map cannot express.
+ * The fake system is local: `src/testing/fake-systems.ts` stubs `query` off one
+ * method→response map, and most of what is tested here is two reads of
+ * `vm.query` answering differently, before the clone and after it.
  */
 describe('vm_clone', () => {
   /** A libvirt-backed VM as `vm.query` answers with one. */
@@ -130,9 +120,9 @@ describe('vm_clone', () => {
 
   describe('description', () => {
     it('says nothing in this catalog deletes the clone', () => {
-      // #153's trap: `reversible` beside an operation that plainly removes
-      // nothing invites the reading "undoing this is easy", and undoing a clone
-      // means deleting a VM and its zvols, which no tool here does.
+      // `reversible` beside an operation that removes nothing invites the
+      // reading "undoing this is easy"; undoing a clone means deleting a VM and
+      // its zvols, which no tool here does.
       expect(vmClone.description).toContain(
         'NOTHING IN THIS CATALOG DELETES THE CLONE, OR ITS ZVOLS, OR THE SOURCE MACHINE',
       );
@@ -306,7 +296,7 @@ describe('vm_clone', () => {
 
       it('asserts no unit for those numbers', async () => {
         // `vm_devices` reports `zvol_volsize` unsuffixed on the same ground: the
-        // API declares a bare number and a suffix would be a claim (#96).
+        // API declares a bare number and a suffix would be a claim.
         expect(await planText({ devices: { rows: [zvol('tank/builder-0', 20)] } })).toContain(
           'THE API DECLARES NO UNIT FOR THOSE NUMBERS',
         );
@@ -507,7 +497,7 @@ describe('vm_clone', () => {
     });
 
     it('marks a running machine unconfirmed rather than refusing or reassuring', async () => {
-      // #154's finding: a reassuring guess is the costly direction, and the
+      // A reassuring guess is the costly direction, and the
       // reverse would refuse a plan the middleware would have accepted.
       const text = await planText({ reads: [{ rows: [vm({ status: { state: 'RUNNING' } })] }] });
       expect(text).toContain('IT READ AS `RUNNING` WHEN THIS PLAN WAS MADE');

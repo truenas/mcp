@@ -16,82 +16,29 @@ import {
 } from '@/tools/common';
 
 /**
- * Certificates family: which certificates this system holds, and when each one
- * stops being valid — and, through `certificate_csr_create`, a signing request
- * whose private key the system generates and keeps.
+ * Certificates family: the certificates a system holds and when each expires,
+ * and `certificate_csr_create`, whose private key the system generates and
+ * keeps.
  *
- * `certificate.query` answers all of it in one call and carries an `entity` in
- * the client's own call directory for the version this is written against, so
- * `name`, `common`, `san`, `from`, `until` and `expired` are read as declared
- * fields — as the interface and network-configuration payloads are in
- * `network.ts`. What is read defensively here is the CONTENT of those fields,
- * not their names: a date the middleware formatted is still text this file has
- * to parse, and `issuerName` below is the one field with no declaration behind
- * it at all.
- *
- * The mapping is an allowlist, as in `pools.ts` and `network.ts`. A raw
- * certificate row carries the PEM certificate, its private key, the CSR, the
- * ACME account and authenticator configuration, the full chain, the key length
- * and type, and every component of the subject separately — on every
- * certificate on the system. Only the fields named below survive, so neither a
- * private key nor a field a later TrueNAS release adds can reach a caller
- * without a change to this file.
+ * A certificate row carries the PEM, its private key, the CSR and ACME
+ * configuration; only the fields named here may reach a caller.
  */
 
-/**
- * Two guards come from `common.ts` and both matter here. `textOrNull` reads the
- * subject components, which the middleware sends as `""` where a certificate
- * does not carry them. `textList` keeps an empty SAN list distinct from a
- * missing one: a certificate that reported an empty list carries no alternative
- * name, and one that reported no list said nothing about them.
- */
-
-/** Month names in the order the C `asctime` format abbreviates them. */
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
 
-/**
- * A timestamp that ends in an explicit zone — `Z`, or an offset in either of
- * the two spellings. `Date.parse` is well defined on these and is used for
- * them; every other form below is read here rather than handed to it.
- */
+/** An explicit zone, where `Date.parse` is well defined. */
 const ZONED = /(?:Z|[+-]\d{2}:?\d{2})$/i;
 
-/** ISO 8601 carrying no zone, including the date-only form. */
 const BARE_ISO = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?$/;
 
-/**
- * The C library's `asctime` form, which is what the middleware's own date
- * formatting produces: `Mon Feb 24 12:00:00 2025`, with a single-digit day
- * padded by a second space.
- */
+/** The C `asctime` form the middleware formats with: `Mon Feb  4 12:00:00 2025`. */
 const ASCTIME = /^[A-Za-z]{3} ([A-Za-z]{3}) {1,2}(\d{1,2}) (\d{2}):(\d{2}):(\d{2}) (\d{4})$/;
 
 /**
- * A validity date as milliseconds since the epoch, or null where the text was
- * not a form this reads.
- *
- * The middleware sends these as formatted text rather than as a timestamp, and
- * the spelling is not guaranteed — (unconfirmed) against a live system, which
- * is why `not_before` and `not_after` are also returned verbatim beside the day
- * count computed from them rather than replaced by it.
- *
- * A ZONE-LESS timestamp is read as UTC, and that is the whole reason this is
- * not one call to `Date.parse`. An x509 validity date IS UTC — the certificate
- * encodes it that way and the middleware formats it without saying so — while
- * ECMAScript defines a zone-less date-and-time string as LOCAL time, so
- * `Date.parse` would move every expiry by the offset of whatever machine this
- * happens to run on. Up to fourteen hours, silently, in whichever direction
- * that machine's zone lies, which is enough to move a day count across a
- * boundary. `tasks.ts` refuses to read such a string at all for the same
- * reason; here it cannot refuse, because the string is the system's own answer
- * rather than a caller's argument, so it is read in the zone it was written in.
- *
- * Nothing checks that the components name a date that exists, unlike the
- * caller-supplied bound in `tasks.ts`: this value comes from a certificate the
- * system parsed rather than from something a caller typed, and a middleware
- * sending `2026-02-30` is a fault of a different kind from a user mistyping
- * one. A date that rolls over is reported as the instant it rolls to, beside
- * the text it was read from.
+ * (unconfirmed) The date spelling is not guaranteed, so the text is also
+ * returned verbatim. A zone-less timestamp is read as UTC, which an x509 date
+ * is; `Date.parse` would read it as local time and shift the day count. A date
+ * that does not exist (`2026-02-30`) rolls over rather than being refused.
  */
 function instantOf(text: string | null): number | null {
   if (text === null) return null;
@@ -101,8 +48,7 @@ function instantOf(text: string | null): number | null {
   }
   const iso = BARE_ISO.exec(text);
   if (iso !== null) {
-    // The time groups are absent on the date-only form, where midnight UTC is
-    // what ECMAScript itself reads that form as.
+    // A date-only form is midnight UTC, as ECMAScript reads it too.
     return Date.UTC(
       Number(iso[1]),
       Number(iso[2]) - 1,
@@ -115,8 +61,6 @@ function instantOf(text: string | null): number | null {
   const asctime = ASCTIME.exec(text);
   if (asctime === null) return null;
   const month = MONTHS.indexOf(asctime[1].toLowerCase());
-  // A three-letter word in the month's position that is not a month name means
-  // this is not the form it looked like.
   if (month < 0) return null;
   return Date.UTC(
     Number(asctime[6]),
@@ -128,49 +72,17 @@ function instantOf(text: string | null): number | null {
   );
 }
 
-/** Milliseconds in a day. */
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-/**
- * Whole days from now until the certificate stops being valid, or null where no
- * expiry date could be read.
- *
- * Floored, so the number is days the certificate has LEFT rather than days
- * rounded to the nearest: `0` is a certificate that expires within the next
- * twenty-four hours and has not expired yet, and anything negative has already
- * expired — which is what makes an expired certificate answer a non-positive
- * number instead of dropping out of a result that is asked for the ones
- * expiring soon.
- */
+/** Floored: 0 expires within a day, negative has already expired. */
 function daysUntil(expiry: number | null, now: number): number | null {
   return expiry === null ? null : Math.floor((expiry - now) / DAY_MS);
 }
 
 /**
- * The issuer, as the system named it, or null where it named none.
- *
- * The one field here with no declaration behind it. The pinned client declares
- * NO `issuer` on a certificate entry — not on the version this is written
- * against and not on any of the seven others it carries — so it is read off the
- * row rather than taken from the type, the way every field in `network.ts` is
- * read.
- *
- * It is read at all because the middleware has historically added an issuer
- * when it READS a certificate, which is exactly the kind of field a type
- * generated from the stored model does not carry — `hostname_local` in
- * `network.ts` is the same shape of fact, and is read there with the same
- * reasoning. A release that sends one is reported; a release that does not
- * costs a null rather than a wrong value.
- *
- * An issuer the system names as an object rather than as text is reported by
- * that object's `name`, which is how a certificate authority is named
- * everywhere else in the API. Any other shape names no issuer this tool can
- * report.
- *
- * NULL IS THEREFORE "THIS SYSTEM REPORTED NO ISSUER" AND NEVER "SELF-SIGNED",
- * and the tool's description says so: the two are not distinguishable from
- * here, and reporting a certificate signed by a CA this tool simply could not
- * read as self-signed would be worse than reporting nothing.
+ * The client declares no `issuer` on a certificate entry, but the middleware
+ * has added one when reading a certificate, so it is read off the row: as text,
+ * or as an object's `name`. Null is "no issuer reported", never "self-signed".
  */
 function issuerName(row: object): string | null {
   const issuer = (row as Record<string, unknown>)['issuer'];
@@ -181,17 +93,8 @@ function issuerName(row: object): string | null {
 }
 
 /**
- * How far ahead the caller asked to look, in days, or null where it asked for
- * everything.
- *
- * Strict rather than lenient, as `tasks_recent_runs` is about `since` and for
- * the same reason, which is sharper here than it is there: a bound that is
- * quietly ignored returns EVERY certificate on the system under a call that
- * asked for the ones expiring soon, and a model reading that answer will report
- * every certificate as expiring within the window. Answering more than was
- * asked for is the dangerous direction, so an argument that cannot be read
- * stops the call rather than widening it. Null and undefined are the argument
- * being absent, which is a caller asking for all of them.
+ * Strict: a bound quietly ignored would return every certificate under a call
+ * asking for the ones expiring soon, which reads as all of them expiring.
  */
 function withinDays(raw: unknown): number | null {
   if (raw == null) return null;
@@ -266,16 +169,10 @@ export const certificatesList: ReadOnlyTool = {
   requiredRole: Role.ReadOnly,
   mutating: false,
   async handler({ system }, args) {
-    // Read before the query is issued, so a threshold that cannot be read stops
-    // the call rather than spending it.
     const threshold = withinDays(args['expiring_within_days']);
-    // No filters and no options: a certificate listing is a handful of rows on
-    // any system, and the threshold is applied against a day count the
-    // middleware has no notion of comparing, so there is no filter that could
-    // express it.
+    // Unfiltered: no middleware filter can express a day count.
     const certificates = await firstValueFrom(system.client.api.query('certificate.query'));
-    // One reading of the clock for the whole result, so that two certificates
-    // expiring at the same instant cannot answer different day counts.
+    // One clock reading, so equal expiries answer equal day counts.
     const now = Date.now();
     const rows = certificates.map((certificate) => ({
       name: textOrNull(certificate.name),
@@ -288,22 +185,14 @@ export const certificatesList: ReadOnlyTool = {
       expired: certificate.expired,
     }));
     if (threshold === null) return rows;
-    // A row with no day count is dropped rather than kept: the caller asked for
-    // the certificates inside a window, and one whose expiry cannot be read is
-    // not known to be inside it. The description says so, and says which call
-    // finds them.
+    // An unreadable expiry is not known to be inside the window, so it is dropped.
     return rows.filter((row) => row.days_until_expiry !== null && row.days_until_expiry <= threshold);
   },
 };
 
-/** The create's argument, typed off the job method (#91). */
 type CertificateCreateArgs = JobParams<ApiSurface, 'certificate.create'>[0];
 
-/**
- * The values `certificate_csr_create` accepts for its enumerated fields, as a
- * `Record` over the create's declared unions (#190): a value the client adds or
- * drops fails to compile rather than being silently refused or accepted.
- */
+/** `Record`s over the declared unions, so a value the client adds or drops fails to compile. */
 const KEY_TYPES: Record<NonNullable<CertificateCreateArgs['key_type']>, true> = { RSA: true, EC: true };
 const KEY_LENGTHS: Record<NonNullable<CertificateCreateArgs['key_length']>, true> = { 2048: true, 4096: true };
 const EC_CURVES: Record<NonNullable<CertificateCreateArgs['ec_curve']>, true> = {
@@ -319,12 +208,11 @@ const DIGESTS: Record<NonNullable<CertificateCreateArgs['digest_algorithm']>, tr
   SHA512: true,
 };
 
-/** The subject fields, by argument name, in the order the plan states them. */
+/** In the order the plan states them. */
 const SUBJECT_FIELDS = ['country', 'state', 'city', 'organization', 'organizational_unit', 'email'] as const;
 
 type SubjectField = (typeof SUBJECT_FIELDS)[number];
 
-/** How the create's arguments are named in the plan, which an approver reads. */
 const SUBJECT_LABELS: Record<SubjectField, string> = {
   country: 'country',
   state: 'state or province',
@@ -346,7 +234,6 @@ interface CsrRequest {
   subject: Partial<Record<SubjectField, string>>;
 }
 
-/** A text argument that is optional, and non-empty where given. */
 function optionalText(args: Record<string, unknown>, key: string): string | null {
   const value = args[key];
   if (value === undefined || value === null) return null;
@@ -355,10 +242,8 @@ function optionalText(args: Record<string, unknown>, key: string): string | null
 }
 
 /**
- * An enumerated argument, checked against the `Record` of the values the create
- * declares. `kind` is the type the values are: a `Record`'s keys are strings, so
- * `Object.hasOwn` alone would accept `"4096"` for a numeric choice and send the
- * string.
+ * `kind` is needed because a `Record`'s keys are strings: `Object.hasOwn` alone
+ * would accept `"4096"` for a numeric choice and send the string.
  */
 function optionalChoice<T extends string | number>(
   args: Record<string, unknown>,
@@ -406,10 +291,8 @@ function parseCsrRequest(args: Record<string, unknown>): CsrRequest {
   const keyType = optionalChoice(args, 'key_type', KEY_TYPES, 'string');
   const keyLength = optionalChoice(args, 'key_length', KEY_LENGTHS, 'number');
   const ecCurve = optionalChoice(args, 'ec_curve', EC_CURVES, 'string');
-  // Refused rather than left to the middleware, which would otherwise pick a
-  // default for whichever of the two it ignores. Each is accepted only beside
-  // the key type it describes, NAMED — the default key type is not stated by
-  // the surface, so an omitted one cannot be read as either.
+  // Each only beside its key type, named: the surface does not state the
+  // default key type, so an omitted one cannot be read as either.
   if (keyLength !== null && keyType !== 'RSA') {
     throw new Error('"key_length" applies to an RSA key only, and is accepted only beside "key_type": "RSA"');
   }
@@ -433,7 +316,7 @@ function parseCsrRequest(args: Record<string, unknown>): CsrRequest {
   };
 }
 
-/** The arguments as passed, under their own names, for the confirmation token and the result. */
+/** For the confirmation token and the result. */
 function csrArgs(request: CsrRequest): Record<string, unknown> {
   const args: Record<string, unknown> = { name: request.name };
   if (request.common !== null) args['common'] = request.common;
@@ -445,11 +328,7 @@ function csrArgs(request: CsrRequest): Record<string, unknown> {
   return { ...args, ...request.subject };
 }
 
-/**
- * The create's params, built in one place so the plan step names exactly the
- * call `execute` makes. `create_type` is always `CERTIFICATE_CREATE_CSR`, and
- * nothing but the fields named here is ever sent.
- */
+/** Shared by the plan step and `execute`, so the step names exactly the call made. */
 function csrParams(request: CsrRequest): JobParams<ApiSurface, 'certificate.create'> {
   const create: CertificateCreateArgs = { name: request.name, create_type: 'CERTIFICATE_CREATE_CSR' };
   if (request.common !== null) create.common = request.common;
@@ -462,15 +341,9 @@ function csrParams(request: CsrRequest): JobParams<ApiSurface, 'certificate.crea
 }
 
 /**
- * Whether the system already holds a certificate under this name, read through
- * an allowlist of the two fields this check needs.
- *
- * A `certificate.query` row carries the private key of every certificate on the
- * system, so `select` asks for `id` and `name` alone — and the row is still read
- * by name rather than forwarded, because a projected row comes back padded where
- * the system is a version ahead of the client (#115). The name is checked on the
- * response and not only asked for in the filter, since a filter that did not
- * apply comes back as the whole table (#121).
+ * A row carries the private key, so `select` narrows it, and only `name` is
+ * read: a newer system pads a projected row. The name is checked on the
+ * response, since an unrecognised filter is dropped, not refused.
  */
 async function nameInUse(ctx: ToolContext, name: string): Promise<boolean> {
   const rows: unknown = await firstValueFrom(
@@ -480,7 +353,6 @@ async function nameInUse(ctx: ToolContext, name: string): Promise<boolean> {
   return rows.some((row) => textOrNull(recordOrNull(row)?.['name']) === name);
 }
 
-/** What the plan says the request will carry, field by field, claiming nothing for what is not sent. */
 function subjectSentence(request: CsrRequest): string {
   const parts = [
     `common name ${request.common === null ? 'not set' : JSON.stringify(request.common)}`,
@@ -498,7 +370,6 @@ function subjectSentence(request: CsrRequest): string {
   return ` Subject: ${parts.join('; ')}. ${san}`;
 }
 
-/** What the plan says about the key and digest, naming the default only as unstated. */
 function keySentence(request: CsrRequest): string {
   const unstated = "not sent, so the system's default applies, which this API surface does not state";
   const key =
@@ -511,23 +382,15 @@ function keySentence(request: CsrRequest): string {
   return ` ${key} ${digest}`;
 }
 
-/**
- * The states this tool reads as a job having succeeded. Its own, as every
- * job-backed tool's is (#161), and passed to `watchJob` rather than shared.
- */
 const CSR_JOB_SUCCESS_STATES = new Set(['SUCCESS', 'FINISHED']);
 
-/** How long `certificate_csr_create` watches its job: a ceiling on its patience, not an estimate (#122). */
 const CSR_WATCH_MS = 30_000;
 
-/** The same bound in the unit the result reports it in. */
 const CSR_WATCH_SECONDS = CSR_WATCH_MS / 1000;
 
 /**
- * What the result reads off the job's answer. THE ENTRY IS READ BY NAMED FIELD
- * AND NEVER SPREAD: the job answers with the whole new certificate entry, and
- * that entry carries `privatekey` — the key this tool exists to keep on the
- * system — and `privatekey_path` beside the CSR.
+ * Read by named field, never spread: the job's answer is the whole new entry,
+ * including `privatekey` and `privatekey_path`.
  */
 interface CsrResult {
   certificate_id: number | null;
@@ -537,7 +400,7 @@ interface CsrResult {
 
 type WatchedCsrJob = WatchedJob & CsrResult;
 
-/** The three fields, read only where the job was established to have ended. */
+/** Read only where the job was established to have ended. */
 function csrResult(record: Record<string, unknown> | null, ended: boolean): CsrResult {
   const entry = ended ? recordOrNull(record?.['result']) : null;
   return {
@@ -621,8 +484,7 @@ export const certificateCsrCreate: MutatingTool = {
   },
   requiredRole: Role.Full,
   mutating: true,
-  // One new entry, and nothing existing is deleted or changed. Undoing it is a
-  // deletion no tool here makes, which the description says (#153).
+  // Nothing existing is deleted or changed; no tool here deletes the new entry.
   destructiveness: 'reversible',
   normalizeArgs(rawArgs) {
     return csrArgs(parseCsrRequest(rawArgs));

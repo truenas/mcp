@@ -4,11 +4,6 @@ import { Role } from '@/interfaces';
 import { ApiSurface, MutatingTool, PlanStep, ReadOnlyTool, ToolContext } from '@/catalog/tool';
 import { agreement, booleanOrNull, errorText, recordOrNull, textOrNull } from '@/tools/common';
 
-/**
- * The system's own health verdict. `system_info` and the storage tools describe
- * what a system *is*; this reports what it is *complaining about*, already
- * computed by the middleware rather than inferred from capacity numbers.
- */
 export const alertsList: ReadOnlyTool = {
   name: 'alerts_list',
   description:
@@ -28,19 +23,14 @@ export const alertsList: ReadOnlyTool = {
   async handler({ system }) {
     const alerts = await firstValueFrom(system.client.api.call('alert.list'));
     return alerts.map((alert) => ({
-      // The identifier `alert.dismiss` and `alert.restore` take, added by #119
-      // so that a caller can name the alert those tools want. It is reported
-      // beside `id` rather than instead of it: the two are separate required
-      // fields of the middleware's own alert, and only this one addresses an
-      // alert on one system.
+      // What `alert.dismiss`/`alert.restore` take; `id` is a separate field
+      // that does not name one system's alert.
       uuid: alert.uuid,
       id: alert.id,
-      // The middleware's own class identifier, e.g. `ZpoolCapacityWarning`.
       klass: alert.klass,
       level: alert.level,
-      // The rendered message. Null when the middleware could not format it;
-      // the raw `text` template it falls back from carries unsubstituted
-      // placeholders, so it is not a useful substitute and is not surfaced.
+      // Null when the middleware could not format it. The raw `text` template
+      // carries unsubstituted placeholders, so it is not surfaced instead.
       formatted: alert.formatted,
       datetime: alert.datetime,
       dismissed: alert.dismissed,
@@ -48,69 +38,29 @@ export const alertsList: ReadOnlyTool = {
   },
 };
 
-/**
- * `alert_settings`: where this system sends its alerts, and which alert classes
- * have been configured away from their defaults.
+/*
+ * `alert_settings`: `alertservice.query` is the answer; `alertclasses.config`
+ * is supplementary and may fail into `failures` without failing the tool.
+ * (`alert.list_policies` only lists the policy vocabulary, not per-class state.)
  *
- * `alerts_list` above says what the system is complaining about. This says
- * whether anyone would ever hear it — a system whose only destination was
- * removed months ago, or whose noisiest class was set to `NEVER`, is
- * indistinguishable through `alerts_list` from one that is simply quiet.
- *
- * Two reads, and only the first is the answer. `alertservice.query` holds the
- * destinations; `alertclasses.config` holds the per-class settings and is
- * supplementary, because a system whose class settings could not be read still
- * has the half of the answer that says whether an alert leaves the machine at
- * all. `failures` is what stops the missing half reading as "nothing
- * overridden", the way it does in `network.ts` and `block.ts`.
- *
- * BOTH METHODS ARE IN THE PINNED CLIENT'S CALL DIRECTORY, against the ticket's
- * (unconfirmed) design note that `alertservice.query` was absent from it — that
- * note read an endpoint enum, and the directory is the wider list. What the note
- * got wrong in the other direction is `alert.list_policies`, offered there as
- * the per-class read: it is present, and it answers `string[]` — the vocabulary
- * of valid policy names, the same four this tool's description names, and
- * nothing about any particular class. `alertclasses.config` is the per-class
- * one, and it is not called for the vocabulary because the vocabulary is not a
- * per-system fact and a caller cannot act on it.
- *
- * A DESTINATION'S `attributes` IS ALMOST ENTIRELY SECRET MATERIAL. The client's
- * own type names ten destination shapes carrying, between them, an SNS access
- * key and secret key, an InfluxDB password, Mattermost and Slack webhook URLs, a
- * PagerDuty service key, OpsGenie and VictorOps API keys and a Telegram bot
- * token. So the mapping below is an ALLOWLIST, as in `credentials.ts` and
- * `certificates.ts`, and for the same sharper reason those files give: a copy
- * with the known secret fields removed would leak the next destination type's
- * secret the day TrueNAS adds one. `attributes` is read for exactly one string,
- * its `type`, and nothing else within it can reach a caller without a change to
- * this file.
+ * A destination's `attributes` is almost entirely secret material (webhook URLs,
+ * API keys, passwords, bot tokens). It is read for its `type` alone, by an
+ * allowlist, so a destination type TrueNAS adds later cannot leak its secret.
  */
 
-/**
- * `recordOrNull` from `common.ts` is what stops a reported-as-null `attributes`
- * being indexed, and what keeps a list from being read as a record: the two
- * things read through it here — a destination's `attributes` and the per-class
- * settings map — are records, and reading a list as one would answer null for
- * every field rather than saying the shape was not what this tool reads.
- */
-
-/** The one supplementary read of this tool, named for the field it fills. */
 interface SettingsFailure {
   source: 'class_overrides';
   error: string;
 }
 
-/** A read that produced a value, or the failure that stopped it. */
 interface Attempt<T> {
   value: T | null;
   failure: SettingsFailure | null;
 }
 
 /**
- * The supplementary read, with a failure caught and named rather than thrown.
- *
- * The read is passed as a thunk so that the call is made inside the `try`, which
- * keeps this correct for a read that throws before it returns a promise at all.
+ * The supplementary read, its failure caught and named. A thunk, so a read that
+ * throws before returning a promise is caught too.
  */
 async function attempt<T>(
   source: SettingsFailure['source'],
@@ -124,23 +74,10 @@ async function attempt<T>(
 }
 
 /**
- * The destination's type as the system spells it — `Mail`, `Slack`,
- * `PagerDuty` — or null where it named none this tool could read.
- *
- * Read off the row rather than taken from the client's type, because its PLACE
- * has moved across releases while its spelling has not: the version the pinned
- * client describes carries it inside `attributes`, and releases before it carry
- * a top-level `type` beside a separately named attribute object. Both are read,
- * in that order, and neither reading carries anything else out of `attributes`.
- *
- * `type__title` is deliberately not read. It is the DISPLAY title of this same
- * fact in a different vocabulary, so falling back to it would put two spellings
- * in one field with nothing on the row to say which of them arrived.
- *
- * NULL IS "THIS SYSTEM NAMED NO TYPE THIS TOOL COULD READ" AND NEVER "A
- * DESTINATION WITH NO TYPE". Every alert service has one — it is what decides
- * where the alert goes — so a null here is a destination worth looking at
- * directly rather than one that is somehow typeless.
+ * The destination's type, or null where none could be read. Its place moved
+ * across releases (inside `attributes` on the pinned surface, top-level `type`
+ * before it), so both are read. `type__title` is a display title in a different
+ * vocabulary and is deliberately not a fallback.
  */
 function destinationType(row: object): string | null {
   const record = row as Record<string, unknown>;
@@ -149,7 +86,6 @@ function destinationType(row: object): string | null {
   );
 }
 
-/** One alert class the system holds a per-class setting for. */
 interface ClassOverrideRow {
   class: string;
   policy: string | null;
@@ -158,25 +94,10 @@ interface ClassOverrideRow {
 }
 
 /**
- * Every alert class carrying a stored per-class setting, or null where the
- * settings could not be read at all.
- *
- * Null covers the read that failed and the response that held no settings map,
- * which are the same fact to a caller: the per-class settings cannot be stated.
- * Neither is the empty list of a system that has overridden nothing, and
- * `failures` is what names the first of the two — the same split `network.ts`
- * keeps for its static routes.
- *
- * The map holds only the classes something has been changed on; a class absent
- * from it is at its defaults, which is nearly all of them. That is why the three
- * fields are read individually and each may be null: a class whose severity was
- * lowered and whose policy was left alone is stored here with a `level` and no
- * `policy`, and reporting a missing policy as anything other than null would
- * invent a suppression that is not configured.
- *
- * Sorted by class name so that two calls against an unchanged system answer in
- * the same order — the settings arrive as an object, whose key order is whatever
- * the middleware serialised and is not a fact about the system.
+ * Every class with a stored setting, sorted by name for a stable order; null
+ * where no settings map could be read, which is not the empty list. A stored
+ * entry may set `level` without `policy`, so each field is read separately and
+ * a missing policy stays null rather than implying suppression.
  */
 function classOverrides(config: unknown): ClassOverrideRow[] | null {
   const classes = recordOrNull(recordOrNull(config)?.['classes']);
@@ -266,10 +187,6 @@ export const alertSettings: ReadOnlyTool = {
   requiredRole: Role.ReadOnly,
   mutating: false,
   async handler({ system }) {
-    // Both reads are issued before either is awaited, so neither waits on the
-    // other. No filters and no options on the destinations: a system holds a
-    // handful of them at most, and all four reported fields are part of the row
-    // as it stands.
     const [services, classes] = await Promise.all([
       firstValueFrom(system.client.api.query('alertservice.query')),
       attempt('class_overrides', () =>
@@ -282,10 +199,8 @@ export const alertSettings: ReadOnlyTool = {
         name: textOrNull(service.name),
         type: destinationType(service),
         enabled: booleanOrNull(service.enabled),
-        // The client names this `level`; it is reported as `minimum_level`
-        // because that is what it does — an alert below it is not sent here —
-        // and because a class override in the same result carries a `level`
-        // that is a different fact, the severity the alert is raised at.
+        // Renamed from `level` so it is not confused with a class override's
+        // `level`, which is the severity an alert is raised at.
         minimum_level: textOrNull(service.level),
       })),
       class_overrides: classOverrides(classes.value),
@@ -294,58 +209,20 @@ export const alertSettings: ReadOnlyTool = {
   },
 };
 
-/**
- * `alerts_dismiss` and `alerts_restore`: the mutating pair, and the first
- * mutation in the catalog that is not a snapshot.
+/*
+ * `alerts_dismiss` and `alerts_restore` take `uuid`, the parameter the methods
+ * declare. `id` is refused: the same `id` was reportedly seen on two systems for
+ * one condition (unconfirmed), which would be ambiguous under fan-out.
  *
- * They flip one boolean on one notification record. No data, configuration or
- * storage changes, no job runs, and `alert.restore` is the exact inverse of
- * `alert.dismiss` in the same API — so `destructiveness: 'reversible'` is a
- * literal statement here rather than a judgement about how hard the undo is.
- *
- * THE IDENTIFIER IS `uuid` AND NOT `id`. `alert.dismiss` and `alert.restore`
- * both take a `uuid`, and the middleware's alert declares `uuid` and `id` as two
- * separate required fields. `alerts_list` reported only `id` until #119, so
- * there was no way for a caller to name the alert the API wants; it now reports
- * both. The ticket's live reading — the same `id` coming back from two
- * different systems for one `CertificateExpired`/`freenas_default` condition —
- * is why `id` is not accepted here: a tool keyed on it would be ambiguous under
- * the fan-out, which is the normal way these tools run. That reading was not
- * reproducible from this repository (there is no live system in the test
- * environment), so what is CONFIRMED is the surface — two declared fields, and a
- * method whose parameter is the first of them — and what is not is the account
- * of why they differ.
- *
- * WHAT THE PLAN NAMES IS WHAT `execute` CALLS, INCLUDING THE READ. Both plans
- * return two steps, `alert.list` then the mutation, because `execute` makes both
- * calls: the read is what lets the result say whether the alert had already been
- * dismissed, which `snapshots_create` needs no equivalent of. `snapshots_create`
- * reads at PLAN time and deliberately does not re-read at execute time, so its
- * one plan step is the whole of what it calls; a plan here that named only the
- * mutation would be a plan that is not true. The read is issued unconditionally
- * and nothing branches on it — the mutating call is made whatever it says — so
- * `execute` is still a pure function of (args, system) in the sense the
- * confirmation token depends on.
- *
- * ALREADY-DISMISSED IS NOT AN ERROR. Most alerts on a running system are
- * already dismissed, and dismissing one again is a no-op the middleware accepts.
- * The plan says which of the two it is about to do, and the result reports the
- * state read immediately before the call, so a caller can tell "this call
- * dismissed it" from "it was dismissed already".
+ * `execute` reads `alert.list` before the mutation so the result can say whether
+ * the alert was already in the target state, so the plan names that read as a
+ * step. Nothing branches on the read, keeping `execute` a function of
+ * (args, system) as the confirmation token requires.
  */
 
-/** The one argument either tool takes. */
 interface AlertTarget {
   uuid: string;
 }
-
-/**
- * The caller's argument, or the error naming what is missing.
- *
- * Strict, as `snapshots_create`'s `dataset` is: an identifier that is not a
- * non-empty string cannot be read as anything else without acting on an alert
- * nobody named.
- */
 function parseTarget(args: Record<string, unknown>): AlertTarget {
   const uuid = args['uuid'];
   if (typeof uuid !== 'string' || uuid.length === 0) {
@@ -354,27 +231,17 @@ function parseTarget(args: Record<string, unknown>): AlertTarget {
   return { uuid };
 }
 
-/** One alert as `alert.list` sends it, named off the call rather than the entity (#91). */
+/** Typed off the call, not the generated entity name, which changes between releases. */
 type AlertRow = CallResponse<ApiSurface, 'alert.list'>[number];
 
-/** The two methods this pair calls, which differ only in direction. */
 type AlertStateMethod = 'alert.dismiss' | 'alert.restore';
 
-/** The alert carrying this uuid, or null where the system listed none that did. */
 async function findAlert(ctx: ToolContext, uuid: string): Promise<AlertRow | null> {
   const alerts = await firstValueFrom(ctx.system.client.api.call('alert.list'));
   return alerts.find((alert) => alert.uuid === uuid) ?? null;
 }
 
-/**
- * The alert in the terms `alerts_list` shows it, for the human approving the
- * plan. A uuid is not a thing anyone recognises, so the plan step has to name
- * the level, the class and the message.
- *
- * Each of the three is stated as absent rather than dropped where the system
- * reported none: a plan that silently omits the message reads as an alert
- * without one, and the person approving cannot tell which.
- */
+/** The alert in recognisable terms for the approver; a missing part is stated, not dropped. */
 function describeAlert(alert: AlertRow): string {
   const level = textOrNull(alert.level);
   const klass = textOrNull(alert.klass);
@@ -386,24 +253,16 @@ function describeAlert(alert: AlertRow): string {
   );
 }
 
-/** What one of the pair is, beyond the wording it presents itself with. */
 interface AlertStateAction {
   name: string;
   description: string;
   method: AlertStateMethod;
   /** The `dismissed` state this tool moves an alert to. */
   target: boolean;
-  /** Imperative for the plan step — `Dismiss`, `Restore`. */
   verb: string;
 }
 
-/**
- * What the plan says the call will do, given the state the alert is in now.
- *
- * Three cases and not two: an alert whose `dismissed` could not be read as a
- * boolean is neither already there nor about to move, and saying either would
- * be a claim the read did not establish.
- */
+/** Three cases: an unreadable `dismissed` is claimed neither way. */
 function effectSentence(action: AlertStateAction, current: boolean | null): string {
   if (current === null) {
     return 'Whether it is dismissed could not be read, so this may change nothing.';
@@ -416,12 +275,6 @@ function effectSentence(action: AlertStateAction, current: boolean | null): stri
     `${action.verb.toLowerCase()} it.`;
 }
 
-/**
- * One of the pair. Written once because the two differ only in the method they
- * call, the state they move an alert to and the words they say — the eleven
- * copies of `textOrNull` behind `common.ts` are what a second hand-written copy
- * of this would become.
- */
 function alertStateTool(action: AlertStateAction): MutatingTool {
   return {
     name: action.name,
@@ -448,9 +301,6 @@ function alertStateTool(action: AlertStateAction): MutatingTool {
     async plan(ctx, rawArgs) {
       const { uuid } = parseTarget(rawArgs);
       const alert = await findAlert(ctx, uuid);
-      // The failure names the identifier the caller supplied, because that is
-      // the only part of it the caller can check. `assertDatasetExists` fails
-      // the same way for `snapshots_create`.
       if (alert === null) {
         throw new Error(`No alert with uuid "${uuid}" on this system`);
       }
@@ -473,10 +323,8 @@ function alertStateTool(action: AlertStateAction): MutatingTool {
     },
     async execute(ctx, rawArgs) {
       const { uuid } = parseTarget(rawArgs);
-      // Caught rather than thrown: this read exists to describe the outcome,
-      // and letting it fail the call would lose an approval the user has
-      // already given for a mutation that is still perfectly safe to make.
-      // The result then says the prior state could not be established.
+      // Caught: this read only describes the outcome, and failing on it would
+      // throw away an approval for a mutation that is still safe to make.
       let alert: AlertRow | null = null;
       let lookupError: string | null = null;
       try {
@@ -484,9 +332,8 @@ function alertStateTool(action: AlertStateAction): MutatingTool {
       } catch (reason) {
         lookupError = errorText(reason);
       }
-      // Unconditional, whatever the read said. Skipping the call for an alert
-      // the read no longer lists would be `execute` branching on state read at
-      // execution time, which is what the confirmation token cannot bind.
+      // Unconditional: branching on the read would be acting on state the
+      // confirmation token cannot bind.
       await firstValueFrom(ctx.system.client.api.call(action.method, [uuid]));
       const previous = alert === null ? null : booleanOrNull(alert.dismissed);
       return {
@@ -584,50 +431,29 @@ export const alertsRestore: MutatingTool = alertStateTool({
     'data, no configuration and no storage, and it starts no job.',
 });
 
-/**
- * `alert_class_set`: the mutating half of `alert_settings`' `class_overrides`.
- * It changes one alert class's `level` and/or `policy`, or removes that class's
- * stored setting so the class returns to its defaults.
+/*
+ * `alert_class_set`: whether `alertclasses.update` merges a one-class map or
+ * replaces the stored one is (unconfirmed), so this assumes it replaces.
+ * `execute` reads `alertclasses.config` (the plan's first step), changes one
+ * entry and writes every entry back unguarded, so fields this file does not name
+ * survive. A change another session makes in between is overwritten; refusing
+ * on a difference would branch on state the token cannot bind, so the plan
+ * states it. A failed or mapless read refuses before anything is sent: writing
+ * one entry alone could delete every other class's setting.
  *
- * `alertclasses.update` TAKES THE WHOLE MAP. Whether an update naming one class
- * merges into the stored map or replaces it is (unconfirmed), so this assumes
- * it replaces: `execute` reads `alertclasses.config`, changes the one entry and
- * writes every entry back. That read is a call `execute` makes, so it is the
- * plan's first step (#119). Every other entry is written back as the system
- * sent it, never re-read through a guard, so a field this file does not name
- * — `proactive_support` included — survives the write.
- *
- * THE READ IS THE RACE, AND THE PLAN SAYS SO. Another session changing a
- * different class between this read and the write is overwritten. Comparing
- * against the plan-time map and refusing on a difference would be `execute`
- * branching on state the confirmation token cannot bind (#119), so the plan
- * states the overwrite instead. A read that fails, or answers no map, refuses
- * the call before anything is sent: writing one entry alone would, under the
- * assumption above, delete every other class's setting. That is a refusal,
- * not a branch to a different call (#181).
- *
- * THE CLASS NAME IS VALIDATED against `alert.list_categories`, at plan time
- * only, by each listed class's `id`. A name the system does not list is
- * refused, and so is a list that could not be read: an unknown name may be
- * stored silently (unconfirmed), and the approver would then be shown a change
- * that silences nothing. The same read gives the class's title and its own
- * default level, which is what lets the plan name the class in words.
+ * The class name is checked against `alert.list_categories` at plan time; an
+ * unreadable list refuses too, since an unknown name may be stored silently
+ * (unconfirmed).
  */
 
-/** The update's data argument, typed off the call (#91). */
 type ClassesUpdate = CallParams<ApiSurface, 'alertclasses.update'>[0];
 
-/** One class's setting as the update declares it. */
 type ClassSetting = NonNullable<ClassesUpdate['classes']>[string];
 
 type ClassLevel = NonNullable<ClassSetting['level']>;
 type ClassPolicy = NonNullable<ClassSetting['policy']>;
 
-/**
- * Every level and policy the update declares, as a `Record` over each union so
- * a value the client adds or drops fails to compile here (#190). Least severe
- * first, which is the order the description names them in.
- */
+/** A `Record` over each declared union, so a value the client adds or drops fails to compile. */
 const DECLARED_LEVELS: Record<ClassLevel, true> = {
   INFO: true,
   NOTICE: true,
@@ -645,7 +471,7 @@ const DECLARED_POLICIES: Record<ClassPolicy, true> = {
   NEVER: true,
 };
 
-/** What `alert_class_set` was asked to do. `reset` excludes both of the others. */
+/** `reset` excludes both of the others. */
 interface ClassSetRequest {
   className: string;
   level?: ClassLevel;
@@ -653,14 +479,13 @@ interface ClassSetRequest {
   reset: boolean;
 }
 
-/** A value from one of the two declared unions, or the error naming the union. */
 function declaredValue<T extends string>(
   key: string,
   value: unknown,
   declared: Record<T, true>,
 ): T | undefined {
   if (value === undefined) return undefined;
-  // `Object.hasOwn`, not `in`, which would accept `constructor` (#101).
+  // `Object.hasOwn`, not `in`, which would accept `constructor`.
   if (typeof value !== 'string' || !Object.hasOwn(declared, value)) {
     throw new Error(`"${key}" must be one of ${Object.keys(declared).join(', ')}`);
   }
@@ -691,7 +516,6 @@ function parseClassSet(args: Record<string, unknown>): ClassSetRequest {
   return { className, level, policy, reset: reset === true };
 }
 
-/** The change as passed, under the arguments' own names, for the result. */
 function requestedChange(request: ClassSetRequest): Record<string, string | boolean> {
   return {
     ...(request.level !== undefined ? { level: request.level } : {}),
@@ -701,13 +525,9 @@ function requestedChange(request: ClassSetRequest): Record<string, string | bool
 }
 
 /**
- * The map to write: every stored entry other than this class's, exactly as the
- * system sent it, and this class's entry changed or removed.
- *
- * A `level` or `policy` not asked for is kept as stored, and so is
- * `proactive_support`: the change is to the fields named and nothing else. A
- * stored entry that is not a record is replaced rather than merged, since there
- * is nothing in it this tool could keep.
+ * The map to write: other entries exactly as sent, this class's changed or
+ * removed. Unnamed fields of this class's entry are kept; a non-record entry is
+ * replaced.
  */
 function nextClassMap(
   stored: Record<string, unknown>,
@@ -724,24 +544,21 @@ function nextClassMap(
       ...(request.policy !== undefined ? { policy: request.policy } : {}),
     };
   }
-  // Every other entry is written back as it was sent, never narrowed, which is
-  // what keeps a field this file does not name from being dropped by the write.
+  // Not narrowed: a field this file does not name must survive the write.
   return next as Record<string, ClassSetting>;
 }
 
-/** The update's params, built in one place so the plan step names the call `execute` makes. */
+/** Shared by the plan step and `execute`, so the two send the same shape. */
 function classUpdateParams(classes: Record<string, ClassSetting>): CallParams<ApiSurface, 'alertclasses.update'> {
   return [{ classes }];
 }
 
-/** The stored per-class map, or null where the response carried none this tool could read. */
 function storedClassMap(config: unknown): Record<string, unknown> | null {
   return recordOrNull(recordOrNull(config)?.['classes']);
 }
 
-/** One class's stored setting, in the fields `alert_settings` reads. */
 interface ClassState {
-  /** Whether the map holds a setting for this class at all; null where the map was not read. */
+  /** Null where the map was not read. */
   stored: boolean | null;
   level: string | null;
   policy: string | null;
@@ -759,7 +576,6 @@ function classState(classes: Record<string, unknown> | null, name: string): Clas
   };
 }
 
-/** The class as `alert.list_categories` lists it. */
 interface ListedClass {
   title: string | null;
   category: string | null;
@@ -767,9 +583,8 @@ interface ListedClass {
 }
 
 /**
- * The class named, from the system's own list, or a refusal. Matched on each
- * class's `id` across every category; a list that could not be read refuses
- * too, because the name would otherwise reach approval unchecked (#190).
+ * The class from the system's list, matched on `id`, or a refusal. An unreadable
+ * list refuses too, or the name would reach approval unchecked.
  */
 async function findAlertClass(ctx: ToolContext, name: string): Promise<ListedClass> {
   let categories: unknown;
@@ -801,7 +616,6 @@ async function findAlertClass(ctx: ToolContext, name: string): Promise<ListedCla
   );
 }
 
-/** The stored setting as the plan states it. */
 function stateText(state: ClassState): string {
   if (state.stored === false) return 'it holds no stored setting, so it is at its defaults';
   return (
@@ -810,7 +624,6 @@ function stateText(state: ClassState): string {
   );
 }
 
-/** What the class will hold after the call, as the plan states it. */
 function requestText(request: ClassSetRequest, state: ClassState): string {
   if (request.reset) {
     const support =
@@ -843,10 +656,7 @@ function requestText(request: ClassSetRequest, state: ClassState): string {
   );
 }
 
-/**
- * Said in the update step whatever was asked, because every write is a write
- * of the whole map.
- */
+/** Always in the update step, because every write is of the whole map. */
 const OVERWRITE =
   ' EVERY OTHER CLASS\'S STORED SETTING IS WRITTEN BACK AS THE READ ABOVE FINDS IT, IMMEDIATELY ' +
   'BEFORE THIS CALL, SO A CHANGE ANYONE ELSE MAKES TO ANOTHER CLASS BETWEEN THAT READ AND THIS ' +
@@ -917,15 +727,12 @@ export const alertClassSet: MutatingTool = {
         description: "Only true: removes the class's stored setting. Not combined with level or policy.",
       },
     },
-    // "At least one of level, policy or reset" is enforced by the parse: a
-    // combinator at the root of a tool's input schema is refused by some hosts,
-    // which would take down the whole catalog rather than this tool.
+    // "At least one of level, policy or reset" is enforced by the parse: some
+    // hosts refuse a root-level combinator, taking down the whole catalog.
     required: ['class'],
   },
   requiredRole: Role.Full,
   mutating: true,
-  // Two fields on one class's notification setting. Nothing is deleted, and the
-  // plan names the values to send back.
   destructiveness: 'reversible',
   normalizeArgs(rawArgs) {
     const request = parseClassSet(rawArgs);
@@ -992,8 +799,8 @@ export const alertClassSet: MutatingTool = {
     const updated: unknown = await firstValueFrom(
       ctx.system.client.api.call('alertclasses.update', classUpdateParams(nextClassMap(classes, request))),
     );
-    // The update answers with the stored map, so the outcome is read off that
-    // rather than echoed from the request (#121).
+    // The outcome is read off the map the update answers with, never echoed
+    // from the request.
     const after = classState(storedClassMap(updated), name);
     let confirmed: boolean | null;
     if (after.stored === null) {

@@ -216,32 +216,14 @@ describe('tools/list', () => {
     }
   });
 
-  // Base #131 copied each tool's interpretation guidance into
-  // `resultGuidance`, and truenas-mcp#66 removed the copies from
-  // `description` once this adapter rendered the field. This holds that: the
-  // guidance is sent once, with the result, and never in `tools/list`.
+  // A tool's guidance is sent once, with the result, and never in
+  // `description`, so never in `tools/list`.
   //
-  // Scanning the barrel rather than naming the carriers means every
-  // barrel-exported tool that declares guidance is covered without an edit. "Barrel-exported" is the real limit and today it is not a narrowing
-  // — base #152 pins the barrel's tool exports against the default catalog —
-  // but that guarantee lives upstream, so the precondition below pins the two
-  // sets equal here rather than trusting it to hold.
-  //
-  // That precondition is the ONLY completeness guard, deliberately. It catches
-  // both directions at once: a catalog tool base stopped exporting (invisible
-  // here, and unreportable afterwards because `list()` strips the field) and
-  // an exported carrier the catalog does not register. An `unregistered`
-  // partition alongside it would be dead code — set equality means every
-  // carrier is a catalog key — so there is one guard, not two that overlap.
-  //
-  // It is also the one place a fail-fast is right, against the grain of the
-  // rest of this test. A divergent set means the scan's INPUT is wrong, so the
-  // check below would run over a set that may be missing tools. Fix the
-  // divergence, re-run, then read the result.
-  //
-  // Within a valid scan the check collects rather than throwing on the first
-  // mismatch, so a failure names every carrier whose description holds its
-  // guidance rather than the first.
+  // The scan covers every barrel-exported tool that declares guidance. Its one
+  // completeness guard is the precondition below, which pins the barrel's tools
+  // equal to the catalog's in both directions and fails fast, since a divergent
+  // set means the scan's input is wrong. Within a valid scan the check collects
+  // every offending tool rather than throwing on the first.
   it('advertises no tool guidance in `description`', () => {
     // Widened deliberately: the barrel's value union is every export's own
     // type, and the point here is to find tools by shape, not by name.

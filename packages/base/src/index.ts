@@ -1,9 +1,6 @@
 /**
- * @truenas/mcp-base — shared core for TrueNAS MCP.
- *
- * A plain TypeScript library with no environment assumptions. Adapters (the
- * standalone stdio server, the Connect browser bridge) inject credentials,
- * confirmation UX, and audit sinks through the exported interfaces.
+ * @truenas/mcp-base — shared core for TrueNAS MCP. Adapters inject
+ * credentials, confirmation UX and audit sinks through the exported interfaces.
  */
 
 // ── Injected interfaces ──────────────────────────────────────────────────────

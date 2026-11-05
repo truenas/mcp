@@ -5,27 +5,15 @@ import { Role } from '@/interfaces';
 import * as toolsBarrel from '@/tools/index';
 
 /**
- * `src/index.ts` names every tool by hand, and an export there is a contract.
- * Nothing else asserts that the list is the catalog's: the exact-list assertion
- * in `src/tools/index.spec.ts` reads `createDefaultCatalog().list()`, which says
- * nothing about what the package exports, so a tool registered and left out of
- * the barrel passes typecheck, lint, the whole suite, coverage and build — and
- * fails only for a consumer, which is where #141 found it.
+ * `src/index.ts` names every tool by hand, and nothing else asserts it matches
+ * the catalog: a tool registered and left out of the barrel passes everything
+ * else and fails only for a consumer.
  *
- * How a tool export is told apart from the rest of the barrel: a tool is the
- * only non-null OBJECT here carrying a string `name`, a string `description`, an
- * object `inputSchema` and a boolean `mutating`. That last one is what the
- * non-tool objects lack — `Role`, `RESERVED_ARGS`, `fullAccessRoleMapper`,
- * `noopAuditSink` and `consoleAuditSink` are the barrel's other object-valued
- * exports, and none of them declares it. Everything else the barrel exports is a
- * function or a class, which `typeof value === 'object'` already excludes; a
- * class would otherwise slip past a `name` test, since every class has one.
- *
- * The predicate reads BOTH arms of `Tool` — it tests nothing a `ReadOnlyTool`
- * has that a `MutatingTool` does not — because a predicate that missed the
- * mutating arm would silently stop checking the mutating tools rather than fail.
- * A predicate that matched something that is not a tool fails loudly instead:
- * the second assertion below reports it by name as an unregistered tool.
+ * A tool is the only non-null OBJECT in the barrel with a string `name` and
+ * `description`, an object `inputSchema` and a boolean `mutating`; the other
+ * object exports lack `mutating`, and `typeof` excludes functions and classes.
+ * The predicate reads BOTH arms of `Tool`, so it cannot silently skip the
+ * mutating tools; matching a non-tool fails loudly as an unregistered tool.
  */
 const isTool = (value: unknown): value is Tool => {
   if (typeof value !== 'object' || value === null) return false;

@@ -1,26 +1,18 @@
 import { booleanOrNull, NONE_REPORTED, numberOrNull, textOrNull } from '@/tools/common';
 
 /**
- * What a task does to data every time it runs, for the plans that enable,
- * reschedule or run one (truenas-mcp#71). Not a family: the switching and
- * scheduling tools in `tasks.ts` and the run tools in `tasks.ts` and
- * `replication.ts` all read through it, so the account of a task's deletions is
- * written once and every plan that re-arms the task states it in the same words.
+ * What a task deletes each time it runs, for the plans that enable, reschedule
+ * or run one, so every such plan states it in the same words.
  *
- * Every tool using it is `reversible`, because it triggers what an operator
- * configured rather than authoring a destruction of its own (see
- * `Destructiveness`). That field alone under-warns a host, so the deletion is
- * also the plan step's `caution`, which is what an approval card shows.
- *
- * A setting this module cannot read is stated as not established and gets a
- * caution saying so, never the harmless reading: an approver told nothing about
- * deletion reads the silence as "nothing is deleted".
+ * These tools are `reversible` (they trigger what an operator configured), which
+ * under-warns a host, so the deletion is also the step's `caution`. A setting
+ * that cannot be read is stated as not established, with a caution, never
+ * given the harmless reading.
  */
 
-/** Which runs a sentence is about: the one being started, or every one the task will make. */
+/** The run being started, or every run the task will make. */
 export type RunScope = 'this run' | 'each run';
 
-/** What a plan says about the deletions, and the approval card's one line where there are any. */
 export interface TaskEffect {
   /** Sentences for the step's `description`. */
   account: string;
@@ -28,33 +20,20 @@ export interface TaskEffect {
   caution?: string;
 }
 
-/** `this run` as the start of a sentence. */
 function capitalised(scope: RunScope): string {
   return scope === 'this run' ? 'This run' : 'Each run';
 }
 
-/** A setting the task stores, quoted, or the stated absence of one. */
 function storedValue(value: string | null): string {
   return value === null ? NONE_REPORTED : `"${value}"`;
 }
 
-/** Source and destination for a task whose `direction` is PUSH or PULL, in the approval card's words. */
 function transferEnds(direction: string | null): { source: string; destination: string } {
   if (direction === 'PUSH') return { source: 'this system', destination: 'the remote end' };
   if (direction === 'PULL') return { source: 'the remote end', destination: 'this system' };
   return { source: 'the source', destination: 'the destination' };
 }
 
-/**
- * What each cloud sync transfer mode does to the data, in the plan's own words.
- *
- * `transfer_mode` is declared REQUIRED on the pinned cloud sync entity and it
- * decides whether a run deletes anything: `COPY` deletes nothing, `SYNC` makes
- * the destination match the source and so removes whatever is not at the
- * source, and `MOVE` removes the source once the copy has landed. A plan that
- * said "this copies data" for all three would hide a deletion behind the word
- * the tool's name uses.
- */
 const TRANSFER_MODE_EFFECT: Record<string, string> = {
   COPY: 'new and changed files are copied to the destination, and nothing is deleted at either end.',
   SYNC:
@@ -63,27 +42,20 @@ const TRANSFER_MODE_EFFECT: Record<string, string> = {
   MOVE: 'files are copied to the destination and are then DELETED FROM THE SOURCE.',
 };
 
-/**
- * Which end is which, since every sentence above is written in terms of source
- * and destination. `cloudsync_tasks_list`'s own reading of `direction`,
- * restated rather than re-derived.
- */
+/** Must agree with `cloudsync_tasks_list`'s reading of `direction`. */
 const TRANSFER_ENDS =
   'On a PUSH this system is the source and the remote the destination; on a PULL it is the ' +
   'other way round.';
 
-/** Where an end is, as a phrase: "on this system", "at the remote end". */
 function at(end: string): string {
   return end === 'this system' ? `on ${end}` : `at ${end}`;
 }
 
-/** The card's line for a transfer that deletes whatever at the destination is not at the source. */
 function mirrorCaution(direction: string | null): string {
   const { source, destination } = transferEnds(direction);
   return `Deletes files ${at(destination)} that are not ${at(source)}`;
 }
 
-/** The approval card's line for a cloud sync mode, or undefined for `COPY`. */
 function transferModeCaution(mode: string, direction: string | null): string | undefined {
   if (mode === 'SYNC') return mirrorCaution(direction);
   if (mode === 'MOVE') {
@@ -93,16 +65,11 @@ function transferModeCaution(mode: string, direction: string | null): string | u
   return undefined;
 }
 
-/** Whether `mode` is one {@link TRANSFER_MODE_EFFECT} accounts for; `Object.hasOwn`, not `in`, which walks the prototype (#101). */
+/** `Object.hasOwn`, not `in`, which would accept `'constructor'`. */
 function knownMode(mode: string | null): mode is string {
   return mode !== null && Object.hasOwn(TRANSFER_MODE_EFFECT, mode);
 }
 
-/**
- * The effect sentence for a transfer mode, or the statement that the effect was
- * not established. A mode this cannot read is said to be exactly that and NOT
- * defaulted to the harmless one.
- */
 function transferModeSentence(mode: string | null, scope: RunScope): string {
   if (knownMode(mode)) return `Transfer mode ${mode}: ${TRANSFER_MODE_EFFECT[mode]} ${TRANSFER_ENDS}`;
   return (
@@ -111,7 +78,6 @@ function transferModeSentence(mode: string | null, scope: RunScope): string {
   );
 }
 
-/** A cloud sync task's transfer mode and what it deletes. */
 export function cloudSyncEffect(task: Record<string, unknown>, scope: RunScope): TaskEffect {
   const mode = textOrNull(task['transfer_mode']);
   return {
@@ -123,14 +89,9 @@ export function cloudSyncEffect(task: Record<string, unknown>, scope: RunScope):
 }
 
 /**
- * An rsync task's delete option. `delete` makes rsync remove whatever at the
- * destination is not at the source; without it files there are still
- * overwritten where they differ, and nothing is removed.
- *
- * The remote end is not named: an SSH task can keep its host inside a keychain
+ * The remote end is not named: an SSH task can keep its host in a keychain
  * credential this catalog does not read, so a host stated from the task alone
- * could be the wrong one (#97). `automated_tasks_list` reports what the task
- * itself records.
+ * could be the wrong one.
  */
 export function rsyncEffect(task: Record<string, unknown>, scope: RunScope): TaskEffect {
   const ends =
@@ -161,13 +122,8 @@ export function rsyncEffect(task: Record<string, unknown>, scope: RunScope): Tas
 }
 
 /**
- * What a replication task's retention lets a run destroy at the destination,
- * and whether that was established.
- *
  * Every arm says "can", not "will": which snapshots go depends on what the
- * destination holds, which this does not read. A policy that could not be
- * read, or one this does not know, is stated as not established — never as
- * `NONE`, which is the one reading that costs data.
+ * destination holds, which is not read.
  */
 function replicationRetention(
   task: Record<string, unknown>,
@@ -217,10 +173,6 @@ function replicationRetention(
   }
 }
 
-/**
- * The second way a run destroys data at the destination, separate from
- * retention: starting over where the two ends share no snapshot.
- */
 function fromScratchSentence(allowed: boolean | null): string {
   if (allowed === null) {
     return (
@@ -236,17 +188,12 @@ function fromScratchSentence(allowed: boolean | null): string {
         'snapshots to start over.';
 }
 
-/**
- * Where the replication account comes from, and what the plan does not do. One
- * text, so no later edit can keep the warnings and drop the statement of their
- * source.
- */
+/** One text, so an edit cannot keep the warnings and drop the statement of their source. */
 const REPLICATION_EFFECTS_SOURCE =
   'THAT ACCOUNT OF WHAT A RUN CAN DESTROY IS READ FROM THE TRUENAS IMPLEMENTATION and is not ' +
   'something this catalog can check. THIS PLAN DOES NOT SAY WHICH SNAPSHOTS WILL BE DESTROYED, ' +
   'and nothing here reads the destination to work it out.';
 
-/** The approval card's line for a replication task, from the two ways a run destroys. */
 function replicationCaution(
   destroys: boolean | null,
   fromScratch: boolean | null,
@@ -262,7 +209,6 @@ function replicationCaution(
   return undefined;
 }
 
-/** A replication task's retention and from-scratch settings and what they destroy at the destination. */
 export function replicationEffect(task: Record<string, unknown>, scope: RunScope): TaskEffect {
   const retention = replicationRetention(task, scope);
   const fromScratch = booleanOrNull(task['allow_from_scratch']);
@@ -272,11 +218,7 @@ export function replicationEffect(task: Record<string, unknown>, scope: RunScope
   };
 }
 
-/**
- * A periodic snapshot task's own retention. Every scheduled run ends in the
- * system-wide retention pass `snapshot_task_run` describes, which is where this
- * task's expired snapshots are destroyed.
- */
+/** This task's expired snapshots are destroyed by the system-wide retention pass that ends every run. */
 export function periodicSnapshotEffect(task: Record<string, unknown>, scope: RunScope): TaskEffect {
   const value = numberOrNull(task['lifetime_value']);
   const unit = textOrNull(task['lifetime_unit']);
@@ -295,10 +237,7 @@ export function periodicSnapshotEffect(task: Record<string, unknown>, scope: Run
   };
 }
 
-/**
- * A cloud backup task's `keep_last`: after each backup the task prunes its
- * repository down to that many snapshots (read from the TrueNAS implementation).
- */
+/** After each backup the task prunes its repository to `keep_last` snapshots (read from the TrueNAS source). */
 export function cloudBackupEffect(task: Record<string, unknown>, scope: RunScope): TaskEffect {
   const keep = numberOrNull(task['keep_last']);
   if (keep === null) {
@@ -317,7 +256,6 @@ export function cloudBackupEffect(task: Record<string, unknown>, scope: RunScope
   };
 }
 
-/** Why a plan quotes no command or script path, and where a person finds it. */
 function notRepeated(what: 'command' | 'script path'): string {
   return (
     `The ${what} is not repeated here, because it is whatever an operator typed and can ` +
@@ -326,10 +264,8 @@ function notRepeated(what: 'command' | 'script path'): string {
 }
 
 /**
- * What a cron job runs, without the command. The command is whatever the
- * operator typed and can hold a credential someone inlined, and a plan reaches
- * the approval dialog, the model and the transcript, so #121's rule stands: the
- * plan says a command runs, as which user, and that the web UI shows it.
+ * The command is never quoted: operator-typed text can hold an inlined
+ * credential, and a plan reaches the model and the transcript.
  */
 export function cronEffect(row: Record<string, unknown>, scope: RunScope): TaskEffect {
   const user = storedValue(textOrNull(row['user']));
@@ -348,11 +284,7 @@ export function cronEffect(row: Record<string, unknown>, scope: RunScope): TaskE
   };
 }
 
-/**
- * What an init/shutdown entry runs: its `command` where `type` is `COMMAND`,
- * the path in `script` where it is `SCRIPT`. Neither is quoted, for
- * {@link cronEffect}'s reason, and a script's contents are not read.
- */
+/** Neither the command nor the script path is quoted, for {@link cronEffect}'s reason. */
 export function initShutdownEffect(row: Record<string, unknown>, scope: RunScope): TaskEffect {
   const type = textOrNull(row['type']);
   const field = type === 'COMMAND' ? 'command' : type === 'SCRIPT' ? 'script' : null;

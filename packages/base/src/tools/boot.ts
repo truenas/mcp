@@ -12,32 +12,16 @@ import {
 } from '@/tools/common';
 
 /**
- * The boot pool: the ZFS pool the system itself runs from, and the boot
- * environments held on it.
- *
- * `storage_pool_status` and `storage_pool_topology` read `pool.query`, which
- * lists data pools and not this one, so before this tool the device the system
- * actually boots from was invisible to the whole catalog. A boot device on its
- * way out is exactly the thing worth flagging before it strands the machine.
- *
- * The boot environments are the other half of the same question. They are what
- * a failed update falls back to, so "is it safe to update this system" partly
- * means "does it have an environment to return to".
- *
- * The two are SEPARATE READS and either can fail on its own, so each is a
- * section carrying its own `unavailable` rather than one read that can take the
- * whole answer down. `boot_environment_activate` is the one mutation here:
- * cloning, destroying and scrubbing all exist on the middleware and none of
- * them is in this catalog.
+ * The boot pool and its boot environments. `pool.query` does not list the boot
+ * pool, so `boot.get_state` is the only read of it. The pool and the
+ * environments are separate reads that fail separately, so each is a section
+ * with its own `unavailable`.
  */
 
-/** What a system answering `boot.get_state` with something else is reported as. */
 const NOT_A_POOL_STATE = 'the system did not answer with a boot pool state';
 
-/** What a system answering `boot.environment.query` with something else is reported as. */
 const NOT_A_LIST = notAList('boot environments');
 
-/** The boot pool as this tool reports it. */
 interface BootPool {
   name: string | null;
   status: string | null;
@@ -52,10 +36,8 @@ interface BootPool {
 }
 
 /**
- * One boot environment as this tool reports it. Exported, with
- * {@link readEnvironments}, for `system_update_apply`, which reads the same list
- * back after installing an update (#200) — one reading of a boot environment
- * rather than a second one in `system.ts`.
+ * One boot environment. Exported, with {@link readEnvironments}, so
+ * `system_update_apply` reads boot environments the same way.
  */
 export interface BootEnvironment {
   name: string | null;
@@ -65,36 +47,18 @@ export interface BootEnvironment {
   created_at: string | null;
 }
 
-/**
- * One section read, or the reason it could not be — the per-family attempt pair
- * `system.ts` and `fleet.ts` each keep, generic over this family's own two
- * payloads and no further. It stays in this file rather than moving to
- * `common.ts`: what the four files holding one of these share is the shape, not
- * the function, and generalising over the failure type would couple every
- * family to one signature for no gain.
- */
+/** One section read, or the reason it could not be. */
 interface Attempt<T> {
   value: T | null;
   error: string | null;
 }
 
 /**
- * The boot pool's state, with a failure named rather than thrown.
+ * The boot pool's state, with a failure named rather than thrown, so the
+ * environments section still answers.
  *
- * The payload is read through `recordOrNull` rather than reached into, for the
- * reason `audit_config` gives: a system answering the call with something that
- * is not a pool state would otherwise throw naming a property, and the caller
- * would see the name of a field rather than the read that failed. Here it is
- * not thrown at all — a boot pool that could not be read must still leave the
- * environments section answering.
- *
- * `scan` and `expand` are read by nothing here and are deliberately absent from
- * the result. Both arrive as open records the generated types do not describe,
- * and passing either through would put whatever a later TrueNAS release adds to
- * them into a tool result — the allowlist convention this repository keeps. The
- * one reading of a ZFS scan record in this repository is `pools.ts`'s, and it is
- * that family's: it carries a scrub-vs-resilver vocabulary decided for data
- * pools. See the decision in `CLAUDE.md`.
+ * `scan` and `expand` are open records and are not reported. `pools.ts`'s scan
+ * reading carries a vocabulary decided for data pools, so it is not reused here.
  */
 async function readPool(system: SystemHandle): Promise<Attempt<BootPool>> {
   try {
@@ -104,20 +68,13 @@ async function readPool(system: SystemHandle): Promise<Attempt<BootPool>> {
     return {
       value: {
         name: textOrNull(state['name']),
-        // A bare string with no declared union, so it is passed through as the
-        // system spelled it and the description says the set is not closed.
+        // No declared union, so the set is not closed.
         status: textOrNull(state['status']),
-        // Independent, not two points on one scale: a pool can be healthy and
-        // still be carrying a warning, and the two are reported side by side
-        // rather than collapsed into a verdict this tool has not been given.
         healthy: booleanOrNull(state['healthy']),
         warning: booleanOrNull(state['warning']),
         status_code: textOrNull(state['status_code']),
         status_detail: textOrNull(state['status_detail']),
-        // `is_upgraded` is optional in the payload, so it has three states and
-        // not two — upgraded, not upgraded, and not reported at all. Read
-        // through `booleanOrNull`, an absent field becomes null, which is what
-        // keeps "the pool is behind" and "the system did not say" apart.
+        // Optional in the payload: absent is null, never false.
         features_current: booleanOrNull(state['is_upgraded']),
         size_bytes: numberOrNull(state['size']),
         allocated_bytes: numberOrNull(state['allocated']),
@@ -131,43 +88,27 @@ async function readPool(system: SystemHandle): Promise<Attempt<BootPool>> {
 }
 
 /**
- * One boot environment, every field read through a guard.
- *
- * An entry the system sent that this tool cannot read as a record is KEPT, as a
- * row of nulls, rather than dropped. A list one entry shorter would understate
- * how many environments the pool holds — and the unreadable entry may be the
- * active one, which is why the description says an absence of `active: true` is
- * not evidence that no environment is active.
+ * One boot environment. An entry that is not a record is kept as a row of
+ * nulls, not dropped: it may be the active one.
  */
 function mapEnvironment(row: unknown): BootEnvironment {
   const held = recordOrNull(row);
   return {
-    // `id` is what the middleware names a boot environment by; there is no
-    // separate name field.
+    // The middleware names a boot environment by `id`; there is no name field.
     name: held === null ? null : textOrNull(held['id']),
     active: held === null ? null : booleanOrNull(held['active']),
-    // `activated` is the middleware's name for the environment marked to boot
-    // next, which is a different question from `active` and one letter away
-    // from it in the payload. Renamed here so the two cannot be read as each
-    // other.
+    // `activated` is the environment marked for the next boot, not the running
+    // one; renamed so it cannot be read as `active`.
     active_on_reboot: held === null ? null : booleanOrNull(held['activated']),
     size_bytes: held === null ? null : numberOrNull(held['used_bytes']),
-    // The creation time as the system reports it, passed through as text rather
-    // than parsed: the client declares it a string, and a timestamp in a shape
-    // this tool guessed at would be confidently wrong about a timezone instead
-    // of absent.
+    // Passed through as text: the format and zone are not stated.
     created_at: held === null ? null : textOrNull(held['created']),
   };
 }
 
 /**
- * The boot environment rows as the system sent them, with a failure named
- * rather than thrown.
- *
- * An answer that is not a list at all is reported as unreadable rather than as
- * the pool holding no environments — the difference between "no fallback
- * exists" and "nothing was established about the fallbacks", which on this
- * subject are opposite answers.
+ * The boot environment rows, with a failure named rather than thrown. An answer
+ * that is not a list is unreadable, never "no environments".
  */
 async function readRows(system: SystemHandle): Promise<Attempt<unknown[]>> {
   try {
@@ -179,7 +120,6 @@ async function readRows(system: SystemHandle): Promise<Attempt<unknown[]>> {
   }
 }
 
-/** The boot environments, with a failure named rather than thrown. */
 export async function readEnvironments(system: SystemHandle): Promise<Attempt<BootEnvironment[]>> {
   const rows = await readRows(system);
   return { value: rows.value?.map(mapEnvironment) ?? null, error: rows.error };
@@ -201,12 +141,8 @@ export function soleMarked(
 }
 
 /**
- * The `pool` section's fields on a read that did not happen.
- *
- * Spelled out rather than left off, because `undefined` serializes to no key at
- * all: a caller would receive an object missing fields the description promises
- * — a shape it has not been told about — rather than nulls it can see are
- * absent. The same reading `pools.ts` gives for a field the middleware omitted.
+ * The `pool` section on a failed read. Spelled out because `undefined`
+ * serializes to no key, which would drop fields the description promises.
  */
 const UNREAD_POOL: BootPool = {
   name: null,
@@ -291,10 +227,6 @@ export const bootPoolStatus: ReadOnlyTool = {
   requiredRole: Role.ReadOnly,
   mutating: false,
   async handler({ system }) {
-    // Both reads are issued before either is awaited, so neither waits on the
-    // other, and neither can fail the tool: the answer to "is the boot device
-    // in trouble" and the answer to "is there an environment to fall back to"
-    // are separately useful, and losing one must not lose the other.
     const [pool, environments] = await Promise.all([readPool(system), readEnvironments(system)]);
     return {
       pool: { unavailable: pool.error, ...(pool.value ?? UNREAD_POOL) },
@@ -316,11 +248,7 @@ function parseActivateArgs(args: Record<string, unknown>): string {
   return name;
 }
 
-/**
- * The row whose `id` is the name asked for, or null where the list holds none.
- * Matched on the row rather than through a filter, so a list of every
- * environment cannot be read as the one meant (#153).
- */
+/** The row whose `id` is the name asked for, or null where the list holds none. */
 function rowNamed(rows: unknown[] | null, name: string): Record<string, unknown> | null {
   for (const row of rows ?? []) {
     const held = recordOrNull(row);
@@ -342,7 +270,7 @@ const ACTIVATE_EFFECT =
   'NOTHING IS DELETED AND THE SYSTEM IS NOT REBOOTED: it keeps running the environment it is running now, and ' +
   'the change takes effect at the next restart, which `system_reboot` makes.';
 
-/** The read `execute` makes immediately before the call (#119). */
+/** The read `execute` makes immediately before the call, so the plan names it. */
 function environmentsStep(): PlanStep {
   return {
     method: 'boot.environment.query',
@@ -353,7 +281,6 @@ function environmentsStep(): PlanStep {
   };
 }
 
-/** What the plan says the call does, given the list as read now. */
 function activateSentence(name: string, row: Record<string, unknown>, environments: BootEnvironment[]): string {
   const running = quoted(soleMarked(environments, 'active'), 'is running now');
   const next = soleMarked(environments, 'active_on_reboot');
@@ -422,10 +349,7 @@ export const bootEnvironmentActivate: MutatingTool = {
   },
   requiredRole: Role.Full,
   mutating: true,
-  // Nothing is deleted, and the call naming the previously marked environment
-  // puts the mark back.
   destructiveness: 'reversible',
-  // Decides what the system boots next (truenas-mcp#73).
   singleSystem: true,
   normalizeArgs(rawArgs) {
     return { name: parseActivateArgs(rawArgs) };
@@ -442,8 +366,7 @@ export const bootEnvironmentActivate: MutatingTool = {
         `No boot environment named "${name}" on this system — \`boot_pool_status\` lists each one's \`name\``,
       );
     }
-    // Only an explicit false refuses: a null is "not reported", which is not
-    // the same answer as "cannot" (#154).
+    // Only an explicit false refuses: null is "not reported", not "cannot".
     if (booleanOrNull(row['can_activate']) === false) {
       throw new Error(
         `The system reports boot environment "${name}" cannot be activated (can_activate is false), so nothing ` +
@@ -461,15 +384,14 @@ export const bootEnvironmentActivate: MutatingTool = {
   },
   async execute(ctx, rawArgs) {
     const name = parseActivateArgs(rawArgs);
-    // Read unconditionally and branched on by nothing, so `execute` stays a
-    // pure function of (args, system) (#119); a failed read is data.
+    // Nothing branches on this read: the confirmation token binds only the
+    // arguments, so what runs must not depend on state. A failed read is data.
     const before = await readRows(ctx.system);
     const updated = await firstValueFrom(ctx.system.client.api.call('boot.environment.activate', [{ id: name }]));
     const environments = before.value?.map(mapEnvironment) ?? null;
     const row = rowNamed(before.value, name);
     const previous = row === null ? null : booleanOrNull(row['activated']);
-    // The method answers with the environment, so the outcome is read off
-    // what came back rather than echoed from the request (#121).
+    // Read off the returned environment, not echoed from the request.
     const resulting = booleanOrNull(recordOrNull(updated)?.['activated']);
     return {
       name,

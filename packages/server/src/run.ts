@@ -1,9 +1,7 @@
 /**
- * Connect-and-serve: the wiring behind the `serve` command, in one exported
- * unit so the tier-2 stdio fixture drives the exact path the production
- * binary does — same credential provider, same rollback, same trace ordering.
- * The client factory is the only injectable, mirroring the seam `init.ts`
- * already has; there is deliberately no environment-variable override for it.
+ * Connect-and-serve: the wiring behind the `serve` command, exported whole so
+ * the stdio test fixture drives the exact production path. The client factory
+ * is the only injectable, and has no environment-variable override.
  */
 
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -33,21 +31,14 @@ export interface RunServerOptions {
 }
 
 /**
- * Connects the configured systems and starts serving. The returned promise
- * settles at the end of *startup*: it resolves once the transport is connected
- * and the banner printed (the process then stays alive via the open stdio
- * handles and signal handlers), and rejects on startup failure after closing
- * any clients that already connected. A system that cannot connect is not a
- * startup failure.
+ * Connects the configured systems and starts serving. Resolves once startup is
+ * done and the banner printed; rejects on a startup failure after closing any
+ * connected clients. A system that cannot connect is not a startup failure.
  */
 export async function runServer(config: ServerConfig, options: RunServerOptions): Promise<void> {
-  // TLS policy must be applied before connecting: clients read the
-  // process-global setting at connect time. The restore function
-  // applyTlsPolicy returns is deliberately discarded — safe only because
-  // runServer owns the process for its lifetime. An in-process caller (e.g. a
-  // test) using allowSelfSigned would leak the weakened process-global TLS
-  // setting to everything after it; such callers must isolate the process, as
-  // the subprocess-based tier-2 fixture does.
+  // Applied before connecting, and never restored: runServer owns the process.
+  // An in-process caller using allowSelfSigned would leak the weakened TLS
+  // setting, so tests run this in a subprocess.
   if (config.allowSelfSigned === true) {
     applyTlsPolicy(config);
     console.error(
@@ -62,8 +53,6 @@ export async function runServer(config: ServerConfig, options: RunServerOptions)
   }
 
   const registry = new SystemRegistry();
-  // A system that fails to connect stays registered as unavailable, so the
-  // rest still serve and a call aimed at it says why (#4).
   const unavailable = await connectAvailableSystems(
     registry,
     fileCredentialProvider(config),
@@ -97,8 +86,7 @@ async function serve(
     registry,
     confirmations,
     audit,
-    // Explicitly stderr: stdout is the MCP channel, and where audit failures
-    // get reported must not depend on the core's default handler.
+    // Explicitly stderr: stdout is the MCP channel.
     onAuditError: (error, event) => {
       console.error(`Audit sink failed for ${event.tool}/${event.phase}:`, error);
     },
@@ -125,9 +113,8 @@ async function serve(
   const transport = new StdioServerTransport();
   await server.connect(transport);
   if (options.tracePath !== undefined) {
-    // After connect (the SDK assigns transport.onmessage there) and with NO
-    // intervening await: any frame processed before the wrap is installed
-    // would bypass the trace.
+    // After connect, which assigns transport.onmessage, and with NO await
+    // between, or a frame could bypass the trace.
     enableTracing(transport, options.tracePath);
     console.error(`Tracing MCP frames to ${options.tracePath}`);
   }

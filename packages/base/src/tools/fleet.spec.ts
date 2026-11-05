@@ -1104,16 +1104,9 @@ describe('fleet_health_rollup', () => {
 });
 
 describe('fleet_compliance_report — result guidance', () => {
-  /**
-   * The prose split (#131) is a text edit over a 10KB literal, and the first
-   * attempt at it silently dropped two lines built from template literals with
-   * all four CI jobs green — nothing in the repository asserted description
-   * text, so nothing could catch it. These pin the two properties that would
-   * have. Fifty-three more tools take the same edit.
-   */
   it('does not advertise its guidance, and keeps its cross-tool pointers in the description', () => {
     // The pointers tell a caller this tool cannot answer their question, which
-    // they need before choosing it (truenas-mcp#66).
+    // they need before choosing it.
     expect(fleetComplianceReport.description).not.toContain(
       fleetComplianceReport.resultGuidance ?? '',
     );

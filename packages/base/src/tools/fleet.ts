@@ -1,11 +1,8 @@
 import { firstValueFrom } from 'rxjs';
 import { Role } from '@/interfaces';
 import { ReadOnlyTool, SystemHandle } from '@/catalog/tool';
-// Both composites in this file call handlers rather than the API, so that what
-// they report is by construction what those tools report: `fleet_compliance_report`
-// reads five of them, and `fleet_health_rollup` reads `system_health_report`,
-// which is itself a composite over four more. None of the imported files imports
-// this one, so there is no cycle.
+// The composites here call other tools' handlers, never the API, so they report
+// what those tools report.
 import { directoryServicesStatus } from '@/tools/accounts';
 import { certificatesList } from '@/tools/certificates';
 import { booleanOrNull, errorText, numberOrNull, plural, textOrNull, notAList } from '@/tools/common';
@@ -13,48 +10,21 @@ import { HEALTH_SECTIONS, systemHealthReport } from '@/tools/reporting';
 import { sharesList } from '@/tools/shares';
 import { auditLogQuery, updateStatus } from '@/tools/system';
 
-/**
- * Fleet family: read-only inspection of how a system stands as one part of
- * something larger — the other node of its HA pair, and the fleet around it.
- */
+/** Fleet family: a system as one part of something larger — its HA pair, and the fleet. */
 
 /**
- * `textOrNull` from `common.ts` reads the HA status below, where an empty
- * string names nothing a caller could act on, and `errorText` names a read that
- * did not complete — which for a composite is most of what it reports.
- */
-
-/**
- * The status a system reports when it is not one node of an HA pair.
- *
- * (unconfirmed against a live middleware) The client types `failover.status` as
- * a bare string and lists no values, so this is read from what TrueNAS reports:
- * `SINGLE` on a system with no peer — an unlicensed one, a community one, or
- * one half of a pair that was never completed — and `MASTER`, `BACKUP`,
- * `ELECTING` or `IMPORTING` on a system that is part of one. Getting this wrong
- * in the direction that matters is guarded structurally rather than by the
- * spelling: only the exact word `SINGLE` short-circuits, so a status this
- * constant does not match is treated as an HA pair and the reasons are read,
- * which is the answer that can be checked rather than the one that quietly says
- * "not applicable".
+ * The status of a system with no HA peer. (unconfirmed) `failover.status` is
+ * typed a bare string. Only this exact word skips the pair reads, so an
+ * unexpected status is treated as a pair and checked.
  */
 const SINGLE = 'SINGLE';
 
-/** Which node answered, or the failure that stopped it being read. */
 interface NodeAttempt {
   value: string | null;
   error: string | null;
 }
 
-/**
- * Which node of the pair this call was answered by, with a failure named rather
- * than thrown.
- *
- * Reported rather than fatal for the reason `accounts.ts` gives for its
- * configuration read: the question the tool is asked — can this pair survive
- * losing a node right now — is answered by the status and the disabled reasons
- * on their own, and losing the node's identity must not lose that answer too.
- */
+/** Caught: the failover answer does not depend on knowing which node answered. */
 async function readNode(system: SystemHandle): Promise<NodeAttempt> {
   try {
     const node = await firstValueFrom(system.client.api.call('failover.node'));
@@ -64,30 +34,19 @@ async function readNode(system: SystemHandle): Promise<NodeAttempt> {
   }
 }
 
-/** What the system says stands in the way of a failover. */
 interface ReasonsAttempt {
-  /** The reasons this tool could read, or null where the read itself failed. */
   value: string[] | null;
   /**
-   * How many reasons the system named, readable or not — null where the read
-   * failed. This rather than `value.length` is what says whether failover is
-   * possible: a reason the system named and this tool could not read is still a
-   * reason failover would not work, and counting only the readable ones would
-   * turn an answer of "something is wrong here" into "everything is fine".
+   * Every reason named, readable or not; null where the read failed. Failover
+   * is decided on this, not `value.length`: an unreadable reason is still a
+   * reason.
    */
   count: number | null;
   error: string | null;
 }
 
-/** What a system answering with something other than a list is reported as. */
 const NOT_A_LIST = notAList('reasons');
 
-/**
- * Everything the system says would stop a failover working, with a failure
- * named rather than thrown — the same reading as {@link readNode}, and the read
- * this tool exists for: `failover.status` says which node is active, and only
- * this says whether the other one could take over.
- */
 async function readDisabledReasons(system: SystemHandle): Promise<ReasonsAttempt> {
   let answer: unknown;
   try {
@@ -95,10 +54,7 @@ async function readDisabledReasons(system: SystemHandle): Promise<ReasonsAttempt
   } catch (reason) {
     return { value: null, count: null, error: errorText(reason) };
   }
-  // Fatal to the reasons rather than to the tool, and null rather than empty: a
-  // system that answered something other than a list has not said that nothing
-  // is in the way, and an empty list is exactly the claim that must not be made
-  // on its behalf.
+  // Null, never empty: empty is the claim that nothing is in the way.
   if (!Array.isArray(answer)) return { value: null, count: null, error: NOT_A_LIST };
   const readable: string[] = [];
   for (const entry of answer) {
@@ -109,9 +65,6 @@ async function readDisabledReasons(system: SystemHandle): Promise<ReasonsAttempt
   return {
     value: readable,
     count: answer.length,
-    // A shortfall is stated with its numbers rather than passed over, because
-    // the list that comes back is then not every reason the system gave and the
-    // acceptance criterion this tool is written against says it should be.
     error:
       unreadable === 0
         ? null
@@ -119,22 +72,6 @@ async function readDisabledReasons(system: SystemHandle): Promise<ReasonsAttempt
   };
 }
 
-/**
- * Whether this pair could survive losing a node right now.
- *
- * The question is asked least and matters most, because checking it by hand is
- * tedious: a standby that has quietly stopped being able to take over is
- * invisible until the failover that needed it. So the two answers this tool
- * keeps apart are "failover works" and "nothing here has been established" —
- * never collapsing the second into the first.
- *
- * The other distinction it keeps is a single-node system from a broken one.
- * Most systems are not HA pairs at all, and a tool that reported every one of
- * them as unable to fail over would be reporting the ordinary case as a fault.
- * A system that says `SINGLE` is answered with `ha_configured: false` and
- * nothing else read, rather than with a list of reasons it cannot do something
- * it was never meant to do.
- */
 export const haStatus: ReadOnlyTool = {
   name: 'ha_status',
   description:
@@ -181,19 +118,11 @@ export const haStatus: ReadOnlyTool = {
   requiredRole: Role.ReadOnly,
   mutating: false,
   async handler({ system }) {
-    // The one read that may fail the tool. Every other field describes a pair
-    // this system may not be part of, so without the state there is no answer
-    // for them to qualify — an error naming what the system said is more use
-    // than a result of nulls that reads as a system with nothing to report.
+    // The one read that may fail the tool: every other field qualifies it.
     const status = textOrNull(await firstValueFrom(system.client.api.call('failover.status')));
 
-    // A system with no pair has no node and no failover, so those reads are not
-    // made at all rather than made and discarded. That is what keeps the
-    // ordinary case out of the degraded one structurally: there is no list of
-    // reasons to be misread as faults, because none was asked for. A system
-    // that reported no state at all takes the same exit for the same reason —
-    // nothing has placed it in a pair, and reading a pair's fields off it would
-    // report about a pair that has not been shown to exist.
+    // No pair shown: the pair reads are not made, so a single-node system is
+    // never reported with reasons it cannot fail over.
     if (status === null || status === SINGLE) {
       return {
         status,
@@ -206,15 +135,11 @@ export const haStatus: ReadOnlyTool = {
       };
     }
 
-    // Both reads are issued before either is awaited, so neither waits on the
-    // other.
     const [node, reasons] = await Promise.all([readNode(system), readDisabledReasons(system)]);
     return {
       status,
       ha_configured: true,
       node: node.value,
-      // Read from the count rather than the list, for the reason
-      // `ReasonsAttempt.count` gives.
       failover_possible: reasons.count === null ? null : reasons.count === 0,
       failover_disabled_reasons: reasons.value,
       node_error: node.error,
@@ -223,98 +148,34 @@ export const haStatus: ReadOnlyTool = {
   },
 };
 
-/**
- * The settings an auditor asks about, one system at a time.
- *
- * The second composite in this catalog, and it follows `system_health_report`'s
- * shape — five sections, each backed by exactly one existing tool, each carrying
- * `unavailable` rather than being able to fail the report. What it deliberately
- * does NOT follow is that tool's `verdict`. A verdict is a judgement against a
- * standard, the standard being audited against is not this harness's to assert,
- * and a tool that answered `COMPLIANT` would be asserting one. So this reports
- * facts, names what it could not read, and stops there.
- *
- * The one place that is hard to hold to is auditing. A composite adds no
- * endpoint of its own, so what can be established from here is narrower than
- * the question asked: the trail was read, and it either held entries or did
- * not. That is reported as what it is, under a field named for the evidence
- * rather than for the setting, because "the trail is empty" and "auditing is
- * off" are the two answers a compliance report must never merge. `audit_config`
- * reports the setting itself (#83) and this section is unchanged by it — the
- * caller is pointed at that tool rather than having its answer folded in, which
- * would make one field mean two things.
+/*
+ * `fleet_compliance_report`: five sections, each one composed tool, none able to
+ * fail the report. No verdict: compliance is judged against a standard this
+ * catalog has not been given. `auditing.recording` is named for the evidence
+ * (entries in the trail), not the setting, since an empty trail is not
+ * auditing off; `audit_config` reads the setting and is not folded in.
  */
 
-/**
- * How many certificates and how many shares the report names individually.
- *
- * The cap is on those TWO DETAIL LISTS ONLY: every count and every entry in
- * `unreadable` is computed over everything the section read, so truncation can
- * drop the line describing a fact and can never drop the fact. `by_service` is
- * not capped and needs no cap — it holds one row per audit trail, of which
- * TrueNAS keeps four. Ten is chosen against the systems this is asked about — a
- * TrueNAS system holds a handful of certificates and tens of shares, and ten of
- * each is already more than a reader checks in one sitting.
- */
+/** Cap on the two detail lists only; counts and `unreadable` cover everything. */
 const MAX_LISTED = 10;
 
-/**
- * How close to expiry a certificate has to be for this report to call it out.
- *
- * Thirty days is the renewal horizon the ACME clients that issue most of these
- * certificates already use, so it is the window in which a certificate that has
- * NOT been renewed is a finding rather than a normal state. It is a fixed
- * constant rather than an argument: a fleet-wide report that answered a
- * different horizon per call could not be compared across systems, which is the
- * whole point of running it fleet-wide.
- */
+/** Fixed rather than an argument, so reports compare across systems. */
 const EXPIRY_HORIZON_DAYS = 30;
 
-/** The five sections of the report, each backed by exactly one composed tool. */
 type SectionName = 'auditing' | 'certificates' | 'directory_service' | 'shares' | 'updates';
 
-/**
- * `booleanOrNull` and `numberOrNull` re-read the composed handlers' results,
- * which arrive as `Promise<unknown>`; `plural` is what makes a detail read as
- * English at either count (`1 certificate` / `2 certificates`). All three are
- * `common.ts`'s.
- */
-
-/** A section that was read, or the reason it could not be. */
 interface SectionRead<T> {
   value: T | null;
   unavailable: string | null;
 }
 
 /**
- * One composed tool's result, normalized, with a failure named rather than
- * thrown. This is the whole of why the report cannot fail because one subsystem
- * did — the same seam `system_health_report` uses, restated here for the reason
- * this file restates its own guards: a tool file is read on its own.
- *
- * The read is passed as a thunk so that the call is made inside the `try`, which
- * keeps this correct for a handler that throws before it returns a promise at
- * all — which one of these five does: `shares_list` raises when NEITHER protocol
- * could be listed, and that has to land here as an unreadable section rather
- * than as a report that never came back.
- *
- * `shape` runs inside the same `try`, deliberately. The composed handlers are
- * typed `Promise<unknown>`, so each reader below takes the container it is given
- * on the evidence of the tool it reads and reads every FIELD within it through a
- * guard. Where a reader walks a LIST — the audit entries, the certificates, the
- * shares — a handler that one day answers some other container makes it throw,
- * and it lands in this same catch and is stated as the same kind of gap.
- *
- * The two readers over a single RECORD — `directoryRead` and `updateRead` — do
- * not have that: indexing something that is not the expected record yields
- * undefined per field rather than throwing, so those two would answer a section
- * of nulls with `unavailable` null. That is a REAL LIMIT of this seam and not a
- * gap in the report, because those two sections say what each of their nulls
- * means and put the ones that are holes into `unreadable` — an all-null
- * `directory_service` names its own missing state and switch there, and an
- * all-null `updates` names its unfinished check and its unread version. So the
- * container being wrong is reported as every field being unread, which is what
- * it is.
+ * One composed tool's result, its failure caught into `unavailable`. A thunk,
+ * so a synchronous throw is caught (`shares_list` raises when neither protocol
+ * reads), and `shape` runs inside the same `try`, so a list reader given a
+ * non-list throws into the catch. The record readers (`directoryRead`,
+ * `updateRead`) do not throw on a wrong container; they answer all nulls, which
+ * their `unreadable` entries then name.
  */
 async function section<T>(
   read: () => Promise<unknown>,
@@ -327,7 +188,6 @@ async function section<T>(
   }
 }
 
-/** What the audit trail itself says, as far as reading it can establish. */
 interface AuditRead {
   entries_seen: number;
   by_service: { service: string | null; count: number }[];
@@ -335,20 +195,10 @@ interface AuditRead {
   truncated: boolean | null;
 }
 
-/**
- * What `audit_log_query` reported, read back through this report's own guards.
- *
- * The entries themselves are not carried: they name people and what they did,
- * which is that tool's answer to a question this one is not asking. What is kept
- * is how many there were and which trail each came from, because that is what
- * says the trail is being written and to which services.
- */
+/** Counts per trail only; the entries name people and are not carried. */
 function auditRead(answer: unknown): AuditRead {
   const row = answer as Record<string, unknown>;
-  // Mapped rather than walked, so that an `entries` that is not a list throws
-  // into {@link section}'s catch instead of counting as a trail with nothing in
-  // it — which is the one reading of this section that must never be reached by
-  // accident.
+  // `.map` throws on a non-list rather than reading it as an empty trail.
   const services = (row['entries'] as Record<string, unknown>[]).map((entry) =>
     textOrNull(entry['service']),
   );
@@ -358,8 +208,7 @@ function auditRead(answer: unknown): AuditRead {
     entries_seen: services.length,
     by_service: [...counts.entries()]
       .map(([service, count]) => ({ service, count }))
-      // Busiest trail first, and by name where two are level, so that two reads
-      // of the same system order the same way.
+      // Busiest first, then by name, so the order is stable across reads.
       .sort((a, b) => b.count - a.count || (a.service ?? '').localeCompare(b.service ?? '')),
     window_start: textOrNull(row['since']),
     truncated: booleanOrNull(row['truncated']),
@@ -367,36 +216,15 @@ function auditRead(answer: unknown): AuditRead {
 }
 
 /**
- * Whether this system is recording an audit trail, as far as READING the trail
- * can establish it.
- *
- * True only where the trail was read and held at least one entry: an entry in
- * the trail is proof the trail is being written, which is the narrow claim this
- * report can actually support. Everything else is null, and null is emphatically
- * not "auditing is off" — a system nobody touched inside the window records
- * nothing and looks identical to one that is not auditing at all. The setting
- * that would tell them apart is `audit.config`. `audit_config` reports it (#83)
- * and this section still does not read it: a composite adds no endpoint of its
- * own, and folding a second tool's answer in here would make `recording` mean
- * two things at once. The caller is pointed at that tool instead, which is what
- * the description does.
- *
- * True is also WEAKER THAN IT LOOKS on the `MIDDLEWARE` trail, and that is a
- * property of the arrangement rather than of this code: every tool in this
- * catalog reaches the system through the middleware API, so a call made by this
- * assistant lands in the same trail this reads — `audit_log_query`'s own
- * description says so, and calls it the point rather than a side effect. So
- * `MIDDLEWARE` recording is close to self-fulfilling once the assistant has been
- * used at all inside the window, and the trails worth reading for evidence a
- * PERSON did not generate are the other ones. The tool's description says this
- * where a caller will read it.
+ * True only where the trail held an entry; null otherwise, never false, since
+ * an untouched system looks the same as one not auditing. This catalog's own
+ * calls land in the `MIDDLEWARE` trail, so true there is nearly self-fulfilling.
  */
 function recordingFrom(read: AuditRead | null): boolean | null {
   if (read === null || read.entries_seen === 0) return null;
   return true;
 }
 
-/** One certificate, as this report states it. */
 interface CertificateEntry {
   name: string | null;
   common_name: string | null;
@@ -405,35 +233,19 @@ interface CertificateEntry {
   expired: boolean | null;
 }
 
-/** What the walk over every certificate accumulates. */
 interface CertificateRead {
   reported: number;
   expired: number;
   expiring_soon: number;
   expiry_unknown: number;
-  /** Every certificate that is not comfortably valid, worst first — see {@link certificateRank}. */
+  /** Every certificate not comfortably valid, worst first. */
   notable: CertificateEntry[];
 }
 
 /**
- * Where a certificate stands, from the SYSTEM'S OWN VERDICT first and the day
- * count `certificates_list` computed second.
- *
- * The order is the whole of this function. `certificates_list` says the two can
- * disagree — a clock that differs, a date it could not read the same way — and
- * classifying on the day count alone means a certificate the system CALLS
- * expired, with a positive count beside it, is counted valid, left out of
- * `entries`, and named nowhere. That is the one wrong answer this section can
- * give: an expired certificate takes the web UI and every API client down at
- * once, and a compliance report that dropped it would be silent about the thing
- * it exists to surface. So `expired: true` is expired here whatever the date
- * says, and the two values are still reported side by side for a reader to see
- * the disagreement.
- *
- * `unknown` is its own answer rather than folded into either side, and for the
- * same reason: a certificate whose expiry could not be read is the one an auditor
- * most wants to look at by hand, and counting it as valid would be the same
- * fail-open one step further along.
+ * The system's own `expired` verdict wins over the day count, which can
+ * disagree with it; otherwise a certificate the system calls expired could be
+ * counted valid. An unreadable expiry is `unknown`, never valid.
  */
 function certificateState(
   days: number | null,
@@ -446,21 +258,8 @@ function certificateState(
 }
 
 /**
- * Where a certificate sorts. Already expired first, then one whose expiry this
- * report could not read, then one expiring inside the horizon.
- *
- * The same job {@link exposureRank} does for shares: the ordering is what makes
- * the cap below honest, so what survives it is the worst of what was found
- * rather than whichever ones the system happened to list first. An already
- * lapsed certificate takes the web UI and every API client down now, where one
- * expiring soon has not broken anything yet; an expiry that would not read sorts
- * between them for the reason it is counted separately — it is not shown to be
- * fine, and it is the one an auditor most wants to look at by hand.
- *
- * It ranks off {@link certificateState} rather than off the fields directly, so
- * the order of the list and the counts beside it can never disagree about where
- * a certificate stands — including where the system's own `expired` verdict
- * contradicts the day count, which that function settles and this one inherits.
+ * Expired, then unknown, then expiring soon, so the cap keeps the worst.
+ * Ranked off {@link certificateState} so the order cannot disagree with the counts.
  */
 function certificateRank(entry: CertificateEntry): number {
   const state = certificateState(entry.days_until_expiry, entry.expired);
@@ -468,17 +267,13 @@ function certificateRank(entry: CertificateEntry): number {
   return state === 'unknown' ? 1 : 2;
 }
 
-/** What `certificates_list` reported, read back through this report's guards. */
 function certificateRead(answer: unknown): CertificateRead {
   const rows = (answer as Record<string, unknown>[]).map((row) => ({
     name: textOrNull(row['name']),
     common_name: textOrNull(row['common_name']),
     not_after: textOrNull(row['not_after']),
     days_until_expiry: numberOrNull(row['days_until_expiry']),
-    // The system's OWN verdict, carried beside the day count rather than
-    // reconciled with it: `certificates_list` states that the two can disagree,
-    // and an auditor reading a disagreement is better served than one reading
-    // whichever of them this file picked.
+    // Reported beside the day count, not reconciled with it.
     expired: booleanOrNull(row['expired']),
   }));
   const read: CertificateRead = {
@@ -496,15 +291,11 @@ function certificateRead(answer: unknown): CertificateRead {
     else read.expiry_unknown += 1;
     read.notable.push(row);
   }
-  // Sorted after the walk rather than during it, so the counts are taken over
-  // every certificate in the order the system reported them and only the list
-  // is reordered. `sort` is stable, so certificates at the same rank keep that
-  // order.
+  // Stable, so equal ranks keep the system's order.
   read.notable.sort((a, b) => certificateRank(a) - certificateRank(b));
   return read;
 }
 
-/** What this system is joined to, as this report states it. */
 interface DirectoryRead {
   service_type: string | null;
   status: string | null;
@@ -512,7 +303,6 @@ interface DirectoryRead {
   enabled: boolean | null;
   domain: string | null;
   server_urls: string[] | null;
-  /** Whether a server list the system DID send was refused — see {@link serverUrls}. */
   server_urls_partial: boolean;
   kerberos_realm: string | null;
   credential_type: string | null;
@@ -520,31 +310,15 @@ interface DirectoryRead {
 }
 
 /**
- * The LDAP servers the system binds to, and whether a list it DID send was
- * refused for holding an entry that would not read.
- *
- * The two are kept apart because `value` null means both things and only one of
- * them is a hole in the report: Active Directory and IPA carry no such list at
- * all, which is an answer, while a list refused for being partial is a fact the
- * system holds and this report does not — so `partial` is what puts it in
- * `unreadable` without putting every AD system there too.
+ * `partial` separates a list refused for an unreadable entry (a hole) from
+ * AD and IPA, which carry no list at all (an answer); both have a null `value`.
  */
 interface ServerUrlsRead {
   value: string[] | null;
   partial: boolean;
 }
 
-/**
- * The LDAP servers the system binds to, or null where it named no list this
- * report could read.
- *
- * Reported WHOLE OR NOT AT ALL, for the reason `shares.ts` gives about its own
- * restriction lists: a list with an unreadable entry dropped out of it names a
- * different set of servers from the one the system holds, and an auditor asking
- * where identities come from would be told a narrower answer than the truth.
- * Null on Active Directory and IPA, which are identified by their domain and
- * carry no such list at all.
- */
+/** Whole or not at all: a list missing an entry names different servers. */
 function serverUrls(value: unknown): ServerUrlsRead {
   if (!Array.isArray(value)) return { value: null, partial: false };
   const urls = value.filter((url): url is string => typeof url === 'string' && url.length > 0);
@@ -552,14 +326,7 @@ function serverUrls(value: unknown): ServerUrlsRead {
   return { value: null, partial: true };
 }
 
-/**
- * What `directory_services_status` reported, read back through this report's
- * guards.
- *
- * No credential is carried and none could be: that tool takes only the
- * `credential_type` discriminant out of the payload the secret lives in, so what
- * arrives here names HOW the system binds and never with what.
- */
+/** No credential arrives here: the composed tool reports only `credential_type`. */
 function directoryRead(answer: unknown): DirectoryRead {
   const row = answer as Record<string, unknown>;
   const urls = serverUrls(row['server_urls']);
@@ -577,7 +344,6 @@ function directoryRead(answer: unknown): DirectoryRead {
   };
 }
 
-/** One share, as this report states it. */
 interface ShareEntry {
   protocol: string | null;
   id: number | null;
@@ -586,38 +352,27 @@ interface ShareEntry {
   enabled: boolean | null;
 }
 
-/** One protocol whose shares could not be listed at all. */
 interface ShareFailure {
   protocol: string | null;
   error: string;
 }
 
-/** What the walk over every share accumulates. */
 interface ShareRead {
   reported: number;
   enabled: number;
   disabled: number;
   enablement_unknown: number;
   by_protocol: { protocol: string | null; count: number }[];
-  /** Every share, exposed ones first — see {@link exposureRank}. */
   ordered: ShareEntry[];
   failures: ShareFailure[];
 }
 
-/**
- * Where a share sorts. Switched ON first, then a switch that could not be read,
- * then switched off.
- *
- * The ordering is what makes the cap below honest: what survives it is what the
- * system is actually exposing, and a share whose state is not established sorts
- * ahead of one known to be off for the same reason it is counted separately.
- */
+/** On, then unknown, then off, so the cap keeps what is exposed. */
 function exposureRank(enabled: boolean | null): number {
   if (enabled === true) return 0;
   return enabled === null ? 1 : 2;
 }
 
-/** What `shares_list` reported, read back through this report's guards. */
 function shareRead(answer: unknown): ShareRead {
   const row = answer as Record<string, unknown>;
   const entries = (row['shares'] as Record<string, unknown>[]).map((share) => ({
@@ -633,12 +388,8 @@ function shareRead(answer: unknown): ShareRead {
     disabled: 0,
     enablement_unknown: 0,
     by_protocol: [],
-    // `sort` is stable, so shares at the same rank keep the order the system
-    // listed them in.
     ordered: [...entries].sort((a, b) => exposureRank(a.enabled) - exposureRank(b.enabled)),
-    // The reason goes through `errorText` rather than a guard of its own: it is
-    // the same kind of value — why a read failed, in words — and it is never
-    // empty, so a protocol that failed silently still reads as one that failed.
+    // `errorText` is never empty, so a silent failure still reads as one.
     failures: (row['failures'] as Record<string, unknown>[]).map((failure) => ({
       protocol: textOrNull(failure['protocol']),
       error: errorText(failure['error']),
@@ -657,7 +408,6 @@ function shareRead(answer: unknown): ShareRead {
   return read;
 }
 
-/** Whether this system is behind, as this report states it. */
 interface UpdateRead {
   update_available: boolean | null;
   current_version: string | null;
@@ -667,7 +417,6 @@ interface UpdateRead {
   version_error: string | null;
 }
 
-/** What `system_update_status` reported, read back through this report's guards. */
 function updateRead(answer: unknown): UpdateRead {
   const row = answer as Record<string, unknown>;
   return {
@@ -680,22 +429,13 @@ function updateRead(answer: unknown): UpdateRead {
   };
 }
 
-/**
- * One thing this report could not establish, and which system it was not
- * established on.
- *
- * `system` is on every entry rather than on the report alone, because these are
- * the lines that get collected across a fleet and read as one list — and a line
- * saying a certificate's expiry could not be read is worth nothing without the
- * system it could not be read on.
- */
+/** `system` is on every entry so lines collected across a fleet stay attributable. */
 interface Unreadable {
   system: string;
   section: SectionName;
   detail: string;
 }
 
-/** What a section that could not be read at all contributes. */
 function sectionUnreadable(name: SectionName, unavailable: string, system: string): Unreadable {
   return {
     system,
@@ -704,10 +444,6 @@ function sectionUnreadable(name: SectionName, unavailable: string, system: strin
   };
 }
 
-/**
- * What the auditing section could not establish, which is everything it is asked
- * for whenever the trail came back empty — see {@link recordingFrom}.
- */
 function auditUnreadable(read: AuditRead, system: string): Unreadable[] {
   if (read.entries_seen > 0) return [];
   return [
@@ -722,7 +458,6 @@ function auditUnreadable(read: AuditRead, system: string): Unreadable[] {
   ];
 }
 
-/** What the certificates section could not establish. */
 function certificateUnreadable(read: CertificateRead, system: string): Unreadable[] {
   if (read.expiry_unknown === 0) return [];
   return [
@@ -738,21 +473,9 @@ function certificateUnreadable(read: CertificateRead, system: string): Unreadabl
 }
 
 /**
- * What the directory-service section could not establish: the configuration read
- * that failed, and the two fields that can come back unread with no error beside
- * them at all.
- *
- * `status` and `enabled` are those two, and `directory_services_status` says why
- * each matters: a state the system did not report IS NOT `HEALTHY`, and a switch
- * it reported no value for is NOT `false`. Both are the same fact the shares and
- * certificates sections report about a field that would not read, and they are
- * here so that an empty `unreadable` keeps meaning what this tool's description
- * offers it as — that every fact below was actually read.
- *
- * `service_type` is deliberately NOT one of them. Null there is documented as
- * "no directory service is configured", which is an answer about the system
- * rather than a hole in the report, and reporting the ordinary case as an
- * unestablished fact would bury the real ones.
+ * Names a null `status` or `enabled` too, so an empty `unreadable` still means
+ * every fact was read. A null `service_type` is not named: it means none is
+ * configured.
  */
 function directoryUnreadable(read: DirectoryRead, system: string): Unreadable[] {
   const facts: Unreadable[] = [];
@@ -772,8 +495,7 @@ function directoryUnreadable(read: DirectoryRead, system: string): Unreadable[] 
         'not established — which is not the same as a join that works',
     });
   }
-  // Only where the configuration itself was read: where it was not, the entry
-  // above already says so, and this would report the same gap twice.
+  // A failed configuration read is already named above.
   if (read.config_error === null && read.enabled === null) {
     facts.push({
       system,
@@ -796,20 +518,9 @@ function directoryUnreadable(read: DirectoryRead, system: string): Unreadable[] 
   return facts;
 }
 
-/** How a protocol whose own name could not be read is referred to. */
 const UNNAMED_PROTOCOL = 'a protocol the system did not name';
 
-/**
- * What the shares section could not establish: one entry per protocol that could
- * not be listed at all, and one for the shares whose own switch would not read.
- *
- * The second is the same fact `certificates` reports about an unreadable expiry,
- * and it is here for the same reason: a share that did not say whether it is
- * switched on has not been shown to be exposed OR not exposed, so leaving it out
- * of `unreadable` would let an empty `unreadable` — which this tool's
- * description offers as the claim that every fact below was read — stand over a
- * section that has a hole in it.
- */
+/** One entry per protocol not listed, and one for shares whose switch did not read. */
 function shareUnreadable(read: ShareRead, system: string): Unreadable[] {
   const facts: Unreadable[] = read.failures.map((failure) => ({
     system,
@@ -831,11 +542,7 @@ function shareUnreadable(read: ShareRead, system: string): Unreadable[] {
   return facts;
 }
 
-/**
- * What the updates section could not establish. TWO independent channels, and
- * each is its own entry: a system can answer the update check and still fail to
- * say what it is running now.
- */
+/** The update check and the version read fail independently, so each is its own entry. */
 function updateUnreadable(read: UpdateRead, system: string): Unreadable[] {
   const facts: Unreadable[] = [];
   if (read.update_available === null) {
@@ -854,10 +561,7 @@ function updateUnreadable(read: UpdateRead, system: string): Unreadable[] {
       detail: `the running version could not be read, so what this system is on is not established: ${read.version_error}`,
     });
   }
-  // The third case, and the quiet one: the version read did not FAIL, it just
-  // came back with no version in it. `system_update_status` keeps that distinct
-  // from a failure on purpose, and without this it would be the one hole in this
-  // report with nothing anywhere naming it.
+  // The version read succeeded but named no version.
   if (read.version_error === null && read.current_version === null) {
     facts.push({
       system,
@@ -871,19 +575,8 @@ function updateUnreadable(read: UpdateRead, system: string): Unreadable[] {
 }
 
 /**
- * The configuration facts an auditor asks for, from one system, in one call.
- *
- * Five sections over five existing tools and no endpoint of its own, no section
- * able to fail the report, and NO VERDICT — see the design note above this
- * file's constants for why a compliance composite may not state one where a
- * health composite may, and for what `auditing` is measuring instead of the
- * setting it was asked for.
- */
-/**
- * How to read this tool's result, delivered with it and not advertised (#131,
- * truenas-mcp#66). Its pointers at `audit_config`, `audit_log_query`,
- * `share_access` and `iscsi_list`/`nvmeof_list`, and the read-only statement,
- * are selection class too, so the description restates them in a sentence.
+ * Its pointers to other tools bear on choosing this one too, so the
+ * description restates them.
  */
 const COMPLIANCE_RESULT_GUIDANCE =
   '`system` is the system every fact below ' +
@@ -1058,8 +751,7 @@ export const fleetComplianceReport: ReadOnlyTool = {
   mutating: false,
   async handler(ctx) {
     const name = ctx.system.name;
-    // All five reads are issued before any is awaited, so none waits on the
-    // others, and each is caught: no section may fail the report.
+    // Each read is caught: no section may fail the report.
     const [auditing, certificates, directory, shares, updates] = await Promise.all([
       section(() => auditLogQuery.handler(ctx, {}), auditRead),
       section(() => certificatesList.handler(ctx, {}), certificateRead),
@@ -1147,93 +839,38 @@ export const fleetComplianceReport: ReadOnlyTool = {
   },
 };
 
-/**
- * `fleet_health_rollup`: which of my systems needs attention, one short answer
- * each.
- *
- * The third composite, and the one that composes another composite: it calls
- * `system_health_report.handler` and adds no endpoint and no read of its own, so
- * "healthy" here is by construction what that tool means by it — one
- * normalization per subject, read through rather than restated.
- *
- * **The fleet dimension is the fan-out, not this tool.** Every handler in this
- * catalog is written single-system and the executor runs it once per target
- * (`fanOut`), which already returns one labelled result per system and reports a
- * call it could not run at all as an `ERROR` entry rather than dropping it. So
- * this is a per-system tool like every other, and a caller asking for `all` systems
- * gets the registry-wide rollup the name promises. Adding a second concurrency
- * path here would duplicate that and lose the partial-failure reporting that
- * comes with it.
- *
- * **What it drops is the point.** `system_health_report` already answers one
- * system thoroughly, at a size that is fine once and expensive ten times over. So
- * this keeps the verdict, the counts behind it and the worst few reasons, and
- * drops every section — the pools, the alerts, the devices, the versions. A row
- * that names something is the cue to call `system_health_report` on THAT system,
- * which is the round trip the fleet-wide call was avoiding for the other nine.
- *
- * **Nothing is re-judged here.** The verdict is passed through as that tool
- * derived it and no threshold, band or severity is re-read: a rollup that scored
- * health a second way would be the drifting second opinion composites exist to
- * avoid. What this file adds is arithmetic over the reasons and a cap on the list.
+/*
+ * `fleet_health_rollup`: one short row per system from `system_health_report`.
+ * Single-system like every handler; the executor's fan-out supplies the fleet
+ * and reports unreachable systems. It keeps the verdict, counts and worst
+ * reasons, drops every section, and re-judges nothing: a second scoring would
+ * drift from the composed report.
  */
 
-/**
- * How many reasons a row names individually.
- *
- * Small on purpose, and smaller than the ten `system_health_report` and
- * `fleet_compliance_report` each allow: this is read as one row among many, where
- * three is about what a reader takes in per system before opening the full report
- * on the one that looks worst. Every count is over EVERY reason, so the cap can
- * drop the line describing a finding and can never drop the finding — the same
- * rule both other composites follow, and the whole of why a fixed-size row is
- * safe to act on.
- */
+/** Small, as one row among many. Counts cover every reason, so the cap drops no finding. */
 const MAX_REASONS = 3;
 
-/**
- * The severities `system_health_report` states, WORST FIRST. Position is the
- * rank, so there is one place a severity can be added and no map that can
- * disagree with the order.
- */
+/** Worst first; position is the rank. */
 const SEVERITIES = ['critical', 'warning', 'unknown'] as const;
 
-/**
- * Which verdicts mean someone has to look, and which mean nobody does.
- *
- * `UNKNOWN` is deliberately absent rather than mapped to either: it is a report
- * with a hole in it, so it has NOT been established that the system is fine and
- * it has NOT been established that anything is wrong. A verdict missing from this
- * map answers null, which is the same reading applied to a verdict a later
- * release of that tool might add.
- */
+/** `UNKNOWN`, and any verdict not listed, answer null: neither fine nor broken is established. */
 const ATTENTION = new Map<string | null, boolean>([
   ['CRITICAL', true],
   ['WARNING', true],
   ['OK', false],
 ]);
 
-/** One finding, carried forward exactly as `system_health_report` stated it. */
 interface RollupReason {
   section: string | null;
   severity: string | null;
   detail: string | null;
 }
 
-/**
- * Where a severity sits in {@link SEVERITIES}, or -1 for one this rollup does not
- * rank.
- *
- * -1 sorts a reason FIRST, ahead of `critical`, which is the conservative
- * direction: a severity this rollup cannot place has not been shown to be
- * harmless, and putting it where the cap could hide it would be reading an
- * unrecognised finding as a mild one.
- */
+/** -1 for an unranked severity, which sorts it first so the cap cannot hide it. */
 function severityRank(severity: unknown): number {
   return (SEVERITIES as readonly unknown[]).indexOf(severity);
 }
 
-/** How many of `reasons` stand at one severity. Over every reason, never the listed few. */
 function countAt(reasons: RollupReason[], severity: string): number {
   return reasons.filter((reason) => reason.severity === severity).length;
 }
@@ -1310,10 +947,8 @@ export const fleetHealthRollup: ReadOnlyTool = {
   async handler(ctx) {
     const report = (await systemHealthReport.handler(ctx, {})) as Record<string, unknown>;
     const verdict = textOrNull(report['verdict']);
-    // Mapped rather than walked, so a `reasons` that is not a list throws and
-    // fails THIS SYSTEM'S slice of the fan-out — which is reported as a failed
-    // result carrying the error — instead of reading as a system with nothing to
-    // report, which is the one wrong answer a rollup like this can give.
+    // `.map` throws on a non-list, failing this system's result rather than
+    // reading as nothing to report.
     const reasons: RollupReason[] = (report['reasons'] as Record<string, unknown>[]).map(
       (reason) => ({
         section: textOrNull(reason['section']),
@@ -1325,9 +960,7 @@ export const fleetHealthRollup: ReadOnlyTool = {
     const critical = countAt(reasons, 'critical');
     const warning = countAt(reasons, 'warning');
     const unknown = countAt(reasons, 'unknown');
-    // Ordered here rather than in the map, because this ordering is what makes
-    // the cap honest: the reasons that survive it are the worst ones. `sort` is
-    // stable, so reasons at the same severity keep the order the report gave.
+    // Worst first so the cap keeps the worst; stable within a severity.
     const ordered = [...reasons].sort((a, b) => severityRank(a.severity) - severityRank(b.severity));
 
     return {
@@ -1338,20 +971,14 @@ export const fleetHealthRollup: ReadOnlyTool = {
         critical,
         warning,
         unknown,
-        // By subtraction rather than by a fourth pass, so that this and
-        // `reasons_reported` cannot disagree: every reason is in exactly one of
-        // the four counts however that report spells its severities.
+        // By subtraction, so the four counts always sum to `reasons_reported`.
         unranked: reasons.length - critical - warning - unknown,
       },
       reasons_reported: reasons.length,
       reasons: ordered.slice(0, MAX_REASONS),
       reasons_truncated: ordered.length > MAX_REASONS,
-      // The list comes from the report's own file rather than being restated
-      // here: a section added there has to be named in it to compile, so this
-      // count follows rather than drifting quietly one section behind.
+      // From the report's own section list, so it cannot fall behind.
       sections_total: HEALTH_SECTIONS.length,
-      // Read off each section's own `unavailable` rather than off the reasons,
-      // which state the same gap in prose.
       sections_unreadable: HEALTH_SECTIONS.filter(
         (name) => textOrNull((report[name] as Record<string, unknown>)['unavailable']) !== null,
       ).length,

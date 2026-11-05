@@ -1,35 +1,11 @@
 /**
- * The guards and constants the tool files share, in one place rather than one
- * copy per family.
+ * Guards, constants and the job watch shared by the tool families.
  *
- * Every tool in `src/tools/` reads middleware payloads whose declared shape it
- * does not take as given, so each of them needs the same handful of narrowings
- * — is this a string, a finite number, a record — and each of them needs the
- * same reading of a rejection. The pinned client typed many of these payloads
- * as `unknown` outright; `@truenas/api-client` 4.x declares nearly all of them,
- * which changed what the compiler knows and not what a system sends, so nothing
- * below was retired by the bump.
- *
- * Those narrowings grew as a private copy per file, on the stated ground that a
- * tool file is read on its own. They did not all stay identical: by the
- * time this module was cut, `shares.ts`'s `errorText` had lost the branch that
- * reads a middleware error object, so a real rejection there reported as having
- * said nothing while every sibling file reported its reason.
- *
- * That is the trade this file settles: one definition a fix reaches, against a
- * file that can no longer be read entirely on its own. Nothing here is a tool,
- * a family, or part of the public surface — `src/index.ts` exports named tools
- * and this module is not among them, and must not become one.
- *
- * What belongs here is a guard or a constant that says the same thing for every
- * family. What does not is anything whose meaning is a family's own: a limit's
- * default, a state vocabulary, a field name. Those stay in the file that
- * defines them and are passed in.
- *
- * {@link watchJob} is not a narrowing, and it is here for the same reason the
- * narrowings are: four tool families had copied it (#166). The switching
- * helpers at the end — {@link switchOutcome} and the three beside it — came
- * here the same way, when a second family gained a switching tool (#182).
+ * A declared payload type is a claim about what the middleware sends, not the
+ * value received, so tools still narrow every field through these guards.
+ * Internal: not a family, and must not be exported from `src/index.ts`. A
+ * family's own vocabulary (a limit's default, a state list, a field name) stays
+ * in its file and is passed in.
  */
 
 import type { TrueNasApiClient } from '@truenas/api-client';
@@ -47,54 +23,30 @@ import {
 } from 'rxjs';
 import type { ApiSurface, PlanStep, SystemHandle } from '@/catalog/tool';
 
-/**
- * One string field of a row, or null where the system reported no value.
- *
- * An empty string is read as no value rather than as text of no characters: a
- * field the middleware sent as `''` has told the caller nothing, and a tool
- * that surfaced it would report an unnamed thing as being named.
- */
+/** A non-empty string, or null. `''` from the middleware is read as no value. */
 export function textOrNull(value: unknown): string | null {
   return typeof value === 'string' && value.length > 0 ? value : null;
 }
 
-/**
- * A finite number the system reported, or null where it reported anything else.
- *
- * Non-finite is not a number here: `NaN` and the infinities are not counts, byte
- * totals or ids, whatever else they are, and one arriving in a field a tool
- * arithmetics over would propagate rather than fail.
- */
+/** A finite number, or null. `NaN` and the infinities would propagate through arithmetic. */
 export function numberOrNull(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
-/** A boolean the system reported, or null where it reported anything else. */
 export function booleanOrNull(value: unknown): boolean | null {
   return typeof value === 'boolean' ? value : null;
 }
 
-/**
- * A nested object of a row, or null where the row held anything else.
- *
- * `typeof null` is `'object'`, so the null check is what stops a reported-as-null
- * sub-object being indexed. An array is an object too and is excluded: the
- * things read through this are records, and reading a list as one would answer
- * null for every field rather than saying the shape was not what was expected.
- */
+/** A non-null, non-array object, or null. */
 export function recordOrNull(value: unknown): Record<string, unknown> | null {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
   return value as Record<string, unknown>;
 }
 
 /**
- * The non-empty strings of a list field, or null where the field was not a list
- * at all.
- *
- * The two are kept apart because they are different answers: a field that
- * reported an empty list said there are none, and a field that reported no list
- * said nothing about them. Entries that are not non-empty strings are dropped
- * rather than surfaced as null, so the result is a list of names.
+ * The non-empty strings of a list, dropping unreadable entries; null where the
+ * field was not a list. Use only where a shorter list understates a fact;
+ * where it would make a claim, use {@link strictTextList}.
  */
 export function textList(value: unknown): string[] | null {
   if (!Array.isArray(value)) return null;
@@ -105,21 +57,9 @@ export function textList(value: unknown): string[] | null {
 }
 
 /**
- * The names of a list field, all of them or none — null where the field was not
- * a list at all, AND null where any one entry could not be read as a name.
- *
- * The all-or-nothing counterpart to {@link textList}, and which of the two a
- * caller wants is decided by the direction a shorter list moves the answer, not
- * by taste. `textList` drops what it cannot read, so the list it returns is
- * shorter than the one the system sent and nothing says so; that is right where
- * a shorter list understates a fact the tool asserts, and wrong where a shorter
- * list makes a CLAIM — a ruleset one class shorter says the policy requires
- * less, an audit scope one name shorter says a share is not audited, an
- * allowlist one entry shorter says an address may not reach the system. Nulling
- * the whole list refuses the claim instead of quietly making it.
- *
- * An EMPTY list is not the same answer and is returned as itself: the system
- * reported the list and it names nothing.
+ * All of a list's names or null: null where any entry is unreadable. For lists
+ * where one entry fewer would make a claim (a ruleset requiring less, a share
+ * not audited). An empty list is returned as itself.
  */
 export function strictTextList(value: unknown): string[] | null {
   if (!Array.isArray(value)) return null;
@@ -132,11 +72,7 @@ export function strictTextList(value: unknown): string[] | null {
   return names;
 }
 
-/**
- * A list of record ids, all of it or none, as {@link strictTextList} is for
- * text: an account's group list one id shorter says it is in one fewer group,
- * which understates what it may do (#93).
- */
+/** {@link strictTextList} for numeric ids: a group list one id short understates an account's authority. */
 export function idList(value: unknown): number[] | null {
   if (!Array.isArray(value)) return null;
   const ids: number[] = [];
@@ -149,26 +85,12 @@ export function idList(value: unknown): number[] | null {
 }
 
 /**
- * The keys of a record whose values a tool does not report, by name and never
- * by value.
+ * The record's keys that are not in `reported`, sorted; names only, never
+ * values.
  *
- * `reported` IS THE KEYS THAT ACTUALLY PRODUCED A VALUE, NOT THE ALLOWLIST, and
- * that is the whole of what makes such a list say what it claims to. A key a
- * tool looks for whose value a guard rejected has not been reported either, and
- * it belongs here for exactly the reason a key nobody looked for does: the
- * caller is left with a null field, and this list is the only thing that says
- * the record held something under that name. Filtering by the allowlist instead
- * would answer "every key is reported" while a named field beside it was null —
- * the one reading this list exists to prevent.
- *
- * A key name is not a value: forwarding the record would put a field a later
- * TrueNAS release adds into a tool result unannounced, which is what the
- * allowlist convention exists to stop, while naming the keys tells a caller
- * what was there without saying what it said. That is the whole of what makes
- * an unconfirmed allowlist checkable from the outside (#98).
- *
- * Sorted so two systems reporting the same keys in a different order answer
- * identically.
+ * `reported` must be the keys that actually produced a value, not the
+ * allowlist: a looked-for key whose value a guard rejected belongs here too,
+ * or the list would claim everything was reported beside a null field.
  */
 export function unreportedKeys(
   record: Record<string, unknown>,
@@ -179,35 +101,19 @@ export function unreportedKeys(
     .sort();
 }
 
-/** What a failure carrying no text of its own is reported as. */
 export const NO_REASON = 'the system reported no reason';
 
-/**
- * What a label the system named no value for is stated as, in a plan that
- * names a row in human terms. Stated rather than dropped: a plan silently
- * omitting a label reads as a row without one, and the approver cannot tell
- * which.
- */
+/** Stated rather than dropped, so a plan never reads as a row without the label. */
 export const NONE_REPORTED = '(the system reported none)';
 
 /**
- * Why a read failed, in words.
+ * Why a call failed, in words, never empty. Reads an `Error`, a string, and the
+ * client's `{ reason }` and `{ message }` error objects.
  *
- * A rejection is not necessarily an `Error` — the client rejects with whatever
- * the transport gave it — so a bare string is read too, and so are the two
- * shapes the client documents as its own: a JSON-RPC error object carrying
- * `message`, and a middleware error object carrying `reason`. Those are what a
- * failed call actually rejects with, and reading neither made every real
- * failure report as having said nothing. Anything else still becomes a stated
- * absence rather than `"[object Object]"`, and the result is never empty: a
- * failure with no text still has to read as a failure.
- *
- * IT READS `message` AND NEVER `cause`, AND THAT IS A CREDENTIAL BOUNDARY.
- * `FileContentError` keeps the minted download URL — which carries a single-use
- * auth token — off its own message and puts the adapter's message, which can
- * name that URL, on `cause`. `vm_logs` returns what this function produces, and
- * tool results are recorded verbatim in the audit trail. Adding a `cause`
- * reader here would put that token in a result, for every tool at once.
+ * NEVER READ `cause`: it is a credential boundary. `FileContentError` puts the
+ * adapter's message, which can name the minted download URL and its auth
+ * token, on `cause`. This text reaches tool results, and an error message is
+ * recorded in the audit trail.
  */
 export function errorText(reason: unknown): string {
   if (reason instanceof Error) return textOrNull(reason.message) ?? NO_REASON;
@@ -218,32 +124,17 @@ export function errorText(reason: unknown): string {
   return textOrNull(reason) ?? NO_REASON;
 }
 
-/** The JSON-RPC code for a method the server does not have. */
+/** JSON-RPC's code for an absent method. */
 const METHOD_NOT_FOUND = -32601;
 
-/** The middleware's own name for the same thing. */
 const NO_SUCH_METHOD = 'ENOMETHOD';
 
 /**
- * Whether a rejection is the system saying it has no such method, rather than a
- * method it has and would not run.
- *
- * It recognises only the two spellings that mean exactly that — the JSON-RPC
- * code for an absent method, and the middleware's own error name for it — in
- * the four places the client documents an error arriving: the rejection itself,
- * a nested `data`, and the `reason` or `message` text either carries. It
- * deliberately does not match looser English like "not found", which is also
- * what a system says about an id that does not exist.
- *
- * The client rejects a call with a `TrueNasApiError`, an `Error` whose `code`
- * and `errname` are getters and whose message for an absent method is the
- * frame's "Method does not exist" (truenas-mcp#70). So an `Error` is read as a
- * carrier like any other object, not by its message alone.
- *
- * `nvmeof_list` reports a system without the method as having no NVMe-oF, and
- * `smb_share_create` reads it as a pre-check it cannot call rather than one that
- * refused. In both, getting it wrong costs a raised error rather than a wrong
- * answer — an unrecognised rejection is treated as the method having run.
+ * Whether a rejection says the system has no such method, as opposed to one
+ * it refused to run. Matches only `-32601` and `ENOMETHOD`, never looser text
+ * like "not found", which is also what a missing id says. The client's
+ * `TrueNasApiError` exposes `code` and `errname` as getters, so an `Error` is
+ * read as a carrier object, not by its message.
  */
 export function isMissingMethod(reason: unknown): boolean {
   if (typeof reason !== 'object' || reason === null) return namesMissingMethod(reason);
@@ -255,22 +146,15 @@ export function isMissingMethod(reason: unknown): boolean {
   return typeof data === 'object' && data !== null && isMissingMethod(data);
 }
 
-/** Whether some text the system sent names the absent-method error. */
 function namesMissingMethod(text: unknown): boolean {
   return typeof text === 'string' && text.includes(NO_SUCH_METHOD);
 }
 
 /**
- * Whether `got` holds what `wanted` names, key by key: false as soon as one key
- * reads back as a different value, null where none does but at least one could
- * not be read on either side, and true only where every key was read on both
- * and agrees. A definite mismatch outranks an unreadable field — one value the
- * system reported back as something else is already "not what was asked for".
- *
- * Only the keys of `wanted` are compared, so a caller passes the fields a
- * request SENT and a field nobody asked about cannot make a call read as
- * unconfirmed. Here since #183, when the SMB share mutations became the second
- * family to derive `confirmed` this way after the scrub tasks (#181).
+ * Whether `got` matches `wanted` on every key of `wanted`: false on any
+ * definite mismatch, null where none mismatches but a value was unread on
+ * either side, true only where all were read and agree. Pass only the fields
+ * the request sent.
  */
 export function agreement(
   wanted: Record<string, string | number | boolean | null | undefined>,
@@ -289,24 +173,14 @@ export function agreement(
   return unread ? null : true;
 }
 
-/**
- * Arguments the API takes and a mutating tool does not, refused by name.
- * Silently dropping one would let a caller believe it was applied. Here since
- * #185, when the iSCSI target mutations became the second family to refuse
- * arguments this way after the SMB and NFS shares (#183, #184).
- */
+/** Refuses API arguments a tool does not accept, rather than dropping them where a caller would think them applied. */
 export function refuseArgs(args: Record<string, unknown>, keys: readonly string[], why: string): void {
   for (const key of keys) {
     if (args[key] !== undefined) throw new Error(`"${key}" is not accepted by this tool: ${why}`);
   }
 }
 
-/**
- * The `id` argument of a tool that acts on one row, refused unless it is a
- * whole number. `where` is the tool's own pointer to where the id comes from,
- * appended to the refusal. One check and one wording for every such tool
- * (truenas-mcp#74), where each had its own copy.
- */
+/** The `id` argument as a whole number. `where` is appended to the refusal to say where ids come from. */
 export function requiredId(raw: unknown, where?: string): number {
   if (typeof raw !== 'number' || !Number.isInteger(raw)) {
     throw new Error(`"id" is required and must be a whole number${where === undefined ? '' : where}`);
@@ -314,16 +188,10 @@ export function requiredId(raw: unknown, where?: string): number {
   return raw;
 }
 
-/**
- * What a read is reported as where the system answered with something other
- * than a list: `noun` is what the list was of. One sentence for every family
- * (truenas-mcp#74), where six files had their own wording of it.
- */
 export function notAList(noun: string): string {
   return `the system answered with something other than a list of ${noun}`;
 }
 
-/** `1 alert` / `2 alerts`, so a rendered reason reads as English at either count. */
 export function plural(count: number, noun: string): string {
   return `${count} ${noun}${count === 1 ? '' : 's'}`;
 }
@@ -331,12 +199,8 @@ export function plural(count: number, noun: string): string {
 const BYTE_UNITS = ['KiB', 'MiB', 'GiB', 'TiB', 'PiB', 'EiB'];
 
 /**
- * A byte count as a plan states it: the exact number, then the same size in
- * binary units so an approver does not have to count digits. The exact number
- * comes first because it is what is sent; the rendering is marked "about"
- * wherever rounding it to two places changed it. Here since #198, when
- * `vm_create`'s zvol size became the second family to state bytes in a plan
- * after the dataset quotas (#189).
+ * A byte count for a plan's `description`: the exact number sent, then binary
+ * units, marked "about" where rounding changed it.
  */
 export function bytesText(bytes: number): string {
   const exact = `${bytes} ${bytes === 1 ? 'byte' : 'bytes'}`;
@@ -352,11 +216,7 @@ export function bytesText(bytes: number): string {
   return `${exact} (${approximate}${rounded} ${BYTE_UNITS[unit]})`;
 }
 
-/**
- * A byte count as a plan step's `summary` states it: binary units only, to
- * whole units from 10 up and one place below, where {@link bytesText} gives
- * the exact number for the `description`.
- */
+/** A byte count for a plan step's `summary`: binary units only, whole from 10 up. */
 export function sizeText(bytes: number): string {
   if (bytes < 1024) return plural(bytes, 'byte');
   let value = bytes;
@@ -368,39 +228,27 @@ export function sizeText(bytes: number): string {
   return `${value >= 10 ? Math.round(value) : Number(value.toFixed(1))} ${BYTE_UNITS[unit]}`;
 }
 
-/** Names as a person lists them: `a`, `a and b`, `a, b and c`. */
+/** `a`, `a and b`, `a, b and c`. */
 export function listText(names: readonly string[]): string {
   if (names.length <= 1) return names.join('');
   return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
 }
 
-/**
- * ZFS's dataset-name character set: letters, digits, `_`, `-`, `.`, `:` and
- * space. Here since #198, when `vm_create` became the second family to name a
- * new dataset — a zvol — after `dataset_create` (#191).
- */
+/** ZFS's dataset-name character set. */
 export const DATASET_NAME_CHARS = /^[A-Za-z0-9_.: -]+$/;
 
 /**
- * Names TrueNAS keeps for its own datasets directly under a pool: the apps
- * dataset (`.ix-apps`, and `ix-apps` and `ix-applications` on older releases)
- * and the system dataset. Every tool that names a dataset to change it, or
- * names a new one, reads this one list, so they cannot drift apart. Whether the
- * middleware refuses a new one is (unconfirmed), and `pool.dataset.update` does
- * not refuse a change to one, so these tools refuse them regardless.
+ * Names TrueNAS keeps for its own datasets directly under a pool (the apps
+ * dataset under all its spellings, and the system dataset). Add a name here,
+ * never to a tool. `pool.dataset.update` does not refuse these, so the tools
+ * refuse them.
  */
 export const RESERVED_DATASET_NAMES: readonly string[] = ['.ix-apps', 'ix-apps', 'ix-applications', '.system'];
 
 /**
- * Refuses a name for a NEW dataset or zvol unless it is a full name under a
- * parent with no empty part, and its last part is in ZFS's character set, is
- * not `.` or `..`, and is not a {@link RESERVED_DATASET_NAMES} name. Returns
- * that last part.
- *
- * One check for every tool that names a new dataset (truenas-mcp#74):
- * `dataset_create`, `dataset_rename`, `vm_create` and `vm_disk_image_import`
- * each had a copy, and they accepted different names. `kind` and `example` are
- * the tool's own words for what it names.
+ * Refuses a name for a new dataset or zvol unless it is a full name under a
+ * parent with no empty part, and its last part is ZFS-legal, not `.`/`..` and
+ * not reserved. Returns the last part.
  */
 export function checkNewDatasetName(name: string, kind: 'dataset' | 'zvol', example: string): string {
   const segments = name.split('/');
@@ -427,23 +275,15 @@ export function checkNewDatasetName(name: string, kind: 'dataset' | 'zvol', exam
 }
 
 /**
- * Whether a path is absolute and written one way only: no empty, `.` or `..`
- * segment and no trailing slash, so `/` itself is not plain. A path compared
- * as a string needs this, since `/mnt//` is `/mnt` and `/mnt/tank/../x` is not
- * inside `tank`. Here since truenas-mcp#40, when `app_install` became the
- * second family to check one after the share mutations (#184).
+ * Whether a path is absolute with no empty, `.` or `..` segment and no
+ * trailing slash. Paths compared as strings need this: `/mnt//` is `/mnt`, and
+ * `/mnt/tank/../x` is not inside `tank`.
  */
 export function isPlainPath(path: string): boolean {
   return path.startsWith('/') && !path.slice(1).split('/').some((s) => s === '' || s === '.' || s === '..');
 }
 
-/**
- * An absolute-path argument, refused unless {@link isPlainPath} holds, so what
- * is sent is the path a person reads. Every tool taking a path on the system
- * checks it here (truenas-mcp#74): share paths did and a home directory or a
- * VM's ISO did not, so `/mnt/tank/../etc` was refused as one and sent as the
- * other.
- */
+/** An absolute-path argument, refused unless {@link isPlainPath} holds. */
 export function plainPathArg(raw: unknown, name: string, example: string): string {
   if (typeof raw !== 'string' || !raw.startsWith('/')) {
     throw new Error(`"${name}" must be an absolute path, such as "${example}"`);
@@ -455,44 +295,21 @@ export function plainPathArg(raw: unknown, name: string, example: string): strin
 }
 
 /**
- * The largest instant `Date` accepts, in milliseconds since the epoch.
- *
- * A time beyond it makes `new Date(...).toISOString()` throw rather than
- * answer, so one absurd timestamp in a row would otherwise take the whole
- * listing down with it. Every tool that turns a middleware time into ISO text
- * bounds it against this first.
+ * The largest instant `Date` accepts, in epoch milliseconds. Beyond it
+ * `toISOString()` throws, so bound middleware times against it first.
  */
 export const MAX_TIME_MS = 8.64e15;
 
-/**
- * A time as the middleware sends one: `{ "$date": <epoch milliseconds> }`,
- * which is the date representation the client's own types declare
- * (`TrueNasDate`). Restated with `$date` untyped because the rows carrying it
- * arrive as open records, so the field has to be read rather than trusted.
- */
+/** The middleware's `{ "$date": <epoch ms> }` envelope, with `$date` left untyped to be read. */
 export interface MiddlewareDate {
   $date?: unknown;
 }
 
 /**
- * An instant a job record carries, in milliseconds since the epoch, or null
- * where the system reported no time this can be read from.
- *
- * A bare number is accepted beside the `{ "$date": … }` envelope because the
- * envelope exists only to tag a number as a date in transit; both are epoch
- * milliseconds. Anything else — a formatted string, a date in another shape —
- * is not read rather than guessed at, because guessing wrong about a timezone
- * produces a timestamp that is confidently off by hours.
- *
- * Bounded by {@link MAX_TIME_MS}, which is what keeps one absurd recorded time
- * from taking a whole listing down with it.
- *
- * Shared rather than copied per family: this is a type narrowing over the
- * middleware's own date envelope, which says the same thing wherever it is
- * read, and {@link MAX_TIME_MS} and {@link MiddlewareDate} were already here
- * for it. What is NOT shared is any family's reading of a job's STATE — which
- * states count as success, which as ended — since those are vocabularies each
- * tool states in its own description.
+ * Epoch milliseconds from a `$date` envelope or a bare number, bounded by
+ * {@link MAX_TIME_MS}; null otherwise. Formatted strings are not parsed: a
+ * wrong timezone guess is off by hours. Which job states count as ended or
+ * successful is each family's own and not here.
  */
 export function jobMillis(value: unknown): number | null {
   const raw = typeof value === 'object' && value !== null ? (value as MiddlewareDate).$date : value;
@@ -500,44 +317,29 @@ export function jobMillis(value: unknown): number | null {
   return Math.abs(raw) <= MAX_TIME_MS ? raw : null;
 }
 
-/** An instant as an ISO 8601 UTC timestamp, or null where there is no instant. */
 export function isoOrNull(millis: number | null): string | null {
   return millis === null ? null : new Date(millis).toISOString();
 }
 
 /**
- * A date, or a date and a time, in the forms every tool taking a timestamp
- * reads: `2026-08-29`, `2026-08-29T09:00:00Z`, `2026-08-29T09:00:00+02:00`, and
- * the same with a space instead of the `T` and with no zone at all.
- *
- * Groups: year, month, day, hour, minute, second, fractional second, zone.
+ * `2026-08-29`, optionally with a time (`T` or space), fraction and zone.
+ * Groups: year, month, day, hour, minute, second, fraction, zone.
  */
 const TIMESTAMP =
   /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,6}))?)?(Z|[+-]\d{2}:\d{2})?)?$/;
 
 /**
- * The instant a timestamp names, in milliseconds since the epoch, or null where
- * it is not one of the forms above or does not name a real instant.
- *
- * One grammar for the whole catalog (truenas-mcp#74): `audit_log_query`,
- * `tasks_recent_runs` and the reporting tools each had their own, and they
- * accepted different strings. Built from the components rather than handed to
- * `Date.parse`, because `Date.parse('2026-08-29 09:00:00')` is
- * implementation-defined and Node reads it as LOCAL time, so the same text would
- * name different instants on two machines, silently and by hours. Composed here,
- * a time with no zone is read as UTC, explicitly and identically everywhere.
- *
- * The result is checked back against the components it was built from, because
- * a day the month does not have ROLLS OVER rather than failing — `2026-02-30`
- * composes as the 2nd of March — and so does an hour of 25 or a second of 99.
+ * Epoch milliseconds for a {@link TIMESTAMP}, or null where it is malformed or
+ * names no real instant. No zone means UTC. Built from components rather than
+ * `Date.parse`, which reads a zoneless `2026-08-29 09:00:00` as local time.
+ * The result is checked against its components because `Date.UTC` rolls over
+ * (`2026-02-30` becomes 2 March).
  */
 export function timestampMillis(text: string): number | null {
   const match = TIMESTAMP.exec(text);
   if (match === null) return null;
   const [, year, month, day, hour, minute, second, fraction, zone] = match;
-  // A `Date` holds milliseconds and a timestamp may carry microseconds, so the
-  // digits past the third are dropped rather than rounded: that moves an instant
-  // by less than a millisecond.
+  // Digits past milliseconds are truncated, not rounded.
   const millis = fraction === undefined ? 0 : Number(fraction.slice(0, 3).padEnd(3, '0'));
   const at = Date.UTC(
     Number(year),
@@ -562,8 +364,6 @@ export function timestampMillis(text: string): number | null {
   if (zone === undefined || zone === 'Z') return at;
   const zoneHours = Number(zone.slice(1, 3));
   const zoneMinutes = Number(zone.slice(4, 6));
-  // An offset outside the range a zone can have is a malformed one, and reading
-  // it would shift the instant by the amount it is wrong by.
   if (zoneHours > 23 || zoneMinutes > 59) return null;
   // Ahead of UTC is earlier in UTC, so the offset is subtracted.
   const offset = (zoneHours * 60 + zoneMinutes) * 60_000;
@@ -571,13 +371,8 @@ export function timestampMillis(text: string): number | null {
 }
 
 /**
- * A timestamp argument the caller named, in milliseconds since the epoch, or
- * null where it named none.
- *
- * Strict: a bound that cannot be read is not a request for the default one.
- * Ignoring it would answer about the default window while the caller believes
- * it answered about the one it named. Null and undefined are the argument being
- * absent, which is what the default is for.
+ * A timestamp argument in epoch milliseconds, or null where absent. An
+ * unreadable one throws rather than falling back to the default window.
  */
 export function requestedInstant(raw: unknown, name: string): number | null {
   if (raw == null) return null;
@@ -592,38 +387,18 @@ export function requestedInstant(raw: unknown, name: string): number | null {
 }
 
 /**
- * A caller's requested bound — a row limit, a number of days — brought into
- * what a read will actually ask the middleware for.
- *
- * `fallback` and `max` are the calling family's own policy and are passed in —
- * what is shared is the bounding, not the numbers. Rounded down because a
- * fractional limit reaches the middleware as one, and floored at 1 because a
- * bound of zero or less would return nothing while reporting the system as
- * holding more — true, and not an answer.
+ * A caller's requested bound, floored to a whole number in `[1, max]`, or
+ * `fallback` where not a finite number. The numbers are the family's own.
  */
 export function effectiveLimit(raw: unknown, fallback: number, max: number): number {
   if (typeof raw !== 'number' || !Number.isFinite(raw)) return fallback;
   return Math.min(max, Math.max(1, Math.floor(raw)));
 }
 
-/**
- * The one client method {@link watchJob} calls: following a job it did not
- * start.
- *
- * Named as a `Pick` rather than as the whole `api` so the watch's reach is
- * readable from its signature — it observes a job and dials nothing. The call
- * that STARTS the job is the tool's own and is passed in already built.
- */
+/** All {@link watchJob} may call: it observes a job and starts nothing. */
 type JobTracker = Pick<TrueNasApiClient<ApiSurface>['api'], 'trackJob'>;
 
-/**
- * What a bounded watch of one job established, in the fields every job-backed
- * tool reports.
- *
- * `job_state` is the state the tracking last reported, passed through as the
- * system spelled it. A tool reporting it under another name maps it rather than
- * having this say two things.
- */
+/** What a bounded watch of one job established. `job_state` is as the system spelled it. */
 export interface WatchedJob {
   job_id: number | null;
   ended: boolean;
@@ -632,18 +407,14 @@ export interface WatchedJob {
   error: string | null;
   finished_at: string | null;
   /**
-   * Why following the job stopped before it ended: the error that cut the watch
-   * once the job was under way. Null where the job ended, where the bound ran
-   * out first and where no job was seen, so a null here beside `ended: false`
+   * The error that cut the watch after the job was seen. Null where the job
+   * ended, the bound ran out or no job was seen, so null beside `ended: false`
    * still covers a job running past the bound.
    */
   watch_error: string | null;
 }
 
-/**
- * How to read {@link WatchedJob.watch_error}, in every job-backed tool's
- * `resultGuidance`. One sentence because the field means one thing everywhere.
- */
+/** Shared `resultGuidance` sentence for {@link WatchedJob.watch_error}. */
 export const WATCH_ERROR_GUIDANCE =
   '`watch_error` is why following the job stopped before it ended — a dropped connection, a failed read of ' +
   'the job — and null where the job ended, where the watch ran out first, or where no job was seen. A NULL ' +
@@ -651,57 +422,22 @@ export const WATCH_ERROR_GUIDANCE =
   'failing: only following it stopped.';
 
 /**
- * Start nothing, watch a job someone else started for a bounded time, and
- * report what there is.
+ * Follow a job for at most `watchMs` and report what was established. Every
+ * job-backed tool uses this; invariants a change must keep:
  *
- * THE SHAPE IS `cloudsync_run`'S (#122). It was copied four times — twice
- * inline in `tasks.ts`, as `watchVmJob` in `vms.ts`, as `watchServiceJob` in
- * `services.ts` — before it was promoted here (#166), and this file exists
- * because eleven copies of `textOrNull` had stopped being identical. This pipe
- * is load-bearing in a way `textOrNull` is not: a divergence here reports a
- * mutation that LANDED as having failed, or ends a watch in a way that loses
- * the only number naming the run. Every reason for every property below is
- * written out at `cloudsyncRun` in `tasks.ts` and in `CLAUDE.md`'s #122
- * decision, and none of it is re-argued here:
- *
- * - `callAndGetJobId` and `trackJob` are called apart rather than through
- *   `api.job`, so the two failure eras stay separable. `started` is the
- *   caller's own `callAndGetJobId` call, passed in rather than dialled here,
- *   because the method and its params are the tool's and the watching is not.
- *   It is cold: nothing is sent until this subscribes.
- * - An error raised once a job event has named the request is not the call
- *   failing, so it ends the watch and the result says what was established.
- *   Before that event there is nothing to report and no id to keep, so an error
- *   there still fails.
- * - Ending the watch does not end the job: `trackJob` only observes, and
- *   unsubscribing sends nothing to the middleware.
- * - `ended` is read from the tracking COMPLETING rather than from a state list
- *   written down here, and a completion carrying no emission is the client
- *   having found no such job — which establishes nothing, so both halves are
- *   required.
- * - `job_id` comes from the correlation and never from the tracking's last
- *   emission, because it is the one thing that survives a watch that
- *   established nothing else.
- *
- * WHAT MUST NOT TRAVEL WITH THE PIPE IS EACH FAMILY'S OWN VOCABULARY, which is
- * why both numbers a caller supplies are arguments in the way
- * {@link effectiveLimit}'s bounds are. `successStates` is a state VOCABULARY,
- * which #86's line makes a family's own — a shared constant would put the words
- * in one file and the sentence describing them to a caller in another — and
- * `watchMs` is a ceiling on one tool's patience rather than an estimate of any
- * job, which #154 states as sharing a sentence and not a number.
- *
- * `extra` IS HOW A METHOD THAT DECLARES A RESULT REPORTS ONE, and it exists so
- * that a job's `result` is NOT in the shape above. `cloudsync.sync`,
- * `pool.snapshottask.run`, `vm.stop` and `vm.restart` all declare
- * `response: null`, so a shared `result` field would be null on four of the five
- * call sites while presenting itself as something to read; `service.control` declares
- * `response: boolean` and reads it as `control_result`. The callback is handed
- * the record and `ended` rather than being given the result outright, because
- * what the result MEANS — its type, its name, and that it is only read where
- * the job was established to have ended — is that tool's own. Nothing raw
- * reaches a caller by this route: the record is not in the returned shape, and
- * tool results are recorded verbatim in the audit trail.
+ * - `started` is the caller's cold `callAndGetJobId` observable, kept apart
+ *   from `trackJob` (not `api.job`) so an error while following is separable
+ *   from the call failing. An error after the job id is correlated ends the
+ *   watch and is reported; one before it still throws.
+ * - The bound unsubscribes; `trackJob` only observes, so the job keeps running.
+ * - `ended` needs the tracking to COMPLETE (the client's terminal set, not a
+ *   list here) and a record; a completion with no emission is no such job.
+ * - `job_id` comes from the correlation, the one fact that survives a watch
+ *   that established nothing else.
+ * - `successStates` and `watchMs` are each tool's own, not shared constants.
+ * - A job's `result` is not in the shape. A tool whose method declares one
+ *   reads it by named field in `extra`, which is given the raw record; nothing
+ *   raw may reach the result, since job records can carry secrets.
  */
 export async function watchJob<Extra extends object = Record<never, never>>(
   api: JobTracker,
@@ -712,27 +448,16 @@ export async function watchJob<Extra extends object = Record<never, never>>(
     extra?: (record: Record<string, unknown> | null, ended: boolean) => Extra;
   },
 ): Promise<WatchedJob & Extra> {
-  // Set from the tracking observable COMPLETING rather than from comparing the
-  // state against a list, because completion is the client's own
-  // `isJobFinished` and so moves with the middleware's terminal set rather than
-  // with a set written down here. The bound cuts the stream by unsubscribing,
-  // which is not a completion, so a job still running when the watch ends
-  // leaves this false.
+  // Unsubscribing at the bound is not a completion, so this stays false for a
+  // job still running when the watch ends.
   let completed = false;
-  // Whether the client ever reported on the job. Once it has, the job exists
-  // and the run is under way, which is what the guard below turns on.
   let sawJob = false;
-  // The job's id, held from the moment the client correlates it.
   let jobId: number | null = null;
-  // The error that ended the watch after the job was seen; reported, not thrown.
   let watchError: string | null = null;
   const watched = await lastValueFrom(
     started.pipe(
       tap((correlated) => {
         sawJob = true;
-        // Read through the same guard every other middleware number goes
-        // through: the client declares it a number, and a declared type is a
-        // claim about what is sent rather than about the value received.
         jobId = numberOrNull(correlated);
       }),
       switchMap((correlated) => api.trackJob(correlated)),
@@ -741,11 +466,8 @@ export async function watchJob<Extra extends object = Record<never, never>>(
           completed = true;
         },
       }),
-      // An error raised once a job event has named this request is not the call
-      // failing: the operation is under way, and rejecting here would report a
-      // failure that did not happen AND take the job id with it. Before that
-      // event there is nothing to report and no id to keep, so an error there
-      // still fails.
+      // Once the job is seen the operation is under way: report the error
+      // rather than reject and lose the job id.
       catchError((error: unknown) => {
         if (!sawJob) return throwError(() => error);
         watchError = errorText(error);
@@ -753,16 +475,11 @@ export async function watchJob<Extra extends object = Record<never, never>>(
       }),
       takeUntil(timer(options.watchMs)),
     ),
-    // No emission at all: the request went out and nothing the tool can see
-    // came back about the job, which is reported rather than thrown — the
-    // operation may well be running, and where an event named it `jobId` says
-    // so even though this is null.
+    // Nothing arrived about the job: reported, not thrown, since it may be running.
     { defaultValue: null },
   );
   const record = recordOrNull(watched);
   const state = textOrNull(record?.['state']);
-  // A completion carrying no emission is the client having found no such job,
-  // which establishes nothing; both halves are required.
   const ended = completed && state !== null;
   const reported: WatchedJob = {
     job_id: jobId,
@@ -770,8 +487,7 @@ export async function watchJob<Extra extends object = Record<never, never>>(
     succeeded: ended ? options.successStates.has(state) : null,
     job_state: state,
     error: textOrNull(record?.['error']),
-    // Gated on `ended` rather than on a state list of its own, so the finish
-    // time follows the claim already made and cannot contradict it.
+    // Gated on `ended` so it cannot contradict it.
     finished_at: ended ? isoOrNull(jobMillis(record?.['time_finished'])) : null,
     watch_error: watchError,
   };
@@ -779,33 +495,14 @@ export async function watchJob<Extra extends object = Record<never, never>>(
 }
 
 /*
- * THE SWITCHING TOOLS' SHARED HALF. `scheduled_task_set_enabled` and
- * `automated_task_set_enabled` in `tasks.ts` and `share_set_enabled` in
- * `shares.ts` each move one row's `enabled` flag through an `(id, { enabled })`
- * update that answers with the updated row, and each reports the move the same
- * way. Everything below says the same thing for all three — which row an id
- * names, which way the switch will move, the read step's wording, and how the
- * outcome is derived — so it is here rather than copied into a second family
- * (#182). What each tool names the thing it switches, and where its ids come
- * from, stays in its own file and is passed in.
- *
- * `user_set_locked` in `accounts.ts` moves a different boolean, `locked`,
- * through the same shape of call (#188), so {@link switchOutcome} takes the
- * field's name. {@link switchSentence} does not: its words are "enabled" and
- * "disabled", and the words are the tool's own.
+ * The switching tools' shared half: tools that move one row's boolean through
+ * an `(id, { field })` update answering with the updated row. Each tool's own
+ * naming and id source stay in its file and are passed in.
  */
 
 /**
- * The row the system listed under this id, or null where it listed none that
- * did.
- *
- * The id is checked on the RESPONSE and not only asked for in the filter. An
- * unrecognised query parameter is dropped rather than refused, so a filter that
- * did not apply comes back as the whole table and looks exactly like one that
- * matched everything — and the first row of that is a different row, which is
- * the one mistake a switching tool must not make. The filter is still sent, for
- * the same reason `select` is sent in `tasks_recent_runs`: it bounds what
- * crosses the wire, and it is not what decides.
+ * The listed row whose `id` is `id`, or null. Checked on the response, never
+ * the first row: a filter the middleware dropped returns the whole table.
  */
 export function rowWithId(rows: unknown, id: number): Record<string, unknown> | null {
   if (!Array.isArray(rows)) return null;
@@ -816,13 +513,7 @@ export function rowWithId(rows: unknown, id: number): Record<string, unknown> | 
   return null;
 }
 
-/**
- * What the plan says the call will do, given the state the row is in now.
- *
- * Three cases and not two, as `alerts_dismiss`'s is: a row whose `enabled`
- * could not be read as a boolean is neither already there nor about to move,
- * and saying either would be a claim the read did not establish.
- */
+/** The plan's sentence about the switch; an unreadable current state claims neither direction. */
 export function switchSentence(current: boolean | null, target: boolean): string {
   if (current === null) {
     return 'Whether it is enabled could not be read, so this may change nothing.';
@@ -834,26 +525,14 @@ export function switchSentence(current: boolean | null, target: boolean): string
 }
 
 /**
- * The params the read step actually reaches the middleware with.
- *
- * The empty options object is not padding: `api.query(method, filters)`
- * dispatches `[filters ?? [], options ?? {}]`, so the call carries two
- * positional params whether or not the caller passed the second. A plan step
- * naming only the filter would be showing the user a call one argument shorter
- * than the one that runs — which is the same defect as a plan naming only the
- * mutation, one level down.
+ * The params the read actually sends: `api.query` always dispatches
+ * `[filters, options ?? {}]`, so the plan shows the empty options too.
  */
 function readParams(id: number): unknown {
   return [[['id', '=', id]], {}];
 }
 
-/**
- * The plan's first step: the read `execute` makes before the mutation.
- *
- * One wording for every switching tool. A step that said "changes nothing" in
- * one tool and something subtly different in another would be two accounts of
- * one call, and this is the sentence a person reads before approving.
- */
+/** The plan's first step: the read `execute` makes before the mutation. */
 export function readStep(method: string, noun: string, id: number): PlanStep {
   return {
     method,
@@ -866,34 +545,18 @@ export function readStep(method: string, noun: string, id: number): PlanStep {
   };
 }
 
-/**
- * A plan step's `caution`, spread into it only where there is one, so a step
- * without one carries no `caution` key at all.
- */
+/** A step's `caution`, spread in only where there is one, so no `caution` key otherwise. */
 export function optionalCaution(caution: string | undefined): Pick<PlanStep, 'caution'> {
   return caution === undefined ? {} : { caution };
 }
 
 /**
- * What a switching tool reports about the change it just made, given the read
- * before the call and the response to it.
- *
- * Shared because every field is derived the same way, and derived wrongly in
- * ways that are easy to reintroduce one copy at a time: `changed` compares the
- * two READINGS rather than the request, `confirmed` is the separate fact that
- * the response agrees with the request, and both are null wherever a reading
- * behind them is. What is NOT here is anything naming the thing switched — the
- * caller adds its own `id` and, where it has one, its discriminator.
- *
- * The read is caught rather than thrown: it exists to describe the outcome, and
- * letting it fail the call would lose an approval the user has already given
- * for a mutation that is still safe to make. The update is then issued
- * unconditionally, whatever the read said — skipping it for a row the read no
- * longer lists would be `execute` branching on state read at execution time,
- * which is what the confirmation token cannot bind.
- *
- * `field` is the boolean switched, and names the two readings
- * `previously_<field>` and `resulting_<field>`.
+ * A switching tool's outcome, from the read before the call and the update's
+ * response. `changed` compares the two readings, never the request;
+ * `confirmed` is whether the response matches the request; both are null where
+ * a reading is. The read is caught, and the update is sent whatever it said:
+ * branching on it would be acting on state the confirmation token cannot bind.
+ * `field` names `previously_<field>` and `resulting_<field>`.
  */
 export async function switchOutcome(
   read: () => Promise<unknown>,
@@ -911,32 +574,22 @@ export async function switchOutcome(
   }
   const updated = await update();
   const previous = row === null ? null : booleanOrNull(row[field]);
-  // The update methods answer with the updated entity, so what the response
-  // says about the field is the state that actually resulted — read back
-  // through the same guard rather than echoing what was asked for.
+  // The update answers with the updated row, so this is what resulted.
   const resulting = booleanOrNull(recordOrNull(updated)?.[field]);
   return {
     lookup: lookupError !== null ? 'UNREADABLE' : row === null ? 'NOT_FOUND' : 'FOUND',
     lookup_error: lookupError,
     [`previously_${field}`]: previous,
     [`resulting_${field}`]: resulting,
-    // Both readings or nothing. A `changed` derived from the request rather
-    // than from the response would report a call the system did not apply as
-    // having changed something.
     changed: previous === null || resulting === null ? null : previous !== resulting,
     confirmed: resulting === null ? null : resulting === wanted,
   };
 }
 
 /**
- * The host the client is connected over, without any port, or null where it
- * could not be read. The connection is a `shareReplay` starting with a closed
- * state, so it answers at once with the current host or null; a closed client
- * completes it instead, which `firstValueFrom` raises and the catch reads as
- * not known. An IPv6 host comes back in brackets.
- *
- * Here because two families build addresses from it: `apps_list`'s web
- * interfaces (truenas-mcp#37) and the share addresses (truenas-mcp#56).
+ * The host the client is connected over, without port (IPv6 bracketed), or
+ * null. `hostname$` answers at once; a closed client completes it, which
+ * `firstValueFrom` raises and the catch reads as unknown.
  */
 export async function connectedHost(system: SystemHandle): Promise<string | null> {
   try {
@@ -946,4 +599,3 @@ export async function connectedHost(system: SystemHandle): Promise<string | null
     return null;
   }
 }
-

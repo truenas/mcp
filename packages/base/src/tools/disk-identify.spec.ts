@@ -102,7 +102,7 @@ describe('disk_identify', () => {
     });
 
     /**
-     * The mapping the ticket asked to be pinned. `disk.query`'s `enclosure` is a
+     * `disk.query`'s `enclosure` is a
      * database column nothing in the middleware's disk sync writes, and no
      * `enclosure2.query` entry has a `number` to map it from — so the slot is the
      * one whose `dev` is the disk, and the id is that entry's `id`. `sdb`'s

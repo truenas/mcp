@@ -1,10 +1,7 @@
 /**
- * Confirmation tokens for the plan/confirm flow (A2.3).
- *
- * A token binds to the canonical encoding of `{tool, args, systems}` — exactly
- * what phase two will execute. If the LLM changes any argument between plan and
- * execution the key no longer matches and the token is rejected. Tokens are
- * single-use and expire.
+ * Confirmation tokens for the plan/confirm flow. A token binds the canonical
+ * encoding of `{tool, args, systems}`, so a changed argument is rejected.
+ * Tokens are single-use and expire.
  */
 
 import type { Plan } from '@/execution/executor';
@@ -14,9 +11,8 @@ export class ConfirmationError extends Error {}
 /** Deterministic JSON with sorted object keys, so the plan key is stable. */
 export function stableStringify(value: unknown): string {
   if (Array.isArray(value)) {
-    // undefined has no JSON encoding; JSON.stringify coerces it to null in
-    // arrays and this canonical form must not be more ambiguous than JSON
-    // ([undefined] joining to "[]" would collide with the empty array).
+    // undefined becomes null, as JSON.stringify does in arrays; otherwise
+    // [undefined] would collide with [].
     return `[${value.map((v) => (v === undefined ? 'null' : stableStringify(v))).join(',')}]`;
   }
   if (value !== null && typeof value === 'object') {
@@ -29,11 +25,7 @@ export function stableStringify(value: unknown): string {
   return JSON.stringify(value);
 }
 
-/**
- * The canonical string a token is bound to. Deliberately not a hash: the key
- * never leaves the process, so there is no size constraint to justify a lossy
- * encoding — exact string comparison leaves nothing to collide.
- */
+/** The canonical string a token is bound to. Not a hash, so nothing can collide. */
 export function planKey(input: { tool: string; args: unknown; systems: string[] }): string {
   return stableStringify(input);
 }
@@ -41,12 +33,7 @@ export function planKey(input: { tool: string; args: unknown; systems: string[] 
 export interface ConfirmationServiceOptions {
   /** Token lifetime in ms. Default 5 minutes. */
   ttlMs?: number;
-  /**
-   * Maximum simultaneously pending tokens. Default 100 — far above any real
-   * human-approval flow. When exceeded, the oldest pending token is evicted
-   * (fails closed: its plan needs re-approval), bounding the map even if an
-   * adapter mints faster than tokens expire.
-   */
+  /** Maximum pending tokens, default 100. Past it the oldest is evicted and its plan needs re-approval. */
   maxPending?: number;
   /** Injectable clock for tests. */
   now?: () => number;
@@ -55,22 +42,14 @@ export interface ConfirmationServiceOptions {
 }
 
 /**
- * Mints and validates confirmation tokens. The mint side is driven by the
- * environment's {@link ConfirmationGate} — i.e. by an actual user approval in
- * the host UI — never by the LLM. The executor only consumes.
+ * Mints and validates confirmation tokens. Minting is driven by the
+ * environment's {@link ConfirmationGate}, on a real user approval, never by
+ * the LLM; the executor only consumes.
  *
- * Tokens are held in memory on this instance — not a durable store. A restart
- * or a different instance cannot confirm a previously minted plan; that fails
- * closed (the LLM is told to request a fresh plan and approval), which suits
- * the single-process/browser deployment modes.
- *
- * {@link ToolExecutor} now makes the same per-instance assumption, for the
- * once-per-session delivery of a tool's result guidance (#131) — and its
- * failure mode is the opposite of this one. A shared instance would fail
- * CLOSED here (a token minted by another session is simply unknown) and OPEN
- * there (a second session is told the guidance was already delivered when it
- * never saw it). So a deployment that shares one instance across sessions has
- * to re-scope both, and only one of the two announces itself when it breaks.
+ * Tokens live in memory on this instance, so a restart or another instance
+ * cannot confirm an earlier plan (fails closed). {@link ToolExecutor} makes the
+ * same one-instance-per-session assumption for result guidance, where sharing
+ * an instance would fail open instead: re-scope both together.
  */
 export class ConfirmationService {
   private readonly ttlMs: number;
@@ -89,18 +68,13 @@ export class ConfirmationService {
   /**
    * Mints a single-use token for a plan key.
    *
-   * ADAPTER CONTRACT: this is not a general-purpose helper. It must be called
-   * from exactly one place — the adapter's {@link ConfirmationGate}
-   * implementation, after a real user approved the plan in the host UI. The
-   * core returns plans but never orchestrates the gate, so this boundary is
-   * the one part of the A2.3 guarantee the core cannot enforce structurally:
-   * an adapter that mints anywhere else silently removes the human from the
-   * loop.
+   * ADAPTER CONTRACT: call this only from the adapter's
+   * {@link ConfirmationGate}, after a real user approved the plan. The core
+   * cannot enforce this; minting anywhere else removes the human from the loop.
    */
   mint(key: string): string {
     this.sweep();
-    // Bound the map: evict oldest-first (Map preserves insertion order) if an
-    // adapter somehow mints faster than tokens expire or get consumed.
+    // Evict oldest-first; a Map keeps insertion order.
     while (this.pending.size >= this.maxPending) {
       const oldest = this.pending.keys().next().value;
       if (oldest === undefined) {
@@ -128,9 +102,7 @@ export class ConfirmationService {
    * token is unknown, expired, already used, or minted for a different plan.
    */
   consume(token: string, key: string): void {
-    // Sweep after the lookup, so an expired token still reports "expired"
-    // rather than "unknown", while abandoned entries are reclaimed on every
-    // consume as well as on every mint.
+    // Sweep after the lookup, so an expired token reports "expired", not "unknown".
     try {
       const entry = this.pending.get(token);
       if (!entry) {
@@ -138,9 +110,7 @@ export class ConfirmationService {
           'Unknown confirmation token — request a new plan and approval',
         );
       }
-      // Deliberately consumed before the key comparison: a mismatch is either an
-      // attack or LLM argument drift, and burning the token caps it at one
-      // attempt — the cost is that recovery requires a fresh plan and approval.
+      // Consumed before the key comparison, so a mismatch gets one attempt.
       this.pending.delete(token);
       if (this.now() > entry.expiresAt) {
         throw new ConfirmationError(
@@ -160,11 +130,9 @@ export class ConfirmationService {
 }
 
 /**
- * Where user approval happens. Implemented by the environment: the standalone
- * server maps it onto the MCP host's elicitation/permission prompt, Connect
- * onto its consent UI. Implementations mint via {@link ConfirmationService}
- * using the plan's key (delivered alongside the plan, not inside it) and
- * return the token, or return null if the user declined.
+ * Where user approval happens, implemented by the environment. Mints via
+ * {@link ConfirmationService} with the plan's key and returns the token, or
+ * null if the user declined.
  */
 export interface ConfirmationGate {
   requestApproval(plan: Plan, key: string): Promise<string | null>;

@@ -4,49 +4,19 @@ import { ReadOnlyTool } from '@/catalog/tool';
 import { numberOrNull, textOrNull } from '@/tools/common';
 
 /**
- * Cloud credentials family: which stored cloud credentials this system holds,
- * by name and provider only.
+ * Cloud credentials family: the stored cloud credentials, by name and provider
+ * only.
  *
- * `cloudsync_tasks_list` in `tasks.ts` names the credential a task
- * authenticates with by id and name and stops there; this file is the other
- * half of that answer — the list a `credential_id` can be looked up in, so that
- * "the backup is configured" can become "the backup is configured to an account
- * you still recognise".
- *
- * THE ROW THIS READS IS ALMOST ENTIRELY SECRET MATERIAL. A cloud credential's
- * `provider` holds, depending on the provider, an access key and secret access
- * key, an account key, an OAuth token, an SSH password or private key, or a
- * WebDAV password — and the client's own type names nineteen provider shapes,
- * with more arriving in any release. So the mapping below is an ALLOWLIST, as
- * in `certificates.ts` and `pools.ts`, and it is one for a sharper reason than
- * either: a copy with the known secret fields removed would leak the next
- * provider's secret the day TrueNAS adds one. Three fields are named, and
- * nothing that is not named can reach a caller without a change to this file.
- *
- * `cloudsync.credentials.query` IS in the pinned client's call directory for
- * the version this is written against — the ticket's design note recorded it as
- * absent from an endpoint enum and unconfirmed; it is present, and the entity
- * it returns is typed. What is read defensively here is not the field names but
- * the CONTENT of two of them: `provider` has been a bare provider name in
- * releases before the one the pinned types describe, and is an object carrying
- * the configuration in this one.
+ * A credential row is almost entirely secret material (keys, OAuth tokens,
+ * passwords), and each provider spells its secrets differently, with new
+ * providers in any release. Only the three named fields may reach a caller;
+ * a copy with known secrets removed would leak the next provider's.
  */
 
 /**
- * The provider type as the system names it — `S3`, `AZUREBLOB`, `SFTP` — or
- * null where it named none this tool could read.
- *
- * Read off the row rather than taken from the type, because its SHAPE has
- * changed across releases while its name has not: releases before the one the
- * pinned client describes send `provider` as a bare provider name beside a
- * separate `attributes` object, and the version here sends an object whose
- * `type` is that same name. Both are read, and neither reading carries anything
- * out of the object beyond that one string.
- *
- * NULL IS "THIS SYSTEM NAMED NO PROVIDER TYPE THIS TOOL COULD READ" AND NEVER
- * "A CREDENTIAL WITH NO PROVIDER". Every stored credential has one — it is what
- * decides how the credential is used — so a null here is a credential worth
- * looking at directly rather than one that is somehow provider-less.
+ * The provider type (`S3`, `AZUREBLOB`, ...). Older releases send `provider` as
+ * a bare name; newer ones as an object whose `type` is that name. Nothing else
+ * is read out of the object. Null means unreadable, never "no provider".
  */
 function providerType(row: object): string | null {
   const provider = (row as Record<string, unknown>)['provider'];
@@ -91,16 +61,13 @@ export const cloudCredentialsList: ReadOnlyTool = {
   requiredRole: Role.ReadOnly,
   mutating: false,
   async handler({ system }) {
-    // No filters and no options: a system holds a handful of cloud credentials
-    // at most, and all three fields reported are part of a credential row as it
-    // stands — there is nothing to bound and no option that changes how it
-    // arrives.
+    // Unbounded: a system holds a handful of cloud credentials at most.
     const credentials = await firstValueFrom(
       system.client.api.query('cloudsync.credentials.query'),
     );
     return credentials.map((credential) => ({
-      // Read through the same guard `cloudsync_tasks_list` reads a task's
-      // credential id with, since that tool joins on it.
+      // The same guard `cloudsync_tasks_list` reads `credential_id` with, so
+      // the two join.
       id: numberOrNull(credential.id),
       name: textOrNull(credential.name),
       provider: providerType(credential),

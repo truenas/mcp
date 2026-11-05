@@ -3,10 +3,8 @@ import type { ElicitResult } from '@modelcontextprotocol/sdk/types.js';
 import type { ConfirmationGate, ConfirmationService, Plan, PlanStep } from '@truenas/mcp-base';
 
 /**
- * One call's lines: its summary and caution first where the tool wrote them,
- * then the full description below, then the exact call. A step without a
- * summary leads with its description, as every step did before steps carried
- * one (truenas-mcp#54); its caution, if it has one, still shows.
+ * One call's lines: its summary (or, without one, its description), its
+ * caution where there is one, the full description, then the exact call.
  */
 function renderCall(system: string, call: PlanStep): string[] {
   const caution = call.caution === undefined ? [] : [`    Caution: ${call.caution}`];
@@ -23,8 +21,7 @@ function renderCall(system: string, call: PlanStep): string[] {
 
 /**
  * Where a plan reaches more than one system, the count of systems it changes,
- * so an approver does not read one system's calls as the whole change
- * (truenas-mcp#73).
+ * so an approver does not read one system's calls as the whole change.
  */
 function fleetLines(plan: Plan): string[] {
   if (plan.steps.length < 2) return [];
@@ -64,19 +61,14 @@ export function renderPlan(plan: Plan): string {
 
 /**
  * Confirmation gate over MCP elicitation: the host prompts the user with the
- * plan; only an explicit accept mints a token (ER-172 A2.3). This is the only
- * call site of {@link ConfirmationService.mint} on the elicitation path, per
- * the core's adapter contract.
+ * plan, and only an explicit accept mints a token. The only call site of
+ * {@link ConfirmationService.mint} on the elicitation path.
  */
 export class ElicitationGate implements ConfirmationGate {
   constructor(
     private readonly server: Server,
     private readonly confirmations: ConfirmationService,
-    /**
-     * Cap on waiting for the user's answer; aligned with the confirmation
-     * token TTL rather than the SDK's 60s request default — a human reading a
-     * multi-system plan can legitimately take minutes.
-     */
+    /** Cap on waiting for the user's answer: the token TTL, not the SDK's 60s default. */
     private readonly timeoutMs: number = 5 * 60 * 1000,
   ) {}
 
@@ -88,18 +80,14 @@ export class ElicitationGate implements ConfirmationGate {
           message:
             `TrueNAS MCP wants to run a mutating operation:\n\n${renderPlan(plan)}\n\n` +
             'Accept to execute exactly these calls, or decline to cancel.',
-          // No form fields: accept/decline itself is the answer. Compatibility
-          // note: message-only elicitation with an empty properties object is
-          // handled by the reference SDK and Inspector, but not guaranteed
-          // uniform across MCP clients — a client that chokes on it surfaces
-          // as an error below, which fails closed (not approved).
+          // No form fields: accept/decline is the answer. A client that cannot
+          // handle an empty schema errors below, which fails closed.
           requestedSchema: { type: 'object', properties: {} },
         },
         { timeout: this.timeoutMs },
       );
     } catch (error) {
-      // Timeout, cancellation, or a client that claims the capability but
-      // errors — all fail closed as "not approved".
+      // Timeout, cancellation or a failing client: all fail closed.
       console.error(
         `Elicitation failed: ${error instanceof Error ? error.message : String(error)}`,
       );
