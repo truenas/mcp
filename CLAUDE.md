@@ -1,14 +1,123 @@
 # truenas-mcp
 
-A Yarn 4 workspace with two packages, each with its own conventions:
+A Yarn 4 workspace with two packages:
 
-- `packages/base` (`@truenas/mcp-base`): the core library. Its `CLAUDE.md` holds
-  the conventions and rules for changing the catalog, by topic.
-- `packages/server` (`@truenas/mcp`): the standalone stdio server over the base.
+- `packages/base` (`@truenas/mcp-base`): the core library — the tool catalog,
+  system registry, plan/confirm safety model and multi-system fan-out. Its
+  `CLAUDE.md` holds the conventions and rules for changing it, by topic; read it
+  before touching anything under `packages/base`.
+- `packages/server` (`@truenas/mcp`): the standalone stdio MCP server over the
+  base, with its CLI (`truenas-mcp`), config file, audit sink and `init`
+  helper. It has no `CLAUDE.md` of its own; its rules are in this file.
 
-The server depends on the base through `workspace:*` and reads its `dist/`, so
-run `yarn build` at the root after changing the base and before typechecking
-or testing the server. `yarn verify` runs what CI runs.
+This file and `packages/base/CLAUDE.md` state rules, not history: why a rule
+came about is in the issues, pull requests and `git log`. Keep both true with
+every change.
 
-A change to what either package ships needs a changeset (`yarn changeset`);
-see `RELEASING.md`. Both packages share one version.
+## Stack
+
+- TypeScript ~5.9, `strict`, ESM source (`"type": "module"`), built by tsup to
+  ESM, CJS and `.d.ts` in each package's `dist/`.
+- Node ≥ 22; CI runs Node 22 and 24.
+- Yarn 4.10.3 through corepack (`corepack enable` once), with
+  `nodeLinker: node-modules` — no Plug'n'Play.
+- vitest 3 with v8 coverage, eslint 9 flat config with typescript-eslint.
+- `@truenas/api-client` ^9 and `rxjs` 7.8: a peer dependency of the base, a
+  direct one of the server. The server adds `@modelcontextprotocol/sdk`.
+
+## Layout
+
+```
+package.json              the root scripts; each runs across both workspaces
+.changeset/               pending changesets; config.json puts both packages in one fixed group
+.github/workflows/        ci.yml (the gate), pr-title.yml, claude.yml (review), nightly-hosts.yml, release.yml
+.claude/review-prompt.md  what the Claude Review check is told to look for, per package
+RELEASING.md              changesets and cutting a release
+packages/base/            the core; see its CLAUDE.md
+packages/server/src/      cli, config, init, run (connect and serve), server (MCP wiring), gate (elicitation), audit, trace, shutdown
+packages/server/tests/    tier 2 (dist.spec.ts, stdio.spec.ts, fixtures/), tier 3 (hosts/), helpers/
+packages/server/docs/testing-plan.md  the test tiers and the coverage policy
+```
+
+## Commands
+
+At the root:
+
+```bash
+yarn install --immutable  # never let an install rewrite yarn.lock outside a dependency change
+yarn build                # base, then server, to dist/
+yarn typecheck            # tsc over src, then over the specs (tsconfig.spec.json)
+yarn lint
+yarn test                 # tiers 0–1, both packages
+yarn test:coverage        # the same, with the coverage floors CI gates on
+yarn test:dist            # the server's tier 2, against dist/
+yarn verify               # all of the above in CI's order
+```
+
+`yarn workspace @truenas/mcp run <script>` runs one package's script, e.g.
+`start` (the server from source through tsx), `init`, `inspect` (the MCP
+Inspector) and `test:hosts`.
+
+## What a newcomer gets wrong
+
+- **Build before typechecking or testing the server.** The server depends on
+  the base through `workspace:*` and reads its `dist/`, not its source. After
+  changing the base, `yarn build` at the root, or the server checks run
+  against the old base.
+- **`@/` is each package's own `src/`.** Both tsconfigs map it, and each
+  `vitest.config.ts` maps it again, because `tsconfig.json` excludes the specs
+  (they are typechecked through `tsconfig.spec.json`). Import across packages
+  only through `@truenas/mcp-base`, never a relative path into `packages/base`.
+- **The server's tests come in tiers** (`docs/testing-plan.md`). `yarn test` is
+  tiers 0–1: units, and a real MCP `Client` against the server in process.
+  `yarn test:dist` is tier 2: the built `dist/cli.js` and a real stdio session,
+  so it needs `yarn build` first. `test:hosts` is tier 3, real MCP hosts driven
+  by a model: nightly, non-blocking, needs credentials and is never a PR check.
+- **Coverage floors are in each package's `vitest.config.ts`**: a global
+  branches and statements floor, and per-file floors on the safety-model files.
+  They are raised by hand in the pull request that raises the coverage and
+  never lowered. A per-file key that matches no file passes silently, so a
+  renamed file carries its key. Coverage comes from tiers 0–1 only:
+  `cli.ts` and `run.ts` are excluded because subprocesses test them; do not
+  "fix" that by deleting the subprocess tests.
+- **A change to what either package ships needs a changeset** (`yarn
+  changeset`); tests, CI and docs alone need none. Both packages share one
+  version. See `RELEASING.md`.
+- **Pull requests are squash-merged, so the title is the commit subject on
+  `main`.** It must be a Conventional Commit (the `pr-title` check), with the
+  scope naming the area: `fix(tools): …`, `feat(tools): …`,
+  `fix(execution): …`, `fix(catalog): …`, `fix(server): …`, `chore: …`. The
+  subject says what the code does now, in the present tense.
+- **`.claude/review-prompt.md` steers the review check.** When a package's
+  responsibilities or safety rules change, keep its section in step.
+
+## The server
+
+- **stdout is the MCP channel.** Nothing but JSON-RPC frames may be written to
+  it — no `console.log`, no banner, no progress. Everything human-facing goes
+  to stderr (`console.error`). `tests/stdio.spec.ts` audits the raw pipe.
+- **A confirmation token is minted only after approval.** With elicitation, the
+  user approves the plan in the host UI (`gate.ts`) and the token never reaches
+  the model. Without it, a mutating call is refused unless the config sets
+  `requireElicitation: false`, which returns the plan and a token to the model.
+  The default stays `true`, and no safety decision is left to the model.
+- **`runServer` (`run.ts`) is the whole production path**, connect and serve,
+  exported so the tier-2 fixture drives exactly what the binary does. The
+  client factory is its only injectable, and there is deliberately no
+  environment variable to swap it. Keep two orderings: the trace file is
+  prepared before anything serves, and `enableTracing` follows
+  `server.connect` with no `await` between them.
+- **`allowSelfSigned` turns off TLS verification for the whole process**, and
+  `runServer` never restores it, so a test that sets it runs in a subprocess.
+- **A system that fails to connect is not a startup failure.** The server
+  serves the rest and answers calls aimed at it with the reason.
+- **The config file holds API keys.** No key may reach a log, a tool result,
+  an audit event or an error message; the server warns when the file is not
+  `chmod 600`. Every file the server writes (the config from `init`, the audit
+  log, the trace) is created mode `0600`.
+- **A tool failure is an `isError` result, never a crash**; a startup or CLI
+  failure is a curated message on stderr with a non-zero exit
+  (`TRUENAS_MCP_DEBUG=1` adds the stack).
+- **Every mutating tool is advertised with `destructiveHint: true`**, reversible
+  or not: hosts calibrate their own per-call prompt on it, which is the human
+  gate on the fallback path.
