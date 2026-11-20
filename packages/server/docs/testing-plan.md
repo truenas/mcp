@@ -170,6 +170,26 @@ the dataset with its snapshots, pass or fail, and fails if it is still there.
 `tests/truenas/environment.spec.ts` checks the boot-pool refusal without a
 system, in `yarn test`.
 
+**Resetting an appliance** (`tests/truenas/reset.ts`). `resetSystem()`, which
+`plan-confirm.spec.ts` calls first, reverts the system to a clean state where
+the runner allows it: on an appliance booted by `truenas-appliance-runner`
+with a `baseline`, `truenas-appliance` is on `PATH` and `TN_BASELINE` names a
+snapshot of the running VM, memory included. It runs `truenas-appliance
+revert "$TN_BASELINE"`, then retries a login with `TN_API_KEY`, 2 seconds
+apart, for about a minute, and fails if none succeeds. Without the command,
+or with `TN_BASELINE` unset or `none`, it does nothing and warns once, so the
+suite runs unchanged against a VM of your own. Specs keep their own teardown;
+the reset is an addition. Open the suite's own client after the reset, not
+before, and give the calling hook time for the wait.
+
+The revert takes the system back to the moment the baseline was taken, so a
+key minted after it is gone. **Take the baseline after `truenas:key`**, as
+truenas/webui retakes it after licensing; the suite does not mint a key
+itself. A reset that cannot log in afterwards says so. `--delete` after the
+run is unaffected: the key is in the baseline, so it is still there.
+`tests/truenas/reset.spec.ts` checks the revert, the login wait and the
+no-appliance path without a system, in `yarn test`.
+
 **The read-only sweep** (`read-only.spec.ts`) calls every tool the session's
 `tools/list` marks `readOnlyHint`, each as its own case named after the tool,
 and ends by printing every one as passed, failed or skipped with the reason.

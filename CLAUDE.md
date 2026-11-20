@@ -82,6 +82,9 @@ Inspector) and `test:hosts`.
   in neither `verify` nor CI. Given a password instead (`TN_PASSWORD`, as an
   appliance gives), `yarn workspace @truenas/mcp run truenas:key` mints the
   key first, and `--delete` removes it after (`docs/testing-plan.md`, tier 4).
+  On an appliance with `TN_BASELINE`, `resetSystem()` (`tests/truenas/reset.ts`)
+  reverts it before a destructive spec; the baseline must be taken after the
+  key exists.
   Its read-only sweep calls every read-only tool `tools/list` advertises; a
   new tool with a required argument the sweep has no source for is skipped
   until `ARGUMENT_SOURCES` in `tests/truenas/sweep.ts` names where its value

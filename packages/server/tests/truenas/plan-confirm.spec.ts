@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { resultsBlock } from '../helpers/results';
 import { type Admin, connectAdmin } from './admin';
 import { readTarget, readTestPool, skipReason } from './environment';
+import { resetSystem } from './reset';
 import { SYSTEM, assertBuilt, childEnv, collect, distCli } from './session';
 
 /**
@@ -15,8 +16,9 @@ import { SYSTEM, assertBuilt, childEnv, collect, distCli } from './session';
  * token and executed by the built dist/cli.js against a real TrueNAS, the
  * approval-path test in tests/stdio.spec.ts step for step. It writes only
  * under a throwaway dataset it creates in TN_TEST_POOL and destroys, with its
- * snapshots, in teardown whether the test passed or not. The effect is
- * checked through the suite's own client (admin.ts), not the server.
+ * snapshots, in teardown whether the test passed or not. On an appliance it
+ * first reverts to the baseline (reset.ts). The effect is checked through
+ * the suite's own client (admin.ts), not the server.
  */
 
 const read = readTarget();
@@ -70,9 +72,10 @@ describe.skipIf(skipReason() !== null || testPool === null || 'skip' in testPool
       if (read.target.allowSelfSigned) {
         process.env['NODE_TLS_REJECT_UNAUTHORIZED'] = '0';
       }
+      await resetSystem();
       admin = await connectAdmin(read.target);
       await admin.createDataset(dataset);
-    }, 60_000);
+    }, 150_000);
 
     afterAll(async () => {
       try {

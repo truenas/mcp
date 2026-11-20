@@ -20,10 +20,11 @@ export default defineConfig({
     // of this run. Two exceptions never spawn a host, so a broken helper fails
     // here instead of on the nightly: claude-trust.spec.ts merges a JSON file,
     // and plan-render.spec.ts decides when a collapsed elicitation still counts
-    // as shown. tests/truenas/api-key.spec.ts, sweep.spec.ts and
-    // environment.spec.ts likewise need no system: they check how the tier-4
-    // key bootstrap hands the key over, what the read-only sweep calls, skips
-    // and counts as passing, and that the suite refuses to write to a boot pool.
+    // as shown. tests/truenas/api-key.spec.ts, sweep.spec.ts,
+    // environment.spec.ts and reset.spec.ts likewise need no system: they
+    // check how the tier-4 key bootstrap hands the key over, what the
+    // read-only sweep calls, skips and counts as passing, that the suite
+    // refuses to write to a boot pool, and when the appliance reset reverts.
     include: [
       'src/**/*.spec.ts',
       'tests/helpers/**/*.spec.ts',
@@ -31,6 +32,7 @@ export default defineConfig({
       'tests/hosts/plan-render.spec.ts',
       'tests/truenas/api-key.spec.ts',
       'tests/truenas/environment.spec.ts',
+      'tests/truenas/reset.spec.ts',
       'tests/truenas/sweep.spec.ts',
     ],
     coverage: {
