@@ -152,6 +152,24 @@ So far: connect, `tools/list`, and `system_info` answering `SUCCESS` with a
 hostname, then a check that the API key appears in none of the command line,
 stderr, the trace or the audit log (`system.spec.ts`).
 
+**The mutating path** (`plan-confirm.spec.ts`) writes only under the pool
+`TN_TEST_POOL` names, and skips, saying so, without it. A fresh appliance has
+only its boot pool, and naming `boot-pool` or `freenas-boot` fails the run
+rather than skipping. The spec creates a dataset
+`<pool>/truenas-mcp-e2e-<timestamp>` through `@truenas/api-client`
+(`tests/truenas/admin.ts`), then follows tier 2's approval path against the
+real system with `requireElicitation: false`: `snapshots_create` without a
+token returns a plan naming the system and the snapshot and creates nothing;
+the confirmed call returns one `SUCCESS` naming the snapshot, and the audit log
+holds an `execute` event. The suite's own client then reads the snapshot off
+the system, and the same token used again is refused (`Unknown confirmation
+token`, audited as `denied`) with still one snapshot there. Only the spec's
+own `tier4-` snapshots count, so a periodic snapshot task on the pool cannot
+fail it. Teardown destroys
+the dataset with its snapshots, pass or fail, and fails if it is still there.
+`tests/truenas/environment.spec.ts` checks the boot-pool refusal without a
+system, in `yarn test`.
+
 **The read-only sweep** (`read-only.spec.ts`) calls every tool the session's
 `tools/list` marks `readOnlyHint`, each as its own case named after the tool,
 and ends by printing every one as passed, failed or skipped with the reason.
@@ -166,7 +184,8 @@ source is skipped, naming that file. Where the system has none of the thing
 (no app, no share), the tool is skipped and says so. `sweep.spec.ts` checks
 those decisions without a system, in `yarn test`. `vm_logs` cannot pass
 through this server, which supplies no content reader: on a system with a
-libvirt VM it fails, saying so. Mutating tools and a workflow are follow-ups.
+libvirt VM it fails, saying so. Other mutating tools and a workflow are
+follow-ups.
 
 ## Coverage policy
 

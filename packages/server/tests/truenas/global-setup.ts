@@ -1,4 +1,4 @@
-import { skipReason } from './environment';
+import { readTestPool, skipReason } from './environment';
 
 export default function setup(): void {
   // Printed here rather than in a spec so it reaches the terminal whatever
@@ -6,5 +6,10 @@ export default function setup(): void {
   const reason = skipReason();
   if (reason !== null) {
     console.warn(reason);
+    return;
+  }
+  const pool = readTestPool();
+  if ('skip' in pool) {
+    console.warn(pool.skip);
   }
 }
