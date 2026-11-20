@@ -77,13 +77,17 @@ Inspector) and `test:hosts`.
   `test:truenas` is tier 4, `dist/cli.js` against a real TrueNAS named by
   `TN_HOST`, `TN_USERNAME` and `TN_API_KEY` (`TN_ALLOW_SELF_SIGNED=1` for a
   self-signed certificate); without them every test skips and says so. A spec
-  that writes skips without `TN_TEST_POOL`, makes datasets only in the pool
-  it names, never a boot pool, names everything it makes
-  `truenas-mcp-e2e-…` and removes it in teardown; the create journeys share
-  that through `tests/truenas/journey.ts`. It is
-  in neither `verify` nor CI. Given a password instead (`TN_PASSWORD`, as an
-  appliance gives), `yarn workspace @truenas/mcp run truenas:key` mints the
-  key first, and `--delete` removes it after (`docs/testing-plan.md`, tier 4).
+  that writes makes datasets only in the test pool, never a boot pool, names
+  everything it makes `truenas-mcp-e2e-…` and removes it in teardown; the
+  create journeys share that through `tests/truenas/journey.ts`. The test
+  pool is the one `TN_TEST_POOL` names or, without it, one the run makes
+  with `pool_create` on two unused disks (`ensureTestPool`), which erases
+  them, so only on an appliance or with `TN_CREATE_POOL=1`; otherwise the
+  spec skips (`tests/truenas/test-pool.ts`). Global teardown destroys a pool
+  the run made. It is in neither `verify` nor CI. Given a password instead
+  (`TN_PASSWORD`, as an appliance gives), `yarn workspace @truenas/mcp run
+  truenas:key` mints the key first, and `--delete` removes it after
+  (`docs/testing-plan.md`, tier 4).
   On an appliance with `TN_BASELINE`, `resetSystem()` (`tests/truenas/reset.ts`)
   reverts it before a destructive spec; the baseline must be taken after the
   key exists.

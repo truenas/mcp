@@ -88,7 +88,7 @@ export function createReset(deps: ResetDeps): () => Promise<void> {
   };
 }
 
-function onPath(command: string): boolean {
+export function onPath(command: string): boolean {
   return (process.env['PATH'] ?? '').split(delimiter).some((dir) => {
     if (!dir) {
       return false;

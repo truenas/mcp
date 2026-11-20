@@ -5,7 +5,7 @@ import { SYSTEM } from './session';
 /**
  * Tier 4, a create journey (journey.ts): smb_share_create planned, confirmed
  * and read back off a real TrueNAS through the suite's own client, sharing a
- * dataset the spec creates under TN_TEST_POOL. TrueNAS refuses an SMB share
+ * dataset the spec creates in the test pool. TrueNAS refuses an SMB share
  * until a local account has SMB access, so the spec makes one first. It
  * passes `start_service: false`, leaving the SMB service as it found it.
  * Teardown removes the share, the account, its group and the dataset.

@@ -4,19 +4,20 @@ import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
-import { afterAll, beforeAll, expect } from 'vitest';
+import { afterAll, beforeAll, expect, inject } from 'vitest';
 import { resultsBlock } from '../helpers/results';
 import { type Admin, connectAdmin } from './admin';
-import { readTarget, readTestPool, skipReason } from './environment';
+import { readTarget, skipReason } from './environment';
 import { resetSystem } from './reset';
 import { SYSTEM, assertBuilt, auditHolds, childEnv, collect, distCli, text, writeConfig } from './session';
+import { CREATED_POOL_KEY, readTestPool } from './test-pool';
 
 /**
  * What the tier-4 create journeys share (dataset-create.spec.ts and its
- * siblings): the reset and the suite's own client around a spec, teardown by
- * name whether the spec passed or not, and one tool planned without a token,
- * then confirmed with the plan's token through the built dist/cli.js with
- * `requireElicitation: false`.
+ * siblings): the reset, the test pool and the suite's own client around a
+ * spec, teardown by name whether the spec passed or not, and one tool planned
+ * without a token, then confirmed with the plan's token through the built
+ * dist/cli.js with `requireElicitation: false`.
  */
 
 const read = readTarget();
@@ -24,8 +25,12 @@ const read = readTarget();
 // unconfigured run still skips.
 const testPool = skipReason() === null ? readTestPool() : null;
 
-/** Why a journey skips: no system, or no TN_TEST_POOL to write under. */
+/** Why a mutating spec skips: no system, or no pool it may write under or create. */
 export const journeySkipped = skipReason() !== null || testPool === null || 'skip' in testPool;
+
+/** The pool the mutating specs write under: TN_TEST_POOL's, or the one this run creates. */
+export const testPoolName =
+  testPool === null || 'skip' in testPool ? '' : 'pool' in testPool ? testPool.pool : inject(CREATED_POOL_KEY);
 
 /** The prefix of everything a journey creates, so a long-lived VM can be
  * cleaned up by name. */
@@ -48,8 +53,50 @@ export interface Created {
   exists(admin: Admin): Promise<boolean>;
 }
 
+/**
+ * Makes the run's test pool where the suite creates one and it is not there:
+ * on the first spec, or after a reset reverted it. Call it after the reset.
+ * `pool_create` is planned without a token, which must name both disks and
+ * create nothing, then confirmed with the plan's token through dist/cli.js;
+ * the suite's own client then reads the pool off the system, on exactly the
+ * disks the plan named. It takes the first two unused disks as one mirror.
+ */
+export async function ensureTestPool(admin: Admin, dir: string): Promise<void> {
+  if (!('target' in read) || testPool === null || !('create' in testPool)) {
+    return;
+  }
+  if (await admin.poolExists(testPoolName)) {
+    return;
+  }
+  const free = await admin.unusedDisks();
+  if (free.length < 2) {
+    throw new Error(
+      `cannot create the test pool: pool_create needs two unused disks for a mirror, and ` +
+        `${read.target.host} has ${free.length} (${free.map((disk) => disk.name).join(', ') || 'none'})`,
+    );
+  }
+  const disks = free.slice(0, 2);
+  const value = await planAndConfirm(
+    { dir, target: read.target },
+    {
+      tool: 'pool_create',
+      args: { name: testPoolName, layout: 'MIRROR', vdevs: [disks] },
+      planned: async (plan) => {
+        expect(plan).toContain(`- [${SYSTEM}] Create pool ${testPoolName}: MIRROR across 2 disks`);
+        expect(plan).toContain(`Create data pool "${testPoolName}". THIS ERASES EVERYTHING ON 2 DISKS`);
+        for (const disk of disks) {
+          expect(plan).toContain(`"${disk.name}" (serial "${disk.serial}"`);
+        }
+        expect(await admin.poolExists(testPoolName)).toBe(false);
+      },
+    },
+  );
+  expect(value).toMatchObject({ name: testPoolName, ended: true, succeeded: true, pool_lookup: 'FOUND' });
+  expect((await admin.poolDisks(testPoolName)).sort()).toEqual(disks.map((disk) => disk.name).sort());
+}
+
 export interface Journey {
-  /** The pool TN_TEST_POOL names. */
+  /** The pool the specs write under: TN_TEST_POOL's, or the one this run creates. */
   pool: string;
   /** The suite's own client, once the shared beforeAll has run. */
   admin(): Admin;
@@ -71,8 +118,9 @@ export interface Journey {
 
 /**
  * Registers the journey's hooks in the calling describe: a reset first, as
- * plan-confirm.spec.ts does, then the suite's client; in teardown, everything
- * registered through `created`, failing when any of it is left.
+ * plan-confirm.spec.ts does, then the suite's client and the test pool; in
+ * teardown, everything registered through `created`, failing when any of it
+ * is left.
  */
 export function useJourney(): Journey {
   let dir: string | undefined;
@@ -94,7 +142,8 @@ export function useJourney(): Journey {
     }
     await resetSystem();
     admin = await connectAdmin(read.target);
-  }, 150_000);
+    await ensureTestPool(admin, dir);
+  }, 240_000);
 
   afterAll(async () => {
     const left: string[] = [];
@@ -126,7 +175,7 @@ export function useJourney(): Journey {
   }, 60_000);
 
   return {
-    pool: testPool !== null && 'pool' in testPool ? testPool.pool : '',
+    pool: testPoolName,
     admin() {
       if (admin === undefined) {
         throw new Error('unreachable: beforeAll connected or threw');

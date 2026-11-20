@@ -7,7 +7,7 @@ import { SYSTEM } from './session';
  * read back off a real TrueNAS through the suite's own client. user_create
  * creates no group, so the spec makes the primary group first. The account
  * gets no password and no SMB access, as the tool always creates it. It
- * writes nothing under TN_TEST_POOL but skips without it, as every journey
+ * writes nothing in the test pool but skips without one, as every journey
  * does. Teardown removes the account, then the group.
  */
 

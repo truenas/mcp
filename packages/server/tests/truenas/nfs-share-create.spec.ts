@@ -5,7 +5,7 @@ import { SYSTEM } from './session';
 /**
  * Tier 4, a create journey (journey.ts): nfs_share_create planned, confirmed
  * and read back off a real TrueNAS through the suite's own client, exporting
- * a dataset the spec creates under TN_TEST_POOL. The export is read-only and
+ * a dataset the spec creates in the test pool. The export is read-only and
  * admits only 192.0.2.0/24, a documentation range, so nobody can mount it.
  * Teardown removes the export and the dataset.
  */

@@ -7,7 +7,8 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { resultsBlock } from '../helpers/results';
 import { type Admin, connectAdmin } from './admin';
-import { readTarget, readTestPool, skipReason } from './environment';
+import { readTarget } from './environment';
+import { ensureTestPool, journeySkipped, testPoolName } from './journey';
 import { resetSystem } from './reset';
 import { SYSTEM, assertBuilt, auditHolds, childEnv, collect, distCli, text } from './session';
 
@@ -15,16 +16,13 @@ import { SYSTEM, assertBuilt, auditHolds, childEnv, collect, distCli, text } fro
  * Tier 4, the mutating path: snapshots_create planned, confirmed with the
  * token and executed by the built dist/cli.js against a real TrueNAS, the
  * approval-path test in tests/stdio.spec.ts step for step. It writes only
- * under a throwaway dataset it creates in TN_TEST_POOL and destroys, with its
- * snapshots, in teardown whether the test passed or not. On an appliance it
- * first reverts to the baseline (reset.ts). The effect is checked through
- * the suite's own client (admin.ts), not the server.
+ * under a throwaway dataset it creates in the test pool (journey.ts) and
+ * destroys, with its snapshots, in teardown whether the test passed or not.
+ * On an appliance it first reverts to the baseline (reset.ts). The effect is
+ * checked through the suite's own client (admin.ts), not the server.
  */
 
 const read = readTarget();
-// Read only once a system is named, so a boot pool fails the file but an
-// unconfigured run still skips.
-const testPool = skipReason() === null ? readTestPool() : null;
 /** The prefix of every snapshot this spec names; others on the dataset, such
  * as a recursive periodic task's on the pool, are not its business. */
 const PREFIX = 'tier4-';
@@ -33,7 +31,7 @@ async function ownSnapshots(admin: Admin, dataset: string): Promise<string[]> {
   return (await admin.snapshotsOf(dataset)).filter((name) => name.startsWith(`${dataset}@${PREFIX}`));
 }
 
-describe.skipIf(skipReason() !== null || testPool === null || 'skip' in testPool)(
+describe.skipIf(journeySkipped)(
   'a confirmed mutation on a real TrueNAS system',
   () => {
     const stamp = new Date().toISOString().replaceAll(/[:.]/g, '-').toLowerCase();
@@ -43,12 +41,12 @@ describe.skipIf(skipReason() !== null || testPool === null || 'skip' in testPool
     let tlsBefore: string | undefined;
 
     beforeAll(async () => {
-      if (!('target' in read) || testPool === null || !('pool' in testPool)) {
-        throw new Error('unreachable: the describe skips without a target and a pool');
+      if (!('target' in read)) {
+        throw new Error('unreachable: the describe skips without a target');
       }
       assertBuilt();
       dir = mkdtempSync(join(tmpdir(), 'tnmcp-truenas-'));
-      dataset = `${testPool.pool}/truenas-mcp-e2e-${stamp}`;
+      dataset = `${testPoolName}/truenas-mcp-e2e-${stamp}`;
       // The server sets this itself from allowSelfSigned; the suite's own
       // client in this worker needs the same, and afterAll restores it.
       tlsBefore = process.env['NODE_TLS_REJECT_UNAUTHORIZED'];
@@ -57,8 +55,9 @@ describe.skipIf(skipReason() !== null || testPool === null || 'skip' in testPool
       }
       await resetSystem();
       admin = await connectAdmin(read.target);
+      await ensureTestPool(admin, dir);
       await admin.createDataset(dataset);
-    }, 150_000);
+    }, 240_000);
 
     afterAll(async () => {
       try {

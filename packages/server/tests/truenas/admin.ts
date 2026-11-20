@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { createTrueNasClient, type DefaultApiDirectory, type TrueNasApiClient } from '@truenas/api-client';
-import { firstValueFrom } from 'rxjs';
+import { firstValueFrom, lastValueFrom } from 'rxjs';
 import type { TrueNasTarget } from './environment';
 
 /**
@@ -41,7 +41,23 @@ export interface NfsShareRow {
   ro: boolean | null;
 }
 
+export interface DiskRow {
+  name: string;
+  serial: string;
+}
+
 export interface Admin {
+  /**
+   * Disks that are in no pool, not the boot pool's, listed as unused with no
+   * exported pool on them, and reporting a serial, by name; a disk with any of
+   * those unread is left out, and a read that fails throws.
+   */
+  unusedDisks(): Promise<DiskRow[]>;
+  poolExists(name: string): Promise<boolean>;
+  /** The names of the disks the system reports in the pool. */
+  poolDisks(name: string): Promise<string[]>;
+  /** Exports the pool with `destroy`, erasing it and its datasets, if it exists. */
+  destroyPool(name: string): Promise<void>;
   /** Creates a filesystem dataset by its full name. */
   createDataset(name: string): Promise<void>;
   /** Destroys the dataset with its children and snapshots, if it exists. */
@@ -101,11 +117,69 @@ export async function connectAdmin(target: TrueNasTarget): Promise<Admin> {
     client.close();
     throw error;
   }
-  return { ...datasets(client), ...accounts(client), ...shares(client), close: () => client.close() };
+  return {
+    ...pools(client),
+    ...datasets(client),
+    ...accounts(client),
+    ...shares(client),
+    close: () => client.close(),
+  };
 }
 
 // Every lookup below is matched on the response: an unrecognised filter is
 // dropped, not refused.
+
+function records(value: unknown): Record<string, unknown>[] {
+  if (!Array.isArray(value)) {
+    throw new Error(`expected a list, got ${typeof value}`);
+  }
+  return value.filter((row): row is Record<string, unknown> => typeof row === 'object' && row !== null);
+}
+
+function pools(client: Client): Pick<Admin, 'unusedDisks' | 'poolExists' | 'poolDisks' | 'destroyPool'> {
+  const disks = async (): Promise<Record<string, unknown>[]> =>
+    records(await firstValueFrom(client.api.query('disk.query', [], { extra: { pools: true } })));
+  const poolRow = async (name: string): Promise<{ id: number } | null> => {
+    const rows = await firstValueFrom(client.api.query('pool.query', [['name', '=', name]]));
+    return rows.find((row) => row.name === name) ?? null;
+  };
+  return {
+    async unusedDisks() {
+      const [rows, boot, details] = await Promise.all([
+        disks(),
+        firstValueFrom(client.api.call('boot.get_disks', [])),
+        firstValueFrom(client.api.call('disk.details', [{ type: 'UNUSED' }])),
+      ]);
+      // `exported_zpool` is null on a disk carrying no exported pool; a row
+      // without the field is not taken as free.
+      const unused = new Set(
+        records(details)
+          .filter((row) => Object.hasOwn(row, 'exported_zpool') && row['exported_zpool'] === null)
+          .map((row) => row['name']),
+      );
+      return rows
+        .filter((row) => Object.hasOwn(row, 'pool') && row['pool'] === null)
+        .filter((row) => typeof row['name'] === 'string' && !boot.includes(row['name']) && unused.has(row['name']))
+        .filter((row) => typeof row['serial'] === 'string' && row['serial'] !== '')
+        .map((row) => ({ name: row['name'] as string, serial: row['serial'] as string }))
+        .sort((a, b) => a.name.localeCompare(b.name));
+    },
+    poolExists: async (name) => (await poolRow(name)) !== null,
+    async poolDisks(name) {
+      return (await disks())
+        .filter((row) => row['pool'] === name && typeof row['name'] === 'string')
+        .map((row) => row['name'] as string);
+    },
+    async destroyPool(name) {
+      const row = await poolRow(name);
+      if (row !== null) {
+        await lastValueFrom(
+          client.api.job('pool.export', [row.id, { cascade: true, destroy: true, restart_services: false }]),
+        );
+      }
+    },
+  };
+}
 
 function datasets(client: Client): Pick<
   Admin,

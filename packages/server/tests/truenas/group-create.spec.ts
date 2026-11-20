@@ -5,7 +5,7 @@ import { SYSTEM } from './session';
 /**
  * Tier 4, a create journey (journey.ts): group_create planned, confirmed and
  * read back off a real TrueNAS through the suite's own client. It writes
- * nothing under TN_TEST_POOL but skips without it, as every journey does.
+ * nothing in the test pool but skips without one, as every journey does.
  * Teardown removes the group.
  */
 

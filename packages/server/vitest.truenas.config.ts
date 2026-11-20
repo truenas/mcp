@@ -17,5 +17,7 @@ export default defineConfig({
     // longer than a fixture does.
     testTimeout: 120_000,
     hookTimeout: 60_000,
+    // Global teardown destroys the pool the run created (test-pool.ts).
+    teardownTimeout: 120_000,
   },
 });

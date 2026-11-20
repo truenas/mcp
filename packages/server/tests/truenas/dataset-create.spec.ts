@@ -5,7 +5,7 @@ import { SYSTEM } from './session';
 /**
  * Tier 4, a create journey (journey.ts): dataset_create planned, confirmed
  * and read back off a real TrueNAS through the suite's own client. It writes
- * one dataset under TN_TEST_POOL and destroys it in teardown.
+ * one dataset in the test pool and destroys it in teardown.
  */
 
 describe.skipIf(journeySkipped)('dataset_create on a real TrueNAS system', () => {

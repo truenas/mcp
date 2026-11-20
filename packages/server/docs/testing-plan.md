@@ -118,6 +118,8 @@ What it covers today, each described below:
 - connecting to a real system, `tools/list`, `system_info`, and the API key
   kept out of every output (`system.spec.ts`);
 - the API key bootstrap from a password (`truenas:key`);
+- the test pool, made with `pool_create` where `TN_TEST_POOL` is unset and
+  the run may erase disks (`test-pool.ts`, `journey.ts`);
 - the plan/confirm round trip on a throwaway dataset (`plan-confirm.spec.ts`);
 - the create journeys: `dataset_create`, `smb_share_create`,
   `nfs_share_create`, `user_create` and `group_create`, each planned,
@@ -161,10 +163,33 @@ delete guard without a system, and runs in `yarn test`.
 answering `SUCCESS` with a hostname, then a check that the API key appears
 in none of the command line, stderr, the trace or the audit log.
 
-**The mutating path** (`plan-confirm.spec.ts`) writes only under the pool
-`TN_TEST_POOL` names, and skips, saying so, without it. A fresh appliance has
-only its boot pool, and naming `boot-pool` or `freenas-boot` fails the run
-rather than skipping. The spec creates a dataset
+**The test pool** (`tests/truenas/test-pool.ts`). Every spec that writes
+does so only in the test pool: the one `TN_TEST_POOL` names, or one the run
+creates. Naming `boot-pool` or `freenas-boot` fails the run rather than
+skipping. A fresh appliance has only its boot pool, so with `TN_TEST_POOL`
+unset the suite makes a pool itself, which erases the disks it takes, and
+so only where that is allowed: always on an appliance (`TN_BASELINE` set and
+`truenas-appliance` on `PATH`, as for the reset), and elsewhere only with
+`TN_CREATE_POOL=1`. Without either the mutating specs skip, and the run says
+why. Global setup names the pool `truenas-mcp-e2e-pool-<time>` and prints
+it. Each mutating spec, after its reset, makes the pool if it is not there:
+on the first spec, or on an appliance after every reset, which reverts it
+away. `ensureTestPool` (`tests/truenas/journey.ts`) reads the disks through
+the suite's own client, takes the first two that are in no pool, not a boot
+disk and listed as unused with no exported pool on them, and fails the spec
+with fewer than two. It runs `pool_create` through `dist/cli.js` with
+`requireElicitation: false`, as one mirror of the two disks by name and
+serial: the call without a token returns a plan naming the pool and each
+disk with its serial, and creates nothing; the confirmed call returns one
+`SUCCESS` with the job ended in success and the pool found, and the audit
+log holds an `execute` event. The suite's own client then reads the pool's
+disks off the system and checks they are the two the plan named. Global
+teardown exports the pool with `destroy`, pass or fail, and fails if it is
+still there. `tests/truenas/test-pool.spec.ts` checks when the suite may
+create a pool and the boot-pool refusal without a system, in `yarn test`.
+
+**The mutating path** (`plan-confirm.spec.ts`) writes only in the test
+pool. The spec creates a dataset
 `<pool>/truenas-mcp-e2e-<timestamp>` through `@truenas/api-client`
 (`tests/truenas/admin.ts`), then follows tier 2's approval path against the
 real system with `requireElicitation: false`: `snapshots_create` without a
@@ -176,12 +201,10 @@ token`, audited as `denied`) with still one snapshot there. Only the spec's
 own `tier4-` snapshots count, so a periodic snapshot task on the pool cannot
 fail it. Teardown destroys
 the dataset with its snapshots, pass or fail, and fails if it is still there.
-`tests/truenas/environment.spec.ts` checks the boot-pool refusal without a
-system, in `yarn test`.
 
 **The create journeys** (`tests/truenas/journey.ts` and one spec per tool)
 follow the same path for the catalog's most-used creates. Each skips without
-`TN_TEST_POOL`, calls `resetSystem()` first, and runs its tool through
+a test pool, calls `resetSystem()` first, and runs its tool through
 `dist/cli.js` with `requireElicitation: false`: the call without a token
 returns a plan naming the thing and changes nothing; the confirmed call
 returns one `SUCCESS` and the audit log holds an `execute` event for the
@@ -248,8 +271,9 @@ Any TrueNAS you can reach works, provided it runs an API version
 | `TN_HOST`, `TN_USERNAME` | everything |
 | `TN_API_KEY` | the suite; or `TN_PASSWORD`, and `truenas:key` mints it |
 | `TN_ALLOW_SELF_SIGNED=1` | a self-signed certificate, which a fresh VM has |
-| `TN_TEST_POOL` | the mutating specs and the create journeys: a pool that is not the boot pool; they skip without it |
-| `TN_BASELINE` | the reset, on an appliance only; leave it unset on your own VM |
+| `TN_TEST_POOL` | the mutating specs and the create journeys: a pool that is not the boot pool; without it they write in a pool the run creates, or skip |
+| `TN_CREATE_POOL=1` | creating that pool off an appliance, which erases two unused disks; without it, and without `TN_TEST_POOL`, the mutating specs skip |
+| `TN_BASELINE` | the reset, on an appliance only; leave it unset on your own VM. With `truenas-appliance` on `PATH` it also lets the run create its pool |
 
 With a password, mint a key, run, and delete the key:
 
@@ -1035,10 +1059,10 @@ Carried here so they are not lost; none block tiers 0–2.
   only truenas/webui, so no job here can be scheduled on one. Tier 4 needs
   either this repository admitted to that group or a scale set of its own
   under `truenas-connect`; until then it runs only locally.
-- **Open: a pool for the mutating specs.** `plan-confirm.spec.ts` writes
-  only under `TN_TEST_POOL` and refuses a boot pool, and a fresh appliance
-  has only its boot pool. Unless the appliance disk carries a data pool, the
-  job has to create one before the suite, or the mutating specs skip.
+- **Answered: a pool for the mutating specs.** A fresh appliance has only
+  its boot pool, so the suite creates its own with `pool_create` on two of
+  the appliance's unused data disks (see The test pool); the job sets no
+  `TN_TEST_POOL`.
 - **Answered: spin-up and release.** The runner action boots the appliance
   (see Where it will run in CI); there is no separate spin-up job to build
   on, and no lease to release, since deleting the ephemeral runner is the
