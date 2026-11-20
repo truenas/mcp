@@ -34,7 +34,7 @@ package.json              the root scripts; each runs across both workspaces
 .claude/review-prompt.md  what the Claude Review check is told to look for, per package
 RELEASING.md              changesets and cutting a release
 packages/base/            the core; see its CLAUDE.md
-packages/server/src/      cli, config, init, run (connect and serve), server (MCP wiring), gate (elicitation), audit, trace, shutdown
+packages/server/src/      cli, config, init, run (connect and serve), server (MCP wiring), gate (elicitation), content (file downloads), audit, trace, shutdown
 packages/server/tests/    tier 2 (dist.spec.ts, stdio.spec.ts, fixtures/), tier 3 (hosts/), tier 4 (truenas/), helpers/
 packages/server/docs/testing-plan.md  the test tiers and the coverage policy
 ```
@@ -125,6 +125,11 @@ Inspector) and `test:hosts`.
   `server.connect` with no `await` between them.
 - **`allowSelfSigned` turns off TLS verification for the whole process**, and
   `runServer` never restores it, so a test that sets it runs in a subprocess.
+- **Every connected system gets a file content reader** (`content.ts`), so a
+  tool that reads a file (`vm_logs`) works. It downloads with the global
+  `fetch`, which `allowSelfSigned` covers, from the scheme and host the
+  client is connected over at the time of each read. The download URL carries
+  a single-use token and appears in no message.
 - **A system that fails to connect is not a startup failure.** The server
   serves the rest and answers calls aimed at it with the reason.
 - **The config file holds API keys.** No key may reach a log, a tool result,

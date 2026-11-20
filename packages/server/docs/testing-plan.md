@@ -207,10 +207,8 @@ read from an earlier tool's result through `ARGUMENT_SOURCES` in
 read-only tool is swept with no change, and one needing an argument with no
 source is skipped, naming that file. Where the system has none of the thing
 (no app, no share), the tool is skipped and says so. `sweep.spec.ts` checks
-those decisions without a system, in `yarn test`. `vm_logs` cannot pass
-through this server, which supplies no content reader: on a system with a
-libvirt VM it fails, saying so. Other mutating tools and a workflow are
-follow-ups.
+those decisions without a system, in `yarn test`. Other mutating tools and a
+workflow are follow-ups.
 
 #### Running it against your own VM
 

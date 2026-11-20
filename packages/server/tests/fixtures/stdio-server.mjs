@@ -3,6 +3,8 @@
 // real stdio — with only the ClientFactory substituted, via the injectable
 // seam runServer exposes for tests. Plain .mjs run by node directly: no tsx
 // layer between the suite and the artifact under test.
+import { Buffer } from 'node:buffer';
+import { createServer } from 'node:http';
 import { parseArgs } from 'node:util';
 import { of, throwError } from 'rxjs';
 import { loadConfig, runServer } from '../../dist/index.js';
@@ -18,6 +20,26 @@ const { values } = parseArgs({
 });
 
 const config = loadConfig(values.config);
+
+// The one VM's log, served where core.download says it is, so vm_logs reads
+// it through the server's own content reader and a real HTTP GET. Only the
+// minted token is honoured: a download that went anywhere else is a 404.
+const VM_LOG = 'boot started\nkernel loaded\nvm ready\n';
+const VM_LOG_PATH = '/var/log/libvirt/qemu/1_web.log';
+const DOWNLOAD = '/_download/1?auth_token=fixture-token';
+const downloads = createServer((request, response) => {
+  if (request.url === DOWNLOAD) {
+    response.writeHead(200, { 'content-type': 'application/octet-stream' });
+    response.end(VM_LOG);
+  } else {
+    response.writeHead(404);
+    response.end();
+  }
+});
+await new Promise((resolve) => downloads.listen(0, '127.0.0.1', resolve));
+// Unreferenced: the MCP session, not this listener, decides when the process ends.
+downloads.unref();
+const downloadHost = `127.0.0.1:${downloads.address().port}`;
 
 // Answers the calls the default catalog's tools make; anything else is a
 // fixture bug and fails loudly. Per-system: responses are keyed by the
@@ -53,6 +75,13 @@ function fakeClient(name) {
               acl: [],
             });
           }
+          // What vm_logs asks for: where the log is, its size, and a download URL.
+          case 'vm.log_file_path':
+            return of(VM_LOG_PATH);
+          case 'filesystem.stat':
+            return of({ type: 'FILE', size: Buffer.byteLength(VM_LOG) });
+          case 'core.download':
+            return of([1, DOWNLOAD]);
           default:
             throw new Error(`fixture: unexpected api call "${method}" on ${name}`);
         }
@@ -99,11 +128,15 @@ function fakeClient(name) {
                 maproot_group: '',
               },
             ]);
+          case 'vm.query':
+            return of([{ id: 1, name: 'web', status: { state: 'RUNNING' } }]);
           default:
             throw new Error(`fixture: unexpected api query "${method}" on ${name}`);
         }
       },
     },
+    // The host the server's content reader resolves download URLs against.
+    connection: { protocol: 'http:', hostname$: of(downloadHost) },
     close() {},
   };
 }

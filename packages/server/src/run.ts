@@ -16,6 +16,7 @@ import {
 } from '@truenas/mcp-base';
 import { createAuditSink } from '@/audit';
 import { applyTlsPolicy, fileCredentialProvider, type ServerConfig } from '@/config';
+import { downloadReaderFactory } from '@/content';
 import { createServer } from '@/server';
 import { createShutdown } from '@/shutdown';
 import { enableTracing, prepareTraceFile } from '@/trace';
@@ -57,6 +58,7 @@ export async function runServer(config: ServerConfig, options: RunServerOptions)
     registry,
     fileCredentialProvider(config),
     options.clientFactory ?? defaultClientFactory,
+    downloadReaderFactory(),
   );
   for (const system of unavailable) {
     console.error(`Warning: "${system.name}" is not connected: ${system.reason}`);

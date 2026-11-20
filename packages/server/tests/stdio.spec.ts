@@ -286,6 +286,47 @@ describe('result guidance', () => {
   }, 30_000);
 });
 
+describe('file content', () => {
+  it('vm_logs reads a log through the content reader the server gives each system', async () => {
+    const { configPath } = writeConfig();
+    const session = await connectSession(['--config', configPath]);
+    try {
+      const result = (await session.client.callTool({
+        name: 'vm_logs',
+        arguments: { vm: 'web', systems: 'all' },
+      })) as CallToolResult;
+      expect(result.isError).toBeUndefined();
+      // The fixture serves the log only at the URL its core.download minted,
+      // on the host its connection reports, so READ means the server resolved
+      // the download against the connected host and fetched it.
+      expect(parseResults(result)).toEqual([
+        {
+          system: 'nas-a',
+          status: 'SUCCESS',
+          value: {
+            source: 'vm',
+            id: 1,
+            name: 'web',
+            log_path: '/var/log/libvirt/qemu/1_web.log',
+            log_status: 'READ',
+            log_error: null,
+            requested_lines: 100,
+            lines: ['boot started', 'kernel loaded', 'vm ready'],
+            truncated: false,
+          },
+        },
+      ]);
+      // The download URL carries a single-use token, and no part of it may
+      // reach a tool result.
+      const text = (result.content[0] as { type: 'text'; text: string }).text;
+      expect(text).not.toContain('fixture-token');
+      expect(text).not.toContain('_download');
+    } finally {
+      await session.close();
+    }
+  }, 30_000);
+});
+
 describe('multi-system fan-out', () => {
   it('partial fan-out failure crosses stdio as data: per-system entries in registry order, ERROR alongside SUCCESS', async () => {
     const { configPath } = writeConfig({ systems: ['nas-a', 'nas-b'] });
