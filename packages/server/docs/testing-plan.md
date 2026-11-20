@@ -7,8 +7,8 @@ permanent documentation once tier 4 has a home.
 **Progress: tiers 0–3 are complete, including multi-system coverage.**
 Phases 0, 1 and 1b (server#7, server#9, base#5, base#6), Phase 2 (server#11),
 Phase 3 (server#13), Phase 4 (server#15), Phase 5 (server#17, server#18,
-server#19) and Phase 6 (server#23) have all landed. Tier 4 still needs a
-home.
+server#19) and Phase 6 (server#23) have all landed. Tier 4 has a skeleton
+suite (`yarn test:truenas`) and no CI home yet.
 
 Figures below are measured against `main` of both repos as of 2026-08-05, after
 Phase 1/1b. The "Measured today" block under Coverage policy is the exception:
@@ -43,7 +43,7 @@ scope. Each covers something the others structurally cannot.
 | 1 | MCP protocol semantics, in-process | GitHub Actions, every PR | yes |
 | 2 | Real MCP session over real stdio, against the built artifact | GitHub Actions, every PR | yes |
 | 3 | Real MCP clients (Claude Code CLI, goose/Ollama-backed) | GitHub Actions, nightly | no |
-| 4 | Real TrueNAS | Jenkins, nightly | TBD |
+| 4 | Real TrueNAS | locally, `yarn test:truenas`; CI not yet | no |
 
 Tiers 0–2 need no secrets, no network egress and no lab access, which is what
 makes them safe as required checks on every PR. Tiers 3–4 need model
@@ -108,6 +108,24 @@ Tiers 2 and 3 originally registered exactly one system, so their
 (server#23) closed that: both fixtures register two, tier 2 asserts a partial
 fan-out failure and a confirmed fan-out execution across real stdio, and
 tier 3 asserts every plan-targeted system name reaches the screen.
+
+### Tier 4 — a skeleton
+
+`tests/truenas/`, run by `yarn test:truenas` after `yarn build`
+(`vitest.truenas.config.ts`), in neither `verify` nor CI. It is the one tier
+with nothing substituted: it writes a config for one real system and spawns
+`dist/cli.js` over real stdio, driven by the MCP SDK `Client`, so the core's
+own `ClientFactory` connects. The system comes from the environment:
+`TN_HOST`, `TN_USERNAME` and `TN_API_KEY` (the core accepts API keys only),
+plus `TN_ALLOW_SELF_SIGNED=1` for a self-signed certificate. Those are the
+names `truenas-appliance-runner` puts in a job's environment, except the key,
+which it does not mint. Without them every test skips, and the run prints
+which variables are missing, so a skip cannot pass for a green run.
+
+So far: connect, `tools/list`, and `system_info` answering `SUCCESS` with a
+hostname, then a check that the API key appears in none of the command line,
+stderr, the trace or the audit log. The read-only sweep, mutating tools,
+turning the appliance's password into a key, and a workflow are follow-ups.
 
 ## Coverage policy
 

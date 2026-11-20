@@ -35,7 +35,7 @@ package.json              the root scripts; each runs across both workspaces
 RELEASING.md              changesets and cutting a release
 packages/base/            the core; see its CLAUDE.md
 packages/server/src/      cli, config, init, run (connect and serve), server (MCP wiring), gate (elicitation), audit, trace, shutdown
-packages/server/tests/    tier 2 (dist.spec.ts, stdio.spec.ts, fixtures/), tier 3 (hosts/), helpers/
+packages/server/tests/    tier 2 (dist.spec.ts, stdio.spec.ts, fixtures/), tier 3 (hosts/), tier 4 (truenas/), helpers/
 packages/server/docs/testing-plan.md  the test tiers and the coverage policy
 ```
 
@@ -52,6 +52,7 @@ yarn test                 # tiers 0–1, both packages
 yarn test:coverage        # the same, with the coverage floors CI gates on
 yarn test:dist            # the server's tier 2, against dist/
 yarn verify               # all of the above in CI's order
+yarn test:truenas         # tier 4, against dist/ and the TrueNAS system in TN_*; not in verify
 ```
 
 `yarn workspace @truenas/mcp run <script>` runs one package's script, e.g.
@@ -73,6 +74,10 @@ Inspector) and `test:hosts`.
   `yarn test:dist` is tier 2: the built `dist/cli.js` and a real stdio session,
   so it needs `yarn build` first. `test:hosts` is tier 3, real MCP hosts driven
   by a model: nightly, non-blocking, needs credentials and is never a PR check.
+  `test:truenas` is tier 4, `dist/cli.js` against a real TrueNAS named by
+  `TN_HOST`, `TN_USERNAME` and `TN_API_KEY` (`TN_ALLOW_SELF_SIGNED=1` for a
+  self-signed certificate); without them every test skips and says so. It is
+  in neither `verify` nor CI.
 - **Coverage floors are in each package's `vitest.config.ts`**: a global
   branches and statements floor, and per-file floors on the safety-model files.
   They are raised by hand in the pull request that raises the coverage and
