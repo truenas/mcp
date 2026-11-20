@@ -1,0 +1,33 @@
+import { describe, expect, it } from 'vitest';
+import { e2eName, journeySkipped, useJourney } from './journey';
+import { SYSTEM } from './session';
+
+/**
+ * Tier 4, a create journey (journey.ts): group_create planned, confirmed and
+ * read back off a real TrueNAS through the suite's own client. It writes
+ * nothing under TN_TEST_POOL but skips without it, as every journey does.
+ * Teardown removes the group.
+ */
+
+describe.skipIf(journeySkipped)('group_create on a real TrueNAS system', () => {
+  const journey = useJourney();
+  const group = e2eName('grp');
+  journey.created({
+    what: `group ${group}`,
+    remove: (admin) => admin.deleteGroup(group),
+    exists: async (admin) => (await admin.group(group)) !== null,
+  });
+
+  it('plans without creating, then creates the group the plan named', async () => {
+    const admin = journey.admin();
+    const value = await journey.planAndConfirm('group_create', { name: group }, async (plan) => {
+      expect(plan).toContain(`- [${SYSTEM}] Create local group "${group}" with no members. SMB is off (smb false).`);
+      expect(await admin.group(group)).toBeNull();
+    });
+
+    expect(value).toMatchObject({ group: { name: group, smb: false, users: [] }, confirmed: true });
+    const made = await admin.group(group);
+    expect(made).toMatchObject({ name: group, smb: false });
+    expect(value).toMatchObject({ group_id: made?.id, group: { gid: made?.gid } });
+  });
+});

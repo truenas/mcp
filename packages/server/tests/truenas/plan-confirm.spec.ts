@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -9,7 +9,7 @@ import { resultsBlock } from '../helpers/results';
 import { type Admin, connectAdmin } from './admin';
 import { readTarget, readTestPool, skipReason } from './environment';
 import { resetSystem } from './reset';
-import { SYSTEM, assertBuilt, childEnv, collect, distCli } from './session';
+import { SYSTEM, assertBuilt, auditHolds, childEnv, collect, distCli, text } from './session';
 
 /**
  * Tier 4, the mutating path: snapshots_create planned, confirmed with the
@@ -28,23 +28,6 @@ const testPool = skipReason() === null ? readTestPool() : null;
 /** The prefix of every snapshot this spec names; others on the dataset, such
  * as a recursive periodic task's on the pool, are not its business. */
 const PREFIX = 'tier4-';
-
-function text(result: CallToolResult): string {
-  return (result.content[0] as { type: 'text'; text: string }).text;
-}
-
-/** Polls the audit log until it holds `needle` or ~5s pass, then returns it;
- * the caller's assertion fails if it never held, and the read throws ENOENT
- * if the server never wrote the file. */
-async function auditHolds(path: string, needle: string): Promise<string> {
-  for (let attempt = 0; attempt < 50; attempt += 1) {
-    if (existsSync(path) && readFileSync(path, 'utf8').includes(needle)) {
-      break;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-  return readFileSync(path, 'utf8');
-}
 
 async function ownSnapshots(admin: Admin, dataset: string): Promise<string[]> {
   return (await admin.snapshotsOf(dataset)).filter((name) => name.startsWith(`${dataset}@${PREFIX}`));

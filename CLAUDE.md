@@ -77,8 +77,10 @@ Inspector) and `test:hosts`.
   `test:truenas` is tier 4, `dist/cli.js` against a real TrueNAS named by
   `TN_HOST`, `TN_USERNAME` and `TN_API_KEY` (`TN_ALLOW_SELF_SIGNED=1` for a
   self-signed certificate); without them every test skips and says so. A spec
-  that writes does so only under a throwaway dataset in the pool
-  `TN_TEST_POOL` names, never a boot pool, and skips without it. It is
+  that writes skips without `TN_TEST_POOL`, makes datasets only in the pool
+  it names, never a boot pool, names everything it makes
+  `truenas-mcp-e2e-…` and removes it in teardown; the create journeys share
+  that through `tests/truenas/journey.ts`. It is
   in neither `verify` nor CI. Given a password instead (`TN_PASSWORD`, as an
   appliance gives), `yarn workspace @truenas/mcp run truenas:key` mints the
   key first, and `--delete` removes it after (`docs/testing-plan.md`, tier 4).

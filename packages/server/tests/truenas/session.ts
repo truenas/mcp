@@ -1,7 +1,8 @@
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Stream } from 'node:stream';
 import { fileURLToPath } from 'node:url';
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import type { TrueNasTarget } from './environment';
 
 /** What the tier-4 specs share: the built binary, its config and its environment. */
@@ -18,8 +19,14 @@ export function assertBuilt(): void {
   }
 }
 
-/** Writes a mode-0600 config registering the target as {@link SYSTEM}. */
-export function writeConfig(path: string, target: TrueNasTarget, auditLog: string): void {
+/** Writes a mode-0600 config registering the target as {@link SYSTEM}.
+ * `requireElicitation: false` makes a mutating call return its plan and token. */
+export function writeConfig(
+  path: string,
+  target: TrueNasTarget,
+  auditLog: string,
+  options: { requireElicitation?: false } = {},
+): void {
   writeFileSync(
     path,
     JSON.stringify({
@@ -27,10 +34,28 @@ export function writeConfig(path: string, target: TrueNasTarget, auditLog: strin
         { name: SYSTEM, host: target.host, username: target.username, apiKey: target.apiKey },
       ],
       auditLog,
+      ...options,
       ...(target.allowSelfSigned ? { allowSelfSigned: true } : {}),
     }),
     { mode: 0o600 },
   );
+}
+
+export function text(result: CallToolResult): string {
+  return (result.content[0] as { type: 'text'; text: string }).text;
+}
+
+/** Polls the audit log until it holds `needle` or ~5s pass, then returns it;
+ * the caller's assertion fails if it never held, and the read throws ENOENT
+ * if the server never wrote the file. */
+export async function auditHolds(path: string, needle: string): Promise<string> {
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    if (existsSync(path) && readFileSync(path, 'utf8').includes(needle)) {
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  return readFileSync(path, 'utf8');
 }
 
 /** Env for the child with the suite's own and the server's variables

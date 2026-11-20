@@ -119,6 +119,10 @@ What it covers today, each described below:
   kept out of every output (`system.spec.ts`);
 - the API key bootstrap from a password (`truenas:key`);
 - the plan/confirm round trip on a throwaway dataset (`plan-confirm.spec.ts`);
+- the create journeys: `dataset_create`, `smb_share_create`,
+  `nfs_share_create`, `user_create` and `group_create`, each planned,
+  confirmed and read back (`dataset-create.spec.ts`, `smb-share-create.spec.ts`,
+  `nfs-share-create.spec.ts`, `user-create.spec.ts`, `group-create.spec.ts`);
 - the optional appliance reset before a destructive spec (`reset.ts`);
 - the read-only sweep over every read-only tool (`read-only.spec.ts`).
 
@@ -175,8 +179,32 @@ the dataset with its snapshots, pass or fail, and fails if it is still there.
 `tests/truenas/environment.spec.ts` checks the boot-pool refusal without a
 system, in `yarn test`.
 
+**The create journeys** (`tests/truenas/journey.ts` and one spec per tool)
+follow the same path for the catalog's most-used creates. Each skips without
+`TN_TEST_POOL`, calls `resetSystem()` first, and runs its tool through
+`dist/cli.js` with `requireElicitation: false`: the call without a token
+returns a plan naming the thing and changes nothing; the confirmed call
+returns one `SUCCESS` and the audit log holds an `execute` event for the
+tool; the suite's own client then reads the thing off the system and checks
+it is what the plan named. Everything a journey makes is named
+`truenas-mcp-e2e-<tag>-<time>`, so a long-lived VM can be cleaned up by
+name, and teardown removes it by name, pass or fail, failing if any of it is
+left.
+
+- `dataset_create` makes a filesystem dataset under the pool.
+- `smb_share_create` shares a dataset the spec makes. TrueNAS refuses an SMB
+  share until a local account has SMB access, which `user_create` cannot
+  give, so the spec first makes one through the suite's client with a random
+  password nobody keeps. It passes `start_service: false`, so the SMB
+  service is left as it was.
+- `nfs_share_create` exports a dataset the spec makes, read-only and only to
+  `192.0.2.0/24`, a documentation range.
+- `user_create` puts the account in a primary group the spec makes first,
+  since the tool creates no group.
+- `group_create` makes a group with no members.
+
 **Resetting an appliance** (`tests/truenas/reset.ts`). `resetSystem()`, which
-`plan-confirm.spec.ts` calls first, reverts the system to a clean state where
+`plan-confirm.spec.ts` and each create journey call first, reverts the system to a clean state where
 the runner allows it: on an appliance booted by `truenas-appliance-runner`
 with a `baseline`, `truenas-appliance` is on `PATH` and `TN_BASELINE` names a
 snapshot of the running VM, memory included. It runs `truenas-appliance
@@ -220,7 +248,7 @@ Any TrueNAS you can reach works, provided it runs an API version
 | `TN_HOST`, `TN_USERNAME` | everything |
 | `TN_API_KEY` | the suite; or `TN_PASSWORD`, and `truenas:key` mints it |
 | `TN_ALLOW_SELF_SIGNED=1` | a self-signed certificate, which a fresh VM has |
-| `TN_TEST_POOL` | the mutating specs: a pool that is not the boot pool; they skip without it |
+| `TN_TEST_POOL` | the mutating specs and the create journeys: a pool that is not the boot pool; they skip without it |
 | `TN_BASELINE` | the reset, on an appliance only; leave it unset on your own VM |
 
 With a password, mint a key, run, and delete the key:
