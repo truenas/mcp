@@ -20,12 +20,14 @@ export default defineConfig({
     // of this run. Two exceptions never spawn a host, so a broken helper fails
     // here instead of on the nightly: claude-trust.spec.ts merges a JSON file,
     // and plan-render.spec.ts decides when a collapsed elicitation still counts
-    // as shown.
+    // as shown. tests/truenas/api-key.spec.ts likewise needs no system: it
+    // checks how the tier-4 key bootstrap hands the key over.
     include: [
       'src/**/*.spec.ts',
       'tests/helpers/**/*.spec.ts',
       'tests/hosts/claude-trust.spec.ts',
       'tests/hosts/plan-render.spec.ts',
+      'tests/truenas/api-key.spec.ts',
     ],
     coverage: {
       provider: 'v8',

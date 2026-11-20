@@ -77,7 +77,9 @@ Inspector) and `test:hosts`.
   `test:truenas` is tier 4, `dist/cli.js` against a real TrueNAS named by
   `TN_HOST`, `TN_USERNAME` and `TN_API_KEY` (`TN_ALLOW_SELF_SIGNED=1` for a
   self-signed certificate); without them every test skips and says so. It is
-  in neither `verify` nor CI.
+  in neither `verify` nor CI. Given a password instead (`TN_PASSWORD`, as an
+  appliance gives), `yarn workspace @truenas/mcp run truenas:key` mints the
+  key first, and `--delete` removes it after (`docs/testing-plan.md`, tier 4).
 - **Coverage floors are in each package's `vitest.config.ts`**: a global
   branches and statements floor, and per-file floors on the safety-model files.
   They are raised by hand in the pull request that raises the coverage and

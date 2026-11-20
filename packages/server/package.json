@@ -40,6 +40,7 @@
     "test:dist": "vitest run --config vitest.dist.config.ts",
     "test:hosts": "vitest run --config vitest.hosts.config.ts",
     "test:truenas": "vitest run --config vitest.truenas.config.ts",
+    "truenas:key": "tsx tests/truenas/bootstrap-key.ts",
     "verify": "yarn typecheck && yarn lint && yarn test:coverage && yarn build && yarn test:dist",
     "lint": "eslint .",
     "clean": "rm -rf dist"

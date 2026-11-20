@@ -122,10 +122,36 @@ names `truenas-appliance-runner` puts in a job's environment, except the key,
 which it does not mint. Without them every test skips, and the run prints
 which variables are missing, so a skip cannot pass for a green run.
 
+**From a password to a key.** An appliance hands out `TN_PASSWORD`, not a
+key, so `yarn workspace @truenas/mcp run truenas:key` runs before the suite
+(`tests/truenas/bootstrap-key.ts`). It signs in with `TN_HOST`, `TN_USERNAME`
+and `TN_PASSWORD` through `@truenas/api-client`, creates a key for that user
+with `api_key.create`, named `truenas-mcp-e2e-<timestamp>`, and hands over
+`TN_API_KEY` and `TN_API_KEY_ID`:
+
+- under GitHub Actions (`GITHUB_ENV` set), it prints `::add-mask::` for the
+  key, its only stdout line, then appends both to `GITHUB_ENV`;
+- otherwise to the file `--out FILE` names, as `NAME=value` lines, mode 0600:
+
+  ```bash
+  yarn workspace @truenas/mcp run truenas:key --out "$HOME/tn.env"
+  set -a; . "$HOME/tn.env"; set +a
+  yarn build && yarn test:truenas
+  yarn workspace @truenas/mcp run truenas:key --delete
+  ```
+
+`--delete` signs in the same way and deletes the key `TN_API_KEY_ID` names,
+refusing one whose name lacks the `truenas-mcp-e2e-` prefix, so runs against
+a long-lived VM do not pile up keys. A self-signed certificate is accepted
+only with `TN_ALLOW_SELF_SIGNED=1`, as for the suite. The key is never on a
+command line, and an error message has the password and key cut out.
+`tests/truenas/api-key.spec.ts` checks the masking, the file mode and the
+delete guard without a system, and runs in `yarn test`.
+
 So far: connect, `tools/list`, and `system_info` answering `SUCCESS` with a
 hostname, then a check that the API key appears in none of the command line,
-stderr, the trace or the audit log. The read-only sweep, mutating tools,
-turning the appliance's password into a key, and a workflow are follow-ups.
+stderr, the trace or the audit log. The read-only sweep, mutating tools and a
+workflow are follow-ups.
 
 ## Coverage policy
 
