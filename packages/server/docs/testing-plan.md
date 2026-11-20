@@ -1,14 +1,17 @@
-# Testing plan — tiers 0–3
+# Testing plan — tiers 0–4
 
-**Status:** working document, last updated 2026-08-12. Temporary. It exists so
+**Status:** working document, last updated 2026-11-20. Temporary. It exists so
 the tier model and the phase breakdown are reviewable in one place; fold it into
-permanent documentation once tier 4 has a home.
+permanent documentation once tier 4 runs in CI.
 
 **Progress: tiers 0–3 are complete, including multi-system coverage.**
 Phases 0, 1 and 1b (server#7, server#9, base#5, base#6), Phase 2 (server#11),
 Phase 3 (server#13), Phase 4 (server#15), Phase 5 (server#17, server#18,
-server#19) and Phase 6 (server#23) have all landed. Tier 4 has a skeleton
-suite (`yarn test:truenas`) and no CI home yet.
+server#19) and Phase 6 (server#23) have all landed. **Tier 4 has a suite and a
+planned CI home.** `yarn test:truenas` (truenas-mcp#96, #97, #98, #99, #103)
+runs locally against any TrueNAS; the planned home is a nightly GitHub Actions
+job on a runner-attached appliance, blocked on runner access (see Tier 4 and
+the open questions).
 
 Figures below are measured against `main` of both repos as of 2026-08-05, after
 Phase 1/1b. The "Measured today" block under Coverage policy is the exception:
@@ -43,12 +46,11 @@ scope. Each covers something the others structurally cannot.
 | 1 | MCP protocol semantics, in-process | GitHub Actions, every PR | yes |
 | 2 | Real MCP session over real stdio, against the built artifact | GitHub Actions, every PR | yes |
 | 3 | Real MCP clients (Claude Code CLI, goose/Ollama-backed) | GitHub Actions, nightly | no |
-| 4 | Real TrueNAS | locally, `yarn test:truenas`; CI not yet | no |
+| 4 | Real TrueNAS | GitHub Actions, nightly, on a runner-attached TrueNAS appliance (planned); locally today | no, until reliably green |
 
 Tiers 0–2 need no secrets, no network egress and no lab access, which is what
-makes them safe as required checks on every PR. Tiers 3–4 need model
-credentials and lab access respectively, and are out of scope for this
-document beyond the open questions at the end.
+makes them safe as required checks on every PR. Tier 3 needs model
+credentials and tier 4 a TrueNAS system, so neither is a PR check.
 
 ## What exists today
 
@@ -109,7 +111,16 @@ Tiers 2 and 3 originally registered exactly one system, so their
 fan-out failure and a confirmed fan-out execution across real stdio, and
 tier 3 asserts every plan-targeted system name reaches the screen.
 
-### Tier 4 — a skeleton
+### Tier 4 — a suite, run locally; CI planned
+
+What it covers today, each described below:
+
+- connecting to a real system, `tools/list`, `system_info`, and the API key
+  kept out of every output (`system.spec.ts`);
+- the API key bootstrap from a password (`truenas:key`);
+- the plan/confirm round trip on a throwaway dataset (`plan-confirm.spec.ts`);
+- the optional appliance reset before a destructive spec (`reset.ts`);
+- the read-only sweep over every read-only tool (`read-only.spec.ts`).
 
 `tests/truenas/`, run by `yarn test:truenas` after `yarn build`
 (`vitest.truenas.config.ts`), in neither `verify` nor CI. It is the one tier
@@ -131,14 +142,8 @@ with `api_key.create`, named `truenas-mcp-e2e-<timestamp>`, and hands over
 
 - under GitHub Actions (`GITHUB_ENV` set), it prints `::add-mask::` for the
   key, its only stdout line, then appends both to `GITHUB_ENV`;
-- otherwise to the file `--out FILE` names, as `NAME=value` lines, mode 0600:
-
-  ```bash
-  yarn workspace @truenas/mcp run truenas:key --out "$HOME/tn.env"
-  set -a; . "$HOME/tn.env"; set +a
-  yarn build && yarn test:truenas
-  yarn workspace @truenas/mcp run truenas:key --delete
-  ```
+- otherwise to the file `--out FILE` names, as `NAME=value` lines, mode 0600
+  (see Running it against your own VM).
 
 `--delete` signs in the same way and deletes the key `TN_API_KEY_ID` names,
 refusing one whose name lacks the `truenas-mcp-e2e-` prefix, so runs against
@@ -148,9 +153,9 @@ command line, and an error message has the password and key cut out.
 `tests/truenas/api-key.spec.ts` checks the masking, the file mode and the
 delete guard without a system, and runs in `yarn test`.
 
-So far: connect, `tools/list`, and `system_info` answering `SUCCESS` with a
-hostname, then a check that the API key appears in none of the command line,
-stderr, the trace or the audit log (`system.spec.ts`).
+**Connecting** (`system.spec.ts`): connect, `tools/list`, and `system_info`
+answering `SUCCESS` with a hostname, then a check that the API key appears
+in none of the command line, stderr, the trace or the audit log.
 
 **The mutating path** (`plan-confirm.spec.ts`) writes only under the pool
 `TN_TEST_POOL` names, and skips, saying so, without it. A fresh appliance has
@@ -206,6 +211,49 @@ those decisions without a system, in `yarn test`. `vm_logs` cannot pass
 through this server, which supplies no content reader: on a system with a
 libvirt VM it fails, saying so. Other mutating tools and a workflow are
 follow-ups.
+
+#### Running it against your own VM
+
+Any TrueNAS you can reach works, provided it runs an API version
+`@truenas/api-client` supports (see the open questions). The suite reads:
+
+| Variable | Needed for |
+| --- | --- |
+| `TN_HOST`, `TN_USERNAME` | everything |
+| `TN_API_KEY` | the suite; or `TN_PASSWORD`, and `truenas:key` mints it |
+| `TN_ALLOW_SELF_SIGNED=1` | a self-signed certificate, which a fresh VM has |
+| `TN_TEST_POOL` | the mutating specs: a pool that is not the boot pool; they skip without it |
+| `TN_BASELINE` | the reset, on an appliance only; leave it unset on your own VM |
+
+With a password, mint a key, run, and delete the key:
+
+```bash
+yarn workspace @truenas/mcp run truenas:key --out "$HOME/tn.env"
+set -a; . "$HOME/tn.env"; set +a
+yarn build && yarn test:truenas
+yarn workspace @truenas/mcp run truenas:key --delete
+```
+
+Without `truenas-appliance` on `PATH` the reset warns once and does nothing,
+so on your own VM each spec's own teardown is the only cleanup.
+
+#### Where it will run in CI
+
+On GitHub Actions, nightly, against a TrueNAS appliance attached to the
+runner: the environment truenas/webui's e2e suite moved to on 2026-10-12. A
+GARM-managed ephemeral runner boots the `truenas_appliance:nightly` disk
+through `iXsystems/ux-github-workflows/.github/actions/truenas-appliance-runner`,
+which puts `TN_HOST`, `TN_USERNAME` and `TN_PASSWORD` in the job's
+environment and, given a `baseline`, `truenas-appliance` on `PATH` and
+`TN_BASELINE`. truenas/webui's `e2e/docs/05-ci.md` is the reference for how
+that works; this document does not restate it.
+
+The job would run `truenas:key`, retake the baseline after it (see Resetting
+an appliance), `yarn build` and `yarn test:truenas`. There is no lease to
+release afterwards: the appliance lives and dies with its runner, and the
+runner's deletion is the release. It stays non-blocking until it has been
+reliably green; no workflow file exists yet, because the runner is not
+reachable from this repository (see the open questions).
 
 ## Coverage policy
 
@@ -368,7 +416,9 @@ Phase 5   ->  Phase 6   (multi-system at tiers 2 and 3)                DONE
 
 Phases 0 through 6 have landed — their sections below are kept as the record
 of what was decided and why, since the rationale still governs how the floors
-are maintained. **The next piece of work is giving tier 4 a home.**
+are maintained. Tier 4 was built outside these phases, as tickets
+(truenas-mcp#96, #97, #98, #99, #103); **what remains is running it in CI**
+(see Tier 4).
 
 ### Phase 0 — coverage measurement and gates *(landed: base#5, server#7)*
 
@@ -579,7 +629,7 @@ nothing checks for it today.
 
 Unblocked and **independent of tier 4**: Phase 4's fixture runs `runServer`
 with a substituted `ClientFactory`, so a real host can drive a real server
-against a fake backend. Tier 3 needs no TrueNAS, no lab and no Jenkins.
+against a fake backend. Tier 3 needs no TrueNAS and no lab.
 
 **What tier 3 uniquely proves.** Tiers 0–2 all drive the server with the MCP
 SDK, an implementation we control. Tier 3 answers what no lower tier can: does
@@ -953,12 +1003,27 @@ without any release machinery. Not currently planned.
 
 Carried here so they are not lost; none block tiers 0–2.
 
-- Is there an existing Jenkins job for the from-scratch TrueNAS spin-up that
-  tier 4 can build on?
-- Does Jenkins have outbound access to `api.github.com` for commit-status
-  reporting? The proposed direction is Jenkins-as-driver, reporting outward,
-  rather than GitHub Actions reaching into the lab.
-- Which TrueNAS versions must be in the tier 4 matrix?
+- **Open: runner access for tier 4.** This repository is
+  `truenas-connect/truenas-mcp`. The appliance runners' scale set belongs to
+  the `truenas` organization, and its `e2e-appliances` runner group admits
+  only truenas/webui, so no job here can be scheduled on one. Tier 4 needs
+  either this repository admitted to that group or a scale set of its own
+  under `truenas-connect`; until then it runs only locally.
+- **Open: a pool for the mutating specs.** `plan-confirm.spec.ts` writes
+  only under `TN_TEST_POOL` and refuses a boot pool, and a fresh appliance
+  has only its boot pool. Unless the appliance disk carries a data pool, the
+  job has to create one before the suite, or the mutating specs skip.
+- **Answered: spin-up and release.** The runner action boots the appliance
+  (see Where it will run in CI); there is no separate spin-up job to build
+  on, and no lease to release, since deleting the ephemeral runner is the
+  release. Reporting is a GitHub Actions job's own check, so nothing has to
+  reach `api.github.com` from a lab.
+- **Version matrix.** The appliance image is built from the TrueNAS series
+  truenas/webui `master` is typed against, 28 now; one version, not a
+  matrix. The appliance has to run an API version the client is typed
+  against, or every call fails (05-ci.md, lessons). Here that client is
+  `@truenas/api-client` ^9, whose mappings the base's specs exercise for
+  v25.10, v27 and v28, so a 28 image is in range.
 - ~~For tier 3, is there appetite for model API calls in a nightly job, or
   should an Ollama-backed host be the only LLM-driven one?~~ Answered
   2026-08-10: both. The nightly's goose half is Ollama-backed
