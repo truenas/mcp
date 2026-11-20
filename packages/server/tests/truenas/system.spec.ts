@@ -1,14 +1,13 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { Stream } from 'node:stream';
-import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { resultsBlock } from '../helpers/results';
 import { readTarget, skipReason } from './environment';
+import { assertBuilt, childEnv, collect, distCli, SYSTEM, writeConfig } from './session';
 
 /**
  * Tier 4: the built dist/cli.js, over real stdio, against a real TrueNAS
@@ -17,36 +16,13 @@ import { readTarget, skipReason } from './environment';
  * environment names no system (see environment.ts).
  */
 
-const root = fileURLToPath(new URL('../..', import.meta.url));
-const distCli = join(root, 'dist', 'cli.js');
 const read = readTarget();
-const SYSTEM = 'tier4';
-
-/** Env for the child with the suite's own and the server's variables
- * scrubbed: the credential reaches the server only through its config file. */
-function childEnv(): Record<string, string> {
-  const env: Record<string, string> = {};
-  for (const [key, value] of Object.entries(process.env)) {
-    if (value !== undefined && !key.startsWith('TRUENAS_MCP_') && !key.startsWith('TN_')) {
-      env[key] = value;
-    }
-  }
-  return env;
-}
-
-function collect(stream: Stream | null): { text(): string } {
-  const chunks: Buffer[] = [];
-  stream?.on('data', (chunk: Buffer) => chunks.push(chunk));
-  return { text: () => Buffer.concat(chunks).toString() };
-}
 
 describe.skipIf(skipReason() !== null)('a real TrueNAS system over stdio', () => {
   let dir: string;
 
   beforeAll(() => {
-    if (!existsSync(distCli)) {
-      throw new Error('dist/cli.js not found — run "yarn build" before "yarn test:truenas"');
-    }
+    assertBuilt();
   });
 
   beforeEach(() => {
@@ -65,17 +41,7 @@ describe.skipIf(skipReason() !== null)('a real TrueNAS system over stdio', () =>
     const configPath = join(dir, 'config.json');
     const auditPath = join(dir, 'audit.jsonl');
     const tracePath = join(dir, 'trace.jsonl');
-    writeFileSync(
-      configPath,
-      JSON.stringify({
-        systems: [
-          { name: SYSTEM, host: target.host, username: target.username, apiKey: target.apiKey },
-        ],
-        auditLog: auditPath,
-        ...(target.allowSelfSigned ? { allowSelfSigned: true } : {}),
-      }),
-      { mode: 0o600 },
-    );
+    writeConfig(configPath, target, auditPath);
 
     const args = [distCli, '--config', configPath, '--trace', tracePath];
     const transport = new StdioClientTransport({

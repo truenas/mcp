@@ -150,8 +150,23 @@ delete guard without a system, and runs in `yarn test`.
 
 So far: connect, `tools/list`, and `system_info` answering `SUCCESS` with a
 hostname, then a check that the API key appears in none of the command line,
-stderr, the trace or the audit log. The read-only sweep, mutating tools and a
-workflow are follow-ups.
+stderr, the trace or the audit log (`system.spec.ts`).
+
+**The read-only sweep** (`read-only.spec.ts`) calls every tool the session's
+`tools/list` marks `readOnlyHint`, each as its own case named after the tool,
+and ends by printing every one as passed, failed or skipped with the reason.
+A call passes when it asks for no confirmation (the client advertises
+elicitation, so a tool that plans is caught), and answers `SUCCESS` for the
+system; its value is not judged, so an empty list or a feature reported
+missing passes. Tools needing no argument run first. A required argument is
+read from an earlier tool's result through `ARGUMENT_SOURCES` in
+`tests/truenas/sweep.ts`, keyed by argument name, not by tool: a new
+read-only tool is swept with no change, and one needing an argument with no
+source is skipped, naming that file. Where the system has none of the thing
+(no app, no share), the tool is skipped and says so. `sweep.spec.ts` checks
+those decisions without a system, in `yarn test`. `vm_logs` cannot pass
+through this server, which supplies no content reader: on a system with a
+libvirt VM it fails, saying so. Mutating tools and a workflow are follow-ups.
 
 ## Coverage policy
 
