@@ -137,6 +137,8 @@ export interface ActThenRead {
    * pairing's field, by which the row is found; or worked out from the
    * confirmed call's value, as a created task's id. */
   reads: Record<string, unknown> | ((value: unknown) => Record<string, unknown>);
+  /** A row the same read must no longer show, found the same way, as a rename's old name. */
+  gone?: Record<string, unknown>;
   /** A read tool in place of the pairing's, where the pairing's note names
    * another for this kind of change, as a cron job's `automated_tasks_list`. */
   through?: Pick<Readable, 'read' | 'field' | 'key'>;
@@ -156,7 +158,7 @@ export interface Journey {
    * audit event for the tool, and that the token is refused a second time.
    * Then, in the same session, calls the tool's paired read tool
    * (pairings.ts, or `through`) and finds the row whose pairing field holds what `reads`
-   * gives it, which must match the rest of `reads`. Returns the confirmed
+   * gives it, which must match the rest of `reads`, and none for `gone`. Returns the confirmed
    * call's value and that row. A spec still checks the key field through
    * `admin()`, so a mistake the tool and its read tool share cannot pass.
    */
@@ -382,6 +384,9 @@ async function actThenRead(
     const row = rowShowing(readBack.value, pairing, reads);
     expect(row, `${pairing.read} shows no row for ${pairing.field}: ${JSON.stringify(readBack.value)}`).toBeDefined();
     expect(row).toMatchObject(reads);
+    if (call.gone !== undefined) {
+      expect(rowShowing(readBack.value, pairing, call.gone), `${pairing.read} still shows it`).toBeUndefined();
+    }
     return { value, row: row ?? {} };
   } finally {
     await client.close();

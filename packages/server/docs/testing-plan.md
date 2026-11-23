@@ -129,6 +129,11 @@ What it covers today, each described below:
   confirmed and read back through the catalog's own read tool and the
   suite's client (`dataset-create.spec.ts`, `smb-share-create.spec.ts`,
   `nfs-share-create.spec.ts`, `user-create.spec.ts`, `group-create.spec.ts`);
+- the storage journeys: `dataset_set_property`, `dataset_set_quota`,
+  `dataset_rename`, `snapshot_set_hold` and `snapshot_clone`, the same way,
+  each on a dataset the spec makes (`dataset-set-property.spec.ts`,
+  `dataset-set-quota.spec.ts`, `dataset-rename.spec.ts`,
+  `snapshot-set-hold.spec.ts`, `snapshot-clone.spec.ts`);
 - the sharing and account journeys: `smb_share_update`, `nfs_share_update`,
   `share_set_enabled`, `user_update` and `user_set_locked`, the same way,
   each on a share or account the spec makes (`smb-share-update.spec.ts`,
@@ -289,6 +294,24 @@ agent confirms it.
 - `user_create` puts the account in a primary group the spec makes first,
   since the tool creates no group.
 - `group_create` makes a group with no members.
+
+The storage journeys change something the spec makes first through the
+suite's client, a dataset and, for the snapshot tools, a snapshot of it:
+
+- `dataset_set_property` sets `compression` to ZSTD, read back through
+  `storage_list_datasets` asking for `compression`, its value (compared
+  ignoring letter case) and source `LOCAL`.
+- `dataset_set_quota` sets a 1 GiB `quota`, read back through
+  `datasets_quota_report`.
+- `dataset_rename` renames the dataset; `storage_list_datasets` lists the new
+  name and not the old one (`gone` in `actThenRead`).
+- `snapshot_set_hold` places TrueNAS's hold and then releases it, each read
+  back through `snapshots_list` with `report_held`, while the suite's client
+  reads every hold tag. Teardown releases a hold left behind before the
+  dataset goes, since a held snapshot cannot be destroyed.
+- `snapshot_clone` clones the snapshot beside the dataset, read back through
+  `storage_list_datasets`; teardown destroys the clone first, since it pins
+  the snapshot.
 
 The sharing and account journeys change something the spec makes first
 through the suite's client:

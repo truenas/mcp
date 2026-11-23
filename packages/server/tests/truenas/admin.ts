@@ -58,6 +58,14 @@ export interface DiskRow {
   serial: string;
 }
 
+/** One ZFS property of a dataset as the system reports it; `value` and `source` are null where not
+ * reported, and `parsed` is passed through as it came. */
+export interface PropertyRow {
+  value: string | null;
+  source: string | null;
+  parsed: unknown;
+}
+
 /** The five cron fields, as a task stores them. */
 export interface CronSchedule {
   minute: string;
@@ -142,8 +150,16 @@ export interface Admin extends CapabilityReads {
   datasetExists(name: string): Promise<boolean>;
   /** The dataset's type (`FILESYSTEM`, `VOLUME`), or null where it does not exist. */
   datasetType(name: string): Promise<string | null>;
+  /** A ZFS property by its ZFS name, or null where the dataset does not exist or reports no such property. */
+  datasetProperty(name: string, property: string): Promise<PropertyRow | null>;
   /** The full names (`dataset@snap`) of the dataset's own snapshots. */
   snapshotsOf(dataset: string): Promise<string[]>;
+  /** Takes a snapshot `dataset@name`. */
+  createSnapshot(dataset: string, name: string): Promise<void>;
+  /** The snapshot's hold tags, every one; null where the snapshot does not exist. */
+  snapshotHolds(snapshot: string): Promise<string[] | null>;
+  /** Removes every hold tag on the snapshot, if it exists and holds any. */
+  releaseSnapshot(snapshot: string): Promise<void>;
   /** Creates a local group with no members and returns its id. */
   createGroup(name: string): Promise<number>;
   group(name: string): Promise<GroupRow | null>;
@@ -239,6 +255,7 @@ export async function connectAdmin(target: TrueNasTarget): Promise<Admin> {
   return {
     ...pools(client),
     ...datasets(client),
+    ...snapshots(client),
     ...accounts(client),
     ...shares(client),
     ...snapshotTasks(client),
@@ -331,9 +348,13 @@ function pools(client: Client): Pick<Admin, 'unusedDisks' | 'poolExists' | 'pool
   };
 }
 
+function text(value: unknown): string | null {
+  return typeof value === 'string' ? value : null;
+}
+
 function datasets(client: Client): Pick<
   Admin,
-  'createDataset' | 'destroyDataset' | 'datasetExists' | 'datasetType' | 'snapshotsOf'
+  'createDataset' | 'destroyDataset' | 'datasetExists' | 'datasetType' | 'datasetProperty'
 > {
   const datasetRow = async (name: string): Promise<{ type?: unknown } | null> => {
     const rows = await firstValueFrom(
@@ -356,11 +377,57 @@ function datasets(client: Client): Pick<
       const row = await datasetRow(name);
       return row === null ? null : String(row.type ?? null);
     },
+    async datasetProperty(name, property) {
+      const rows = await firstValueFrom(
+        client.api.query('pool.dataset.query', [['id', '=', name]], {
+          extra: { retrieve_children: false, properties: [property] },
+        }),
+      );
+      const row = rows.find((candidate) => candidate.id === name) as Record<string, unknown> | undefined;
+      const held = row?.[property];
+      if (typeof held !== 'object' || held === null) {
+        return null;
+      }
+      const { value, source, parsed } = held as Record<string, unknown>;
+      return { value: text(value), source: text(source), parsed };
+    },
+  };
+}
+
+function snapshots(client: Client): Pick<
+  Admin,
+  'snapshotsOf' | 'createSnapshot' | 'snapshotHolds' | 'releaseSnapshot'
+> {
+  const snapshotHolds = async (snapshot: string): Promise<string[] | null> => {
+    const rows = await firstValueFrom(
+      client.api.query('pool.snapshot.query', [['name', '=', snapshot]], { extra: { holds: true } }),
+    );
+    const row = rows.find((candidate) => candidate.name === snapshot);
+    if (row === undefined) {
+      return null;
+    }
+    const holds: unknown = row.holds;
+    if (typeof holds !== 'object' || holds === null) {
+      throw new Error(`${snapshot} reports no readable holds: ${JSON.stringify(holds)}`);
+    }
+    return Object.keys(holds).sort();
+  };
+  return {
     async snapshotsOf(dataset) {
       const rows = await firstValueFrom(client.api.query('pool.snapshot.query', [['dataset', '=', dataset]]));
       return rows
         .map((row) => row.name)
         .filter((name): name is string => typeof name === 'string' && name.startsWith(`${dataset}@`));
+    },
+    async createSnapshot(dataset, name) {
+      await firstValueFrom(client.api.call('pool.snapshot.create', [{ dataset, name }]));
+    },
+    snapshotHolds,
+    async releaseSnapshot(snapshot) {
+      const holds = await snapshotHolds(snapshot);
+      if (holds !== null && holds.length > 0) {
+        await firstValueFrom(client.api.call('pool.snapshot.release', [snapshot, { recursive: false }]));
+      }
     },
   };
 }
