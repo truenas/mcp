@@ -86,8 +86,13 @@ jobs:
           truenas-appliance snapshot keyed
           echo "TN_BASELINE=keyed" >> "$GITHUB_ENV"
 
+      # Global setup fails, naming why, if the appliance capability is
+      # missing (tests/truenas/capabilities.ts), so a broken baseline fails
+      # the job instead of quietly skipping every reverting spec.
       - name: Tier 4
         run: yarn test:truenas
+        env:
+          TN_REQUIRE: appliance
 
       # Bounded and allowed to fail: a diagnostic must never hide the result.
       # As in cui's e2e.yml.

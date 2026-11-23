@@ -89,7 +89,11 @@ Inspector) and `test:hosts`.
   with `pool_create` on two unused disks (`ensureTestPool`), which erases
   them, so only on an appliance or with `TN_CREATE_POOL=1`; otherwise the
   spec skips (`tests/truenas/test-pool.ts`). Global teardown destroys a pool
-  the run made. It is in neither `verify` nor `ci.yml`;
+  the run made. What a system can do is a capability
+  (`tests/truenas/capabilities.ts`): a spec declares what it needs with
+  `needs(...)` (`needs.ts`) and skips without it, every spec that writes
+  needing `pool`; `TN_REQUIRE` lists what a run requires, and a required
+  capability that is missing fails the run. It is in neither `verify` nor `ci.yml`;
   `.github/workflows/truenas-appliance.yml` runs it nightly on an appliance runner. Given a password instead
   (`TN_PASSWORD`, as an appliance gives), `yarn workspace @truenas/mcp run
   truenas:key` mints the key first, and `--delete` removes it after

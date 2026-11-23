@@ -46,7 +46,20 @@ export interface DiskRow {
   serial: string;
 }
 
-export interface Admin {
+/** The reads capabilities.ts works a system's capabilities out from. Each
+ * answers as the middleware did; judging the answer is capabilities.ts's. */
+export interface CapabilityReads {
+  /** `vm.virtualization_details`. */
+  virtualizationDetails(): Promise<unknown>;
+  /** `failover.licensed`. */
+  failoverLicensed(): Promise<unknown>;
+  /** `nvmet.global.config`; rejects where the system has no such method. */
+  nvmetGlobalConfig(): Promise<unknown>;
+  /** `app.image.dockerhub_rate_limit`, which the system answers by asking Docker Hub. */
+  dockerHubRateLimit(): Promise<unknown>;
+}
+
+export interface Admin extends CapabilityReads {
   /**
    * Disks that are in no pool, not the boot pool's, listed as unused with no
    * exported pool on them, and reporting a serial, by name; a disk with any of
@@ -122,8 +135,35 @@ export async function connectAdmin(target: TrueNasTarget): Promise<Admin> {
     ...datasets(client),
     ...accounts(client),
     ...shares(client),
+    ...capabilityReads(client),
     close: () => client.close(),
   };
+}
+
+/**
+ * Connects, runs `use`, and closes, for the main process (global setup and
+ * teardown): a self-signed target needs NODE_TLS_REJECT_UNAUTHORIZED, which
+ * is restored afterwards. A spec's own hooks set it in their worker.
+ */
+export async function withAdmin<T>(target: TrueNasTarget, use: (admin: Admin) => Promise<T>): Promise<T> {
+  const tlsBefore = process.env['NODE_TLS_REJECT_UNAUTHORIZED'];
+  if (target.allowSelfSigned) {
+    process.env['NODE_TLS_REJECT_UNAUTHORIZED'] = '0';
+  }
+  try {
+    const admin = await connectAdmin(target);
+    try {
+      return await use(admin);
+    } finally {
+      admin.close();
+    }
+  } finally {
+    if (tlsBefore === undefined) {
+      delete process.env['NODE_TLS_REJECT_UNAUTHORIZED'];
+    } else {
+      process.env['NODE_TLS_REJECT_UNAUTHORIZED'] = tlsBefore;
+    }
+  }
 }
 
 // Every lookup below is matched on the response: an unrecognised filter is
@@ -271,6 +311,15 @@ function accounts(client: Client): Pick<
         await firstValueFrom(client.api.call('user.delete', [row.id, { delete_group: false }]));
       }
     },
+  };
+}
+
+function capabilityReads(client: Client): CapabilityReads {
+  return {
+    virtualizationDetails: () => firstValueFrom(client.api.call('vm.virtualization_details', [])),
+    failoverLicensed: () => firstValueFrom(client.api.call('failover.licensed', [])),
+    nvmetGlobalConfig: () => firstValueFrom(client.api.call('nvmet.global.config', [])),
+    dockerHubRateLimit: () => firstValueFrom(client.api.call('app.image.dockerhub_rate_limit', [])),
   };
 }
 

@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
-import { e2eName, journeySkipped, useJourney } from './journey';
+import { expect, it } from 'vitest';
+import { e2eName, useJourney } from './journey';
+import { needs } from './needs';
 import { SYSTEM } from './session';
 
 /**
@@ -11,7 +12,7 @@ import { SYSTEM } from './session';
  * Teardown removes the group.
  */
 
-describe.skipIf(journeySkipped)('group_create on a real TrueNAS system', () => {
+needs('pool').describe('group_create on a real TrueNAS system', () => {
   const journey = useJourney();
   const group = e2eName('grp');
   journey.created({

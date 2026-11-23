@@ -1,5 +1,6 @@
-import { beforeAll, describe, expect, it } from 'vitest';
-import { e2eName, journeySkipped, useJourney } from './journey';
+import { beforeAll, expect, it } from 'vitest';
+import { e2eName, useJourney } from './journey';
+import { needs } from './needs';
 import { SYSTEM } from './session';
 
 /**
@@ -14,7 +15,7 @@ import { SYSTEM } from './session';
 
 const NETWORKS = ['192.0.2.0/24'];
 
-describe.skipIf(journeySkipped)('nfs_share_create on a real TrueNAS system', () => {
+needs('pool').describe('nfs_share_create on a real TrueNAS system', () => {
   const journey = useJourney();
   const dataset = `${journey.pool}/${e2eName('nfsd')}`;
   const path = `/mnt/${dataset}`;

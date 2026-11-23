@@ -1,6 +1,7 @@
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, expect, it } from 'vitest';
 import type { Admin } from './admin';
-import { e2eName, journeySkipped, useJourney } from './journey';
+import { e2eName, useJourney } from './journey';
+import { needs } from './needs';
 import { SYSTEM } from './session';
 
 /**
@@ -21,7 +22,7 @@ async function ownSnapshots(admin: Admin, dataset: string): Promise<string[]> {
   return (await admin.snapshotsOf(dataset)).filter((name) => name.startsWith(`${dataset}@${PREFIX}`));
 }
 
-describe.skipIf(journeySkipped)('a confirmed mutation on a real TrueNAS system', () => {
+needs('pool').describe('a confirmed mutation on a real TrueNAS system', () => {
   const journey = useJourney();
   const dataset = `${journey.pool}/${e2eName('snap')}`;
   const name = `${PREFIX}${Date.now().toString(36)}`;

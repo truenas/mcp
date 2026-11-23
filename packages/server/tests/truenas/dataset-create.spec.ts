@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
-import { e2eName, journeySkipped, useJourney } from './journey';
+import { expect, it } from 'vitest';
+import { e2eName, useJourney } from './journey';
+import { needs } from './needs';
 import { SYSTEM } from './session';
 
 /**
@@ -9,7 +10,7 @@ import { SYSTEM } from './session';
  * in teardown.
  */
 
-describe.skipIf(journeySkipped)('dataset_create on a real TrueNAS system', () => {
+needs('pool').describe('dataset_create on a real TrueNAS system', () => {
   const journey = useJourney();
   const dataset = `${journey.pool}/${e2eName('ds')}`;
   journey.created({

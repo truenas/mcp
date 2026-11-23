@@ -25,11 +25,9 @@ import { CREATED_POOL_KEY, readTestPool } from './test-pool';
 
 const read = readTarget();
 // Read only once a system is named, so a boot pool fails the file but an
-// unconfigured run still skips.
+// unconfigured run still skips. A spec that writes declares
+// `needs('pool')` (needs.ts), which skips it where this is a skip.
 const testPool = skipReason() === null ? readTestPool() : null;
-
-/** Why a mutating spec skips: no system, or no pool it may write under or create. */
-export const journeySkipped = skipReason() !== null || testPool === null || 'skip' in testPool;
 
 /** The pool the mutating specs write under: TN_TEST_POOL's, or the one this run creates. */
 export const testPoolName =

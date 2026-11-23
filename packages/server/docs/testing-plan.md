@@ -116,6 +116,8 @@ tier 3 asserts every plan-targeted system name reaches the screen.
 
 What it covers today, each described below:
 
+- what the system can do and what the run requires of it
+  (`capabilities.ts`);
 - connecting to a real system, `tools/list`, `system_info`, and the API key
   kept out of every output (`system.spec.ts`);
 - the API key bootstrap from a password (`truenas:key`);
@@ -142,6 +144,35 @@ plus `TN_ALLOW_SELF_SIGNED=1` for a self-signed certificate. Those are the
 names `truenas-appliance-runner` puts in a job's environment, except the key,
 which it does not mint. Without them every test skips, and the run prints
 which variables are missing, so a skip cannot pass for a green run.
+
+**Capabilities** (`tests/truenas/capabilities.ts`), after truenas/webui's
+environment contract. Global setup works out once what the system can do,
+from the live system where it can and from the environment where it can't,
+and provides the answers to every spec:
+
+| Capability | Present when |
+| --- | --- |
+| `appliance` | the system can be reverted: `TN_BASELINE` set and `truenas-appliance` on `PATH` (as for the reset) |
+| `pool` | there is a test pool to write in: `TN_TEST_POOL`, or permission to create one (an appliance, or `TN_CREATE_POOL=1`) |
+| `virtualization` | `vm.virtualization_details` reports `supported` |
+| `ha` | `failover.licensed` is true |
+| `nvmeof` | `TN_NVMEOF=1` declares it, and `nvmet.global.config` answers: nothing the middleware reports says whether NVMe-oF works on a system |
+| `egress` | the system reaches Docker Hub (`app.image.dockerhub_rate_limit` answers with no error); the app catalog, on GitHub, is not checked separately |
+
+A read that fails or takes over 20 seconds makes its capability missing,
+naming the failure; it never fails the run. A spec or a single test declares
+what it needs with `needs(...)` (`tests/truenas/needs.ts`):
+`needs('virtualization').describe(...)` or `needs('egress').it(...)`. Where
+one is missing it skips before any of its hooks run. Every spec that writes
+needs `pool`. A run declares what it requires in `TN_REQUIRE`, a
+comma-separated list: a required capability that is missing fails global
+setup, naming it and why, and so does a name that is no capability. With no
+`TN_REQUIRE` nothing is required, and a run against your own VM skips only
+what it can't do. The run ends by printing each capability as present or
+missing, and how many tests skipped for each missing one
+(`capability-reporter.ts`), so a skip that never goes away gets noticed.
+`tests/truenas/capabilities.spec.ts` checks the requirement, the skip reason
+and an unknown name without a system, in `yarn test`.
 
 **From a password to a key.** An appliance hands out `TN_PASSWORD`, not a
 key, so `yarn workspace @truenas/mcp run truenas:key` runs before the suite
@@ -174,8 +205,8 @@ skipping. A fresh appliance has only its boot pool, so with `TN_TEST_POOL`
 unset the suite makes a pool itself, which erases the disks it takes, and
 so only where that is allowed: always on an appliance (`TN_BASELINE` set and
 `truenas-appliance` on `PATH`, as for the reset), and elsewhere only with
-`TN_CREATE_POOL=1`. Without either the mutating specs skip, and the run says
-why. Global setup names the pool `truenas-mcp-e2e-pool-<time>` and prints
+`TN_CREATE_POOL=1`. Without either the `pool` capability is missing and the
+mutating specs skip, and the run says why. Global setup names the pool `truenas-mcp-e2e-pool-<time>` and prints
 it. Each mutating spec, after its reset, makes the pool if it is not there:
 on the first spec, or on an appliance after every reset, which reverts it
 away. `ensureTestPool` (`tests/truenas/journey.ts`) reads the disks through
@@ -292,6 +323,8 @@ Any TrueNAS you can reach works, provided it runs an API version
 | `TN_TEST_POOL` | the mutating specs and the create journeys: a pool that is not the boot pool; without it they write in a pool the run creates, or skip |
 | `TN_CREATE_POOL=1` | creating that pool off an appliance, which erases two unused disks; without it, and without `TN_TEST_POOL`, the mutating specs skip |
 | `TN_BASELINE` | the reset, on an appliance only; leave it unset on your own VM. With `truenas-appliance` on `PATH` it also lets the run create its pool |
+| `TN_NVMEOF=1` | declaring that NVMe-oF works on the system (the `nvmeof` capability) |
+| `TN_REQUIRE` | the capabilities the run requires, comma-separated; one missing fails the run. Leave it unset on your own VM |
 
 With a password, mint a key, run, and delete the key:
 
@@ -326,9 +359,10 @@ works; this document does not restate it.
 The job builds, boots the appliance with no baseline, sets
 `TN_ALLOW_SELF_SIGNED=1`, runs `truenas:key`, then takes the baseline itself
 (`truenas-appliance snapshot keyed`, `TN_BASELINE=keyed`), so a revert keeps
-the key (see Resetting an appliance), and runs `yarn test:truenas`. It sets
-no `TN_TEST_POOL`: on an appliance the suite makes its own pool on two of the
-ten unused data disks. On a failure it uploads the appliance's console, boot
+the key (see Resetting an appliance), and runs `yarn test:truenas` with
+`TN_REQUIRE=appliance`, so the run fails rather than skips if the baseline or
+`truenas-appliance` is missing. It sets no `TN_TEST_POOL`: on an appliance
+the suite makes its own pool on two of the ten unused data disks. On a failure it uploads the appliance's console, boot
 report and middleware errors, as cui does. There is no lease to release and
 no key to delete: the appliance lives and dies with its runner, and the
 runner's deletion is the release.

@@ -1,5 +1,6 @@
-import { beforeAll, describe, expect, it } from 'vitest';
-import { e2eName, journeySkipped, useJourney } from './journey';
+import { beforeAll, expect, it } from 'vitest';
+import { e2eName, useJourney } from './journey';
+import { needs } from './needs';
 import { SYSTEM } from './session';
 
 /**
@@ -12,7 +13,7 @@ import { SYSTEM } from './session';
  * does. Teardown removes the account, then the group.
  */
 
-describe.skipIf(journeySkipped)('user_create on a real TrueNAS system', () => {
+needs('pool').describe('user_create on a real TrueNAS system', () => {
   const journey = useJourney();
   const group = e2eName('ugrp');
   const username = e2eName('user');

@@ -1,4 +1,4 @@
-import { connectAdmin } from './admin';
+import { withAdmin } from './admin';
 import { readTarget } from './environment';
 import { onPath, resetPlan } from './reset';
 
@@ -65,25 +65,10 @@ export async function destroyCreatedPool(name: string): Promise<void> {
   if (!('target' in read)) {
     return;
   }
-  const tlsBefore = process.env['NODE_TLS_REJECT_UNAUTHORIZED'];
-  if (read.target.allowSelfSigned) {
-    process.env['NODE_TLS_REJECT_UNAUTHORIZED'] = '0';
-  }
-  try {
-    const admin = await connectAdmin(read.target);
-    try {
-      await admin.destroyPool(name);
-      if (await admin.poolExists(name)) {
-        throw new Error(`pool ${name} left behind`);
-      }
-    } finally {
-      admin.close();
+  await withAdmin(read.target, async (admin) => {
+    await admin.destroyPool(name);
+    if (await admin.poolExists(name)) {
+      throw new Error(`pool ${name} left behind`);
     }
-  } finally {
-    if (tlsBefore === undefined) {
-      delete process.env['NODE_TLS_REJECT_UNAUTHORIZED'];
-    } else {
-      process.env['NODE_TLS_REJECT_UNAUTHORIZED'] = tlsBefore;
-    }
-  }
+  });
 }

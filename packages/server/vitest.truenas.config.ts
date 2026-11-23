@@ -12,6 +12,8 @@ export default defineConfig({
     globals: true,
     include: ['tests/truenas/**/*.spec.ts'],
     globalSetup: ['tests/truenas/global-setup.ts'],
+    // The last lines: each capability, and the tests a missing one skipped.
+    reporters: ['default', './tests/truenas/capability-reporter.ts'],
     // One session against the system at a time.
     fileParallelism: false,
     // A real system over the network: connecting and logging in can take far
