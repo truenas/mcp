@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { createTrueNasClient, type DefaultApiDirectory, type TrueNasApiClient } from '@truenas/api-client';
 import { firstValueFrom, lastValueFrom } from 'rxjs';
+import { iscsi, nvmeof } from './admin-block';
 import { automatedTasks, scrubTasks, services, snapshotTasks } from './admin-tasks';
 import type { TrueNasTarget } from './environment';
 
@@ -118,6 +119,23 @@ export interface ServiceRow {
   enable: boolean | null;
 }
 
+export interface IscsiTargetRow {
+  id: number;
+  name: string;
+  alias: string | null;
+  mode: string | null;
+  /** Each portal group as stored; null where the list was not one. */
+  groups: Record<string, unknown>[] | null;
+  auth_networks: string[] | null;
+}
+
+export interface NvmeofSubsystemRow {
+  id: number;
+  name: string;
+  subnqn: string | null;
+  allow_any_host: boolean | null;
+}
+
 /** The reads capabilities.ts works a system's capabilities out from. Each
  * answers as the middleware did; judging the answer is capabilities.ts's. */
 export interface CapabilityReads {
@@ -221,6 +239,25 @@ export interface Admin extends CapabilityReads {
   /** Starts or stops the service and waits for the job. */
   controlService(verb: 'START' | 'STOP', name: string): Promise<void>;
   setServiceEnable(name: string, enable: boolean): Promise<void>;
+  /**
+   * The id of the system's first iSCSI portal; where it has none, creates one
+   * listening on every IPv4 address, under the comment, and returns its id.
+   */
+  iscsiPortal(comment: string): Promise<number>;
+  iscsiPortalId(comment: string): Promise<number | null>;
+  deleteIscsiPortal(comment: string): Promise<void>;
+  /**
+   * Creates an iSCSI target published through the portal to any initiator
+   * without CHAP, from no network in particular, and returns its id.
+   */
+  createIscsiTarget(name: string, portal: number): Promise<number>;
+  iscsiTarget(name: string): Promise<IscsiTargetRow | null>;
+  /** Deletes the target, with `force`, if it exists; its extents are kept. */
+  deleteIscsiTarget(name: string): Promise<void>;
+  /** Creates an NVMe-oF subsystem with no namespace, on no port, and returns its id. */
+  createNvmeofSubsystem(name: string, allowAnyHost: boolean): Promise<number>;
+  nvmeofSubsystem(name: string): Promise<NvmeofSubsystemRow | null>;
+  deleteNvmeofSubsystem(name: string): Promise<void>;
   close(): void;
 }
 
@@ -262,6 +299,8 @@ export async function connectAdmin(target: TrueNasTarget): Promise<Admin> {
     ...scrubTasks(client),
     ...automatedTasks(client),
     ...services(client),
+    ...iscsi(client),
+    ...nvmeof(client),
     ...capabilityReads(client),
     close: () => client.close(),
   };

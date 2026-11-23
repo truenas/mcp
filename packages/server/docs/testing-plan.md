@@ -146,6 +146,10 @@ What it covers today, each described below:
   `service_control` and `service_set_start_on_boot`, the same way
   (`snapshot-task-create.spec.ts`, `snapshot-task.spec.ts`,
   `automated-tasks.spec.ts`, `pool-scrub.spec.ts`, `services.spec.ts`);
+- the block storage journeys: `iscsi_target_create`, `iscsi_target_update`,
+  `nvmeof_subsystem_create` and `nvmeof_subsystem_update`, the same way
+  (`iscsi-target-create.spec.ts`, `iscsi-target-update.spec.ts`,
+  `nvmeof-subsystem-create.spec.ts`, `nvmeof-subsystem-update.spec.ts`);
 - the pairing table: for every mutating tool, the read tool an agent
   confirms it with, or why none can (`pairings.ts`);
 - the optional appliance reset before a destructive spec (`reset.ts`);
@@ -362,6 +366,29 @@ task states what it deletes (truenas-mcp#71):
 - `service_control` starts and stops FTP, and `service_set_start_on_boot`
   turns its start at boot on and off. Nothing else in the suite uses FTP; the
   spec stops it first where it runs, and teardown puts back what it found.
+
+The block storage journeys make what they change through the suite's
+client (`tests/truenas/admin-block.ts`). Nothing they make serves data: no
+target has an extent, no subsystem a namespace or a port, and the iSCSI
+service is left as it was.
+
+- `iscsi_target_create` publishes a target through the system's first
+  portal, or, where it has none, one the spec makes listening on `0.0.0.0`,
+  to any initiator without CHAP, from `192.0.2.0/24` only. `iscsi_list` shows the name and mode; the groups and
+  networks are read through the suite's client.
+- `iscsi_target_update` sets an alias on a target the spec makes and
+  restricts its `auth_networks` to `192.0.2.0/24`. `iscsi_list` shows the
+  alias; the networks are read through the suite's client.
+- `nvmeof_subsystem_create` makes a subsystem admitting only the hosts
+  allowed onto it, none, and lets the system derive its NQN, which
+  `nvmeof_list` must report as the create did.
+- `nvmeof_subsystem_update` stops a subsystem the spec makes from admitting
+  any host.
+
+The NVMe-oF journeys need `nvmeof`, which only `TN_NVMEOF=1` declares, so
+they skip on the appliance runner, a VM, naming it. They run against a
+system of your own that has NVMe-oF, with `TN_NVMEOF=1` set (see Running it
+against your own VM).
 
 **Resetting an appliance** (`tests/truenas/reset.ts`). `resetSystem()`, which
 `plan-confirm.spec.ts` and each create journey call first, reverts the system to a clean state where
