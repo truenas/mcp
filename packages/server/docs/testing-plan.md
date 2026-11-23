@@ -1,6 +1,6 @@
 # Testing plan — tiers 0–4
 
-**Status:** working document, last updated 2026-11-20. Temporary. It exists so
+**Status:** working document, last updated 2026-11-23. Temporary. It exists so
 the tier model and the phase breakdown are reviewable in one place; fold it into
 permanent documentation once tier 4 runs in CI.
 
@@ -8,10 +8,11 @@ permanent documentation once tier 4 runs in CI.
 Phases 0, 1 and 1b (server#7, server#9, base#5, base#6), Phase 2 (server#11),
 Phase 3 (server#13), Phase 4 (server#15), Phase 5 (server#17, server#18,
 server#19) and Phase 6 (server#23) have all landed. **Tier 4 has a suite and a
-planned CI home.** `yarn test:truenas` (truenas-mcp#96, #97, #98, #99, #103)
-runs locally against any TrueNAS; the planned home is a nightly GitHub Actions
-job on a runner-attached appliance, blocked on runner access (see Tier 4 and
-the open questions).
+workflow.** `yarn test:truenas` (truenas-mcp#96, #97, #98, #99, #103)
+runs locally against any TrueNAS, and `.github/workflows/truenas-appliance.yml`
+runs it nightly on a runner-attached appliance from the truenas-connect scale
+set. Whether this repository is admitted to that scale set's runner group is
+not yet confirmed (see Tier 4 and the open questions).
 
 Figures below are measured against `main` of both repos as of 2026-08-05, after
 Phase 1/1b. The "Measured today" block under Coverage policy is the exception:
@@ -46,7 +47,7 @@ scope. Each covers something the others structurally cannot.
 | 1 | MCP protocol semantics, in-process | GitHub Actions, every PR | yes |
 | 2 | Real MCP session over real stdio, against the built artifact | GitHub Actions, every PR | yes |
 | 3 | Real MCP clients (Claude Code CLI, goose/Ollama-backed) | GitHub Actions, nightly | no |
-| 4 | Real TrueNAS | GitHub Actions, nightly, on a runner-attached TrueNAS appliance (planned); locally today | no, until reliably green |
+| 4 | Real TrueNAS | GitHub Actions, nightly, on a runner-attached TrueNAS appliance; and locally | no, until reliably green |
 
 Tiers 0–2 need no secrets, no network egress and no lab access, which is what
 makes them safe as required checks on every PR. Tier 3 needs model
@@ -111,7 +112,7 @@ Tiers 2 and 3 originally registered exactly one system, so their
 fan-out failure and a confirmed fan-out execution across real stdio, and
 tier 3 asserts every plan-targeted system name reaches the screen.
 
-### Tier 4 — a suite, run locally; CI planned
+### Tier 4 — a suite, run locally and on an appliance runner
 
 What it covers today, each described below:
 
@@ -129,7 +130,7 @@ What it covers today, each described below:
 - the read-only sweep over every read-only tool (`read-only.spec.ts`).
 
 `tests/truenas/`, run by `yarn test:truenas` after `yarn build`
-(`vitest.truenas.config.ts`), in neither `verify` nor CI. It is the one tier
+(`vitest.truenas.config.ts`), in neither `verify` nor `ci.yml`. It is the one tier
 with nothing substituted: it writes a config for one real system and spawns
 `dist/cli.js` over real stdio, driven by the MCP SDK `Client`, so the core's
 own `ClientFactory` connects. The system comes from the environment:
@@ -287,23 +288,33 @@ yarn workspace @truenas/mcp run truenas:key --delete
 Without `truenas-appliance` on `PATH` the reset warns once and does nothing,
 so on your own VM each spec's own teardown is the only cleanup.
 
-#### Where it will run in CI
+#### Where it runs in CI
 
-On GitHub Actions, nightly, against a TrueNAS appliance attached to the
-runner: the environment truenas/webui's e2e suite moved to on 2026-10-12. A
-GARM-managed ephemeral runner boots the `truenas_appliance:nightly` disk
-through `iXsystems/ux-github-workflows/.github/actions/truenas-appliance-runner`,
-which puts `TN_HOST`, `TN_USERNAME` and `TN_PASSWORD` in the job's
-environment and, given a `baseline`, `truenas-appliance` on `PATH` and
-`TN_BASELINE`. truenas/webui's `e2e/docs/05-ci.md` is the reference for how
-that works; this document does not restate it.
+`.github/workflows/truenas-appliance.yml`, on GitHub Actions: nightly at
+05:00 UTC, on demand, and on a pull request that changes `tests/truenas/`,
+`vitest.truenas.config.ts` or the workflow, never from a fork, since the
+runner has hypervisor access. It stays non-blocking until it has been
+reliably green.
 
-The job would run `truenas:key`, retake the baseline after it (see Resetting
-an appliance), `yarn build` and `yarn test:truenas`. There is no lease to
-release afterwards: the appliance lives and dies with its runner, and the
-runner's deletion is the release. It stays non-blocking until it has been
-reliably green; no workflow file exists yet, because the runner is not
-reachable from this repository (see the open questions).
+The job runs on `runs-on: truenas-appliance`, the label of the
+truenas-connect GARM scale set that truenas-connect/cui's `e2e.yml` already
+uses. Each job gets an ephemeral runner with a copy-on-write clone of the
+`truenas_appliance:nightly` disk, which
+`iXsystems/ux-github-workflows/.github/actions/truenas-appliance-runner`
+boots, putting `TN_HOST`, `TN_USERNAME` and `TN_PASSWORD` in the job's
+environment and `truenas-appliance` on `PATH`. truenas/webui's
+`e2e/docs/05-ci.md` and cui's `docs/ci.md` are the reference for how that
+works; this document does not restate it.
+
+The job builds, boots the appliance with no baseline, sets
+`TN_ALLOW_SELF_SIGNED=1`, runs `truenas:key`, then takes the baseline itself
+(`truenas-appliance snapshot keyed`, `TN_BASELINE=keyed`), so a revert keeps
+the key (see Resetting an appliance), and runs `yarn test:truenas`. It sets
+no `TN_TEST_POOL`: on an appliance the suite makes its own pool on two of the
+ten unused data disks. On a failure it uploads the appliance's console, boot
+report and middleware errors, as cui does. There is no lease to release and
+no key to delete: the appliance lives and dies with its runner, and the
+runner's deletion is the release.
 
 ## Coverage policy
 
@@ -467,8 +478,8 @@ Phase 5   ->  Phase 6   (multi-system at tiers 2 and 3)                DONE
 Phases 0 through 6 have landed — their sections below are kept as the record
 of what was decided and why, since the rationale still governs how the floors
 are maintained. Tier 4 was built outside these phases, as tickets
-(truenas-mcp#96, #97, #98, #99, #103); **what remains is running it in CI**
-(see Tier 4).
+(truenas-mcp#96, #97, #98, #99, #103); its CI workflow is in place, and
+**what remains is confirming it reaches a runner and goes green** (see Tier 4).
 
 ### Phase 0 — coverage measurement and gates *(landed: base#5, server#7)*
 
@@ -1054,17 +1065,19 @@ without any release machinery. Not currently planned.
 Carried here so they are not lost; none block tiers 0–2.
 
 - **Open: runner access for tier 4.** This repository is
-  `truenas-connect/truenas-mcp`. The appliance runners' scale set belongs to
-  the `truenas` organization, and its `e2e-appliances` runner group admits
-  only truenas/webui, so no job here can be scheduled on one. Tier 4 needs
-  either this repository admitted to that group or a scale set of its own
-  under `truenas-connect`; until then it runs only locally.
+  `truenas-connect/truenas-mcp`. The `truenas` organization's scale set, whose
+  `e2e-appliances` runner group admits only truenas/webui, is out of reach,
+  but truenas-connect has a GARM scale set of its own under the same
+  `truenas-appliance` label, which truenas-connect/cui runs its e2e on.
+  Whether its runner group admits this repository needs an org admin to see.
+  The workflow's first run answers it: picked up, it is admitted; queued with
+  no runner, an org admin has to add the repository to the group.
 - **Answered: a pool for the mutating specs.** A fresh appliance has only
   its boot pool, so the suite creates its own with `pool_create` on two of
   the appliance's unused data disks (see The test pool); the job sets no
   `TN_TEST_POOL`.
 - **Answered: spin-up and release.** The runner action boots the appliance
-  (see Where it will run in CI); there is no separate spin-up job to build
+  (see Where it runs in CI); there is no separate spin-up job to build
   on, and no lease to release, since deleting the ephemeral runner is the
   release. Reporting is a GitHub Actions job's own check, so nothing has to
   reach `api.github.com` from a lab.

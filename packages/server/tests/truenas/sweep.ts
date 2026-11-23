@@ -9,7 +9,9 @@ import { resultsBlock } from '../helpers/results';
  * Which tools are swept comes from `tools/list` alone, so a new read-only tool
  * is swept with no change here. What is kept by hand is keyed by ARGUMENT, not
  * by tool: where a required argument's value comes from. A tool needing an
- * argument with no source is skipped, and the reason names this file.
+ * argument with no source is skipped, and the reason names this file. The
+ * exception is CHOICE_ARGUMENTS, for a tool whose schema cannot say what it
+ * needs.
  */
 
 type Row = Record<string, unknown>;
@@ -78,6 +80,17 @@ export const ARGUMENT_SOURCES: Record<string, ArgumentSource> = {
   },
 };
 
+/**
+ * Arguments for a tool that takes exactly one of several, which its schema
+ * cannot mark required, so it lists none and a bare call is refused. Keyed by
+ * tool; each value is the one choice the sweep makes.
+ */
+export const CHOICE_ARGUMENTS: Record<string, Row> = {
+  // `apps` or `search`. A search reads the catalog without naming an app the
+  // appliance's catalog may lack; an empty match list still passes.
+  app_catalog_details: { search: 'media' },
+};
+
 /** The arguments a tool requires, without the executor's own `systems`. */
 export function requiredArguments(tool: Tool): string[] {
   const required = tool.inputSchema.required ?? [];
@@ -104,7 +117,7 @@ export function argumentsFor(
   tool: Tool,
   passed: ReadonlyMap<string, unknown>,
 ): { args: Row } | { skip: string } {
-  let args: Row = {};
+  let args: Row = { ...CHOICE_ARGUMENTS[tool.name] };
   for (const name of requiredArguments(tool)) {
     const source = ARGUMENT_SOURCES[name];
     if (source === undefined) {

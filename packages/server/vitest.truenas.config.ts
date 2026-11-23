@@ -4,7 +4,8 @@ import { defineConfig } from 'vitest/config';
 // system named in the environment (tests/truenas/environment.ts). Runs AFTER
 // `yarn build`. Without a system every test skips and global-setup says why.
 // Its own entry point (`yarn test:truenas`), never part of `yarn test`,
-// `yarn verify` or CI, and like tier 2 it carries no coverage block.
+// `yarn verify` or ci.yml; truenas-appliance.yml runs it on an appliance.
+// Like tier 2 it carries no coverage block.
 export default defineConfig({
   test: {
     environment: 'node',

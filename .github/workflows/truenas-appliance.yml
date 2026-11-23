@@ -1,0 +1,120 @@
+name: TrueNAS appliance (tier 4)
+
+# Tier 4 of the testing plan: `yarn test:truenas` against a real TrueNAS
+# appliance attached to the runner (packages/server/docs/testing-plan.md,
+# Tier 4). Non-blocking: no branch protection requires it until it has been
+# reliably green.
+#
+# The runner comes from the truenas-connect GARM scale set, selected by the
+# `truenas-appliance` label alone, as truenas-connect/cui's e2e.yml does. Each
+# job gets a fresh machine with a copy-on-write clone of the
+# `truenas_appliance:nightly` disk, deleted when the job ends, so there is
+# nothing to release and no API key to clean up. A job that sits queued with
+# no runner means this repository is not in that scale set's runner group,
+# which an org admin grants.
+#
+# Runs nightly, on demand, and on a pull request that changes the suite or
+# this file. Never on a fork's pull request: the runner has hypervisor access.
+
+on:
+  schedule:
+    # After webui (03:00), cui's stack (03:30) and cui (04:00), to spread the
+    # load on the scale set; before the tier-3 hosts nightly (06:17).
+    - cron: '0 5 * * *'
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/truenas-appliance.yml
+      - packages/server/tests/truenas/**
+      - packages/server/vitest.truenas.config.ts
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  tier4:
+    name: tier 4 (TrueNAS appliance)
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: truenas-appliance
+    # Not yet measured. cui's suite fits its boot, seed and Playwright run in
+    # 60; this suite is smaller but reverts the appliance before every
+    # mutating spec and creates a pool after each revert.
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      # Node at the shared pinned version, Corepack's Yarn 4, the Yarn cache
+      # and `yarn install --immutable`. The runner image is not assumed to
+      # ship Node.
+      - uses: iXsystems/ux-github-workflows/.github/actions/prepare@master
+        with:
+          yarn-cache: 'true'
+      # The suite spawns the server's dist/cli.js, which imports the base's
+      # dist/; the root build does both, base first.
+      - run: yarn build
+
+      # No baseline here: the one the suite reverts to is taken below, after
+      # the key exists, so a revert does not take the key away with it.
+      # The action exports TN_HOST (127.0.0.1:8443), TN_USERNAME, TN_PASSWORD
+      # and TN_BASELINE=none, and puts `truenas-appliance` on PATH. The
+      # defaults give ten unused 10 GB data disks, two of which the suite's
+      # pool_create takes.
+      - name: Boot the appliance
+        uses: iXsystems/ux-github-workflows/.github/actions/truenas-appliance-runner@master
+        with:
+          baseline: ''
+
+      # The appliance serves its own certificate. The key step and the suite
+      # both read this.
+      - name: Accept the appliance's certificate
+        run: echo "TN_ALLOW_SELF_SIGNED=1" >> "$GITHUB_ENV"
+
+      # Signs in with TN_PASSWORD, creates a key, masks it and appends
+      # TN_API_KEY and TN_API_KEY_ID to GITHUB_ENV (tests/truenas/bootstrap-key.ts).
+      - name: Mint the suite's API key
+        run: yarn workspace @truenas/mcp run truenas:key
+
+      # resetSystem() reverts to TN_BASELINE before each mutating spec. With
+      # it set and `truenas-appliance` on PATH, the suite may also create its
+      # own test pool, erasing two unused disks: the job sets no TN_TEST_POOL.
+      - name: Snapshot the appliance as `keyed`
+        run: |
+          truenas-appliance snapshot keyed
+          echo "TN_BASELINE=keyed" >> "$GITHUB_ENV"
+
+      - name: Tier 4
+        run: yarn test:truenas
+
+      # Bounded and allowed to fail: a diagnostic must never hide the result.
+      # As in cui's e2e.yml.
+      - name: The appliance's console, boot report and middleware errors
+        if: ${{ failure() || cancelled() }}
+        continue-on-error: true
+        run: |
+          mkdir -p diagnostics
+          timeout 60 truenas-appliance console 300 > diagnostics/console.log 2>&1 || true
+          # boot-report also turns ssh on for the admin and leaves a key at
+          # $APPLIANCE_DIR/report_key, which the middleware log is read with.
+          timeout 90 truenas-appliance boot-report > diagnostics/boot-report.txt 2>&1 || true
+          key="$APPLIANCE_DIR/report_key"
+          port="$(sed -n 's/^APPLIANCE_SSH_PORT=//p' "$APPLIANCE_DIR/state.env" 2>/dev/null || true)"
+          if [ -f "$key" ]; then
+            timeout 40 ssh -i "$key" -p "${port:-2222}" -o BatchMode=yes -o ConnectTimeout=5 \
+              -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
+              "$TN_USERNAME@127.0.0.1" \
+              'sudo -n grep -iE "traceback|error" /var/log/middlewared.log | tail -n 300' \
+              > diagnostics/middlewared-errors.log 2>&1 || true
+          else
+            echo "(no ssh into the appliance: the boot report did not set it up)" \
+              > diagnostics/middlewared-errors.log
+          fi
+      - uses: actions/upload-artifact@v4
+        if: ${{ failure() || cancelled() }}
+        with:
+          name: diagnostics
+          path: diagnostics/
+          if-no-files-found: ignore

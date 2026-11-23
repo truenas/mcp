@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   ARGUMENT_SOURCES,
   argumentsFor,
+  CHOICE_ARGUMENTS,
   checkResult,
   formatSummary,
   requiredArguments,
@@ -65,6 +66,13 @@ describe('argumentsFor', () => {
     expect(argumentsFor(tool('app_logs', true, ['app_name']), passed)).toEqual({
       skip: 'the system has no app to read: apps_list reported none',
     });
+  });
+
+  it('calls a tool taking one of several arguments with its chosen one', () => {
+    expect(argumentsFor(tool('app_catalog_details', true), new Map())).toEqual({
+      args: CHOICE_ARGUMENTS['app_catalog_details'],
+    });
+    expect(CHOICE_ARGUMENTS['app_catalog_details']).toEqual({ search: 'media' });
   });
 
   it('skips, naming this file, an argument with no source', () => {
