@@ -4,9 +4,11 @@ import { SYSTEM } from './session';
 
 /**
  * Tier 4, a create journey (journey.ts): nfs_share_create planned, confirmed
- * and read back off a real TrueNAS through the suite's own client, exporting
- * a dataset the spec creates in the test pool. The export is read-only and
- * admits only 192.0.2.0/24, a documentation range, so nobody can mount it.
+ * and read back off a real TrueNAS through shares_list and the suite's own
+ * client, exporting a dataset the spec creates in the test pool. The export
+ * is read-only and admits only 192.0.2.0/24, a documentation range, so nobody
+ * can mount it. shares_list shows neither, so the networks and read-only flag
+ * are checked through the suite's client alone.
  * Teardown removes the export and the dataset.
  */
 
@@ -34,10 +36,15 @@ describe.skipIf(journeySkipped)('nfs_share_create on a real TrueNAS system', () 
   it('plans without creating, then creates the export the plan named', async () => {
     const admin = journey.admin();
     const args = { path, networks: NETWORKS, ro: true };
-    const value = await journey.planAndConfirm('nfs_share_create', args, async (plan) => {
-      expect(plan).toContain(`- [${SYSTEM}] Create an NFS export, `);
-      expect(plan).toContain(`sharing.nfs.create [${JSON.stringify(args)}]`);
-      expect(await admin.nfsShares(path)).toEqual([]);
+    const { value } = await journey.actThenRead({
+      tool: 'nfs_share_create',
+      args,
+      planned: async (plan) => {
+        expect(plan).toContain(`- [${SYSTEM}] Create an NFS export, `);
+        expect(plan).toContain(`sharing.nfs.create [${JSON.stringify(args)}]`);
+        expect(await admin.nfsShares(path)).toEqual([]);
+      },
+      reads: { protocol: 'NFS', path, name: null },
     });
 
     expect(value).toMatchObject({ share: { path, networks: NETWORKS, ro: true }, confirmed: true });

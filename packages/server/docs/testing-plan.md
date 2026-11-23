@@ -124,8 +124,11 @@ What it covers today, each described below:
 - the plan/confirm round trip on a throwaway dataset (`plan-confirm.spec.ts`);
 - the create journeys: `dataset_create`, `smb_share_create`,
   `nfs_share_create`, `user_create` and `group_create`, each planned,
-  confirmed and read back (`dataset-create.spec.ts`, `smb-share-create.spec.ts`,
+  confirmed and read back through the catalog's own read tool and the
+  suite's client (`dataset-create.spec.ts`, `smb-share-create.spec.ts`,
   `nfs-share-create.spec.ts`, `user-create.spec.ts`, `group-create.spec.ts`);
+- the pairing table: for every mutating tool, the read tool an agent
+  confirms it with, or why none can (`pairings.ts`);
 - the optional appliance reset before a destructive spec (`reset.ts`);
 - the read-only sweep over every read-only tool (`read-only.spec.ts`).
 
@@ -180,40 +183,54 @@ the suite's own client, takes the first two that are in no pool, not a boot
 disk and listed as unused with no exported pool on them, and fails the spec
 with fewer than two. It runs `pool_create` through `dist/cli.js` with
 `requireElicitation: false`, as one mirror of the two disks by name and
-serial: the call without a token returns a plan naming the pool and each
-disk with its serial, and creates nothing; the confirmed call returns one
-`SUCCESS` with the job ended in success and the pool found, and the audit
-log holds an `execute` event. The suite's own client then reads the pool's
-disks off the system and checks they are the two the plan named. Global
+serial, as a create journey (below): the call without a token returns a
+plan naming the pool and each disk with its serial, and creates nothing;
+the confirmed call returns one `SUCCESS` with the job ended in success and
+the pool found, and the audit log holds an `execute` event. Then
+`storage_pool_topology` and the suite's own client each read the pool's
+disks off the system and check they are the two the plan named. Global
 teardown exports the pool with `destroy`, pass or fail, and fails if it is
 still there. `tests/truenas/test-pool.spec.ts` checks when the suite may
 create a pool and the boot-pool refusal without a system, in `yarn test`.
 
-**The mutating path** (`plan-confirm.spec.ts`) writes only in the test
-pool. The spec creates a dataset
-`<pool>/truenas-mcp-e2e-<timestamp>` through `@truenas/api-client`
-(`tests/truenas/admin.ts`), then follows tier 2's approval path against the
-real system with `requireElicitation: false`: `snapshots_create` without a
-token returns a plan naming the system and the snapshot and creates nothing;
-the confirmed call returns one `SUCCESS` naming the snapshot, and the audit log
-holds an `execute` event. The suite's own client then reads the snapshot off
-the system, and the same token used again is refused (`Unknown confirmation
-token`, audited as `denied`) with still one snapshot there. Only the spec's
-own `tier4-` snapshots count, so a periodic snapshot task on the pool cannot
-fail it. Teardown destroys
-the dataset with its snapshots, pass or fail, and fails if it is still there.
+**The mutating path** (`plan-confirm.spec.ts`) is tier 2's approval path
+against the real system, as a create journey (below) for
+`snapshots_create`. The spec creates a dataset in the test pool through
+`@truenas/api-client` (`tests/truenas/admin.ts`); the snapshot is read back
+through `snapshots_list` and the suite's client, and is still the only one
+after the token was refused a second time. Only the spec's own `tier4-`
+snapshots count, so a periodic snapshot task on the pool cannot fail it.
 
 **The create journeys** (`tests/truenas/journey.ts` and one spec per tool)
-follow the same path for the catalog's most-used creates. Each skips without
-a test pool, calls `resetSystem()` first, and runs its tool through
-`dist/cli.js` with `requireElicitation: false`: the call without a token
-returns a plan naming the thing and changes nothing; the confirmed call
-returns one `SUCCESS` and the audit log holds an `execute` event for the
-tool; the suite's own client then reads the thing off the system and checks
-it is what the plan named. Everything a journey makes is named
-`truenas-mcp-e2e-<tag>-<time>`, so a long-lived VM can be cleaned up by
-name, and teardown removes it by name, pass or fail, failing if any of it is
-left.
+follow that path for the catalog's most-used creates, and act then read, as
+an agent does: it confirms its own work with the catalog's read tools, not
+with a client of its own. Each skips without a test pool, calls
+`resetSystem()` first, and runs its tool through `dist/cli.js` with
+`requireElicitation: false`, all in one session (`actThenRead`):
+
+1. the call without a token returns a plan naming the thing, and changes
+   nothing;
+2. the confirmed call returns one `SUCCESS`, the audit log holds an
+   `execute` event for the tool, and the same token used again is refused
+   (`Unknown confirmation token`, audited as `denied`);
+3. the tool's paired read tool (`pairings.ts`), called next, shows a row
+   holding what the plan named, found by the pairing's field;
+4. the suite's own client reads the key field off the system as well, so a
+   mistake the tool and its read tool share (they often share helpers)
+   cannot pass.
+
+Everything a journey makes is named `truenas-mcp-e2e-<tag>-<time>`, so a
+long-lived VM can be cleaned up by name, and teardown removes it by name,
+pass or fail, failing if any of it is left.
+
+**The pairing table** (`tests/truenas/pairings.ts`) gives every mutating
+tool the read tool that confirms it and the field that proves the change,
+or `unreadable` with the reason, and the capabilities the change needs.
+An unreadable entry is a gap in the catalog, not in the tests: an agent
+cannot see that change at all, and each has an issue of its own.
+`pairings.spec.ts`, in `yarn test`, fails when a mutating tool in the
+catalog has no entry, so a new tool cannot land without deciding how an
+agent confirms it.
 
 - `dataset_create` makes a filesystem dataset under the pool.
 - `smb_share_create` shares a dataset the spec makes. TrueNAS refuses an SMB

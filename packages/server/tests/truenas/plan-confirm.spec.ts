@@ -1,28 +1,18 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { resultsBlock } from '../helpers/results';
-import { type Admin, connectAdmin } from './admin';
-import { readTarget } from './environment';
-import { ensureTestPool, journeySkipped, testPoolName } from './journey';
-import { resetSystem } from './reset';
-import { SYSTEM, assertBuilt, auditHolds, childEnv, collect, distCli, text } from './session';
+import { beforeAll, describe, expect, it } from 'vitest';
+import type { Admin } from './admin';
+import { e2eName, journeySkipped, useJourney } from './journey';
+import { SYSTEM } from './session';
 
 /**
  * Tier 4, the mutating path: snapshots_create planned, confirmed with the
  * token and executed by the built dist/cli.js against a real TrueNAS, the
- * approval-path test in tests/stdio.spec.ts step for step. It writes only
- * under a throwaway dataset it creates in the test pool (journey.ts) and
- * destroys, with its snapshots, in teardown whether the test passed or not.
- * On an appliance it first reverts to the baseline (reset.ts). The effect is
- * checked through the suite's own client (admin.ts), not the server.
+ * approval-path test in tests/stdio.spec.ts step for step, as a create
+ * journey (journey.ts), which also refuses the token a second time. It writes
+ * only under a throwaway dataset it creates in the test pool, and destroys
+ * it, with its snapshots, in teardown whether the test passed or not. The
+ * effect is read back through snapshots_list and the suite's own client.
  */
 
-const read = readTarget();
 /** The prefix of every snapshot this spec names; others on the dataset, such
  * as a recursive periodic task's on the pool, are not its business. */
 const PREFIX = 'tier4-';
@@ -31,128 +21,35 @@ async function ownSnapshots(admin: Admin, dataset: string): Promise<string[]> {
   return (await admin.snapshotsOf(dataset)).filter((name) => name.startsWith(`${dataset}@${PREFIX}`));
 }
 
-describe.skipIf(journeySkipped)(
-  'a confirmed mutation on a real TrueNAS system',
-  () => {
-    const stamp = new Date().toISOString().replaceAll(/[:.]/g, '-').toLowerCase();
-    let dir: string;
-    let admin: Admin | undefined;
-    let dataset: string;
-    let tlsBefore: string | undefined;
+describe.skipIf(journeySkipped)('a confirmed mutation on a real TrueNAS system', () => {
+  const journey = useJourney();
+  const dataset = `${journey.pool}/${e2eName('snap')}`;
+  const name = `${PREFIX}${Date.now().toString(36)}`;
+  const snapshot = `${dataset}@${name}`;
+  journey.created({
+    what: `dataset ${dataset}`,
+    remove: (admin) => admin.destroyDataset(dataset),
+    exists: (admin) => admin.datasetExists(dataset),
+  });
 
-    beforeAll(async () => {
-      if (!('target' in read)) {
-        throw new Error('unreachable: the describe skips without a target');
-      }
-      assertBuilt();
-      dir = mkdtempSync(join(tmpdir(), 'tnmcp-truenas-'));
-      dataset = `${testPoolName}/truenas-mcp-e2e-${stamp}`;
-      // The server sets this itself from allowSelfSigned; the suite's own
-      // client in this worker needs the same, and afterAll restores it.
-      tlsBefore = process.env['NODE_TLS_REJECT_UNAUTHORIZED'];
-      if (read.target.allowSelfSigned) {
-        process.env['NODE_TLS_REJECT_UNAUTHORIZED'] = '0';
-      }
-      await resetSystem();
-      admin = await connectAdmin(read.target);
-      await ensureTestPool(admin, dir);
-      await admin.createDataset(dataset);
-    }, 240_000);
+  beforeAll(async () => {
+    await journey.admin().createDataset(dataset);
+  }, 60_000);
 
-    afterAll(async () => {
-      try {
-        if (admin !== undefined) {
-          // Also after a failed create: an answer lost after the dataset was
-          // made would otherwise leave it behind.
-          await admin.destroyDataset(dataset);
-          expect(await admin.datasetExists(dataset), `${dataset} left behind`).toBe(false);
-        }
-      } finally {
-        admin?.close();
-        if (tlsBefore === undefined) {
-          delete process.env['NODE_TLS_REJECT_UNAUTHORIZED'];
-        } else {
-          process.env['NODE_TLS_REJECT_UNAUTHORIZED'] = tlsBefore;
-        }
-        if (dir !== undefined) {
-          rmSync(dir, { recursive: true, force: true });
-        }
-      }
-    }, 60_000);
-
-    it('plans, confirms with the token, creates the snapshot, and refuses the token a second time', async () => {
-      if (!('target' in read) || admin === undefined) {
-        throw new Error('unreachable: beforeAll connected or threw');
-      }
-      const { target } = read;
-      const snapshot = `${dataset}@${PREFIX}${stamp}`;
-      const args = { dataset, name: `${PREFIX}${stamp}`, systems: SYSTEM };
-      const configPath = join(dir, 'config.json');
-      const auditPath = join(dir, 'audit.jsonl');
-      writeFileSync(
-        configPath,
-        JSON.stringify({
-          systems: [
-            { name: SYSTEM, host: target.host, username: target.username, apiKey: target.apiKey },
-          ],
-          auditLog: auditPath,
-          requireElicitation: false,
-          ...(target.allowSelfSigned ? { allowSelfSigned: true } : {}),
-        }),
-        { mode: 0o600 },
-      );
-
-      const transport = new StdioClientTransport({
-        command: process.execPath,
-        args: [distCli, '--config', configPath],
-        env: childEnv(),
-        stderr: 'pipe',
-      });
-      const stderr = collect(transport.stderr);
-      const client = new Client({ name: 'tier4-suite', version: '0.0.0' }, {});
-
-      try {
-        await client.connect(transport);
-
-        const planned = (await client.callTool({ name: 'snapshots_create', arguments: args })) as CallToolResult;
-        const planText = text(planned);
-        expect(planned.isError, `${planText}\n${stderr.text()}`).toBeUndefined();
-        expect(planText).toContain(`Target systems: ${SYSTEM}`);
-        expect(planText).toContain(`- [${SYSTEM}] Create snapshot "${snapshot}"`);
-        // A plan changes nothing on the system.
+  it('plans, confirms with the token, creates the snapshot, and refuses the token a second time', async () => {
+    const admin = journey.admin();
+    const { value } = await journey.actThenRead({
+      tool: 'snapshots_create',
+      args: { dataset, name },
+      planned: async (plan) => {
+        expect(plan).toContain(`- [${SYSTEM}] Create snapshot "${snapshot}"`);
         expect(await ownSnapshots(admin, dataset)).toEqual([]);
+      },
+      readArgs: { dataset },
+      reads: { name: snapshot, dataset },
+    });
 
-        const token = /Confirmation token \(single-use, expires\): (\S+)/.exec(planText)?.[1];
-        expect(token, planText).toBeDefined();
-        const confirmed = (await client.callTool({
-          name: 'snapshots_create',
-          arguments: { ...args, confirmation_token: token },
-        })) as CallToolResult;
-        expect(confirmed.isError, `${text(confirmed)}\n${stderr.text()}`).toBeUndefined();
-        expect(JSON.parse(resultsBlock(text(confirmed)).json)).toEqual([
-          { system: SYSTEM, status: 'SUCCESS', value: { created: snapshot } },
-        ]);
-
-        const audit = (await auditHolds(auditPath, '"execute"'))
-          .split('\n')
-          .filter(Boolean)
-          .map((line) => JSON.parse(line) as { tool: string; phase: string });
-        expect(audit.some((e) => e.tool === 'snapshots_create' && e.phase === 'execute')).toBe(true);
-
-        // The effect, read from the system rather than from the server.
-        expect(await ownSnapshots(admin, dataset)).toEqual([snapshot]);
-
-        const reused = (await client.callTool({
-          name: 'snapshots_create',
-          arguments: { ...args, confirmation_token: token },
-        })) as CallToolResult;
-        expect(reused.isError).toBe(true);
-        expect(text(reused)).toContain('Unknown confirmation token');
-        expect(await ownSnapshots(admin, dataset)).toEqual([snapshot]);
-        expect(await auditHolds(auditPath, '"denied"')).toContain('"denied"');
-      } finally {
-        await client.close();
-      }
-    }, 60_000);
-  },
-);
+    expect(value).toEqual({ created: snapshot });
+    expect(await ownSnapshots(admin, dataset)).toEqual([snapshot]);
+  });
+});

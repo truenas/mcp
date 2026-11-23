@@ -4,7 +4,8 @@ import { SYSTEM } from './session';
 
 /**
  * Tier 4, a create journey (journey.ts): smb_share_create planned, confirmed
- * and read back off a real TrueNAS through the suite's own client, sharing a
+ * and read back off a real TrueNAS through shares_list and the suite's own
+ * client, sharing a
  * dataset the spec creates in the test pool. TrueNAS refuses an SMB share
  * until a local account has SMB access, so the spec makes one first. It
  * passes `start_service: false`, leaving the SMB service as it found it.
@@ -46,9 +47,14 @@ describe.skipIf(journeySkipped)('smb_share_create on a real TrueNAS system', () 
   it('plans without creating, then creates the share the plan named', async () => {
     const admin = journey.admin();
     const args = { name: share, path, start_service: false };
-    const value = await journey.planAndConfirm('smb_share_create', args, async (plan) => {
-      expect(plan).toContain(`- [${SYSTEM}] Share ${path} over SMB as "${share}"`);
-      expect(await admin.smbShare(share)).toBeNull();
+    const { value } = await journey.actThenRead({
+      tool: 'smb_share_create',
+      args,
+      planned: async (plan) => {
+        expect(plan).toContain(`- [${SYSTEM}] Share ${path} over SMB as "${share}"`);
+        expect(await admin.smbShare(share)).toBeNull();
+      },
+      reads: { protocol: 'SMB', name: share, path },
     });
 
     expect(value).toMatchObject({ share: { name: share, path }, confirmed: true });

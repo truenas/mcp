@@ -4,8 +4,9 @@ import { SYSTEM } from './session';
 
 /**
  * Tier 4, a create journey (journey.ts): dataset_create planned, confirmed
- * and read back off a real TrueNAS through the suite's own client. It writes
- * one dataset in the test pool and destroys it in teardown.
+ * and read back off a real TrueNAS through storage_list_datasets and the
+ * suite's own client. It writes one dataset in the test pool and destroys it
+ * in teardown.
  */
 
 describe.skipIf(journeySkipped)('dataset_create on a real TrueNAS system', () => {
@@ -19,10 +20,16 @@ describe.skipIf(journeySkipped)('dataset_create on a real TrueNAS system', () =>
 
   it('plans without creating, then creates the filesystem dataset the plan named', async () => {
     const admin = journey.admin();
-    const value = await journey.planAndConfirm('dataset_create', { name: dataset }, async (plan) => {
-      expect(plan).toContain(`- [${SYSTEM}] Create dataset ${dataset}`);
-      expect(plan).toContain(`Create filesystem dataset "${dataset}" under "${journey.pool}".`);
-      expect(await admin.datasetExists(dataset)).toBe(false);
+    const { value } = await journey.actThenRead({
+      tool: 'dataset_create',
+      args: { name: dataset },
+      planned: async (plan) => {
+        expect(plan).toContain(`- [${SYSTEM}] Create dataset ${dataset}`);
+        expect(plan).toContain(`Create filesystem dataset "${dataset}" under "${journey.pool}".`);
+        expect(await admin.datasetExists(dataset)).toBe(false);
+      },
+      readArgs: { pool: journey.pool },
+      reads: { id: dataset, pool: journey.pool, type: 'FILESYSTEM', mountpoint: `/mnt/${dataset}` },
     });
 
     expect(value).toMatchObject({ name: dataset, created: { id: dataset, type: 'FILESYSTEM' } });

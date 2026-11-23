@@ -8,16 +8,19 @@ import { afterAll, beforeAll, expect, inject } from 'vitest';
 import { resultsBlock } from '../helpers/results';
 import { type Admin, connectAdmin } from './admin';
 import { readTarget, skipReason } from './environment';
+import { readPairing, rowShowing } from './pairings';
 import { resetSystem } from './reset';
 import { SYSTEM, assertBuilt, auditHolds, childEnv, collect, distCli, text, writeConfig } from './session';
+import { checkResult } from './sweep';
 import { CREATED_POOL_KEY, readTestPool } from './test-pool';
 
 /**
  * What the tier-4 create journeys share (dataset-create.spec.ts and its
  * siblings): the reset, the test pool and the suite's own client around a
- * spec, teardown by name whether the spec passed or not, and one tool planned
- * without a token, then confirmed with the plan's token through the built
- * dist/cli.js with `requireElicitation: false`.
+ * spec, teardown by name whether the spec passed or not, and act-then-read:
+ * one tool planned without a token, confirmed with the plan's token, and its
+ * effect read back through its paired read tool (pairings.ts), all in one
+ * session of the built dist/cli.js with `requireElicitation: false`.
  */
 
 const read = readTarget();
@@ -58,8 +61,9 @@ export interface Created {
  * on the first spec, or after a reset reverted it. Call it after the reset.
  * `pool_create` is planned without a token, which must name both disks and
  * create nothing, then confirmed with the plan's token through dist/cli.js;
- * the suite's own client then reads the pool off the system, on exactly the
- * disks the plan named. It takes the first two unused disks as one mirror.
+ * `storage_pool_topology` and the suite's own client then both read the pool
+ * off the system, on exactly the disks the plan named. It takes the first two
+ * unused disks as one mirror.
  */
 export async function ensureTestPool(admin: Admin, dir: string): Promise<void> {
   if (!('target' in read) || testPool === null || !('create' in testPool)) {
@@ -76,7 +80,8 @@ export async function ensureTestPool(admin: Admin, dir: string): Promise<void> {
     );
   }
   const disks = free.slice(0, 2);
-  const value = await planAndConfirm(
+  const names = disks.map((disk) => disk.name).sort();
+  const { value, row } = await actThenRead(
     { dir, target: read.target },
     {
       tool: 'pool_create',
@@ -89,10 +94,36 @@ export async function ensureTestPool(admin: Admin, dir: string): Promise<void> {
         }
         expect(await admin.poolExists(testPoolName)).toBe(false);
       },
+      reads: { name: testPoolName, status: 'ONLINE' },
     },
   );
   expect(value).toMatchObject({ name: testPoolName, ended: true, succeeded: true, pool_lookup: 'FOUND' });
-  expect((await admin.poolDisks(testPoolName)).sort()).toEqual(disks.map((disk) => disk.name).sort());
+  expect(leafDisks(row['vdevs']).sort()).toEqual(names);
+  expect((await admin.poolDisks(testPoolName)).sort()).toEqual(names);
+}
+
+/** The `disk` of every device in a `storage_pool_topology` vdev tree. */
+function leafDisks(vdevs: unknown): string[] {
+  if (!Array.isArray(vdevs)) {
+    return [];
+  }
+  return vdevs.flatMap((vdev: { disk?: unknown; devices?: unknown }) => [
+    ...(typeof vdev.disk === 'string' ? [vdev.disk] : []),
+    ...leafDisks(vdev.devices),
+  ]);
+}
+
+/** One act-then-read call (see {@link Journey.actThenRead}). */
+export interface ActThenRead {
+  tool: string;
+  args: Record<string, unknown>;
+  /** Checks the plan's text, and that nothing changed yet. */
+  planned: (plan: string) => Promise<void>;
+  /** The paired read tool's arguments, beside `systems`. */
+  readArgs?: Record<string, unknown>;
+  /** What the change's row must hold in the read tool's value, including the
+   * pairing's field, by which the row is found. */
+  reads: Record<string, unknown>;
 }
 
 export interface Journey {
@@ -104,16 +135,16 @@ export interface Journey {
    * before creating it, so a create whose answer was lost is still removed. */
   created(item: Created): void;
   /**
-   * Calls `tool` without a token and hands the plan's text to `planned`, which
-   * checks it and that nothing changed. Then confirms with the plan's token,
-   * expects one `SUCCESS` and an `execute` audit event for the tool, and
-   * returns that system's value.
+   * Calls `tool` without a token and hands the plan's text to `planned`. Then
+   * confirms with the plan's token, expects one `SUCCESS` and an `execute`
+   * audit event for the tool, and that the token is refused a second time.
+   * Then, in the same session, calls the tool's paired read tool
+   * (pairings.ts) and finds the row whose pairing field holds what `reads`
+   * gives it, which must match the rest of `reads`. Returns the confirmed
+   * call's value and that row. A spec still checks the key field through
+   * `admin()`, so a mistake the tool and its read tool share cannot pass.
    */
-  planAndConfirm(
-    tool: string,
-    args: Record<string, unknown>,
-    planned: (plan: string) => Promise<void>,
-  ): Promise<unknown>;
+  actThenRead(call: ActThenRead): Promise<{ value: unknown; row: Record<string, unknown> }>;
 }
 
 /**
@@ -185,19 +216,20 @@ export function useJourney(): Journey {
     created(item) {
       items.push(item);
     },
-    async planAndConfirm(tool, args, planned) {
+    async actThenRead(call) {
       if (!('target' in read) || dir === undefined) {
         throw new Error('unreachable: beforeAll ran');
       }
-      return planAndConfirm({ dir, target: read.target }, { tool, args, planned });
+      return actThenRead({ dir, target: read.target }, call);
     },
   };
 }
 
-async function planAndConfirm(
+async function actThenRead(
   where: { dir: string; target: Parameters<typeof writeConfig>[1] },
-  call: { tool: string; args: Record<string, unknown>; planned: (plan: string) => Promise<void> },
-): Promise<unknown> {
+  call: ActThenRead,
+): Promise<{ value: unknown; row: Record<string, unknown> }> {
+  const pairing = readPairing(call.tool);
   const configPath = join(where.dir, `${call.tool}.config.json`);
   const auditPath = join(where.dir, `${call.tool}.audit.jsonl`);
   writeConfig(configPath, where.target, auditPath, { requireElicitation: false });
@@ -238,7 +270,27 @@ async function planAndConfirm(
       .filter(Boolean)
       .map((line) => JSON.parse(line) as { tool: string; phase: string });
     expect(audit.some((e) => e.tool === call.tool && e.phase === 'execute')).toBe(true);
-    return rows[0]?.value;
+
+    const reused = (await client.callTool({
+      name: call.tool,
+      arguments: { ...args, confirmation_token: token },
+    })) as CallToolResult;
+    expect(reused.isError).toBe(true);
+    expect(text(reused)).toContain('Unknown confirmation token');
+    expect(await auditHolds(auditPath, '"denied"')).toContain('"denied"');
+
+    const readResult = (await client.callTool({
+      name: pairing.read,
+      arguments: { ...call.readArgs, systems: SYSTEM },
+    })) as CallToolResult;
+    const readBack = checkResult(readResult, SYSTEM, false);
+    if ('failure' in readBack) {
+      throw new Error(`${pairing.read} after ${call.tool}: ${readBack.failure}`);
+    }
+    const row = rowShowing(readBack.value, pairing, call.reads);
+    expect(row, `${pairing.read} shows no row for ${pairing.field}: ${JSON.stringify(readBack.value)}`).toBeDefined();
+    expect(row).toMatchObject(call.reads);
+    return { value: rows[0]?.value, row: row ?? {} };
   } finally {
     await client.close();
   }

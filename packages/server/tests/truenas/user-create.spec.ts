@@ -4,7 +4,8 @@ import { SYSTEM } from './session';
 
 /**
  * Tier 4, a create journey (journey.ts): user_create planned, confirmed and
- * read back off a real TrueNAS through the suite's own client. user_create
+ * read back off a real TrueNAS through users_list and the suite's own client.
+ * user_create
  * creates no group, so the spec makes the primary group first. The account
  * gets no password and no SMB access, as the tool always creates it. It
  * writes nothing in the test pool but skips without one, as every journey
@@ -33,10 +34,25 @@ describe.skipIf(journeySkipped)('user_create on a real TrueNAS system', () => {
   it('plans without creating, then creates the account the plan named', async () => {
     const admin = journey.admin();
     const args = { username, full_name: 'truenas-mcp tier 4', group };
-    const value = await journey.planAndConfirm('user_create', args, async (plan) => {
-      expect(plan).toContain(`- [${SYSTEM}] Create user ${username}, with no password yet`);
-      expect(plan).toContain(`Create local user "${username}", full name "truenas-mcp tier 4", with primary group "${group}"`);
-      expect(await admin.user(username)).toBeNull();
+    const { value } = await journey.actThenRead({
+      tool: 'user_create',
+      args,
+      planned: async (plan) => {
+        expect(plan).toContain(`- [${SYSTEM}] Create user ${username}, with no password yet`);
+        expect(plan).toContain(
+          `Create local user "${username}", full name "truenas-mcp tier 4", with primary group "${group}"`,
+        );
+        expect(await admin.user(username)).toBeNull();
+      },
+      readArgs: { limit: 1000 },
+      reads: {
+        username,
+        full_name: 'truenas-mcp tier 4',
+        local: true,
+        password_disabled: true,
+        smb: false,
+        primary_group: { name: group },
+      },
     });
 
     expect(value).toMatchObject({

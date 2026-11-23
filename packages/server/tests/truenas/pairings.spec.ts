@@ -1,0 +1,71 @@
+import { createDefaultCatalog, Role } from '@truenas/mcp-base';
+import { describe, expect, it } from 'vitest';
+import { PAIRINGS, readPairing, rowShowing, splitField } from './pairings';
+
+const tools = createDefaultCatalog().list(Role.Full);
+const mutating = tools.filter((tool) => tool.mutating).map((tool) => tool.name);
+const readOnly = new Set(tools.filter((tool) => !tool.mutating).map((tool) => tool.name));
+
+describe('PAIRINGS', () => {
+  it('has an entry for every mutating tool in the catalog, and for nothing else', () => {
+    const missing = mutating.filter((name) => !Object.hasOwn(PAIRINGS, name));
+    expect(missing, 'add each to tests/truenas/pairings.ts: its read tool and field, or why it is unreadable').toEqual([]);
+    expect(Object.keys(PAIRINGS).filter((name) => !mutating.includes(name))).toEqual([]);
+  });
+
+  it('confirms each change through a read-only tool in the catalog', () => {
+    for (const [name, pairing] of Object.entries(PAIRINGS)) {
+      if ('read' in pairing) {
+        expect(readOnly.has(pairing.read), `${name} reads through ${pairing.read}`).toBe(true);
+      }
+    }
+  });
+
+  it('gives each read a field, and a key only where the field has a list', () => {
+    for (const [name, pairing] of Object.entries(PAIRINGS)) {
+      if ('read' in pairing) {
+        const split = splitField(pairing.field);
+        expect(split === null ? pairing.field : split.field, name).toMatch(/^\w+$/);
+        expect(split === null && pairing.key !== undefined, name).toBe(false);
+      } else {
+        expect(pairing.unreadable, name).not.toBe('');
+      }
+    }
+  });
+});
+
+describe('readPairing', () => {
+  it('returns a readable pairing, and throws for an unreadable or missing one', () => {
+    expect(readPairing('dataset_create')).toMatchObject({ read: 'storage_list_datasets', field: '[].id' });
+    expect(() => readPairing('disk_identify')).toThrow('disk_identify is unreadable: ');
+    expect(() => readPairing('no_such_tool')).toThrow('no_such_tool has no entry in tests/truenas/pairings.ts');
+  });
+});
+
+describe('rowShowing', () => {
+  it('finds the row by the field in a list the value is', () => {
+    const value = [{ id: 'tank' }, { id: 'tank/a', type: 'FILESYSTEM' }];
+    expect(rowShowing(value, { field: '[].id' }, { id: 'tank/a' })).toEqual(value[1]);
+    expect(rowShowing(value, { field: '[].id' }, { id: 'tank/b' })).toBeUndefined();
+  });
+
+  it('finds the row by its key in a nested list', () => {
+    const value = { environments: { entries: [{ name: 'a', active_on_reboot: true }] } };
+    const pairing = { field: 'environments.entries[].active_on_reboot', key: 'name' };
+    expect(rowShowing(value, pairing, { name: 'a', active_on_reboot: true })).toEqual(
+      value.environments.entries[0],
+    );
+    expect(rowShowing({ environments: null }, pairing, { name: 'a' })).toBeUndefined();
+  });
+
+  it('takes the value itself as the row where the field has no list', () => {
+    expect(rowShowing({ boot_id: 'x' }, { field: 'boot_id' }, {})).toEqual({ boot_id: 'x' });
+    expect(rowShowing([], { field: 'boot_id' }, {})).toBeUndefined();
+  });
+
+  it('throws where what the read must show lacks the field that finds the row', () => {
+    expect(() => rowShowing([], { field: 'shares[].enabled', key: 'id' }, { enabled: true })).toThrow(
+      'names no "id"',
+    );
+  });
+});
