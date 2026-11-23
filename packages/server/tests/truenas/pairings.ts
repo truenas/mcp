@@ -229,10 +229,7 @@ export const PAIRINGS: Record<string, Pairing> = {
     needs: ['appliance'],
     note: "a new boot_id, against the tool's boot_id_before",
   },
-  disk_identify: {
-    unreadable: "no read tool reports a drive bay's identify light; only disk_identify itself reads it",
-    needs: [],
-  },
+  disk_identify: { read: 'disks_list', field: '[].identify_light', key: 'name', needs: [] },
 };
 
 /** The pairing's read tool, or a throw naming why there is none. */

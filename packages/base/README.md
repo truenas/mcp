@@ -390,7 +390,9 @@ confirmation UX, audit sinks) enters through injected interfaces.
   and a disk no slot lists fails the plan, as a system without a managed
   enclosure. The plan names the disk's serial, model and pool beside the
   enclosure and slot. The result reads the slot's locate state back where the
-  slot reports one, and otherwise says no state was read.
+  slot reports one, and otherwise says no state was read. `disks_list` reports
+  each disk's identify light the same way later, with whether a managed
+  enclosure slot lists the disk at all.
   `certificate_csr_create` has the system generate a private key and a
   certificate signing request, and returns the CSR to send to a certificate
   authority. The key never leaves the system: no key, passphrase or certificate

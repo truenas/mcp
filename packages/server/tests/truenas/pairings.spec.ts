@@ -37,8 +37,14 @@ describe('PAIRINGS', () => {
 describe('readPairing', () => {
   it('returns a readable pairing, and throws for an unreadable or missing one', () => {
     expect(readPairing('dataset_create')).toMatchObject({ read: 'storage_list_datasets', field: '[].id' });
-    expect(() => readPairing('disk_identify')).toThrow('disk_identify is unreadable: ');
     expect(() => readPairing('no_such_tool')).toThrow('no_such_tool has no entry in tests/truenas/pairings.ts');
+    // No tool in the catalog is unreadable today, so the spec names one for the length of the check.
+    PAIRINGS['unread_tool'] = { unreadable: 'no read tool shows it', needs: [] };
+    try {
+      expect(() => readPairing('unread_tool')).toThrow('unread_tool is unreadable: no read tool shows it');
+    } finally {
+      delete PAIRINGS['unread_tool'];
+    }
   });
 });
 

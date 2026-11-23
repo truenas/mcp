@@ -41,8 +41,20 @@ describe('disks_list', () => {
     return copy;
   };
 
+  /** An `enclosure2.query` entry whose disk slots are keyed by slot number. */
+  const enclosure = (id: string, slots: Record<string, unknown>) => ({
+    id,
+    label: 'Front shelf',
+    elements: { 'Array Device Slot': slots },
+  });
+  const slot = (dev: string | null, light: unknown = 'OFF') => ({
+    dev,
+    supports_identify_light: true,
+    drive_bay_light_status: light,
+  });
+
   it('trims disk.query to the named fields', async () => {
-    const { ctx } = fakeSystem({ ['disk.query']: [disk({})] });
+    const { ctx } = fakeSystem({ ['disk.query']: [disk({})], ['enclosure2.query']: [] });
     expect(await disksList.handler(ctx, {})).toEqual([
       {
         name: 'sda',
@@ -52,8 +64,89 @@ describe('disks_list', () => {
         type: 'HDD',
         transfermode: 'Auto',
         pool: 'tank',
+        identify_light: null,
+        bay_lookup: 'NOT_FOUND',
+        bay_read_error: null,
       },
     ]);
+  });
+
+  /**
+   * The light comes from the slot whose `dev` is the disk, not from
+   * `disk.query`'s `enclosure`, which `disk_identify`'s spec explains.
+   */
+  it("reports the identify light of the slot that lists the disk's device", async () => {
+    const { ctx, query } = fakeSystem({
+      ['disk.query']: [disk({ name: 'sda' }), disk({ name: 'sdb' }), disk({ name: 'sdc' })],
+      ['enclosure2.query']: [
+        enclosure('front', { '1': slot('sda', 'ON'), '2': slot('sdb', null), '3': slot(null) }),
+      ],
+    });
+    const result = (await disksList.handler(ctx, {})) as Record<string, unknown>[];
+    expect(result.map((d) => [d['name'], d['identify_light'], d['bay_lookup']])).toEqual([
+      ['sda', 'ON', 'FOUND'],
+      ['sdb', null, 'FOUND'],
+      ['sdc', null, 'NOT_FOUND'],
+    ]);
+    expect(query).toHaveBeenCalledWith('enclosure2.query');
+  });
+
+  it('reports no light for a disk two slots list', async () => {
+    const { ctx } = fakeSystem({
+      ['disk.query']: [disk({ name: 'sda' })],
+      ['enclosure2.query']: [enclosure('front', { '1': slot('sda', 'ON') }), enclosure('rear', { '0': slot('sda') })],
+    });
+    const [result] = (await disksList.handler(ctx, {})) as Record<string, unknown>[];
+    expect(result).toMatchObject({ identify_light: null, bay_lookup: 'MULTIPLE', bay_read_error: null });
+  });
+
+  it('lists the disks when the enclosures cannot be read, saying why for each', async () => {
+    const { ctx } = failingSystem(
+      { ['disk.query']: [disk({ name: 'sda' })] },
+      { ['enclosure2.query']: new Error('socket closed') },
+    );
+    expect(await disksList.handler(ctx, {})).toEqual([
+      expect.objectContaining({
+        name: 'sda',
+        identify_light: null,
+        bay_lookup: 'UNREADABLE',
+        bay_read_error: 'socket closed',
+      }),
+    ]);
+    const notAList = fakeSystem({ ['disk.query']: [disk({ name: 'sda' })], ['enclosure2.query']: {} });
+    const [row] = (await disksList.handler(notAList.ctx, {})) as Record<string, unknown>[];
+    expect(row).toMatchObject({ bay_lookup: 'UNREADABLE' });
+    expect(row?.['bay_read_error']).toContain('something other than a list of enclosures');
+  });
+
+  it('does not call a disk absent from the enclosures where an entry or slot was not read in full', async () => {
+    const { ctx } = fakeSystem({
+      ['disk.query']: [disk({ name: 'sda' }), disk({ name: 'sdb' })],
+      ['enclosure2.query']: [enclosure('front', { '1': slot('sdb', 'ON'), '2': null }), 'junk'],
+    });
+    const result = (await disksList.handler(ctx, {})) as Record<string, unknown>[];
+    expect(result.map((d) => [d['name'], d['identify_light'], d['bay_lookup'], d['bay_read_error']])).toEqual([
+      ['sda', null, 'UNREADABLE', '2 enclosure entries could not be read in full'],
+      ['sdb', 'ON', 'FOUND', null],
+    ]);
+  });
+
+  it('looks up no slot for a disk with no name', async () => {
+    const { ctx } = fakeSystem({
+      ['disk.query']: [disk({ name: null })],
+      ['enclosure2.query']: [enclosure('front', { '1': slot(null) })],
+    });
+    const [result] = (await disksList.handler(ctx, {})) as Record<string, unknown>[];
+    expect(result).toMatchObject({
+      identify_light: null,
+      bay_lookup: 'UNREADABLE',
+      bay_read_error: 'the disk has no name to find its slot by',
+    });
+  });
+
+  it('keeps the light apart from a null that is not one, in its guidance', () => {
+    expect(disksList.resultGuidance).toContain('A NULL LIGHT IS NEVER A LIGHT THAT IS OFF');
+    expect(disksList.description).toContain('`disk_identify`');
   });
 
   it('asks the middleware to attach pool membership', async () => {
@@ -77,6 +170,9 @@ describe('disks_list', () => {
       'type',
       'transfermode',
       'pool',
+      'identify_light',
+      'bay_lookup',
+      'bay_read_error',
     ]);
   });
 

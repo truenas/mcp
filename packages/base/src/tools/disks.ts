@@ -20,6 +20,59 @@ import {
  * identifying but not secret.
  */
 
+/** What the enclosure read found for one disk; `disks_list`'s guidance says what each means. */
+type BayLookup = 'FOUND' | 'NOT_FOUND' | 'MULTIPLE' | 'UNREADABLE';
+
+interface Bay {
+  identify_light: string | null;
+  bay_lookup: BayLookup;
+  bay_read_error: string | null;
+}
+
+/** The slots the enclosures list, or why they could not be read. Never fails the listing. */
+async function readBays(ctx: ToolContext): Promise<ListedSlots | string> {
+  try {
+    return listSlots(await readEnclosures(ctx));
+  } catch (reason) {
+    return errorText(reason);
+  }
+}
+
+function unreadEntries(unread: number): string {
+  return `${unread} enclosure entr${unread === 1 ? 'y' : 'ies'} could not be read in full`;
+}
+
+function bayOf(disk: unknown, bays: ListedSlots | string): Bay {
+  if (typeof bays === 'string') return { identify_light: null, bay_lookup: 'UNREADABLE', bay_read_error: bays };
+  const name = textOrNull(disk);
+  if (name === null) {
+    return { identify_light: null, bay_lookup: 'UNREADABLE', bay_read_error: 'the disk has no name to find its slot by' };
+  }
+  const found = bays.slots.filter(({ element }) => textOrNull(element['dev']) === name);
+  const [slot] = found;
+  if (found.length > 1) return { identify_light: null, bay_lookup: 'MULTIPLE', bay_read_error: null };
+  if (slot !== undefined) {
+    return { identify_light: textOrNull(slot.element['drive_bay_light_status']), bay_lookup: 'FOUND', bay_read_error: null };
+  }
+  if (bays.unread > 0) {
+    return { identify_light: null, bay_lookup: 'UNREADABLE', bay_read_error: unreadEntries(bays.unread) };
+  }
+  return { identify_light: null, bay_lookup: 'NOT_FOUND', bay_read_error: null };
+}
+
+const DISKS_LIST_GUIDANCE =
+  '`identify_light` is the `drive_bay_light_status` of the enclosure slot whose ' +
+  'device is the disk: `ON` or `OFF`, the kernel\'s `locate` setting for the ' +
+  'slot rather than an observation of the LED, or null. A NULL LIGHT IS NEVER A ' +
+  'LIGHT THAT IS OFF; `bay_lookup` says why it is null. `FOUND`: a slot lists ' +
+  'the disk, and a null light is a slot that reported no state. `NOT_FOUND`: ' +
+  'every enclosure entry was read and none lists the disk — a system or disk ' +
+  'without a managed enclosure, with no light `disk_identify` can reach. ' +
+  '`MULTIPLE`: more than one slot lists the disk, so no one light is reported. ' +
+  '`UNREADABLE`: the enclosures could not be read, or not in full, so the disk ' +
+  'may sit in a slot that was not read; `bay_read_error` says why, and is null ' +
+  'for every other lookup.';
+
 export const disksList: ReadOnlyTool = {
   name: 'disks_list',
   description:
@@ -27,16 +80,24 @@ export const disksList: ReadOnlyTool = {
     'number, size in bytes, media type (HDD/SSD) and transfer mode, plus which ' +
     'ZFS pool each disk belongs to. `pool` is null when the disk belongs to no ' +
     'pool; the field is absent entirely when the system did not report pool ' +
-    'membership, which is not the same as the disk being unassigned.',
+    'membership, which is not the same as the disk being unassigned. Each disk ' +
+    'also carries `identify_light`, the locate (identify) light of the ' +
+    'enclosure bay it sits in, as `enclosure2.query` reports it, with ' +
+    '`bay_lookup` saying whether a managed enclosure slot lists the disk at ' +
+    'all; this is how to check later whether `disk_identify` left a light on.',
+  resultGuidance: DISKS_LIST_GUIDANCE,
   inputSchema: { type: 'object', properties: {} },
   requiredRole: Role.ReadOnly,
   mutating: false,
-  async handler({ system }) {
-    const disks = await firstValueFrom(
-      // `extra.pools` attaches each disk's pool. `extra` is an open record, so
-      // the key is unconfirmed and an absent `pool` is its own state below.
-      system.client.api.query('disk.query', [], { extra: { pools: true } }),
-    );
+  async handler(ctx) {
+    const [disks, bays] = await Promise.all([
+      firstValueFrom(
+        // `extra.pools` attaches each disk's pool. `extra` is an open record, so
+        // the key is unconfirmed and an absent `pool` is its own state below.
+        ctx.system.client.api.query('disk.query', [], { extra: { pools: true } }),
+      ),
+      readBays(ctx),
+    ]);
     return disks.map((disk) => ({
       name: disk['name'],
       model: disk['model'],
@@ -46,6 +107,7 @@ export const disksList: ReadOnlyTool = {
       transfermode: disk['transfermode'],
       // Null is "in no pool"; an absent key is "membership not reported".
       ...('pool' in disk ? { pool: disk['pool'] } : {}),
+      ...bayOf(disk['name'], bays),
     }));
   },
 };
@@ -472,14 +534,20 @@ async function readEnclosures(ctx: ToolContext): Promise<(Record<string, unknown
   return rows.map(recordOrNull);
 }
 
-/**
- * The one slot whose `dev` is the disk, or a refusal. Made again by `execute`,
- * because the token binds the disk's name and not the slot the plan found. A
- * disk listed in two slots is refused: either could be the wrong bay.
- */
-async function findDiskSlot(ctx: ToolContext, disk: string): Promise<DiskSlot> {
-  const enclosures = await readEnclosures(ctx);
-  const found: (DiskSlot | string)[] = [];
+interface ListedSlot {
+  enclosure: Record<string, unknown>;
+  key: string;
+  element: Record<string, unknown>;
+}
+
+interface ListedSlots {
+  slots: ListedSlot[];
+  /** Entries not read in full, a slot that was not a record included: any could hold a given disk. */
+  unread: number;
+}
+
+function listSlots(enclosures: (Record<string, unknown> | null)[]): ListedSlots {
+  const slots: ListedSlot[] = [];
   let unread = 0;
   for (const enclosure of enclosures) {
     const elements = enclosure === null ? null : slotElements(enclosure);
@@ -487,10 +555,24 @@ async function findDiskSlot(ctx: ToolContext, disk: string): Promise<DiskSlot> {
       unread += 1;
       continue;
     }
+    if (elements.some(([, element]) => element === null)) unread += 1;
     for (const [key, element] of elements) {
-      if (element !== null && textOrNull(element['dev']) === disk) found.push(slotOf(enclosure, key, element));
+      if (element !== null) slots.push({ enclosure, key, element });
     }
   }
+  return { slots, unread };
+}
+
+/**
+ * The one slot whose `dev` is the disk, or a refusal. Made again by `execute`,
+ * because the token binds the disk's name and not the slot the plan found. A
+ * disk listed in two slots is refused: either could be the wrong bay.
+ */
+async function findDiskSlot(ctx: ToolContext, disk: string): Promise<DiskSlot> {
+  const { slots, unread } = listSlots(await readEnclosures(ctx));
+  const found = slots
+    .filter(({ element }) => textOrNull(element['dev']) === disk)
+    .map(({ enclosure, key, element }) => slotOf(enclosure, key, element));
   if (found.length > 1) {
     throw new Error(
       `Disk "${disk}" is listed in ${found.length} enclosure slots on this system, so which bay to light is not ` +
@@ -501,10 +583,7 @@ async function findDiskSlot(ctx: ToolContext, disk: string): Promise<DiskSlot> {
   if (slot === undefined) {
     throw new Error(
       `The system reports no managed enclosure slot for disk "${disk}"` +
-        (unread > 0
-          ? `, but ${unread} enclosure entr${unread === 1 ? 'y' : 'ies'} could not be read in full, so it may ` +
-            'be in one of those. '
-          : '. ') +
+        (unread > 0 ? `, but ${unreadEntries(unread)}, so it may be in one of those. ` : '. ') +
         'A system or disk without a managed enclosure has no locate light this tool can reach',
     );
   }
@@ -585,6 +664,7 @@ export const diskIdentify: MutatingTool = {
     'and the person at the rack agree on which disk it is. Whether the light ' +
     'actually lit can be read back only as far as the slot reports a locate ' +
     'state; the result never reports the light as on from the request alone. ' +
+    '`disks_list` reads the same state later, as each disk\'s `identify_light`. ' +
     'The `CLEAR` status and fault lights are not covered, and nothing here ' +
     'lists enclosures or empty slots. `destructiveness` is `reversible`: the ' +
     'reverse call turns the light back, and no data or configuration is ' +
