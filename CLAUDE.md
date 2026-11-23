@@ -22,6 +22,11 @@ every change.
 - Yarn 4.10.3 through corepack (`corepack enable` once), with
   `nodeLinker: node-modules` — no Plug'n'Play.
 - vitest 3 with v8 coverage, eslint 9 flat config with typescript-eslint.
+  Each package's config also enables `truenas/max-comment-lines` as an error
+  at 20 lines, JSDoc counted, from `@truenas/eslint-rules`: the
+  dependency-free rules workspace of `truenas/tn-common-typescript`, a git
+  dependency pinned to a commit. Shorten a long comment rather than raising
+  the limit, and never move its prose into a tool description.
 - `@truenas/api-client` ^9 and `rxjs` 7.8: a peer dependency of the base, a
   direct one of the server. The server adds `@modelcontextprotocol/sdk`.
 

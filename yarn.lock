@@ -1094,12 +1094,22 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@truenas/eslint-rules@github:truenas/tn-common-typescript#workspace=@truenas/eslint-rules&commit=f681ed31eb8c0aeb3fe81b65f033bba73b90e171":
+  version: 1.0.0
+  resolution: "@truenas/eslint-rules@https://github.com/truenas/tn-common-typescript.git#workspace=%40truenas%2Feslint-rules&commit=f681ed31eb8c0aeb3fe81b65f033bba73b90e171"
+  peerDependencies:
+    eslint: ">=9"
+  checksum: 10c0/81b358e934ca0b39e95657bbe088818a704a5c0c1c841920c95ba5c7f2e6a73fe9850a2dbd34dee5d9f1b190c435b1965e96e937847ed4785cfef8417277c37d
+  languageName: node
+  linkType: hard
+
 "@truenas/mcp-base@workspace:*, @truenas/mcp-base@workspace:packages/base":
   version: 0.0.0-use.local
   resolution: "@truenas/mcp-base@workspace:packages/base"
   dependencies:
     "@eslint/js": "npm:^9.18.0"
     "@truenas/api-client": "npm:^9.0.1"
+    "@truenas/eslint-rules": "github:truenas/tn-common-typescript#workspace=@truenas/eslint-rules&commit=f681ed31eb8c0aeb3fe81b65f033bba73b90e171"
     "@types/node": "npm:^22.0.0"
     "@vitest/coverage-v8": "npm:^3.0.0"
     eslint: "npm:^9.18.0"
@@ -1122,6 +1132,7 @@ __metadata:
     "@eslint/js": "npm:^9.18.0"
     "@modelcontextprotocol/sdk": "npm:^1.29.0"
     "@truenas/api-client": "npm:^9.0.1"
+    "@truenas/eslint-rules": "github:truenas/tn-common-typescript#workspace=@truenas/eslint-rules&commit=f681ed31eb8c0aeb3fe81b65f033bba73b90e171"
     "@truenas/mcp-base": "workspace:*"
     "@types/node": "npm:^22.0.0"
     "@vitest/coverage-v8": "npm:^3.0.0"

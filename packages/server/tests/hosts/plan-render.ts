@@ -2,31 +2,19 @@
  * Whether an interactive host has shown the approval plan.
  *
  * Goose prints the elicitation verbatim, so the snapshot id, the tool name
- * and every target have to appear in the accumulated terminal text. Claude
- * Code 2.1.296 paints `Tool: snapshots_create` and then collapses the rest
- * of the body to `(+N more lines)` (nightly run 38461826132). Those hidden
- * lines are where the snapshot id and, on a fan-out, the system names live.
- * Ctrl+O would open transcript mode, and the next Esc — Claude's decline
- * key — would leave that mode instead of declining, so the test does not
- * send it.
- *
- * A collapse is accepted only when one screen frame shows all of
- * `Tool: snapshots_create`, the `(+N more lines)` trailer, and Accept and
- * Decline. Markers gathered from earlier polls do not count. The hidden
- * strings are not re-checked as substrings of the elicitation: the snapshot
- * id and the targets are parsed out of that message, so asking the message
- * whether it contains them cannot fail. What is checked instead:
+ * and every target have to appear in the terminal text. Claude Code paints
+ * `Tool: snapshots_create` and collapses the rest to `(+N more lines)`; the
+ * test does not press Ctrl+O, since the next Esc would leave transcript mode
+ * instead of declining. A collapse counts only when one frame shows the tool
+ * line, the trailer, Accept and Decline. The hidden strings are parsed from
+ * the elicitation itself, so instead of re-checking them it checks:
  *
  * - the snapshot id equals `${dataset}@${name}` from the `snapshots_create`
  *   arguments on the `tools/call` frame that preceded the elicitation;
- * - when that call's `systems` argument is a registry name or a list of
- *   names, it is the same set as the targets. `"all"`, and an omitted
- *   `systems`, do not name them and are not compared;
- * - each target appears as `- [name]` in the message's `API calls to be
- *   made:` section. A name that appears only on the `Target systems:` line
- *   does not count.
- *
- * A frame with no trailer still fails.
+ * - a `systems` argument naming systems is the same set as the targets
+ *   (`"all"` and an omitted `systems` name none and are not compared);
+ * - each target appears as `- [name]` under `API calls to be made:`, not
+ *   only on the `Target systems:` line. A frame with no trailer still fails.
  */
 
 export const COLLAPSED_PLAN = /\(\+\d+ more lines\)/;

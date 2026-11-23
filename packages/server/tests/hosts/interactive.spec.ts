@@ -36,14 +36,10 @@ import {
  * that one frame is assessPlanRender: the snapshot id has to match the
  * tools/call arguments, and each target has to appear on an API-calls line.
  *
- * Probe history (2026-08-07, settled 2026-08-08): this suite's originally
- * inconclusive probe died before tools/call because hosts render first-run
- * dialogs (Claude Code's trust-folder prompt, goose's telemetry consent)
- * before the input box exists — anything typed earlier lands in the dialog.
- * The driver runs an adapter's prepareWorkspace, answers any startupDialogs
- * that still appear, then waits for its readyPattern before typing.
- * Claude's trust dialog is prepared rather than answered: its highlighted
- * default is "No, exit", and confirming that row leaves the TUI unready.
+ * Hosts render first-run dialogs before the input box exists, so the driver
+ * runs an adapter's prepareWorkspace, answers any startupDialogs, then waits
+ * for its readyPattern before typing. Claude's trust dialog is prepared, not
+ * answered: its highlighted default is "No, exit".
  */
 
 const COLS = 120;
