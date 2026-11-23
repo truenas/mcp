@@ -59,12 +59,14 @@ describe('dataset_rename', () => {
   const normalize = (args: Record<string, unknown>) => datasetRename.normalizeArgs?.({ ...ARGS, ...args });
 
   describe('arguments', () => {
-    it('takes dataset and new_name only, and refuses recursive and force by name', () => {
+    it('takes dataset and new_name only, and refuses recursive and force by name, saying force is always sent', () => {
       const schema = datasetRename.inputSchema['properties'] as Record<string, unknown>;
       expect(Object.keys(schema)).toEqual(['dataset', 'new_name']);
       expect(datasetRename.inputSchema['required']).toEqual(['dataset', 'new_name']);
       expect(() => normalize({ recursive: true })).toThrow('"recursive" is not accepted by this tool');
-      expect(() => normalize({ force: false })).toThrow('"force" is not accepted by this tool');
+      expect(() => normalize({ force: false })).toThrow(
+        '"force" is not accepted by this tool: it is always sent as true, the acknowledgement TrueNAS requires',
+      );
       expect(normalize({})).toEqual({ dataset: 'tank/projects', new_name: 'tank/archive/projects' });
     });
 
@@ -117,15 +119,24 @@ describe('dataset_rename', () => {
       expect(datasetRename.description).toContain('DOES NOT CLAIM THE SYSTEM WILL');
       expect(datasetRename.description).not.toContain(datasetRename.resultGuidance as string);
     });
+
+    it('says in the description and the guidance that force is sent, and what it is on each version', () => {
+      expect(datasetRename.description).toContain('`force` is sent as true');
+      expect(datasetRename.description).toContain('it does not unmount, so A BUSY DATASET IS REJECTED BY THE SYSTEM (unconfirmed)');
+      const guidance = datasetRename.resultGuidance as string;
+      expect(guidance).toContain('`force` is sent as true. TrueNAS 28.0 refuses a rename without it');
+      expect(guidance).toContain('Read from the 25.10 and 28.0 source (unconfirmed)');
+      expect(guidance).toContain('What 27.0 does with it was not read (unconfirmed).');
+    });
   });
 
   describe('plan', () => {
-    it('is the rename sending new_name alone, then the read of both names', async () => {
+    it('is the rename sending new_name and force, then the read of both names', async () => {
       const steps = await plan();
       expect(steps).toEqual([
         expect.objectContaining({
           method: 'pool.dataset.rename',
-          params: ['tank/projects', { new_name: 'tank/archive/projects' }],
+          params: ['tank/projects', { new_name: 'tank/archive/projects', force: true }],
         }),
         expect.objectContaining({
           method: 'pool.dataset.query',
@@ -136,6 +147,11 @@ describe('dataset_rename', () => {
         }),
       ]);
       expect(steps[1]?.description).toContain('Changes nothing.');
+      expect(steps[0]?.description).toContain(
+        '`force` is sent as true. TrueNAS 28.0 refuses a rename without it (seen on a live system).',
+      );
+      expect(steps[0]?.description).toContain('it does not force an unmount, so a busy dataset is still rejected');
+      expect(steps[0]?.description).not.toContain('`force` is not sent');
     });
 
     it('the steps are the calls execute makes', async () => {

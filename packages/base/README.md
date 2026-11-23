@@ -383,8 +383,10 @@ confirmation UX, audit sinks) enters through injected interfaces.
   and refuses a pool's root dataset, the system dataset, another pool, a name
   that exists and a parent that does not. Its plan lists what
   `pool.dataset.attachments` reports refers to the dataset, by type and name,
-  and does not claim those references will be updated. The result reports
-  `renamed` from a read of both names after the call.
+  and does not claim those references will be updated. It sends `force` as
+  true, which TrueNAS requires before a rename and which, read from the
+  middleware source, does not unmount a busy dataset (unconfirmed). The result
+  reports `renamed` from a read of both names after the call.
   `disk_identify` turns the locate light of the enclosure slot one disk sits in
   on or off. The slot is the one `enclosure2.query` lists the disk's device in,
   and a disk no slot lists fails the plan, as a system without a managed

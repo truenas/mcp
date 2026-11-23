@@ -36,7 +36,7 @@ export const OVER_BUDGET: Readonly<Record<string, number>> = {
   container_restart: 3_253,
   container_stop: 2_598,
   dataset_create: 3_229,
-  dataset_rename: 2_061,
+  dataset_rename: 2_046,
   dataset_set_property: 3_815,
   dataset_set_quota: 2_721,
   directory_services_status: 2_441,

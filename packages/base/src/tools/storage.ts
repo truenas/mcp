@@ -1992,7 +1992,8 @@ function parseRenameRequest(args: Record<string, unknown>): RenameRequest {
   refuseArgs(
     args,
     ['force'],
-    'a busy dataset is left for the system to refuse, not unmounted from under what holds it open',
+    'it is always sent as true, the acknowledgement TrueNAS requires before a rename, and does not unmount a busy ' +
+      'dataset (unconfirmed)',
   );
   const dataset = args['dataset'];
   if (typeof dataset !== 'string' || dataset === '') {
@@ -2026,8 +2027,19 @@ function parseRenameRequest(args: Record<string, unknown>): RenameRequest {
   return { dataset, newName, newParent: newSegments.slice(0, -1).join('/') };
 }
 
+/**
+ * What `force: true` means, for the plan and the guidance. 28.0 refusing a
+ * rename without it was seen on the appliance (#135); the rest is read from the
+ * middleware source of 25.10 and 28.0.
+ */
+const RENAME_FORCE_ACCOUNT =
+  '`force` is sent as true. TrueNAS 28.0 refuses a rename without it (seen on a live system). Read from the ' +
+  '25.10 and 28.0 source (unconfirmed): both refuse a rename without it, and it only acknowledges that the ' +
+  'middleware makes no safety check of its own; it does not force an unmount, so a busy dataset is still ' +
+  'rejected by the system. What 27.0 does with it was not read (unconfirmed).';
+
 function renameParams(request: RenameRequest): CallParams<ApiSurface, 'pool.dataset.rename'> {
-  return [request.dataset, { new_name: request.newName }];
+  return [request.dataset, { new_name: request.newName, force: true }];
 }
 
 /**
@@ -2186,7 +2198,8 @@ const DATASET_RENAME_GUIDANCE =
   'listed and the new one listed; false is that read completing and showing anything else, which ' +
   '`old_name_listed` and `new_name_listed` spell out; null is that read failing, with `read_error` naming ' +
   'why. NULL IS NOT "NOT RENAMED" — the call had already been accepted, and `storage_list_datasets` is how ' +
-  'to check. `lookup` is `READ` or `UNREADABLE`, and both listed fields are null under the second.';
+  'to check. `lookup` is `READ` or `UNREADABLE`, and both listed fields are null under the second. ' +
+  RENAME_FORCE_ACCOUNT;
 
 export const datasetRename: MutatingTool = {
   name: 'dataset_rename',
@@ -2208,8 +2221,8 @@ export const datasetRename: MutatingTool = {
     'THOSE REFERENCES AND DOES NOT CLAIM THE SYSTEM WILL: what happens to each kind on rename is ' +
     '(unconfirmed), and a reference left pointing at the old name or path breaks. Where that read fails the ' +
     'plan says what refers to the dataset could not be established; it does not say "nothing". `recursive` ' +
-    'and `force` are not taken. A BUSY DATASET — open files, a running VM — IS REJECTED BY THE SYSTEM, and ' +
-    'that rejection is passed through naming the dataset. Everything is read when the plan is made and not ' +
+    'is not taken. `force` is sent as true, as TrueNAS requires; it does not unmount, so A BUSY DATASET IS ' +
+    'REJECTED BY THE SYSTEM (unconfirmed). Everything is read when the plan is made and not ' +
     "again. `destructiveness` is `reversible`: renaming back restores the name, BUT NOT WHAT BROKE IN " +
     'BETWEEN — a share, task, app or VM that failed while its reference pointed at a name that did not ' +
     'exist.',
@@ -2275,9 +2288,8 @@ export const datasetRename: MutatingTool = {
         method: 'pool.dataset.rename',
         params: renameParams(request),
         description:
-          `Rename dataset "${dataset}" to "${newName}".${descendants}${attachments} A busy dataset is rejected ` +
-          'by the system, since `force` is not sent. Everything above was read when this plan was made and is ' +
-          'not read again.',
+          `Rename dataset "${dataset}" to "${newName}".${descendants}${attachments} ${RENAME_FORCE_ACCOUNT} ` +
+          'Everything above was read when this plan was made and is not read again.',
       },
       {
         method: 'pool.dataset.query',
