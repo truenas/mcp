@@ -134,6 +134,13 @@ What it covers today, each described below:
   each on a share or account the spec makes (`smb-share-update.spec.ts`,
   `nfs-share-update.spec.ts`, `share-set-enabled.spec.ts`,
   `user-update.spec.ts`, `user-set-locked.spec.ts`);
+- the task and service journeys: `snapshot_task_create`,
+  `scheduled_task_set_schedule`, `scheduled_task_set_enabled`,
+  `snapshot_task_run`, `automated_task_set_enabled`,
+  `pool_scrub_task_create`, `pool_scrub_task_update`, `pool_scrub_run`,
+  `service_control` and `service_set_start_on_boot`, the same way
+  (`snapshot-task-create.spec.ts`, `snapshot-task.spec.ts`,
+  `automated-tasks.spec.ts`, `pool-scrub.spec.ts`, `services.spec.ts`);
 - the pairing table: for every mutating tool, the read tool an agent
   confirms it with, or why none can (`pairings.ts`);
 - the optional appliance reset before a destructive spec (`reset.ts`);
@@ -301,6 +308,37 @@ through the suite's client:
 - `user_set_locked` locks an account, then unlocks it. Asked to lock the
   account the suite signs in as, its plan fails, naming that account, and
   nothing is locked (`planOnly` in `journey.ts`).
+
+The task and service journeys work on tasks scheduled only on a weekday
+three days on in UTC (`quietWeekday` in `journey.ts`), which is neither today
+nor tomorrow in any timezone, so none fires during a run. They check that each plan that enables, reschedules or runs a
+task states what it deletes (truenas-mcp#71):
+
+- `snapshot_task_create` makes a task with a two-week retention for a
+  dataset the spec makes; its plan leads with the retention.
+- On such a task the spec makes itself, `scheduled_task_set_schedule`
+  reschedules it, `scheduled_task_set_enabled` switches it off and on, and
+  `snapshot_task_run` runs it: `tasks_recent_runs` shows the job by the id the
+  run returned (`readArgs` and `reads` as functions of the confirmed value in
+  `actThenRead`), and `snapshots_list` the snapshot it took. The reschedule,
+  the enable and the run each state the retention.
+- On a disabled cron job running `true`, the same two tools reschedule it and
+  switch it on and off, read back through `automated_tasks_list`'s
+  `cron_jobs`, as the pairing's note says (`through` in `actThenRead`).
+  `automated_task_set_enabled` switches a POSTINIT init/shutdown script on
+  and off.
+- `pool_scrub_task_create` makes a scrub task on the test pool and
+  `pool_scrub_task_update` reschedules and disables it. TrueNAS allows one
+  per pool, so the spec first removes the pool's own and teardown puts it
+  back.
+- `pool_scrub_run` starts a scrub, which `storage_scrub_history` shows newer
+  than the last, found by its start time. Where it is still running, it is
+  paused and then stopped; on a pool this small it has usually finished,
+  before the pause or as it lands, and that test skips, saying so. Teardown
+  stops a scrub still under way.
+- `service_control` starts and stops FTP, and `service_set_start_on_boot`
+  turns its start at boot on and off. Nothing else in the suite uses FTP; the
+  spec stops it first where it runs, and teardown puts back what it found.
 
 **Resetting an appliance** (`tests/truenas/reset.ts`). `resetSystem()`, which
 `plan-confirm.spec.ts` and each create journey call first, reverts the system to a clean state where

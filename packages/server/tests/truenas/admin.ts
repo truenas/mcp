@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { createTrueNasClient, type DefaultApiDirectory, type TrueNasApiClient } from '@truenas/api-client';
 import { firstValueFrom, lastValueFrom } from 'rxjs';
+import { automatedTasks, scrubTasks, services, snapshotTasks } from './admin-tasks';
 import type { TrueNasTarget } from './environment';
 
 /**
@@ -55,6 +56,58 @@ export interface NfsShareRow {
 export interface DiskRow {
   name: string;
   serial: string;
+}
+
+/** The five cron fields, as a task stores them. */
+export interface CronSchedule {
+  minute: string;
+  hour: string;
+  dom: string;
+  month: string;
+  dow: string;
+}
+
+export interface SnapshotTaskRow {
+  id: number;
+  dataset: string;
+  enabled: boolean | null;
+  lifetime_value: number | null;
+  lifetime_unit: string | null;
+  /** The cron fields and the daily window, as stored. */
+  schedule: Record<string, unknown> | null;
+}
+
+export interface ScrubTaskRow {
+  id: number;
+  /** The pool's id, which is what a scrub task stores. */
+  pool: number;
+  enabled: boolean | null;
+  threshold: number | null;
+  description: string | null;
+  schedule: Record<string, unknown> | null;
+}
+
+export interface CronJobRow {
+  id: number;
+  description: string;
+  user: string | null;
+  enabled: boolean | null;
+  schedule: Record<string, unknown> | null;
+}
+
+export interface InitScriptRow {
+  id: number;
+  comment: string;
+  type: string | null;
+  when: string | null;
+  enabled: boolean | null;
+}
+
+export interface ServiceRow {
+  service: string;
+  state: string | null;
+  /** Whether it starts at boot, the middleware's `enable`. */
+  enable: boolean | null;
 }
 
 /** The reads capabilities.ts works a system's capabilities out from. Each
@@ -119,6 +172,39 @@ export interface Admin extends CapabilityReads {
   /** Every NFS export of exactly this path. */
   nfsShares(path: string): Promise<NfsShareRow[]>;
   deleteNfsShares(path: string): Promise<void>;
+  /** Creates an enabled periodic snapshot task for the dataset, over the whole day, and returns its id. */
+  createSnapshotTask(
+    dataset: string,
+    retention: { lifetime_value: number; lifetime_unit: 'HOUR' | 'DAY' | 'WEEK' | 'MONTH' | 'YEAR' },
+    schedule: CronSchedule,
+  ): Promise<number>;
+  /** The periodic snapshot tasks of exactly this dataset. */
+  snapshotTasks(dataset: string): Promise<SnapshotTaskRow[]>;
+  deleteSnapshotTasks(dataset: string): Promise<void>;
+  /** The pool's id, or null where no pool has the name. */
+  poolId(name: string): Promise<number | null>;
+  /** The scrub tasks of the pool with this id. */
+  scrubTasks(pool: number): Promise<ScrubTaskRow[]>;
+  /** Creates a scrub task with the row's pool, schedule, threshold, enabled and description; a
+   * null among them is left out, so the system's default applies to it. */
+  createScrubTask(task: Omit<ScrubTaskRow, 'id'>): Promise<number>;
+  deleteScrubTask(id: number): Promise<void>;
+  /** Whether a scrub of the pool is under way: `SCANNING`, `PAUSED`, or null for none. */
+  scrubUnderWay(pool: string): Promise<'SCANNING' | 'PAUSED' | null>;
+  /** Stops the pool's scrub and waits for the job. */
+  stopScrub(pool: string): Promise<void>;
+  /** Creates a disabled cron job running `true` as root, under the description, and returns its id. */
+  createCronJob(description: string, schedule: CronSchedule): Promise<number>;
+  cronJob(description: string): Promise<CronJobRow | null>;
+  deleteCronJob(description: string): Promise<void>;
+  /** Creates a disabled POSTINIT command running `true`, under the comment, and returns its id. */
+  createInitScript(comment: string): Promise<number>;
+  initScript(comment: string): Promise<InitScriptRow | null>;
+  deleteInitScript(comment: string): Promise<void>;
+  service(name: string): Promise<ServiceRow | null>;
+  /** Starts or stops the service and waits for the job. */
+  controlService(verb: 'START' | 'STOP', name: string): Promise<void>;
+  setServiceEnable(name: string, enable: boolean): Promise<void>;
   close(): void;
 }
 
@@ -155,6 +241,10 @@ export async function connectAdmin(target: TrueNasTarget): Promise<Admin> {
     ...datasets(client),
     ...accounts(client),
     ...shares(client),
+    ...snapshotTasks(client),
+    ...scrubTasks(client),
+    ...automatedTasks(client),
+    ...services(client),
     ...capabilityReads(client),
     close: () => client.close(),
   };

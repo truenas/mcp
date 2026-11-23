@@ -8,7 +8,7 @@ import { afterAll, beforeAll, expect, inject } from 'vitest';
 import { resultsBlock } from '../helpers/results';
 import { type Admin, connectAdmin } from './admin';
 import { readTarget, skipReason } from './environment';
-import { readPairing, rowShowing } from './pairings';
+import { type Readable, readPairing, rowShowing } from './pairings';
 import { POOLED_BASELINE, onPath, resetPlan, resetSystem, snapshotSystem } from './reset';
 import { SYSTEM, assertBuilt, auditHolds, childEnv, collect, distCli, text, writeConfig } from './session';
 import { checkResult } from './sweep';
@@ -44,6 +44,18 @@ export const E2E_PREFIX = 'truenas-mcp-e2e-';
  */
 export function e2eName(tag: string): string {
   return `${E2E_PREFIX}${tag}-${Date.now().toString(36)}`;
+}
+
+const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+/**
+ * A cron day of the week three days on in UTC, and its name as the plans
+ * spell it. It is neither today nor tomorrow in any timezone, so a task
+ * scheduled only on it does not fire during a run.
+ */
+export function quietWeekday(): { dow: string; name: string } {
+  const day = (new Date().getUTCDay() + 3) % 7;
+  return { dow: String(day), name: DAY_NAMES[day] ?? '' };
 }
 
 /** Something a journey makes, removed in teardown by name. `remove` does
@@ -118,11 +130,16 @@ export interface ActThenRead {
   args: Record<string, unknown>;
   /** Checks the plan's text, and that nothing changed yet. */
   planned: (plan: string) => Promise<void>;
-  /** The paired read tool's arguments, beside `systems`. */
-  readArgs?: Record<string, unknown>;
+  /** The paired read tool's arguments, beside `systems`; or worked out from
+   * the confirmed call's value, as a job's id. */
+  readArgs?: Record<string, unknown> | ((value: unknown) => Record<string, unknown>);
   /** What the change's row must hold in the read tool's value, including the
-   * pairing's field, by which the row is found. */
-  reads: Record<string, unknown>;
+   * pairing's field, by which the row is found; or worked out from the
+   * confirmed call's value, as a created task's id. */
+  reads: Record<string, unknown> | ((value: unknown) => Record<string, unknown>);
+  /** A read tool in place of the pairing's, where the pairing's note names
+   * another for this kind of change, as a cron job's `automated_tasks_list`. */
+  through?: Pick<Readable, 'read' | 'field' | 'key'>;
 }
 
 export interface Journey {
@@ -138,7 +155,7 @@ export interface Journey {
    * confirms with the plan's token, expects one `SUCCESS` and an `execute`
    * audit event for the tool, and that the token is refused a second time.
    * Then, in the same session, calls the tool's paired read tool
-   * (pairings.ts) and finds the row whose pairing field holds what `reads`
+   * (pairings.ts, or `through`) and finds the row whose pairing field holds what `reads`
    * gives it, which must match the rest of `reads`. Returns the confirmed
    * call's value and that row. A spec still checks the key field through
    * `admin()`, so a mistake the tool and its read tool share cannot pass.
@@ -146,6 +163,8 @@ export interface Journey {
   actThenRead(call: ActThenRead): Promise<{ value: unknown; row: Record<string, unknown> }>;
   /** Calls `tool` without a token and confirms nothing: the plan's text, or why planning failed. */
   planOnly(tool: string, args: Record<string, unknown>): Promise<{ plan: string } | { failure: string }>;
+  /** Calls a read-only tool and returns its value, failing where the tool failed. */
+  read(tool: string, args: Record<string, unknown>): Promise<unknown>;
 }
 
 /**
@@ -239,6 +258,12 @@ export function useJourney(): Journey {
       }
       return planOnly({ dir, target: read.target }, tool, args);
     },
+    async read(tool, args) {
+      if (!('target' in read) || dir === undefined) {
+        throw new Error('unreachable: beforeAll ran');
+      }
+      return readTool({ dir, target: read.target }, tool, args);
+    },
   };
 }
 
@@ -282,11 +307,27 @@ async function planOnly(
   }
 }
 
+async function readTool(where: Where, tool: string, args: Record<string, unknown>): Promise<unknown> {
+  const { client, transport } = session(where, `${tool}.read`);
+  const stderr = collect(transport.stderr);
+  try {
+    await client.connect(transport);
+    const result = (await client.callTool({ name: tool, arguments: { ...args, systems: SYSTEM } })) as CallToolResult;
+    const outcome = checkResult(result, SYSTEM, false);
+    if ('failure' in outcome) {
+      throw new Error(`${tool}: ${outcome.failure}\n${stderr.text()}`);
+    }
+    return outcome.value;
+  } finally {
+    await client.close();
+  }
+}
+
 async function actThenRead(
   where: Where,
   call: ActThenRead,
 ): Promise<{ value: unknown; row: Record<string, unknown> }> {
-  const pairing = readPairing(call.tool);
+  const pairing = call.through ?? readPairing(call.tool);
   const { client, transport, auditPath } = session(where, call.tool);
   const stderr = collect(transport.stderr);
   const args = { ...call.args, systems: SYSTEM };
@@ -327,18 +368,21 @@ async function actThenRead(
     expect(text(reused)).toContain('Unknown confirmation token');
     expect(await auditHolds(auditPath, '"denied"')).toContain('"denied"');
 
+    const value = rows[0]?.value;
+    const readArgs = typeof call.readArgs === 'function' ? call.readArgs(value) : call.readArgs;
+    const reads = typeof call.reads === 'function' ? call.reads(value) : call.reads;
     const readResult = (await client.callTool({
       name: pairing.read,
-      arguments: { ...call.readArgs, systems: SYSTEM },
+      arguments: { ...readArgs, systems: SYSTEM },
     })) as CallToolResult;
     const readBack = checkResult(readResult, SYSTEM, false);
     if ('failure' in readBack) {
       throw new Error(`${pairing.read} after ${call.tool}: ${readBack.failure}`);
     }
-    const row = rowShowing(readBack.value, pairing, call.reads);
+    const row = rowShowing(readBack.value, pairing, reads);
     expect(row, `${pairing.read} shows no row for ${pairing.field}: ${JSON.stringify(readBack.value)}`).toBeDefined();
-    expect(row).toMatchObject(call.reads);
-    return { value: rows[0]?.value, row: row ?? {} };
+    expect(row).toMatchObject(reads);
+    return { value, row: row ?? {} };
   } finally {
     await client.close();
   }
