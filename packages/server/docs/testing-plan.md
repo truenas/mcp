@@ -129,6 +129,11 @@ What it covers today, each described below:
   confirmed and read back through the catalog's own read tool and the
   suite's client (`dataset-create.spec.ts`, `smb-share-create.spec.ts`,
   `nfs-share-create.spec.ts`, `user-create.spec.ts`, `group-create.spec.ts`);
+- the sharing and account journeys: `smb_share_update`, `nfs_share_update`,
+  `share_set_enabled`, `user_update` and `user_set_locked`, the same way,
+  each on a share or account the spec makes (`smb-share-update.spec.ts`,
+  `nfs-share-update.spec.ts`, `share-set-enabled.spec.ts`,
+  `user-update.spec.ts`, `user-set-locked.spec.ts`);
 - the pairing table: for every mutating tool, the read tool an agent
   confirms it with, or why none can (`pairings.ts`);
 - the optional appliance reset before a destructive spec (`reset.ts`);
@@ -277,6 +282,25 @@ agent confirms it.
 - `user_create` puts the account in a primary group the spec makes first,
   since the tool creates no group.
 - `group_create` makes a group with no members.
+
+The sharing and account journeys change something the spec makes first
+through the suite's client:
+
+- `smb_share_update` sets a share's comment, `readonly` and `browsable`.
+  `shares_list` shows the comment only, so the other two are read through
+  the suite's client.
+- `nfs_share_update` widens an export from `192.0.2.0/25` to `192.0.2.0/24`,
+  so it stays on a documentation range, and makes it read-only.
+  `shares_list` shows the comment it also sets; the networks and `ro` are
+  read through the suite's client.
+- `share_set_enabled` switches off an SMB share, then, in a describe of its
+  own, an NFS export: `shares_list` finds a row by `id`, which a share of
+  each protocol can hold at once.
+- `user_update` changes an account's full name and shell and puts it in a
+  second group the spec makes, which holds no privilege.
+- `user_set_locked` locks an account, then unlocks it. Asked to lock the
+  account the suite signs in as, its plan fails, naming that account, and
+  nothing is locked (`planOnly` in `journey.ts`).
 
 **Resetting an appliance** (`tests/truenas/reset.ts`). `resetSystem()`, which
 `plan-confirm.spec.ts` and each create journey call first, reverts the system to a clean state where

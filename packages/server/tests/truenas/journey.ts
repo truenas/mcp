@@ -144,6 +144,8 @@ export interface Journey {
    * `admin()`, so a mistake the tool and its read tool share cannot pass.
    */
   actThenRead(call: ActThenRead): Promise<{ value: unknown; row: Record<string, unknown> }>;
+  /** Calls `tool` without a token and confirms nothing: the plan's text, or why planning failed. */
+  planOnly(tool: string, args: Record<string, unknown>): Promise<{ plan: string } | { failure: string }>;
 }
 
 /**
@@ -231,16 +233,21 @@ export function useJourney(): Journey {
       }
       return actThenRead({ dir, target: read.target }, call);
     },
+    async planOnly(tool, args) {
+      if (!('target' in read) || dir === undefined) {
+        throw new Error('unreachable: beforeAll ran');
+      }
+      return planOnly({ dir, target: read.target }, tool, args);
+    },
   };
 }
 
-async function actThenRead(
-  where: { dir: string; target: Parameters<typeof writeConfig>[1] },
-  call: ActThenRead,
-): Promise<{ value: unknown; row: Record<string, unknown> }> {
-  const pairing = readPairing(call.tool);
-  const configPath = join(where.dir, `${call.tool}.config.json`);
-  const auditPath = join(where.dir, `${call.tool}.audit.jsonl`);
+type Where = { dir: string; target: Parameters<typeof writeConfig>[1] };
+
+/** A session of dist/cli.js with `requireElicitation: false`, auditing to `auditPath`. */
+function session(where: Where, name: string): { client: Client; transport: StdioClientTransport; auditPath: string } {
+  const configPath = join(where.dir, `${name}.config.json`);
+  const auditPath = join(where.dir, `${name}.audit.jsonl`);
   writeConfig(configPath, where.target, auditPath, { requireElicitation: false });
   const transport = new StdioClientTransport({
     command: process.execPath,
@@ -248,8 +255,40 @@ async function actThenRead(
     env: childEnv(),
     stderr: 'pipe',
   });
+  return { client: new Client({ name: 'tier4-suite', version: '0.0.0' }, {}), transport, auditPath };
+}
+
+async function planOnly(
+  where: Where,
+  tool: string,
+  args: Record<string, unknown>,
+): Promise<{ plan: string } | { failure: string }> {
+  const { client, transport } = session(where, `${tool}.plan`);
   const stderr = collect(transport.stderr);
-  const client = new Client({ name: 'tier4-suite', version: '0.0.0' }, {});
+  try {
+    await client.connect(transport);
+    const result = (await client.callTool({ name: tool, arguments: { ...args, systems: SYSTEM } })) as CallToolResult;
+    const plan = text(result);
+    if (plan.includes('Confirmation token (single-use, expires)')) {
+      return { plan };
+    }
+    const outcome = checkResult(result, SYSTEM, false);
+    if (!('failure' in outcome)) {
+      throw new Error(`${tool} without a token neither planned nor failed: ${plan}\n${stderr.text()}`);
+    }
+    return outcome;
+  } finally {
+    await client.close();
+  }
+}
+
+async function actThenRead(
+  where: Where,
+  call: ActThenRead,
+): Promise<{ value: unknown; row: Record<string, unknown> }> {
+  const pairing = readPairing(call.tool);
+  const { client, transport, auditPath } = session(where, call.tool);
+  const stderr = collect(transport.stderr);
   const args = { ...call.args, systems: SYSTEM };
   try {
     await client.connect(transport);

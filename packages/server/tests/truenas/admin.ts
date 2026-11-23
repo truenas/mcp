@@ -17,8 +17,14 @@ export interface UserRow {
   full_name: string;
   /** The primary group's name. */
   group: string | null;
+  /** The record ids of the groups beyond the primary one. */
+  groups: number[];
+  shell: string | null;
   smb: boolean | null;
   password_disabled: boolean | null;
+  locked: boolean | null;
+  builtin: boolean | null;
+  immutable: boolean | null;
 }
 
 export interface GroupRow {
@@ -32,6 +38,10 @@ export interface SmbShareRow {
   id: number;
   name: string;
   path: string;
+  comment: string | null;
+  readonly: boolean | null;
+  browsable: boolean | null;
+  enabled: boolean | null;
 }
 
 export interface NfsShareRow {
@@ -39,6 +49,7 @@ export interface NfsShareRow {
   path: string;
   networks: string[];
   ro: boolean | null;
+  enabled: boolean | null;
 }
 
 export interface DiskRow {
@@ -91,11 +102,20 @@ export interface Admin extends CapabilityReads {
    * share until such an account exists.
    */
   createSmbUser(username: string): Promise<void>;
+  /**
+   * Creates a local account with a random password nobody keeps and no SMB
+   * access, in a new primary group of the same name, and returns its id.
+   */
+  createUser(username: string): Promise<number>;
   user(username: string): Promise<UserRow | null>;
   /** Deletes the local account, not its primary group, if it exists. */
   deleteUser(username: string): Promise<void>;
+  /** Shares the path over SMB under the name, with the system's defaults, and returns its id. */
+  createSmbShare(name: string, path: string): Promise<number>;
   smbShare(name: string): Promise<SmbShareRow | null>;
   deleteSmbShare(name: string): Promise<void>;
+  /** Exports the path over NFS to the networks only, and returns its id. */
+  createNfsShare(path: string, networks: string[], ro: boolean): Promise<number>;
   /** Every NFS export of exactly this path. */
   nfsShares(path: string): Promise<NfsShareRow[]>;
   deleteNfsShares(path: string): Promise<void>;
@@ -257,7 +277,7 @@ function datasets(client: Client): Pick<
 
 function accounts(client: Client): Pick<
   Admin,
-  'createGroup' | 'group' | 'deleteGroup' | 'createSmbUser' | 'user' | 'deleteUser'
+  'createGroup' | 'group' | 'deleteGroup' | 'createSmbUser' | 'createUser' | 'user' | 'deleteUser'
 > {
   const group = async (name: string): Promise<GroupRow | null> => {
     const rows = await firstValueFrom(client.api.query('group.query', [['name', '=', name]]));
@@ -276,8 +296,13 @@ function accounts(client: Client): Pick<
       username: row.username,
       full_name: row.full_name,
       group: typeof primary === 'string' ? primary : null,
+      groups: row.groups ?? [],
+      shell: row.shell ?? null,
       smb: row.smb ?? null,
       password_disabled: row.password_disabled ?? null,
+      locked: row.locked ?? null,
+      builtin: row.builtin ?? null,
+      immutable: row.immutable ?? null,
     };
   };
   return {
@@ -304,6 +329,20 @@ function accounts(client: Client): Pick<
         ]),
       );
     },
+    async createUser(username) {
+      const created = await firstValueFrom(
+        client.api.call('user.create', [
+          {
+            username,
+            full_name: username,
+            group_create: true,
+            smb: false,
+            password: randomBytes(24).toString('base64url'),
+          },
+        ]),
+      );
+      return created.id;
+    },
     user,
     async deleteUser(username) {
       const row = await user(username);
@@ -323,25 +362,48 @@ function capabilityReads(client: Client): CapabilityReads {
   };
 }
 
-function shares(client: Client): Pick<Admin, 'smbShare' | 'deleteSmbShare' | 'nfsShares' | 'deleteNfsShares'> {
+function shares(client: Client): Pick<
+  Admin,
+  'createSmbShare' | 'smbShare' | 'deleteSmbShare' | 'createNfsShare' | 'nfsShares' | 'deleteNfsShares'
+> {
   const smbShare = async (name: string): Promise<SmbShareRow | null> => {
     const rows = await firstValueFrom(client.api.query('sharing.smb.query', [['name', '=', name]]));
     const row = rows.find((candidate) => candidate.name === name);
-    return row === undefined ? null : { id: row.id, name: row.name, path: row.path };
+    return row === undefined
+      ? null
+      : {
+          id: row.id,
+          name: row.name,
+          path: row.path,
+          comment: row.comment ?? null,
+          readonly: row.readonly ?? null,
+          browsable: row.browsable ?? null,
+          enabled: row.enabled ?? null,
+        };
   };
   const nfsShares = async (path: string): Promise<NfsShareRow[]> => {
     const rows = await firstValueFrom(client.api.query('sharing.nfs.query', [['path', '=', path]]));
-    return rows
-      .filter((row) => row.path === path)
-      .map((row) => ({ id: row.id, path: row.path, networks: row.networks ?? [], ro: row.ro ?? null }));
+    return rows.filter((row) => row.path === path).map((row) => ({
+      id: row.id,
+      path: row.path,
+      networks: row.networks ?? [],
+      ro: row.ro ?? null,
+      enabled: row.enabled ?? null,
+    }));
   };
   return {
+    async createSmbShare(name, path) {
+      return (await firstValueFrom(client.api.call('sharing.smb.create', [{ name, path }]))).id;
+    },
     smbShare,
     async deleteSmbShare(name) {
       const row = await smbShare(name);
       if (row !== null) {
         await firstValueFrom(client.api.call('sharing.smb.delete', [row.id]));
       }
+    },
+    async createNfsShare(path, networks, ro) {
+      return (await firstValueFrom(client.api.call('sharing.nfs.create', [{ path, networks, ro }]))).id;
     },
     nfsShares,
     async deleteNfsShares(path) {
