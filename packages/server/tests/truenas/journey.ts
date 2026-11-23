@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -9,10 +9,10 @@ import { resultsBlock } from '../helpers/results';
 import { type Admin, connectAdmin } from './admin';
 import { readTarget, skipReason } from './environment';
 import { readPairing, rowShowing } from './pairings';
-import { resetSystem } from './reset';
+import { POOLED_BASELINE, onPath, resetPlan, resetSystem, snapshotSystem } from './reset';
 import { SYSTEM, assertBuilt, auditHolds, childEnv, collect, distCli, text, writeConfig } from './session';
 import { checkResult } from './sweep';
-import { CREATED_POOL_KEY, readTestPool } from './test-pool';
+import { CREATED_POOL_KEY, pooledMarker, readTestPool } from './test-pool';
 
 /**
  * What the tier-4 create journeys share (dataset-create.spec.ts and its
@@ -55,20 +55,20 @@ export interface Created {
 }
 
 /**
- * Makes the run's test pool where the suite creates one and it is not there:
- * on the first spec, or after a reset reverted it. Call it after the reset.
- * `pool_create` is planned without a token, which must name both disks and
- * create nothing, then confirmed with the plan's token through dist/cli.js;
- * `storage_pool_topology` and the suite's own client then both read the pool
- * off the system, on exactly the disks the plan named. It takes the first two
- * unused disks as one mirror.
+ * Makes the run's test pool where the suite creates one and it is not there,
+ * which is on the first spec, and resolves true when it made it. Call it after
+ * the reset. `pool_create` is planned without a token, which must name both
+ * disks and create nothing, then confirmed with the plan's token through
+ * dist/cli.js; `storage_pool_topology` and the suite's own client then both
+ * read the pool off the system, on exactly the disks the plan named. It takes
+ * the first two unused disks as one mirror.
  */
-export async function ensureTestPool(admin: Admin, dir: string): Promise<void> {
+export async function ensureTestPool(admin: Admin, dir: string): Promise<boolean> {
   if (!('target' in read) || testPool === null || !('create' in testPool)) {
-    return;
+    return false;
   }
   if (await admin.poolExists(testPoolName)) {
-    return;
+    return false;
   }
   const free = await admin.unusedDisks();
   if (free.length < 2) {
@@ -98,6 +98,7 @@ export async function ensureTestPool(admin: Admin, dir: string): Promise<void> {
   expect(value).toMatchObject({ name: testPoolName, ended: true, succeeded: true, pool_lookup: 'FOUND' });
   expect(leafDisks(row['vdevs']).sort()).toEqual(names);
   expect((await admin.poolDisks(testPoolName)).sort()).toEqual(names);
+  return true;
 }
 
 /** The `disk` of every device in a `storage_pool_topology` vdev tree. */
@@ -169,10 +170,20 @@ export function useJourney(): Journey {
     if (read.target.allowSelfSigned) {
       process.env['NODE_TLS_REJECT_UNAUTHORIZED'] = '0';
     }
-    await resetSystem();
+    // On an appliance where the run makes its pool, later specs revert to a
+    // snapshot taken with the pool on it, instead of making it again.
+    const appliance = 'baseline' in resetPlan(process.env, onPath);
+    const marker = appliance && testPool !== null && 'create' in testPool ? pooledMarker(testPoolName) : null;
+    await resetSystem(marker !== null && existsSync(marker) ? POOLED_BASELINE : undefined);
     admin = await connectAdmin(read.target);
-    await ensureTestPool(admin, dir);
-  }, 240_000);
+    if ((await ensureTestPool(admin, dir)) && marker !== null) {
+      admin.close();
+      admin = undefined;
+      await snapshotSystem(POOLED_BASELINE);
+      writeFileSync(marker, '');
+      admin = await connectAdmin(read.target);
+    }
+  }, 300_000);
 
   afterAll(async () => {
     const left: string[] = [];

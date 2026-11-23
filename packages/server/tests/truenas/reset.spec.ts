@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createReset, type ResetDeps, resetPlan } from './reset';
+import { createReset, createSnapshot, type ResetDeps, resetPlan } from './reset';
 
 const TARGET_ENV = { TN_HOST: 'nas.example', TN_USERNAME: 'admin', TN_API_KEY: 'k-secret' };
 
@@ -72,6 +72,12 @@ describe('createReset', () => {
     expect(warnings).toEqual([]);
   });
 
+  it('reverts to the baseline given instead of TN_BASELINE', async () => {
+    const { deps, calls } = fake({ ...TARGET_ENV, TN_BASELINE: 'keyed' });
+    await createReset(deps)('pooled');
+    expect(calls).toEqual(['run truenas-appliance revert pooled', 'login nas.example']);
+  });
+
   it('fails, pointing at the baseline, when no login succeeds, and never names the key', async () => {
     const { deps, calls } = fake({ ...TARGET_ENV, TN_BASELINE: 'fresh-install' }, { logins: [] });
     const failure = createReset(deps)();
@@ -93,5 +99,25 @@ describe('createReset', () => {
       throw new Error('truenas-appliance revert fresh-install exited 1');
     };
     await expect(createReset(deps)()).rejects.toThrow(/exited 1/);
+  });
+});
+
+describe('createSnapshot', () => {
+  it('snapshots the appliance, then returns once a login succeeds', async () => {
+    const { deps, calls } = fake({ ...TARGET_ENV, TN_BASELINE: 'keyed' }, { logins: ['ECONNREFUSED', 'ok'] });
+    await createSnapshot(deps)('pooled');
+    expect(calls).toEqual(['run truenas-appliance snapshot pooled', 'login nas.example', 'sleep 10', 'login nas.example']);
+  });
+
+  it('does nothing without an appliance', async () => {
+    const { deps, calls, warnings } = fake({ ...TARGET_ENV, TN_BASELINE: 'keyed' }, { onPath: false });
+    await createSnapshot(deps)('pooled');
+    expect(calls).toEqual([]);
+    expect(warnings).toEqual([]);
+  });
+
+  it('fails when no login succeeds after it', async () => {
+    const { deps } = fake({ ...TARGET_ENV, TN_BASELINE: 'keyed' }, { logins: [] });
+    await expect(createSnapshot(deps)('pooled')).rejects.toThrow(/after truenas-appliance snapshot pooled.*accepted no login/);
   });
 });

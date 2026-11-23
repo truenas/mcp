@@ -13,9 +13,14 @@ import { readTarget, type TrueNasTarget } from './environment';
  *
  * The revert also reverts the API key unless the key is in the baseline, so
  * the baseline must be taken after `truenas:key` (docs/testing-plan.md).
+ * Once the run has made its test pool, it snapshots the appliance again as
+ * `pooled` and reverts there instead, so the pool survives a reset.
  */
 
 export const APPLIANCE_COMMAND = 'truenas-appliance';
+
+/** The snapshot taken once the run's test pool exists (journey.ts). */
+export const POOLED_BASELINE = 'pooled';
 
 /** The baseline to revert to, or why there is no reset. */
 export function resetPlan(
@@ -47,14 +52,15 @@ export interface ResetDeps {
 }
 
 /**
- * A reset function over `deps`. It warns about a missing reset only on its
- * first call. A self-signed target needs NODE_TLS_REJECT_UNAUTHORIZED set
- * before the call, as for connectAdmin, and a connection opened before the
- * reset is stale after it.
+ * A reset function over `deps`, reverting to `baseline` when given and to
+ * `TN_BASELINE` otherwise. It warns about a missing reset only on its first
+ * call. A self-signed target needs NODE_TLS_REJECT_UNAUTHORIZED set before
+ * the call, as for connectAdmin, and a connection opened before the reset is
+ * stale after it.
  */
-export function createReset(deps: ResetDeps): () => Promise<void> {
+export function createReset(deps: ResetDeps): (baseline?: string) => Promise<void> {
   let warned = false;
-  return async () => {
+  return async (baseline) => {
     const plan = resetPlan(deps.env, deps.onPath);
     if ('unavailable' in plan) {
       if (!warned) {
@@ -63,29 +69,48 @@ export function createReset(deps: ResetDeps): () => Promise<void> {
       }
       return;
     }
-    const read = readTarget(deps.env);
-    if (!('target' in read)) {
-      throw new Error(`cannot wait for the system after a revert: ${read.missing.join(', ')} not set`);
-    }
-    await deps.run(APPLIANCE_COMMAND, ['revert', plan.baseline]);
-    let last: unknown;
-    for (let attempt = 1; attempt <= deps.attempts; attempt += 1) {
-      try {
-        await deps.login(read.target);
-        return;
-      } catch (error) {
-        last = error;
-      }
-      if (attempt < deps.attempts) {
-        await deps.sleep(deps.intervalMs);
-      }
-    }
-    throw new Error(
-      `after reverting to ${plan.baseline}, ${read.target.host} accepted no login with TN_API_KEY ` +
-        `(${last instanceof Error ? last.message : String(last)}). The key must be in the baseline: ` +
-        'take the baseline after truenas:key.',
-    );
+    await runThenLogin(deps, ['revert', baseline ?? plan.baseline]);
   };
+}
+
+/**
+ * A snapshot function over `deps`: on an appliance, snapshots the running VM
+ * as `name` and waits for a login; elsewhere it does nothing. Close
+ * connections before it, as for the reset.
+ */
+export function createSnapshot(deps: ResetDeps): (name: string) => Promise<void> {
+  return async (name) => {
+    if ('unavailable' in resetPlan(deps.env, deps.onPath)) {
+      return;
+    }
+    await runThenLogin(deps, ['snapshot', name]);
+  };
+}
+
+/** Runs `truenas-appliance <args>`, then retries a login until one succeeds. */
+async function runThenLogin(deps: ResetDeps, args: [string, string]): Promise<void> {
+  const read = readTarget(deps.env);
+  if (!('target' in read)) {
+    throw new Error(`cannot wait for the system after a ${args[0]}: ${read.missing.join(', ')} not set`);
+  }
+  await deps.run(APPLIANCE_COMMAND, args);
+  let last: unknown;
+  for (let attempt = 1; attempt <= deps.attempts; attempt += 1) {
+    try {
+      await deps.login(read.target);
+      return;
+    } catch (error) {
+      last = error;
+    }
+    if (attempt < deps.attempts) {
+      await deps.sleep(deps.intervalMs);
+    }
+  }
+  const advice = args[0] === 'revert' ? ' The key must be in the baseline: take the baseline after truenas:key.' : '';
+  throw new Error(
+    `after ${APPLIANCE_COMMAND} ${args.join(' ')}, ${read.target.host} accepted no login with TN_API_KEY ` +
+      `(${last instanceof Error ? last.message : String(last)}).${advice}`,
+  );
 }
 
 export function onPath(command: string): boolean {
@@ -116,12 +141,7 @@ function run(command: string, args: readonly string[]): Promise<void> {
   });
 }
 
-/**
- * Reverts the appliance to `TN_BASELINE` and returns once the API takes a
- * login again, about a minute at most; a no-op without an appliance. Give
- * the calling hook a timeout to match.
- */
-export const resetSystem = createReset({
+const appliance: ResetDeps = {
   env: process.env,
   onPath,
   run,
@@ -130,4 +150,14 @@ export const resetSystem = createReset({
   sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   attempts: 30,
   intervalMs: 2_000,
-});
+};
+
+/**
+ * Reverts the appliance to the baseline given, or to `TN_BASELINE`, and
+ * returns once the API takes a login again, about a minute at most; a no-op
+ * without an appliance. Give the calling hook a timeout to match.
+ */
+export const resetSystem = createReset(appliance);
+
+/** Snapshots the appliance, waiting as resetSystem does; a no-op without one. */
+export const snapshotSystem = createSnapshot(appliance);

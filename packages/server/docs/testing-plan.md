@@ -206,10 +206,13 @@ unset the suite makes a pool itself, which erases the disks it takes, and
 so only where that is allowed: always on an appliance (`TN_BASELINE` set and
 `truenas-appliance` on `PATH`, as for the reset), and elsewhere only with
 `TN_CREATE_POOL=1`. Without either the `pool` capability is missing and the
-mutating specs skip, and the run says why. Global setup names the pool `truenas-mcp-e2e-pool-<time>` and prints
-it. Each mutating spec, after its reset, makes the pool if it is not there:
-on the first spec, or on an appliance after every reset, which reverts it
-away. `ensureTestPool` (`tests/truenas/journey.ts`) reads the disks through
+mutating specs skip, and the run says why. Global setup names the pool
+`truenas-mcp-e2e-pool-<time>` and prints it. Each mutating spec, after its
+reset, makes the pool if it is not there, which is on the first spec only:
+on an appliance that spec then snapshots the system as `pooled`, and every
+later reset reverts there, pool and all (see Resetting an appliance), so
+`pool_create` runs once per run. `ensureTestPool`
+(`tests/truenas/journey.ts`) reads the disks through
 the suite's own client, takes the first two that are in no pool, not a boot
 disk and listed as unused with no exported pool on them, and fails the spec
 with fewer than two. It runs `pool_create` through `dist/cli.js` with
@@ -281,8 +284,15 @@ the runner allows it: on an appliance booted by `truenas-appliance-runner`
 with a `baseline`, `truenas-appliance` is on `PATH` and `TN_BASELINE` names a
 snapshot of the running VM, memory included. It runs `truenas-appliance
 revert "$TN_BASELINE"`, then retries a login with `TN_API_KEY`, 2 seconds
-apart, for about a minute, and fails if none succeeds. Without the command,
-or with `TN_BASELINE` unset or `none`, it does nothing and warns once, so the
+apart, for about a minute, and fails if none succeeds. Where the run makes
+its own pool, the first spec, once `pool_create` has made it, takes a second
+baseline, `truenas-appliance snapshot pooled`, waiting for a login the same
+way, and leaves a marker named after the pool in the temporary directory,
+since each spec file runs in a worker of its own; global teardown removes
+it. Every later reset reverts to `pooled` instead, so the pool is already
+there and its plan/confirm journey is asserted once per run. Taken after
+`keyed`, `pooled` keeps the key too. Without the command, or with
+`TN_BASELINE` unset or `none`, it does nothing and warns once, so the
 suite runs unchanged against a VM of your own. Specs keep their own teardown;
 the reset is an addition. Open the suite's own client after the reset, not
 before, and give the calling hook time for the wait.
@@ -292,8 +302,8 @@ key minted after it is gone. **Take the baseline after `truenas:key`**, as
 truenas/webui retakes it after licensing; the suite does not mint a key
 itself. A reset that cannot log in afterwards says so. `--delete` after the
 run is unaffected: the key is in the baseline, so it is still there.
-`tests/truenas/reset.spec.ts` checks the revert, the login wait and the
-no-appliance path without a system, in `yarn test`.
+`tests/truenas/reset.spec.ts` checks the revert, the snapshot, the login
+wait and the no-appliance path without a system, in `yarn test`.
 
 **The read-only sweep** (`read-only.spec.ts`) calls every tool the session's
 `tools/list` marks `readOnlyHint`, each as its own case named after the tool,
@@ -362,7 +372,10 @@ The job builds, boots the appliance with no baseline, sets
 the key (see Resetting an appliance), and runs `yarn test:truenas` with
 `TN_REQUIRE=appliance`, so the run fails rather than skips if the baseline or
 `truenas-appliance` is missing. It sets no `TN_TEST_POOL`: on an appliance
-the suite makes its own pool on two of the ten unused data disks. On a failure it uploads the appliance's console, boot
+the suite makes its own pool on two of the ten unused data disks, in the
+first mutating spec, then snapshots the appliance as `pooled` and reverts
+every later spec there, so the job's `TN_BASELINE=keyed` is reverted to only
+before that first spec. On a failure it uploads the appliance's console, boot
 report and middleware errors, as cui does. There is no lease to release and
 no key to delete: the appliance lives and dies with its runner, and the
 runner's deletion is the release.

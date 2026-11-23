@@ -1,9 +1,10 @@
+import { rmSync } from 'node:fs';
 import type { TestProject } from 'vitest/node';
 import { withAdmin } from './admin';
 import { CAPABILITIES_KEY, type Capabilities, checkRequired, detectCapabilities, readRequired } from './capabilities';
 import { readTarget, skipReason } from './environment';
 import { onPath } from './reset';
-import { CREATED_POOL_KEY, createdPoolName, destroyCreatedPool, readTestPool } from './test-pool';
+import { CREATED_POOL_KEY, createdPoolName, destroyCreatedPool, pooledMarker, readTestPool } from './test-pool';
 
 /**
  * Works out the system's capabilities and fails the run where `TN_REQUIRE`
@@ -34,7 +35,10 @@ export default async function setup(project: TestProject): Promise<(() => Promis
     `tier 4: TN_TEST_POOL not set; the mutating specs write under pool ${name}, which pool_create ` +
       `makes on two unused disks, erasing them (allowed: ${pool.create})`,
   );
-  return () => destroyCreatedPool(name);
+  return async () => {
+    rmSync(pooledMarker(name), { force: true });
+    await destroyCreatedPool(name);
+  };
 }
 
 /** The capabilities, read off the system where one is named and answers. */

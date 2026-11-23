@@ -100,7 +100,9 @@ Inspector) and `test:hosts`.
   (`docs/testing-plan.md`, tier 4).
   On an appliance with `TN_BASELINE`, `resetSystem()` (`tests/truenas/reset.ts`)
   reverts it before a destructive spec; the baseline must be taken after the
-  key exists.
+  key exists. Where the run makes its pool, the first mutating spec then
+  snapshots the appliance as `pooled` and later resets revert there, so
+  `pool_create` runs once per run.
   Its read-only sweep calls every read-only tool `tools/list` advertises; a
   new tool with a required argument the sweep has no source for is skipped
   until `ARGUMENT_SOURCES` in `tests/truenas/sweep.ts` names where its value

@@ -1,3 +1,5 @@
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { withAdmin } from './admin';
 import { readTarget } from './environment';
 import { onPath, resetPlan } from './reset';
@@ -57,6 +59,15 @@ export function readTestPool(
 /** A name for the pool a run creates, with the prefix of everything the suite makes. */
 export function createdPoolName(now: number = Date.now()): string {
   return `truenas-mcp-e2e-pool-${now.toString(36)}`;
+}
+
+/**
+ * The file a spec writes once it has snapshotted the appliance with the
+ * created pool on it (journey.ts), so later specs, each in a fresh worker,
+ * revert to that snapshot. Keyed by the pool's name, which is unique to the run.
+ */
+export function pooledMarker(name: string): string {
+  return join(tmpdir(), `${name}.pooled`);
 }
 
 /** Exports and destroys the created pool, if it exists, and fails if it is still there. */
