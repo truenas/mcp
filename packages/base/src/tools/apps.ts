@@ -197,6 +197,57 @@ function engineRunning(status: string | null): boolean | null {
   return ENGINE_RUNNING[status as EngineStatus];
 }
 
+/** `docker.status`, read alone: `apps_pool_set` reads the engine after its job without the pool. */
+async function readEngine(system: SystemHandle): Promise<{ unavailable: string | null } & Engine> {
+  try {
+    const held = recordOrNull(await firstValueFrom(system.client.api.call('docker.status')));
+    if (held === null) return { unavailable: NOT_A_STATUS, ...UNREAD_ENGINE };
+    const status = textOrNull(held['status']);
+    return { unavailable: null, running: engineRunning(status), status, description: textOrNull(held['description']) };
+  } catch (reason) {
+    // A system without the engine rejects; that is an answer, not a tool failure.
+    return { unavailable: errorText(reason), ...UNREAD_ENGINE };
+  }
+}
+
+/**
+ * The pool `docker.config` names: null only for an explicit null, which is
+ * none chosen; undefined where the answer names none readably, `''` included.
+ */
+function appsPoolOf(config: unknown): string | null | undefined {
+  const pool = recordOrNull(config)?.['pool'];
+  if (pool === null) return null;
+  const named = textOrNull(pool);
+  return named === null || named === '' ? undefined : named;
+}
+
+const POOL_UNREPORTED = 'the system did not report which pool applications use';
+
+interface AppsPoolReading {
+  apps_pool: string | null;
+  apps_pool_unavailable: string | null;
+}
+
+async function readAppsPool(system: SystemHandle): Promise<AppsPoolReading> {
+  try {
+    const pool = appsPoolOf(await firstValueFrom(system.client.api.call('docker.config')));
+    if (pool === undefined) return { apps_pool: null, apps_pool_unavailable: POOL_UNREPORTED };
+    return { apps_pool: pool, apps_pool_unavailable: null };
+  } catch (reason) {
+    return { apps_pool: null, apps_pool_unavailable: errorText(reason) };
+  }
+}
+
+const APP_ENGINE_STATUS_GUIDANCE =
+  'Of the three causes of a null `running`, an unknown status word and no readable status both answer with ' +
+  '`unavailable` null, since the engine was read and only its status was not understood; `status` tells them ' +
+  'apart, carrying the unknown word in the first and null in the second. `apps_pool` is the data pool the ' +
+  'system keeps applications on, as it names it. It is null in two cases told apart by `apps_pool_unavailable`: where that is null too, the system reported that NO POOL HAS BEEN CHOSEN, ' +
+  'which `apps_pool_set` settles; where it is set, the pool could not be read — the read failed, or the system ' +
+  'answered without naming a pool or saying none — and nothing is established about whether one is chosen. The ' +
+  'pool is read separately from the engine, so either can be read where the other was not, and a pool is ' +
+  'reported whether or not the engine is up.';
+
 export const appEngineStatus: ReadOnlyTool = {
   name: 'app_engine_status',
   description:
@@ -210,10 +261,7 @@ export const appEngineStatus: ReadOnlyTool = {
     'WHERE IT REPORTED ONE MEANING THEY CANNOT — which is a positive finding, ' +
     'the engine is down — and NULL WHERE NOTHING WAS ESTABLISHED, which is any ' +
     'of three: the read failed, the system used a status word this catalog does ' +
-    'not know, or it reported no status this tool could read at all. THOSE LAST ' +
-    'TWO BOTH ANSWER WITH `unavailable` NULL, since the engine was read and only ' +
-    'its status was not understood; they are told apart by `status`, which ' +
-    'carries the unknown word in the second case and is null in the third. ' +
+    'not know, or it reported no status this tool could read at all. ' +
     'A NULL `running` IS NEVER TO BE READ AS THE FALSE ' +
     'ONE. `status` is the system\'s own word, passed through as it spelled it: ' +
     'RUNNING means the engine is up, STOPPED and FAILED mean it is not, ' +
@@ -224,35 +272,24 @@ export const appEngineStatus: ReadOnlyTool = {
     'to be read as itself. `description` is the prose the system offered about ' +
     'that status, written for a person, and is null where it offered none. ' +
     '`unavailable` is null where the engine was read, and otherwise what the ' +
-    'system said about the failure — AND THEN EVERY OTHER FIELD IS NULL ' +
-    'BECAUSE NOTHING WAS READ, not because the system reported nothing. A ' +
-    'system with no applications support at all answers here rather than ' +
-    'failing. This tool reports the ENGINE and NOT the applications on it: ' +
-    '`apps_list` is what is installed and what state each one is in, and ' +
-    '`apps_update_summary` is what a waiting update would change. It does not ' +
-    "report the engine's settings — its address pools, its dataset or its " +
-    'network configuration are in no tool in this catalog — it does not report ' +
-    'how many containers are running, and it starts, stops and configures ' +
-    'nothing.',
+    'system said about the failure — AND THEN `running`, `status` AND ' +
+    '`description` ARE NULL BECAUSE NOTHING WAS READ. A system with no ' +
+    'applications support at all answers here rather than failing. It also ' +
+    'reports `apps_pool`, the pool applications are kept on, or null where ' +
+    'none is chosen or it could not be read. This tool reports the ENGINE and ' +
+    'NOT the applications on it: `apps_list` is what is installed, and ' +
+    '`apps_update_summary` is what a waiting update would change. Of the ' +
+    "engine's settings it reports only the pool — its address pools, its " +
+    'dataset and its network configuration are in no tool in this catalog — ' +
+    'it does not report how many containers are running, and it starts, stops ' +
+    'and configures nothing.',
+  resultGuidance: APP_ENGINE_STATUS_GUIDANCE,
   inputSchema: { type: 'object', properties: {} },
   requiredRole: Role.ReadOnly,
   mutating: false,
   async handler({ system }) {
-    try {
-      const answer = await firstValueFrom(system.client.api.call('docker.status'));
-      const held = recordOrNull(answer);
-      if (held === null) return { unavailable: NOT_A_STATUS, ...UNREAD_ENGINE };
-      const status = textOrNull(held['status']);
-      return {
-        unavailable: null,
-        running: engineRunning(status),
-        status,
-        description: textOrNull(held['description']),
-      };
-    } catch (reason) {
-      // A system without the engine rejects; that is an answer, not a tool failure.
-      return { unavailable: errorText(reason), ...UNREAD_ENGINE };
-    }
+    const [engine, pool] = await Promise.all([readEngine(system), readAppsPool(system)]);
+    return { ...engine, ...pool };
   },
 };
 
@@ -1456,21 +1493,19 @@ function appsPoolParams(pool: string): JobParams<ApiSurface, 'docker.update'> {
 
 /** Only an explicit null `pool` is "none chosen"; anything else, or a failed read, refuses. */
 async function assertNoAppsPool(ctx: ToolContext): Promise<void> {
-  let held: Record<string, unknown> | null;
+  let current: string | null | undefined;
   try {
-    held = recordOrNull(await firstValueFrom(ctx.system.client.api.call('docker.config')));
+    current = appsPoolOf(await firstValueFrom(ctx.system.client.api.call('docker.config')));
   } catch (reason) {
     throw new Error(
       `Which pool applications use could not be read (docker.config failed: ${errorText(reason)}), so ` +
         'no pool is set',
     );
   }
-  const current = held?.['pool'];
   if (current === null) return;
-  const named = textOrNull(current);
-  if (named !== null && named !== '') {
+  if (current !== undefined) {
     throw new Error(
-      `Applications on this system already use the pool "${named}". This tool only chooses a pool where none ` +
+      `Applications on this system already use the pool "${current}". This tool only chooses a pool where none ` +
         'has been chosen; moving applications to another pool is not in this catalog',
     );
   }
@@ -1506,25 +1541,14 @@ function appsPoolAnswer(record: Record<string, unknown> | null, ended: boolean):
   return { answered: { pool: textOrNull(entry['pool']), dataset: textOrNull(entry['dataset']) } };
 }
 
-/** `app_engine_status`'s handler, re-read field by field, so readiness has one reading. */
-async function engineAfter(system: SystemHandle): Promise<Record<string, unknown>> {
-  const held = recordOrNull(await appEngineStatus.handler({ system }, {}));
-  return {
-    unavailable: textOrNull(held?.['unavailable']),
-    running: booleanOrNull(held?.['running']),
-    status: textOrNull(held?.['status']),
-    description: textOrNull(held?.['description']),
-  };
-}
-
 const APPS_POOL_SET_GUIDANCE =
   '`requested_pool` is the pool named. ' +
   APP_WATCH_GUIDANCE +
   "`answered` is the app engine's settings as the job's own answer gives them — `pool`, and `dataset`, the " +
   'dataset the system keeps applications in — read only where `ended` is true and null everywhere else, and ' +
-  'also null where the job ended without answering with settings. `engine` is `app_engine_status` read WHEN THE ' +
-  'WATCH ENDS, with its fields and their meanings: `engine.running` true is applications being ready to ' +
-  'install, and a PENDING or INITIALIZING `status` there is an engine still coming up, not a failed call.';
+  'also null where the job ended without answering with settings. `engine` is `app_engine_status`\'s engine ' +
+  'fields read WHEN THE WATCH ENDS, with their meanings, and not its pool, which that tool reads: ' +
+  '`engine.running` true is applications being ready to install, and a PENDING or INITIALIZING `status` there is an engine still coming up, not a failed call.';
 
 export const appsPoolSet: MutatingTool = {
   name: 'apps_pool_set',
@@ -1610,7 +1634,8 @@ export const appsPoolSet: MutatingTool = {
       requested_pool: pool,
       watched_seconds: APPS_POOL_WATCH_SECONDS,
       ...job,
-      engine: await engineAfter(ctx.system),
+      // `app_engine_status`'s engine reading, without the pool its plan has no step for.
+      engine: await readEngine(ctx.system),
     };
   },
 };

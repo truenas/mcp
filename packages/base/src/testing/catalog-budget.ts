@@ -22,7 +22,7 @@ export const OVER_BUDGET: Readonly<Record<string, number>> = {
   alert_settings: 4_470,
   alerts_dismiss: 2_558,
   alerts_restore: 2_323,
-  app_engine_status: 2_376,
+  app_engine_status: 2_227,
   app_install: 2_640,
   apps_update_summary: 3_213,
   audit_config: 2_932,

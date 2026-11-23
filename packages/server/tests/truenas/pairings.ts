@@ -210,11 +210,7 @@ export const PAIRINGS: Record<string, Pairing> = {
   app_rollback: { read: 'apps_list', field: '[].version', key: 'name', needs: APP },
   app_start: { read: 'apps_list', field: '[].state', key: 'name', needs: APP },
   app_stop: { read: 'apps_list', field: '[].state', key: 'name', needs: APP },
-  apps_pool_set: {
-    unreadable:
-      'no read tool reports which pool apps use: app_engine_status shows the engine configured, not on which pool',
-    needs: POOL,
-  },
+  apps_pool_set: { read: 'app_engine_status', field: 'apps_pool', needs: POOL },
   system_update_apply: {
     read: 'boot_pool_status',
     field: 'environments.entries[].active_on_reboot',

@@ -268,16 +268,60 @@ describe('app_engine_status', () => {
     ...over,
   });
 
-  it('reports the engine as running, with the system\'s own words', async () => {
-    const { ctx, call } = fakeSystem({ ['docker.status']: status({}) });
+  // The pool is a second read; these engine specs answer it with no pool chosen.
+  const NO_POOL = { apps_pool: null, apps_pool_unavailable: null };
+  const config = (pool: unknown) => ({ id: 1, pool, dataset: null, enable_image_updates: true });
+  const unset = config(null);
+
+  it('reports the engine as running, with the system\'s own words, and the pool apps use', async () => {
+    const { ctx, call } = fakeSystem({ ['docker.status']: status({}), ['docker.config']: config('tank') });
     expect(await appEngineStatus.handler(ctx, {})).toEqual({
       unavailable: null,
       running: true,
       status: 'RUNNING',
       description: 'Docker service is running',
+      apps_pool: 'tank',
+      apps_pool_unavailable: null,
     });
-    // No arguments: the engine's status is a fact about the host.
-    expect(call.mock.calls).toEqual([['docker.status']]);
+    // No arguments: the engine's status and settings are facts about the host.
+    expect(call.mock.calls).toEqual([['docker.status'], ['docker.config']]);
+  });
+
+  it('reports no pool chosen only where the system says so explicitly', async () => {
+    const { ctx } = fakeSystem({ ['docker.status']: status({ status: 'UNCONFIGURED' }), ['docker.config']: config(null) });
+    expect(await appEngineStatus.handler(ctx, {})).toMatchObject(NO_POOL);
+  });
+
+  it.each([
+    ['an absent pool', { id: 1 }],
+    ['an empty name', config('')],
+    ['a pool that is not a name', config(7)],
+    ['an answer that is not a record', 'tank'],
+  ])('reads %s as unreadable rather than as no pool chosen', async (_, answer) => {
+    const { ctx } = fakeSystem({ ['docker.status']: status({}), ['docker.config']: answer });
+    expect(await appEngineStatus.handler(ctx, {})).toMatchObject({
+      apps_pool: null,
+      apps_pool_unavailable: 'the system did not report which pool applications use',
+    });
+  });
+
+  it('reads the pool and the engine independently, each with its own failure', async () => {
+    const poolFails = failingSystem({ ['docker.status']: status({}) }, { ['docker.config']: new Error('denied') });
+    expect(await appEngineStatus.handler(poolFails.ctx, {})).toEqual({
+      unavailable: null,
+      running: true,
+      status: 'RUNNING',
+      description: 'Docker service is running',
+      apps_pool: null,
+      apps_pool_unavailable: 'denied',
+    });
+    const engineFails = failingSystem({ ['docker.config']: config('tank') }, { ['docker.status']: new Error('down') });
+    expect(await appEngineStatus.handler(engineFails.ctx, {})).toMatchObject({
+      unavailable: 'down',
+      running: null,
+      apps_pool: 'tank',
+      apps_pool_unavailable: null,
+    });
   });
 
   it.each([
@@ -288,7 +332,7 @@ describe('app_engine_status', () => {
     ['PENDING', 'the engine has been asked for and is not there yet'],
     ['STOPPING', 'the engine is on its way down'],
   ])('reports %s as not running — %s', async (word) => {
-    const { ctx } = fakeSystem({ ['docker.status']: status({ status: word }) });
+    const { ctx } = fakeSystem({ ['docker.status']: status({ status: word }), ['docker.config']: unset });
     const result = (await appEngineStatus.handler(ctx, {})) as Record<string, unknown>;
     expect(result['running']).toBe(false);
     expect(result['status']).toBe(word);
@@ -298,12 +342,13 @@ describe('app_engine_status', () => {
     // A later TrueNAS release adding a word must not be answered `false`, which
     // is the positive claim that nothing on the system can run. The word itself
     // is still passed through, so the caller sees what the system said.
-    const { ctx } = fakeSystem({ ['docker.status']: status({ status: 'QUIESCED' }) });
+    const { ctx } = fakeSystem({ ['docker.status']: status({ status: 'QUIESCED' }), ['docker.config']: unset });
     expect(await appEngineStatus.handler(ctx, {})).toEqual({
       unavailable: null,
       running: null,
       status: 'QUIESCED',
       description: 'Docker service is running',
+      ...NO_POOL,
     });
   });
 
@@ -311,49 +356,53 @@ describe('app_engine_status', () => {
     // `'constructor' in ENGINE_RUNNING` is true for any object literal, so a
     // membership test that walked the prototype would answer this one with
     // `undefined` — read back as a boolean the field cannot hold.
-    const { ctx } = fakeSystem({ ['docker.status']: status({ status: 'constructor' }) });
+    const { ctx } = fakeSystem({ ['docker.status']: status({ status: 'constructor' }), ['docker.config']: unset });
     const result = (await appEngineStatus.handler(ctx, {})) as Record<string, unknown>;
     expect(result['running']).toBeNull();
   });
 
-  it('reports the reason it could not read the engine, with every field null', async () => {
+  it('reports the reason it could not read the engine, with every engine field null', async () => {
     // A system with no apps support rejects here; that is an answer about the
     // system rather than a fault, so the tool does not throw.
-    const { ctx } = failingSystem({}, { ['docker.status']: new Error('Method not found') });
+    const { ctx } = failingSystem({ ['docker.config']: unset }, { ['docker.status']: new Error('Method not found') });
     expect(await appEngineStatus.handler(ctx, {})).toEqual({
       unavailable: 'Method not found',
       running: null,
       status: null,
       description: null,
+      ...NO_POOL,
     });
   });
 
   it('reads an answer that is not a status as unreadable rather than as stopped', async () => {
-    const { ctx } = fakeSystem({ ['docker.status']: 'RUNNING' });
+    const { ctx } = fakeSystem({ ['docker.status']: 'RUNNING', ['docker.config']: unset });
     expect(await appEngineStatus.handler(ctx, {})).toEqual({
       unavailable: 'the system did not answer with an app engine status',
       running: null,
       status: null,
       description: null,
+      ...NO_POOL,
     });
   });
 
   it('nulls a status and a description the system reported as something else', async () => {
-    const { ctx } = fakeSystem({ ['docker.status']: status({ status: 7, description: '' }) });
+    const { ctx } = fakeSystem({ ['docker.status']: status({ status: 7, description: '' }), ['docker.config']: unset });
     expect(await appEngineStatus.handler(ctx, {})).toEqual({
       unavailable: null,
       running: null,
       status: null,
       description: null,
+      ...NO_POOL,
     });
   });
 
-  it('returns no field a later release adds to the status record', async () => {
+  it('returns no field a later release adds to the status or the settings record', async () => {
     const { ctx } = fakeSystem({
       ['docker.status']: status({ container_count: 12, dataset: 'tank/ix-apps' }),
+      ['docker.config']: { ...config('tank'), address_pools: [{ base: '172.17.0.0/12', size: 24 }] },
     });
     const result = (await appEngineStatus.handler(ctx, {})) as Record<string, unknown>;
-    expect(Object.keys(result)).toEqual(['unavailable', 'running', 'status', 'description']);
+    expect(Object.keys(result)).toEqual(['unavailable', 'running', 'status', 'description', 'apps_pool', 'apps_pool_unavailable']);
   });
 });
 

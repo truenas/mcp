@@ -432,7 +432,8 @@ confirmation UX, audit sinks) enters through injected interfaces.
   the plan, and the same check is made again just before the call. It never
   moves apps to another pool, and nothing here clears the pool again. The
   result reads the app engine when the watch ends, as `app_engine_status`
-  does, which says whether apps are ready to install.
+  does, which says whether apps are ready to install; `app_engine_status`
+  also reports which pool apps use, or that none has been chosen.
   `app_install` installs one app from the TrueNAS app catalog with its install
   form's defaults, and can attach folders the person already has. It takes no
   `values`, since an app's settings routinely hold passwords. Where the form
