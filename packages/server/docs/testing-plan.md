@@ -154,6 +154,10 @@ What it covers today, each described below:
   `vm_restart`, `vm_stop` and `vm_disk_image_import`, the same way
   (`vm-create.spec.ts`, `vm-update.spec.ts`, `vm-clone.spec.ts`,
   `vm-power.spec.ts`, `vm-disk-image-import.spec.ts`);
+- the alert, certificate and job journeys: `alerts_dismiss`,
+  `alerts_restore`, `alert_class_set`, `certificate_csr_create` and
+  `job_abort`, the same way (`alerts.spec.ts`,
+  `certificate-csr-create.spec.ts`, `job-abort.spec.ts`);
 - the pairing table: for every mutating tool, the read tool an agent
   confirms it with, or why none can (`pairings.ts`);
 - the optional appliance reset before a destructive spec (`reset.ts`);
@@ -370,6 +374,34 @@ task states what it deletes (truenas-mcp#71):
 - `service_control` starts and stops FTP, and `service_set_start_on_boot`
   turns its start at boot on and off. Nothing else in the suite uses FTP; the
   spec stops it first where it runs, and teardown puts back what it found.
+
+The alert, certificate and job journeys (`tests/truenas/admin-system.ts`
+holds the suite's side of them):
+
+- `alerts_dismiss` dismisses an alert and `alerts_restore` restores it, read
+  back through `alerts_list`'s `dismissed`. No API call raises an alert on
+  demand, so the spec takes the first one the system reports as not
+  one-shot (`one_shot: false`; dismissing a one-shot alert deletes it),
+  restoring it first where it is dismissed, and skips, saying so, on a
+  system that has raised none. Teardown leaves the alert as it found it.
+- `alert_class_set` sets `ZpoolCapacityWarning` to level `CRITICAL` and
+  policy `DAILY`, read back through `alert_settings`' `class_overrides`.
+  Teardown writes the whole per-class map back as read before.
+- `certificate_csr_create` makes a signing request, which `certificates_list`
+  lists by name. No tool deletes one, so teardown does, through the suite's
+  client.
+- `job_abort` aborts only data-movement jobs that report themselves
+  abortable, so it cannot stop a scrub, and TrueNAS 28 reports a
+  `replication.run` job as not abortable. A cloud sync sees an abort only
+  while rclone runs, not during its pre-script. So the spec makes a cloud
+  sync task that pulls into a dataset over HTTP from a port on the system
+  itself, where its pre-script starts a listener that accepts and never
+  answers. It starts the task through the suite's client and aborts the run
+  while rclone waits there, so it copies nothing; `tasks_recent_runs`
+  reports the job, which no task schedule started, by its id as `ABORTED`.
+  Where the run ends before the abort, the test says so and skips. Teardown
+  aborts a run still going, then removes the task, its credential and the
+  dataset; the listener exits on its own after five minutes.
 
 The block storage journeys make what they change through the suite's
 client (`tests/truenas/admin-block.ts`). Nothing they make serves data: no

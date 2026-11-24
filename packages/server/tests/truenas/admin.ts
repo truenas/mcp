@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { createTrueNasClient, type DefaultApiDirectory, type TrueNasApiClient } from '@truenas/api-client';
 import { firstValueFrom, lastValueFrom } from 'rxjs';
 import { iscsi, nvmeof } from './admin-block';
+import { alerts, certificates, cloudSync, jobs } from './admin-system';
 import { automatedTasks, scrubTasks, services, snapshotTasks } from './admin-tasks';
 import { vms } from './admin-vm';
 import type { TrueNasTarget } from './environment';
@@ -118,6 +119,27 @@ export interface ServiceRow {
   state: string | null;
   /** Whether it starts at boot, the middleware's `enable`. */
   enable: boolean | null;
+}
+
+export interface AlertRow {
+  uuid: string;
+  klass: string | null;
+  dismissed: boolean | null;
+  /** True where dismissing the alert deletes it, so it cannot be restored. */
+  oneShot: boolean | null;
+}
+
+export interface CertificateRow {
+  id: number;
+  name: string;
+  /** Whether the entry holds a certificate signing request. */
+  csr: boolean;
+}
+
+export interface JobRow {
+  id: number;
+  method: string | null;
+  state: string | null;
 }
 
 export interface IscsiTargetRow {
@@ -257,6 +279,30 @@ export interface Admin extends CapabilityReads {
   /** Starts or stops the service and waits for the job. */
   controlService(verb: 'START' | 'STOP', name: string): Promise<void>;
   setServiceEnable(name: string, enable: boolean): Promise<void>;
+  /** Every alert `alert.list` reports. */
+  alerts(): Promise<AlertRow[]>;
+  setAlertDismissed(uuid: string, dismissed: boolean): Promise<void>;
+  /** The stored per-class alert settings, as `alertclasses.config` holds them. */
+  alertClasses(): Promise<Record<string, unknown>>;
+  /** Writes the whole per-class map back. */
+  setAlertClasses(classes: Record<string, unknown>): Promise<void>;
+  certificate(name: string): Promise<CertificateRow | null>;
+  /** Deletes the certificate or signing request and waits for the job, if it exists. */
+  deleteCertificate(name: string): Promise<void>;
+  /** Creates an HTTP cloud credential for the URL and returns its id. */
+  createHttpCredential(name: string, url: string): Promise<number>;
+  cloudCredentialId(name: string): Promise<number | null>;
+  deleteCloudCredential(name: string): Promise<void>;
+  /** Creates a cloud sync task that copies the credential's root into the
+   * path, after the pre-script, and returns its id. */
+  createCloudSync(description: string, credentials: number, path: string, preScript: string): Promise<number>;
+  cloudSyncId(description: string): Promise<number | null>;
+  deleteCloudSync(description: string): Promise<void>;
+  /** Starts the cloud sync task and returns its job's id. */
+  runCloudSync(id: number): Promise<number>;
+  job(id: number): Promise<JobRow | null>;
+  /** Aborts the job where it has not ended, and waits up to 30 seconds for it to end. */
+  abortJob(id: number): Promise<void>;
   /**
    * The id of the system's first iSCSI portal; where it has none, creates one
    * listening on every IPv4 address, under the comment, and returns its id.
@@ -333,6 +379,10 @@ export async function connectAdmin(target: TrueNasTarget): Promise<Admin> {
     ...scrubTasks(client),
     ...automatedTasks(client),
     ...services(client),
+    ...alerts(client),
+    ...certificates(client),
+    ...cloudSync(client),
+    ...jobs(client),
     ...iscsi(client),
     ...nvmeof(client),
     ...vms(client),

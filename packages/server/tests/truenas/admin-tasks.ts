@@ -15,18 +15,18 @@ type Client = TrueNasApiClient<DefaultApiDirectory>;
  * argument it ignores that a plan repeating the command would show. */
 export const E2E_COMMAND = 'true truenas-mcp-e2e-command';
 
-function records(value: unknown): Record<string, unknown>[] {
+export function records(value: unknown): Record<string, unknown>[] {
   if (!Array.isArray(value)) {
     throw new Error(`expected a list, got ${typeof value}`);
   }
   return value.filter((row): row is Record<string, unknown> => typeof row === 'object' && row !== null);
 }
 
-function text(value: unknown): string | null {
+export function text(value: unknown): string | null {
   return typeof value === 'string' ? value : null;
 }
 
-function flag(value: unknown): boolean | null {
+export function flag(value: unknown): boolean | null {
   return typeof value === 'boolean' ? value : null;
 }
 
@@ -34,11 +34,11 @@ function number(value: unknown): number | null {
   return typeof value === 'number' ? value : null;
 }
 
-function record(value: unknown): Record<string, unknown> | null {
+export function record(value: unknown): Record<string, unknown> | null {
   return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : null;
 }
 
-function idOf(created: unknown): number {
+export function idOf(created: unknown): number {
   const id = (created as { id?: unknown } | null)?.id;
   if (typeof id !== 'number') {
     throw new Error(`the create answered no id: ${JSON.stringify(created)}`);
