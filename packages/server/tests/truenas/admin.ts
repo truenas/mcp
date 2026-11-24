@@ -4,7 +4,7 @@ import { firstValueFrom, lastValueFrom } from 'rxjs';
 import { apps, containers, looseApi, sshAccess } from './admin-apps';
 import { iscsi, nvmeof } from './admin-block';
 import { boot, bootEnvironments, poolDevices, replication } from './admin-disruptive';
-import { alerts, certificates, cloudSync, jobs } from './admin-system';
+import { alerts, certificates, cloudSync, enclosures, jobs } from './admin-system';
 import { automatedTasks, scrubTasks, services, snapshotTasks } from './admin-tasks';
 import { vms } from './admin-vm';
 import type { TrueNasTarget } from './environment';
@@ -148,6 +148,17 @@ export interface JobRow {
   id: number;
   method: string | null;
   state: string | null;
+}
+
+/** An enclosure slot that lists a disk, as `enclosure2.query` reports it. */
+export interface DiskSlotRow {
+  disk: string;
+  enclosureId: string;
+  slot: number;
+  /** `supports_identify_light`, null where not reported. */
+  supportsIdentify: boolean | null;
+  /** `drive_bay_light_status`: `ON`, `OFF`, or null where not reported. */
+  light: string | null;
 }
 
 export interface IscsiTargetRow {
@@ -343,6 +354,12 @@ export interface Admin extends CapabilityReads {
   deleteCloudSync(description: string): Promise<void>;
   /** Starts the cloud sync task and returns its job's id. */
   runCloudSync(id: number): Promise<number>;
+  /** The names of the entries directly in the directory. */
+  fileNames(path: string): Promise<string[]>;
+  /** Every enclosure slot whose device is a disk. */
+  diskSlots(): Promise<DiskSlotRow[]>;
+  /** Sets the slot's locate light on or off. */
+  setIdentifyLight(slot: Pick<DiskSlotRow, 'enclosureId' | 'slot'>, on: boolean): Promise<void>;
   job(id: number): Promise<JobRow | null>;
   /** Aborts the job where it has not ended, and waits up to 30 seconds for it to end. */
   abortJob(id: number): Promise<void>;
@@ -481,6 +498,7 @@ export async function connectAdmin(target: TrueNasTarget): Promise<Admin> {
     ...certificates(client),
     ...cloudSync(client),
     ...jobs(client),
+    ...enclosures(client),
     ...iscsi(client),
     ...nvmeof(client),
     ...vms(client),

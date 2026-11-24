@@ -248,10 +248,7 @@ export const PAIRINGS: Record<string, Pairing> = {
  * fails when a mutating tool is neither called by a tier-4 spec nor here, and
  * when one here is called after all.
  */
-export const UNTESTED: Record<string, string> = {
-  cloudsync_run: 'no tier-4 spec yet; truenas-mcp#153 adds one',
-  disk_identify: 'no tier-4 spec yet; truenas-mcp#153 adds one',
-};
+export const UNTESTED: Record<string, string> = {};
 
 /** The pairing's read tool, or a throw naming why there is none. */
 export function readPairing(tool: string): Readable {

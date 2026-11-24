@@ -1,13 +1,14 @@
 import type { DefaultApiDirectory, TrueNasApiClient } from '@truenas/api-client';
 import { firstValueFrom, lastValueFrom } from 'rxjs';
-import type { Admin, AlertRow, CertificateRow, JobRow } from './admin';
+import type { Admin, AlertRow, CertificateRow, DiskSlotRow, JobRow } from './admin';
 import { flag, idOf, record, records, text } from './admin-tasks';
 
 /**
  * The suite's own reads and writes of alerts, certificates, cloud sync tasks
- * and their credentials, and jobs, for admin.ts: what the alert, certificate and job journeys change
- * and put back. Every lookup is matched on the response, since an
- * unrecognised filter is dropped.
+ * and their credentials, jobs and enclosure slots' locate lights, for
+ * admin.ts: what the alert, certificate, cloud sync, job and disk identify
+ * journeys change and put back. Every lookup is matched on the response,
+ * since an unrecognised filter is dropped.
  */
 
 type Client = TrueNasApiClient<DefaultApiDirectory>;
@@ -86,6 +87,7 @@ export function cloudSync(
   | 'cloudSyncId'
   | 'deleteCloudSync'
   | 'runCloudSync'
+  | 'fileNames'
 > {
   const cloudCredentialId = async (name: string): Promise<number | null> => {
     const row = records(
@@ -143,6 +145,48 @@ export function cloudSync(
     },
     async runCloudSync(id) {
       return firstValueFrom(client.api.callAndGetJobId('cloudsync.sync', [id]));
+    },
+    async fileNames(path) {
+      return records(await firstValueFrom(client.api.call('filesystem.listdir', [path])))
+        .map((row) => text(row['name']))
+        .filter((name): name is string => name !== null);
+    },
+  };
+}
+
+const DISK_SLOT_ELEMENT = 'Array Device Slot';
+
+export function enclosures(client: Client): Pick<Admin, 'diskSlots' | 'setIdentifyLight'> {
+  return {
+    async diskSlots() {
+      return records(await firstValueFrom(client.api.query('enclosure2.query'))).flatMap((enclosure) => {
+        const enclosureId = text(enclosure['id']);
+        const slots = record(record(enclosure['elements'])?.[DISK_SLOT_ELEMENT]);
+        if (enclosureId === null || slots === null) {
+          return [];
+        }
+        return Object.entries(slots).flatMap(([key, value]): DiskSlotRow[] => {
+          const element = record(value);
+          const disk = text(element?.['dev']);
+          if (element === null || disk === null || disk === '' || !/^\d+$/.test(key)) {
+            return [];
+          }
+          return [
+            {
+              disk,
+              enclosureId,
+              slot: Number(key),
+              supportsIdentify: flag(element['supports_identify_light']),
+              light: text(element['drive_bay_light_status']),
+            },
+          ];
+        });
+      });
+    },
+    async setIdentifyLight({ enclosureId, slot }, on) {
+      await firstValueFrom(
+        client.api.call('enclosure2.set_slot_status', [{ enclosure_id: enclosureId, slot, status: on ? 'ON' : 'OFF' }]),
+      );
     },
   };
 }

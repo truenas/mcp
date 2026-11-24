@@ -158,10 +158,11 @@ What it covers today, each described below:
   `app_stop`, `app_start`, `app_upgrade`, `app_rollback`, `container_start`,
   `container_restart` and `container_stop`, the same way (`apps.spec.ts`,
   `container-power.spec.ts`);
-- the alert, certificate and job journeys: `alerts_dismiss`,
-  `alerts_restore`, `alert_class_set`, `certificate_csr_create` and
-  `job_abort`, the same way (`alerts.spec.ts`,
-  `certificate-csr-create.spec.ts`, `job-abort.spec.ts`);
+- the alert, certificate, job, cloud sync and disk journeys: `alerts_dismiss`,
+  `alerts_restore`, `alert_class_set`, `certificate_csr_create`,
+  `job_abort`, `cloudsync_run` and `disk_identify`, the same way
+  (`alerts.spec.ts`, `certificate-csr-create.spec.ts`, `job-abort.spec.ts`,
+  `cloudsync-run.spec.ts`, `disk-identify.spec.ts`);
 - the disruptive journeys, on an appliance only: `system_reboot`,
   `boot_environment_activate`, `replication_run` and
   `pool_device_set_online`, the same way, and `system_update_apply`
@@ -424,8 +425,8 @@ task states what it deletes (truenas-mcp#71):
   turns its start at boot on and off. Nothing else in the suite uses FTP; the
   spec stops it first where it runs, and teardown puts back what it found.
 
-The alert, certificate and job journeys (`tests/truenas/admin-system.ts`
-holds the suite's side of them):
+The alert, certificate, job, cloud sync and disk journeys
+(`tests/truenas/admin-system.ts` holds the suite's side of them):
 
 - `alerts_dismiss` dismisses an alert and `alerts_restore` restores it, read
   back through `alerts_list`'s `dismissed`. No API call raises an alert on
@@ -451,6 +452,22 @@ holds the suite's side of them):
   Where the run ends before the abort, the test says so and skips. Teardown
   aborts a run still going, then removes the task, its credential and the
   dataset; the listener exits on its own after five minutes.
+- `cloudsync_run` runs a cloud sync task that pulls, in `COPY` mode, over
+  HTTP from a port on the system itself into a dataset the spec makes. Its
+  pre-script writes one file into a second dataset and serves it there with
+  Python's `http.server`, first stopping one an earlier run left on the
+  port, and returns once the file is served. Once the job has ended in `SUCCESS`,
+  `cloudsync_tasks_list` reads the task `SUCCESS` with no error, and the
+  suite's client lists the file in the destination. The target needs no
+  internet, but the spec needs `egress` as the pairing does. Teardown removes
+  the task, its credential and both datasets; the server exits on its own
+  after two minutes.
+- `disk_identify` turns the locate light of the first disk whose enclosure
+  slot reads `OFF`, and does not report that it cannot light, on and then
+  off, each read back through `disks_list`'s `identify_light`. A system with
+  no managed enclosure, such as the appliance runner's VM, has no such disk,
+  and that test skips, saying so; there the plan is checked to refuse a disk
+  no slot lists instead (`planOnly`). Teardown turns off a light left on.
 
 The block storage journeys make what they change through the suite's
 client (`tests/truenas/admin-block.ts`). Nothing they make serves data: no
