@@ -471,9 +471,10 @@ service is left as it was.
   any host.
 
 The NVMe-oF journeys need `nvmeof`, which only `TN_NVMEOF=1` declares, so
-they skip on the appliance runner, a VM, naming it. They run against a
-system of your own that has NVMe-oF, with `TN_NVMEOF=1` set (see Running it
-against your own VM).
+they skip on the appliance runner, a VM, naming it. No workflow runs them:
+the appliance job lacks `nvmeof`, and tier 3 calls no NVMe-oF tool. They run
+only against a system of your own that has NVMe-oF, with `TN_NVMEOF=1` set
+(see Running it against your own VM).
 
 The VM journeys make what they change through the suite's client
 (`tests/truenas/admin-vm.ts`), under a dataset each spec makes in the test
@@ -729,9 +730,14 @@ The job builds, boots the appliance with no baseline and with ssh on
 (`TN_SSH`), sets `TN_ALLOW_SELF_SIGNED=1`, runs `truenas:key`, then takes the
 baseline itself (`truenas-appliance snapshot keyed`, `TN_BASELINE=keyed`), so
 a revert keeps the key (see Resetting an appliance), and runs `yarn
-test:truenas` with `TN_REQUIRE=appliance,older-app-version`, so the run fails
-rather than skips if the baseline, `truenas-appliance` or ssh is missing. It sets no `TN_TEST_POOL`: on an appliance
-the suite makes its own pool on two of the ten unused data disks, in the
+test:truenas` with
+`TN_REQUIRE=appliance,older-app-version,virtualization,egress,containers`,
+every capability the runner has (its `pool` follows from `appliance`), so
+the run fails rather than skips if the
+baseline, `truenas-appliance`, ssh, nested virtualization, Docker Hub or the
+container stack is missing. It lacks `ha` and `nvmeof`, and no workflow runs
+what needs them. It sets no `TN_TEST_POOL`: on an appliance the suite makes
+its own pool on two of the ten unused data disks, in the
 first mutating spec, then snapshots the appliance as `pooled` and reverts
 every later spec there, so the job's `TN_BASELINE=keyed` is reverted to only
 before that first spec. On a failure it uploads the appliance's console, boot

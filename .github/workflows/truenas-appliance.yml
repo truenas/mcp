@@ -90,12 +90,15 @@ jobs:
           echo "TN_BASELINE=keyed" >> "$GITHUB_ENV"
 
       # Global setup fails, naming why, if a required capability is missing
-      # (tests/truenas/capabilities.ts), so a broken baseline or a lost ssh
-      # fails the job instead of quietly skipping what needed it.
+      # (tests/truenas/capabilities.ts), so a broken baseline, a lost ssh,
+      # nested virtualization or internet access fails the job instead of
+      # quietly skipping what needed it. Required: everything the runner has.
+      # It lacks `ha` (one node) and `nvmeof` (a VM); those journeys run in no
+      # workflow (packages/server/docs/testing-plan.md).
       - name: Tier 4
         run: yarn test:truenas
         env:
-          TN_REQUIRE: appliance,older-app-version
+          TN_REQUIRE: appliance,older-app-version,virtualization,egress,containers
 
       # Bounded and allowed to fail: a diagnostic must never hide the result.
       # As in cui's e2e.yml.
