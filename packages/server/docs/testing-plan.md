@@ -154,6 +154,10 @@ What it covers today, each described below:
   `vm_restart`, `vm_stop` and `vm_disk_image_import`, the same way
   (`vm-create.spec.ts`, `vm-update.spec.ts`, `vm-clone.spec.ts`,
   `vm-power.spec.ts`, `vm-disk-image-import.spec.ts`);
+- the app and container journeys: `apps_pool_set`, `app_install`,
+  `app_stop`, `app_start`, `app_upgrade`, `app_rollback`, `container_start`,
+  `container_restart` and `container_stop`, the same way (`apps.spec.ts`,
+  `container-power.spec.ts`);
 - the alert, certificate and job journeys: `alerts_dismiss`,
   `alerts_restore`, `alert_class_set`, `certificate_csr_create` and
   `job_abort`, the same way (`alerts.spec.ts`,
@@ -193,6 +197,7 @@ and provides the answers to every spec:
 | `ha` | `failover.licensed` is true |
 | `nvmeof` | `TN_NVMEOF=1` declares it, and `nvmet.global.config` answers: nothing the middleware reports says whether NVMe-oF works on a system |
 | `egress` | the system reaches Docker Hub (`app.image.dockerhub_rate_limit` answers with no error); the app catalog, on GitHub, is not checked separately |
+| `containers` | `container.query` answers: the suite makes and removes containers through `container.*`, which TrueNAS 26 added |
 
 A read that fails or takes over 20 seconds makes its capability missing,
 naming the failure; it never fails the run. A spec or a single test declares
@@ -471,6 +476,54 @@ passes them on to a nested guest; whether it does was not established
 is missing the VM journeys skip there, naming it. A machine this size needs
 no more than the runner's default 6144 MB for the appliance
 (unconfirmed), so the job sets no `memory-mb`.
+
+The app journeys (`apps.spec.ts`) run in order on one application, each
+starting where the last left it. The suite's client makes nothing for them
+beyond what the tools do, and reads every change back
+(`tests/truenas/admin-apps.ts`):
+
+- `apps_pool_set` chooses the test pool for applications. It only chooses
+  a pool where none is, so on a system whose applications already use one
+  it skips, saying so, and the rest run only where that pool is the test
+  pool. `app_engine_status` shows the pool.
+- `app_install` installs IT Tools (`it-tools`, one small nginx image with no
+  secret in its form) at the second-newest version the catalog lists as
+  healthy and supported, or at its only one, with no folder attached, once
+  the engine is up and the catalog synced. `apps_list` shows its name and
+  version, and the suite's client waits for it to read `RUNNING`.
+- `app_stop` stops it and `app_start` starts it again; `apps_list` shows the
+  state. A started app reads `DEPLOYING` until its health check passes, so
+  the read after the start takes either, and the suite's client then waits
+  for `RUNNING`, which `apps_list` shows too. `app_logs` then reads lines
+  from its containers.
+- `app_upgrade` moves it to the newest version and `app_rollback` back to the
+  one it ran; `apps_list` shows each version. The TrueNAS catalog keeps only
+  the newest version of each app (one version directory per app in
+  truenas/apps), so where the catalog lists one version both skip, saying
+  so: there is no older version to install and move between.
+
+Teardown deletes the app with its images and volumes, then clears the
+applications' pool where the spec chose it. All but `apps_pool_set` need
+`egress`: the catalog and the images come from the internet.
+
+The container journeys (`container-power.spec.ts`) act on the incus
+container stack, not on an app's containers. The spec makes one container in
+the test pool through the suite's client, from the alpine image of the
+system's container image registry, which the system downloads, and stops it
+where it came up running. `container_start`, `container_restart` and
+`container_stop` run in that order, each read back through
+`container_list`; the restart and the stop are forced, and the suite's client
+sees the restarted container in a new process. Teardown deletes the
+container. They need `pool` and `egress`, not `virtualization`: a container
+is not a guest of the hypervisor. The suite's client makes the container
+with `container.*`, so they also need `containers`, and skip before TrueNAS
+26; the appliance is later.
+
+What the appliance runner offers these: its appliance reaches Docker Hub,
+so `egress` is present there, as the capability lines at the end of its runs
+show. The job boots it with the default `memory-mb`, 6144; cui runs its
+apps on 8192. Whether the app engine fits in 6144 beside everything else
+is (unconfirmed).
 
 The disruptive journeys change the system itself rather than something
 under the test pool, so each needs `appliance` and skips anywhere else,

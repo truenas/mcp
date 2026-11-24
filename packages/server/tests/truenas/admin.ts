@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { createTrueNasClient, type DefaultApiDirectory, type TrueNasApiClient } from '@truenas/api-client';
 import { firstValueFrom, lastValueFrom } from 'rxjs';
+import { apps, containers, looseApi } from './admin-apps';
 import { iscsi, nvmeof } from './admin-block';
 import { boot, bootEnvironments, poolDevices, replication } from './admin-disruptive';
 import { alerts, certificates, cloudSync, jobs } from './admin-system';
@@ -177,6 +178,23 @@ export interface VmRow {
   autostart: boolean | null;
 }
 
+/** An installed application, as `app.query` reports it. */
+export interface AppRow {
+  name: string;
+  /** The middleware's own state word, as `apps_list` reports it. */
+  state: string | null;
+  version: string | null;
+}
+
+/** A container on the incus stack, as `container.query` (TrueNAS 26 and later) stores it. */
+export interface ContainerRow {
+  id: number;
+  name: string;
+  state: string | null;
+  /** The process running the container; a restarted one has a new one. */
+  pid: number | null;
+}
+
 /** A boot environment, as `boot.environment.query` lists it; `name` is its `id`. */
 export interface BootEnvironmentRow {
   name: string;
@@ -204,6 +222,8 @@ export interface CapabilityReads {
   nvmetGlobalConfig(): Promise<unknown>;
   /** `app.image.dockerhub_rate_limit`, which the system answers by asking Docker Hub. */
   dockerHubRateLimit(): Promise<unknown>;
+  /** `container.query`; rejects where the system has no such method, as before TrueNAS 26. */
+  containerQuery(): Promise<unknown>;
 }
 
 export interface Admin extends CapabilityReads {
@@ -355,6 +375,36 @@ export interface Admin extends CapabilityReads {
   createVolume(name: string, volsize: number): Promise<void>;
   /** Runs `vm.device.convert` from `source` to `destination` and waits for the job. */
   convertDisk(source: string, destination: string): Promise<void>;
+  /** The pool `docker.config` names for applications, or null where none is chosen. */
+  appsPool(): Promise<string | null>;
+  /**
+   * Chooses the applications' pool, or clears it with null, and waits for the
+   * job; with a pool, also for the app engine to read RUNNING.
+   */
+  setAppsPool(pool: string | null): Promise<void>;
+  /** Reads `docker.status` until it is RUNNING, and throws after three minutes. */
+  waitForEngine(): Promise<void>;
+  /**
+   * Runs `catalog.sync` and waits for the job. While the middleware refuses it
+   * with EBUSY, a sync already running, it tries again for up to five minutes.
+   */
+  syncCatalog(): Promise<void>;
+  /** The first train the catalog lists the app in, and its healthy, supported versions there, newest first. */
+  catalogApp(name: string): Promise<{ train: string; versions: string[] }>;
+  app(name: string): Promise<AppRow | null>;
+  /** Installs a catalog app with its form's defaults and waits for the job. */
+  installApp(name: string, catalogApp: string, train: string, version: string): Promise<void>;
+  /** Reads the app until it is in `state`, and throws after `ms`. */
+  waitForApp(name: string, state: string, ms: number): Promise<AppRow>;
+  /** Deletes the app with its images and volumes, if it exists. */
+  deleteApp(name: string): Promise<void>;
+  /** Creates a container from the image registry's alpine image in the pool, and returns its id. */
+  createContainer(name: string, pool: string): Promise<number>;
+  container(name: string): Promise<ContainerRow | null>;
+  /** Forces the container off and waits for the job. */
+  stopContainer(id: number): Promise<void>;
+  /** Deletes the container, with `force`, if it exists. */
+  deleteContainer(name: string): Promise<void>;
   bootEnvironments(): Promise<BootEnvironmentRow[]>;
   /** Clones the boot environment `source` as `target`. */
   cloneBootEnvironment(source: string, target: string): Promise<void>;
@@ -424,6 +474,8 @@ export async function connectAdmin(target: TrueNasTarget): Promise<Admin> {
     ...iscsi(client),
     ...nvmeof(client),
     ...vms(client),
+    ...apps(client),
+    ...containers(client),
     ...bootEnvironments(client),
     ...replication(client),
     ...poolDevices(client),
@@ -682,6 +734,7 @@ function capabilityReads(client: Client): CapabilityReads {
     failoverLicensed: () => firstValueFrom(client.api.call('failover.licensed', [])),
     nvmetGlobalConfig: () => firstValueFrom(client.api.call('nvmet.global.config', [])),
     dockerHubRateLimit: () => firstValueFrom(client.api.call('app.image.dockerhub_rate_limit', [])),
+    containerQuery: () => firstValueFrom(looseApi(client).call('container.query', [])),
   };
 }
 

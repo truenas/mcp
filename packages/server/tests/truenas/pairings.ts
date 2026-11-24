@@ -15,7 +15,7 @@
  */
 
 /** The capability names of tier 4 (truenas-mcp#115). */
-export type Need = 'appliance' | 'pool' | 'virtualization' | 'ha' | 'nvmeof' | 'egress';
+export type Need = 'appliance' | 'pool' | 'virtualization' | 'ha' | 'nvmeof' | 'egress' | 'containers';
 
 export interface Readable {
   read: string;
@@ -36,6 +36,8 @@ export type Pairing = Readable | Unreadable;
 const POOL: readonly Need[] = ['pool'];
 const VM: readonly Need[] = ['virtualization', 'pool'];
 const APP: readonly Need[] = ['pool', 'egress'];
+// A container is made from an image the system downloads, through container.*; it is not a guest of the hypervisor.
+const CONTAINER: readonly Need[] = ['pool', 'egress', 'containers'];
 
 export const PAIRINGS: Record<string, Pairing> = {
   snapshots_create: { read: 'snapshots_list', field: 'snapshots[].name', needs: POOL },
@@ -107,13 +109,13 @@ export const PAIRINGS: Record<string, Pairing> = {
     needs: POOL,
     note: "the zvol; whether the conversion succeeded is only its job's state in tasks_recent_runs",
   },
-  container_start: { read: 'container_list', field: 'containers[].status', key: 'id', needs: VM },
-  container_stop: { read: 'container_list', field: 'containers[].status', key: 'id', needs: VM },
+  container_start: { read: 'container_list', field: 'containers[].status', key: 'id', needs: CONTAINER },
+  container_stop: { read: 'container_list', field: 'containers[].status', key: 'id', needs: CONTAINER },
   container_restart: {
     read: 'container_list',
     field: 'containers[].status',
     key: 'id',
-    needs: VM,
+    needs: CONTAINER,
     note: 'a restarted container is RUNNING as before',
   },
   pool_create: { read: 'storage_pool_topology', field: '[].name', needs: POOL },

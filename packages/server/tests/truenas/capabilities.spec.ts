@@ -20,6 +20,7 @@ function reads(overrides: Partial<CapabilityReads> = {}): CapabilityReads {
     failoverLicensed: async () => true,
     nvmetGlobalConfig: async () => ({ id: 1 }),
     dockerHubRateLimit: async () => ({ total_pull_limit: 100, remaining_pull_limit: 99, error: null }),
+    containerQuery: async () => [],
     ...overrides,
   };
 }
@@ -32,6 +33,7 @@ const ALL_PRESENT: Capabilities = {
   ha: PRESENT,
   nvmeof: PRESENT,
   egress: PRESENT,
+  containers: PRESENT,
 };
 
 describe('readRequired', () => {
@@ -48,7 +50,7 @@ describe('readRequired', () => {
 
   it('fails on an unknown name, naming it and the known ones', () => {
     expect(() => readRequired({ TN_REQUIRE: 'appliance,gpu' })).toThrow(
-      /TN_REQUIRE names "gpu", which is no capability; known: appliance, pool, virtualization, ha, nvmeof, egress/,
+      /TN_REQUIRE names "gpu", which is no capability; known: appliance, pool, virtualization, ha, nvmeof, egress, containers/,
     );
   });
 });
@@ -110,6 +112,9 @@ describe('detectCapabilities', () => {
         virtualizationDetails: async () => ({ supported: false, error: 'nested virtualization is off' }),
         failoverLicensed: async () => false,
         dockerHubRateLimit: async () => ({ error: 'Name or service not known' }),
+        containerQuery: async () => {
+          throw new Error('[ENOMETHOD] Method "query" not found in "container"');
+        },
       }),
     });
     expect(found).toEqual({
@@ -122,6 +127,7 @@ describe('detectCapabilities', () => {
       ha: { present: false, why: 'failover.licensed is false, not true' },
       nvmeof: { present: false, why: expect.stringContaining('TN_NVMEOF=1 not set') },
       egress: { present: false, why: 'the system did not reach Docker Hub: Name or service not known' },
+      containers: { present: false, why: 'container.query failed: [ENOMETHOD] Method "query" not found in "container"' },
     });
   });
 
@@ -132,13 +138,20 @@ describe('detectCapabilities', () => {
     const found = await detectCapabilities({
       env: { ...TARGET_ENV, TN_TEST_POOL: 'tank', TN_NVMEOF: '1' },
       isOnPath: offPath,
-      reads: { virtualizationDetails: refused, failoverLicensed: refused, nvmetGlobalConfig: refused, dockerHubRateLimit: refused },
+      reads: {
+        virtualizationDetails: refused,
+        failoverLicensed: refused,
+        nvmetGlobalConfig: refused,
+        dockerHubRateLimit: refused,
+        containerQuery: refused,
+      },
     });
     expect(found.pool).toEqual({ present: true, how: 'TN_TEST_POOL names tank' });
     expect(found.virtualization).toEqual({ present: false, why: 'vm.virtualization_details failed: Method not found' });
     expect(found.ha).toEqual({ present: false, why: 'failover.licensed failed: Method not found' });
     expect(found.nvmeof).toEqual({ present: false, why: 'TN_NVMEOF=1, but nvmet.global.config failed: Method not found' });
     expect(found.egress).toEqual({ present: false, why: 'app.image.dockerhub_rate_limit failed: Method not found' });
+    expect(found.containers).toEqual({ present: false, why: 'container.query failed: Method not found' });
   });
 
   it('reads nothing without a system, and gives the reason for each', async () => {
@@ -148,7 +161,7 @@ describe('detectCapabilities', () => {
       reads: null,
     });
     expect(found.appliance.present).toBe(true);
-    for (const name of ['pool', 'virtualization', 'ha', 'nvmeof', 'egress'] as const) {
+    for (const name of ['pool', 'virtualization', 'ha', 'nvmeof', 'egress', 'containers'] as const) {
       expect(found[name]).toEqual({ present: false, why: 'no TrueNAS system named' });
     }
     const unreachable = await detectCapabilities({
@@ -183,6 +196,7 @@ describe('formatCapabilities', () => {
       '  present  ha — test',
       '  present  nvmeof — test',
       '  MISSING  egress — no internet; 1 test skipped for it',
+      '  present  containers — test',
     ]);
   });
 });

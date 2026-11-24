@@ -18,7 +18,7 @@ import { readTestPool } from './test-pool';
  * capabilities.spec.ts checks it in `yarn test`.
  */
 
-export const CAPABILITIES = ['appliance', 'pool', 'virtualization', 'ha', 'nvmeof', 'egress'] as const;
+export const CAPABILITIES = ['appliance', 'pool', 'virtualization', 'ha', 'nvmeof', 'egress', 'containers'] as const;
 
 export type Capability = (typeof CAPABILITIES)[number];
 
@@ -168,6 +168,14 @@ async function egress(reads: CapabilityReads): Promise<Verdict> {
     : { present: false, why: `the system did not reach Docker Hub: ${String(error)}` };
 }
 
+/** The suite makes and removes containers through `container.*`, which TrueNAS 26 added. */
+async function containers(reads: CapabilityReads): Promise<Verdict> {
+  const read = await attempt(() => reads.containerQuery());
+  return 'failed' in read
+    ? { present: false, why: `container.query failed: ${read.failed}` }
+    : { present: true, how: 'container.query answers' };
+}
+
 function fromEnvironment(env: NodeJS.ProcessEnv, isOnPath: (command: string) => boolean): Pick<Capabilities, 'appliance' | 'pool'> {
   const plan = resetPlan(env, isOnPath);
   const appliance: Verdict =
@@ -207,15 +215,16 @@ export async function detectCapabilities(options: {
   if (reads === null) {
     const why = options.unreachable ?? 'no TrueNAS system named';
     const none: Verdict = { present: false, why };
-    return { ...local, virtualization: none, ha: none, nvmeof: none, egress: none };
+    return { ...local, virtualization: none, ha: none, nvmeof: none, egress: none, containers: none };
   }
-  const [virt, pair, nvme, out] = await Promise.all([
+  const [virt, pair, nvme, out, incus] = await Promise.all([
     virtualization(reads),
     ha(reads),
     nvmeof(env, reads),
     egress(reads),
+    containers(reads),
   ]);
-  return { ...local, virtualization: virt, ha: pair, nvmeof: nvme, egress: out };
+  return { ...local, virtualization: virt, ha: pair, nvmeof: nvme, egress: out, containers: incus };
 }
 
 /**
