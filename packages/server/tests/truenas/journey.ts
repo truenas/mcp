@@ -151,7 +151,14 @@ export interface ActThenRead {
   /** A read tool in place of the pairing's, where the pairing's note names
    * another for this kind of change, as a cron job's `automated_tasks_list`. */
   through?: Pick<Readable, 'read' | 'field' | 'key'>;
+  /** Runs after the confirmed call and before the read, given the confirmed
+   * call's value and a way to call a tool in the same session, as a reboot
+   * waits there for the system to come back. */
+  settle?: (value: unknown, call: SessionCall) => Promise<void>;
 }
+
+/** Calls a tool on {@link SYSTEM} in a journey's session. */
+export type SessionCall = (tool: string, args: Record<string, unknown>) => Promise<CallToolResult>;
 
 export interface Journey {
   /** The pool the specs write under: TN_TEST_POOL's, or the one this run creates. */
@@ -165,7 +172,7 @@ export interface Journey {
    * Calls `tool` without a token and hands the plan's text to `planned`. Then
    * confirms with the plan's token, expects one `SUCCESS` and an `execute`
    * audit event for the tool, and that the token is refused a second time.
-   * Then, in the same session, calls the tool's paired read tool
+   * Then, in the same session and after `settle`, calls the tool's paired read tool
    * (pairings.ts, or `through`) and finds the row whose pairing field holds what `reads`
    * gives it, which must match the rest of `reads`, and none for `gone`. Returns the confirmed
    * call's value and that row. A spec still checks the key field through
@@ -380,6 +387,9 @@ async function actThenRead(
     expect(await auditHolds(auditPath, '"denied"')).toContain('"denied"');
 
     const value = rows[0]?.value;
+    await call.settle?.(value, async (tool, toolArgs) =>
+      (await client.callTool({ name: tool, arguments: { ...toolArgs, systems: SYSTEM } })) as CallToolResult,
+    );
     const readArgs = typeof call.readArgs === 'function' ? call.readArgs(value) : call.readArgs;
     const reads = typeof call.reads === 'function' ? call.reads(value) : call.reads;
     const readResult = (await client.callTool({

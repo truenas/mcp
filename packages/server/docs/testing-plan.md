@@ -158,6 +158,12 @@ What it covers today, each described below:
   `alerts_restore`, `alert_class_set`, `certificate_csr_create` and
   `job_abort`, the same way (`alerts.spec.ts`,
   `certificate-csr-create.spec.ts`, `job-abort.spec.ts`);
+- the disruptive journeys, on an appliance only: `system_reboot`,
+  `boot_environment_activate`, `replication_run` and
+  `pool_device_set_online`, the same way, and `system_update_apply`
+  planned only (`system-reboot.spec.ts`,
+  `boot-environment-activate.spec.ts`, `replication-run.spec.ts`,
+  `pool-device-set-online.spec.ts`, `system-update-apply.spec.ts`);
 - the pairing table: for every mutating tool, the read tool an agent
   confirms it with, or why none can (`pairings.ts`);
 - the optional appliance reset before a destructive spec (`reset.ts`);
@@ -193,7 +199,8 @@ naming the failure; it never fails the run. A spec or a single test declares
 what it needs with `needs(...)` (`tests/truenas/needs.ts`):
 `needs('virtualization').describe(...)` or `needs('egress').it(...)`. Where
 one is missing it skips before any of its hooks run. Every spec that writes
-needs `pool`. A run declares what it requires in `TN_REQUIRE`, a
+in the test pool needs `pool`, and one that changes the system itself needs
+`appliance` (see the disruptive journeys). A run declares what it requires in `TN_REQUIRE`, a
 comma-separated list: a required capability that is missing fails global
 setup, naming it and why, and so does a name that is no capability. With no
 `TN_REQUIRE` nothing is required, and a run against your own VM skips only
@@ -464,6 +471,47 @@ passes them on to a nested guest; whether it does was not established
 is missing the VM journeys skip there, naming it. A machine this size needs
 no more than the runner's default 6144 MB for the appliance
 (unconfirmed), so the job sets no `memory-mb`.
+
+The disruptive journeys change the system itself rather than something
+under the test pool, so each needs `appliance` and skips anywhere else,
+naming it: what one leaves behind is undone by the revert before the next
+spec, and on a VM of your own nothing would undo it. Each still tears down
+what it makes, pass or fail (`tests/truenas/admin-disruptive.ts` holds the
+suite's side of them):
+
+- `system_reboot` reboots the system for real. The plan names the boot id
+  `system_reboot_info` reports. After the confirmed call the same session
+  calls `system_reboot_info` until it answers with a new boot id, ten minutes
+  at most (`settle` in `actThenRead`), so the server's own reconnect is what
+  brings the session back (truenas-mcp#28). Then `system_info`'s `uptime`
+  (`tests/truenas/uptime.ts`, which `uptime.spec.ts` checks in `yarn test`)
+  and the suite's client, connected afresh, each put the boot after the
+  call.
+- `boot_environment_activate` marks a clone of the running boot environment,
+  which the spec makes, for the next boot, read back through
+  `boot_pool_status`'s `active_on_reboot`; the running one stays `active`,
+  and nothing reboots. Teardown marks the environment marked before again,
+  then destroys the clone.
+- `replication_run` runs a local task the spec makes, `LOCAL` transport,
+  from a dataset in the test pool holding one snapshot to a new dataset
+  beside it, unscheduled and keeping every snapshot at the target.
+  The read waits for the run's job to end in `SUCCESS` (`settle`), since the
+  task can read `PENDING` until the run gets going; then `replication_status`
+  reads `FINISHED`, and `snapshots_list` on the target and the suite's
+  client each show the snapshot.
+- `pool_device_set_online` takes one member of a mirror in the test pool
+  offline, then brings it back online, each read back through
+  `storage_pool_topology`'s device `status`. A test pool with no data mirror
+  whose members are all ONLINE skips, saying so; the one the run makes is a
+  mirror. Teardown brings the disk back online where it is not.
+- `system_update_apply` is planned and never confirmed, and needs `egress`
+  too. The plan names the version `system_update_status` reports as
+  available, and nothing is installed. Where no update is available, or
+  whether one is could not be established, the plan's refusal says which,
+  and the test skips, saying so.
+
+`cloudsync_run` stays out: it needs real cloud credentials. `disk_identify`
+stays out too (truenas-mcp#116).
 
 **Resetting an appliance** (`tests/truenas/reset.ts`). `resetSystem()`, which
 `plan-confirm.spec.ts` and each create journey call first, reverts the system to a clean state where

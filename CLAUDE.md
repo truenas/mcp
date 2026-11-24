@@ -93,7 +93,9 @@ Inspector) and `test:hosts`.
   the run made. What a system can do is a capability
   (`tests/truenas/capabilities.ts`): a spec declares what it needs with
   `needs(...)` (`needs.ts`) and skips without it, every spec that writes
-  needing `pool`; `TN_REQUIRE` lists what a run requires, and a required
+  in the test pool needing `pool`, and one that changes the system itself
+  (a reboot, a boot environment, a pool's device) needing `appliance`,
+  since only the revert undoes it; `TN_REQUIRE` lists what a run requires, and a required
   capability that is missing fails the run. It is in neither `verify` nor `ci.yml`;
   `.github/workflows/truenas-appliance.yml` runs it nightly on an appliance runner. Given a password instead
   (`TN_PASSWORD`, as an appliance gives), `yarn workspace @truenas/mcp run

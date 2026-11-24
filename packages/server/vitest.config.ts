@@ -21,13 +21,13 @@ export default defineConfig({
     // here instead of on the nightly: claude-trust.spec.ts merges a JSON file,
     // and plan-render.spec.ts decides when a collapsed elicitation still counts
     // as shown. tests/truenas/api-key.spec.ts, capabilities.spec.ts,
-    // pairings.spec.ts, sweep.spec.ts, test-pool.spec.ts and reset.spec.ts
-    // likewise need no system: they check how the tier-4 key bootstrap hands
-    // the key over, which capabilities a run has and requires, that every
-    // mutating tool has a read tool or a reason it has none, what the
-    // read-only sweep calls, skips and counts as passing, that the suite
-    // refuses to write to a boot pool and when it may create a pool, and when
-    // the appliance reset reverts.
+    // pairings.spec.ts, sweep.spec.ts, test-pool.spec.ts, reset.spec.ts and
+    // uptime.spec.ts likewise need no system: they check how the tier-4 key
+    // bootstrap hands the key over, which capabilities a run has and
+    // requires, that every mutating tool has a read tool or a reason it has
+    // none, what the read-only sweep calls, skips and counts as passing, that
+    // the suite refuses to write to a boot pool and when it may create a
+    // pool, when the appliance reset reverts, and how an uptime is read.
     include: [
       'src/**/*.spec.ts',
       'tests/helpers/**/*.spec.ts',
@@ -39,6 +39,7 @@ export default defineConfig({
       'tests/truenas/reset.spec.ts',
       'tests/truenas/sweep.spec.ts',
       'tests/truenas/test-pool.spec.ts',
+      'tests/truenas/uptime.spec.ts',
     ],
     coverage: {
       provider: 'v8',

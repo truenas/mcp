@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { createTrueNasClient, type DefaultApiDirectory, type TrueNasApiClient } from '@truenas/api-client';
 import { firstValueFrom, lastValueFrom } from 'rxjs';
 import { iscsi, nvmeof } from './admin-block';
+import { boot, bootEnvironments, poolDevices, replication } from './admin-disruptive';
 import { alerts, certificates, cloudSync, jobs } from './admin-system';
 import { automatedTasks, scrubTasks, services, snapshotTasks } from './admin-tasks';
 import { vms } from './admin-vm';
@@ -176,6 +177,22 @@ export interface VmRow {
   autostart: boolean | null;
 }
 
+/** A boot environment, as `boot.environment.query` lists it; `name` is its `id`. */
+export interface BootEnvironmentRow {
+  name: string;
+  /** The one running now. */
+  active: boolean | null;
+  /** The one marked for the next boot. */
+  activated: boolean | null;
+}
+
+/** A device in a pool's topology, found by its disk. */
+export interface PoolDeviceRow {
+  disk: string;
+  guid: string;
+  status: string | null;
+}
+
 /** The reads capabilities.ts works a system's capabilities out from. Each
  * answers as the middleware did; judging the answer is capabilities.ts's. */
 export interface CapabilityReads {
@@ -338,6 +355,27 @@ export interface Admin extends CapabilityReads {
   createVolume(name: string, volsize: number): Promise<void>;
   /** Runs `vm.device.convert` from `source` to `destination` and waits for the job. */
   convertDisk(source: string, destination: string): Promise<void>;
+  bootEnvironments(): Promise<BootEnvironmentRow[]>;
+  /** Clones the boot environment `source` as `target`. */
+  cloneBootEnvironment(source: string, target: string): Promise<void>;
+  /** Marks the boot environment for the next boot. */
+  activateBootEnvironment(name: string): Promise<void>;
+  /** Destroys the boot environment, if it exists; one marked for the next boot cannot be. */
+  destroyBootEnvironment(name: string): Promise<void>;
+  /**
+   * Creates an enabled, unscheduled PUSH replication task over transport
+   * `LOCAL`, from `source` alone to `target`, of the snapshots named by
+   * `schema`, keeping every snapshot at the target, and returns its id.
+   */
+  createLocalReplication(name: string, source: string, target: string, schema: string): Promise<number>;
+  replicationId(name: string): Promise<number | null>;
+  deleteReplication(name: string): Promise<void>;
+  /** The device of the pool whose disk is `disk`, or null where the pool lists none. */
+  poolDevice(pool: string, disk: string): Promise<PoolDeviceRow | null>;
+  /** Brings the device online or takes it offline, naming it by its GUID. */
+  setPoolDeviceOnline(pool: string, disk: string, online: boolean): Promise<void>;
+  /** When the system booted, in epoch milliseconds, from its uptime. */
+  bootedAt(): Promise<number>;
   close(): void;
 }
 
@@ -386,6 +424,10 @@ export async function connectAdmin(target: TrueNasTarget): Promise<Admin> {
     ...iscsi(client),
     ...nvmeof(client),
     ...vms(client),
+    ...bootEnvironments(client),
+    ...replication(client),
+    ...poolDevices(client),
+    ...boot(client),
     ...capabilityReads(client),
     close: () => client.close(),
   };
