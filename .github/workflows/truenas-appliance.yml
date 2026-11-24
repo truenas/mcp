@@ -62,11 +62,14 @@ jobs:
       # The action exports TN_HOST (127.0.0.1:8443), TN_USERNAME, TN_PASSWORD
       # and TN_BASELINE=none, and puts `truenas-appliance` on PATH. The
       # defaults give ten unused 10 GB data disks, two of which the suite's
-      # pool_create takes.
+      # pool_create takes. `ssh` turns ssh on for the admin before the
+      # baseline is taken, so a revert keeps it, and exports TN_SSH, over
+      # which the suite adds an older app version (tests/truenas/older-app-version.ts).
       - name: Boot the appliance
         uses: iXsystems/ux-github-workflows/.github/actions/truenas-appliance-runner@master
         with:
           baseline: ''
+          ssh: 'true'
 
       # The appliance serves its own certificate. The key step and the suite
       # both read this.
@@ -86,13 +89,13 @@ jobs:
           truenas-appliance snapshot keyed
           echo "TN_BASELINE=keyed" >> "$GITHUB_ENV"
 
-      # Global setup fails, naming why, if the appliance capability is
-      # missing (tests/truenas/capabilities.ts), so a broken baseline fails
-      # the job instead of quietly skipping every reverting spec.
+      # Global setup fails, naming why, if a required capability is missing
+      # (tests/truenas/capabilities.ts), so a broken baseline or a lost ssh
+      # fails the job instead of quietly skipping what needed it.
       - name: Tier 4
         run: yarn test:truenas
         env:
-          TN_REQUIRE: appliance
+          TN_REQUIRE: appliance,older-app-version
 
       # Bounded and allowed to fail: a diagnostic must never hide the result.
       # As in cui's e2e.yml.

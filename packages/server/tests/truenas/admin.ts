@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { createTrueNasClient, type DefaultApiDirectory, type TrueNasApiClient } from '@truenas/api-client';
 import { firstValueFrom, lastValueFrom } from 'rxjs';
-import { apps, containers, looseApi } from './admin-apps';
+import { apps, containers, looseApi, sshAccess } from './admin-apps';
 import { iscsi, nvmeof } from './admin-block';
 import { boot, bootEnvironments, poolDevices, replication } from './admin-disruptive';
 import { alerts, certificates, cloudSync, jobs } from './admin-system';
@@ -31,6 +31,12 @@ export interface UserRow {
   locked: boolean | null;
   builtin: boolean | null;
   immutable: boolean | null;
+}
+
+/** What lets a key log in over ssh and run anything as root without a password. */
+export interface SshAccess {
+  sshpubkey: string | null;
+  sudo_commands_nopasswd: string[];
 }
 
 export interface GroupRow {
@@ -398,6 +404,10 @@ export interface Admin extends CapabilityReads {
   waitForApp(name: string, state: string, ms: number): Promise<AppRow>;
   /** Deletes the app with its images and volumes, if it exists. */
   deleteApp(name: string): Promise<void>;
+  /** The local account's ssh public key and password-less sudo commands. */
+  sshAccess(username: string): Promise<SshAccess>;
+  /** Sets the local account's ssh public key and password-less sudo commands. */
+  setSshAccess(username: string, access: SshAccess): Promise<void>;
   /** Creates a container from the image registry's alpine image in the pool, and returns its id. */
   createContainer(name: string, pool: string): Promise<number>;
   container(name: string): Promise<ContainerRow | null>;
@@ -476,6 +486,7 @@ export async function connectAdmin(target: TrueNasTarget): Promise<Admin> {
     ...vms(client),
     ...apps(client),
     ...containers(client),
+    ...sshAccess(client),
     ...bootEnvironments(client),
     ...replication(client),
     ...poolDevices(client),

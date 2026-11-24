@@ -1,6 +1,7 @@
 import { beforeAll, expect, it, type TestContext } from 'vitest';
 import { e2eName, useJourney } from './journey';
-import { needs } from './needs';
+import { missing, needs } from './needs';
+import { addOlderVersion } from './older-app-version';
 import { SYSTEM } from './session';
 
 /**
@@ -8,11 +9,12 @@ import { SYSTEM } from './session';
  * planned, confirmed and read back off a real TrueNAS through its paired read
  * tool and the suite's client: apps_pool_set chooses the test pool for
  * applications; app_install installs the catalog's second-newest version of
- * a small app, or its only one; app_stop and app_start stop and start it, and
- * app_logs reads its containers' output; app_upgrade moves it to the newest
- * version and app_rollback back again, and both need `older-app-version`,
- * which no system has today (capabilities.ts). Each test starts where the
- * last left the app.
+ * a small app, which with `older-app-version` it first adds to the catalog
+ * where the catalog lists one (older-app-version.ts), or else its only one;
+ * app_stop and app_start stop and start it, and app_logs reads its
+ * containers' output; app_upgrade moves it to the newest version and
+ * app_rollback back again, and both need `older-app-version`. Each test
+ * starts where the last left the app.
  * apps_pool_set only chooses a pool where none is, so on a system whose
  * applications already use one it skips, saying so, and the rest run only
  * where that pool is the test pool. Teardown deletes the app with its images
@@ -96,9 +98,15 @@ needs('pool').describe('the app journeys on a real TrueNAS system', () => {
       const admin = journey.admin();
       await admin.waitForEngine();
       await admin.syncCatalog();
-      const catalog = await admin.catalogApp(CATALOG_APP);
+      let catalog = await admin.catalogApp(CATALOG_APP);
       if (catalog.versions[0] === undefined) {
         throw new Error(`the catalog lists no healthy, supported version of ${CATALOG_APP}`);
+      }
+      if (catalog.versions[1] === undefined && missing('older-app-version') === null) {
+        const newest = catalog.versions[0];
+        const added = await addOlderVersion(admin, { train: catalog.train, app: CATALOG_APP, newest });
+        catalog = await admin.catalogApp(CATALOG_APP);
+        expect(catalog.versions, `the catalog lists ${added} once the fixture adds it`).toEqual([newest, added]);
       }
       train = catalog.train;
       [newer] = catalog.versions;

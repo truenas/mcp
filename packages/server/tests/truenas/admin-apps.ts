@@ -5,7 +5,8 @@ import type { Admin, AppRow, ContainerRow } from './admin';
 /**
  * The suite's own reads and writes of applications and containers, for
  * admin.ts: the app engine's pool, the catalog, the applications the app
- * journeys install and remove, and the containers the container journeys make.
+ * journeys install and remove, the ssh access they borrow to edit the catalog,
+ * and the containers the container journeys make.
  * Every lookup is matched on the response, since an unrecognised filter is
  * dropped.
  */
@@ -159,6 +160,33 @@ export function apps(client: Client): Pick<
       if ((await app(name)) !== null) {
         await lastValueFrom(client.api.job('app.delete', [name, { remove_images: true, remove_ix_volumes: true }]));
       }
+    },
+  };
+}
+
+/** The account's ssh access, which the app journeys lend a key of their own to edit the catalog (older-app-version.ts). */
+export function sshAccess(client: Client): Pick<Admin, 'sshAccess' | 'setSshAccess'> {
+  const row = async (username: string): Promise<Record<string, unknown>> => {
+    const found = records(await firstValueFrom(client.api.query('user.query', [['username', '=', username]]))).find(
+      (candidate) => candidate['username'] === username && candidate['local'] === true,
+    );
+    if (found === undefined) {
+      throw new Error(`no local account "${username}"`);
+    }
+    return found;
+  };
+  return {
+    async sshAccess(username) {
+      const found = await row(username);
+      const sudo = found['sudo_commands_nopasswd'];
+      return {
+        sshpubkey: text(found['sshpubkey']),
+        sudo_commands_nopasswd: Array.isArray(sudo) ? sudo.filter((command) => typeof command === 'string') : [],
+      };
+    },
+    async setSshAccess(username, access) {
+      const { id } = await row(username);
+      await firstValueFrom(looseApi(client).call('user.update', [id, access]));
     },
   };
 }

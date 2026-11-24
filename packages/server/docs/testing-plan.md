@@ -198,7 +198,7 @@ and provides the answers to every spec:
 | `nvmeof` | `TN_NVMEOF=1` declares it, and `nvmet.global.config` answers: nothing the middleware reports says whether NVMe-oF works on a system |
 | `egress` | the system reaches Docker Hub (`app.image.dockerhub_rate_limit` answers with no error); the app catalog, on GitHub, is not checked separately |
 | `containers` | `container.query` answers: the suite makes and removes containers through `container.*`, which TrueNAS 26 added |
-| `older-app-version` | never, today: an app installed below the catalog's newest version, for `app_upgrade` and `app_rollback` to move between, which no system can offer (see the app journeys) |
+| `older-app-version` | the suite can add an app version below the catalog's newest, for `app_upgrade` and `app_rollback` to move between: `appliance` is present, `TN_SSH` names the system's ssh as `host:port`, `TN_USERNAME` is set, and `ssh` and `ssh-keygen` are on `PATH` (see the app journeys) |
 
 A read that fails or takes over 20 seconds makes its capability missing,
 naming the failure; it never fails the run. A spec or a single test declares
@@ -490,27 +490,55 @@ beyond what the tools do, and reads every change back
 - `app_install` installs IT Tools (`it-tools`, one small nginx image with no
   secret in its form) at the second-newest version the catalog lists as
   healthy and supported, or at its only one, with no folder attached, once
-  the engine is up and the catalog synced. `apps_list` shows its name and
-  version, and the suite's client waits for it to read `RUNNING`.
+  the engine is up and the catalog synced. Where the catalog lists one
+  version and `older-app-version` is present, the suite first adds a second
+  (below). `apps_list` shows its name and version, and the suite's client
+  waits for it to read `RUNNING`.
 - `app_stop` stops it and `app_start` starts it again; `apps_list` shows the
   state. A started app reads `DEPLOYING` until its health check passes, so
   the read after the start takes either, and the suite's client then waits
   for `RUNNING`, which `apps_list` shows too. `app_logs` then reads lines
   from its containers.
 - `app_upgrade` moves it to the newest version and `app_rollback` back to the
-  one it ran; `apps_list` shows each version. Both need `older-app-version`,
-  which is missing on every system, so both skip and the run's last lines
-  say why. No system can install an app below the catalog's newest version:
-  the TrueNAS catalog keeps one version of each app (one version directory
-  per app in truenas/apps); `catalog.update` takes only the trains, with the
-  catalog's repository and branch fixed in the middleware, so it cannot be
-  pinned to an older commit; and `app.create` refuses a version
-  `catalog.get_app_details` does not list. Making the version available by
-  editing the appliance's catalog clone over ssh is truenas-mcp#147.
+  one it ran; `apps_list` shows each version. Both need `older-app-version`.
 
 Teardown deletes the app with its images and volumes, then clears the
 applications' pool where the spec chose it. All but `apps_pool_set` need
 `egress`: the catalog and the images come from the internet.
+
+**The older version.** The TrueNAS catalog keeps one version of each app
+(one version directory per app in truenas/apps); `catalog.update` takes only
+the trains, with the catalog's repository and branch fixed in the
+middleware, so it cannot be pinned to an older commit; and `app.create`
+refuses a version `catalog.get_app_details` does not list. So after its
+`catalog.sync`, `app_install` edits the system's catalog clone,
+`/mnt/.ix-apps/truenas_catalog`, over ssh (`tests/truenas/older-app-version.ts`):
+
+- It makes an ed25519 key, sets it as `TN_USERNAME`'s `sshpubkey` with
+  password-less sudo (`user.update`), and puts the account's previous ssh
+  key and sudo commands back once the edit is done.
+- Over ssh to `TN_SSH`, `sudo python3` runs `tests/truenas/older-app-version.py`,
+  which copies `trains/<train>/it-tools/<newest>/` under a lower number
+  (the last non-zero part one less, so 1.1.14 gives 1.1.13), sets
+  `version:` in its `app.yaml`, and adds the entry to the app's
+  `app_versions.json` with its `version`, `app_metadata.version` and
+  `human_version` renumbered. The middleware reads `app_versions.json` from
+  disk on every `catalog.get_app_details` and recomputes each version's
+  `location`, so nothing needs refreshing; the suite reads the catalog back
+  and fails unless it lists both.
+
+The lower version is the newest one's files under another number, so the
+upgrade and the rollback move the app between two versions that run the
+same image. That is enough for the tools: the middleware copies a version's
+directory into the app's own `versions/` and reads its number from
+`app.yaml`, and `app.rollback` lists its targets from that directory alone.
+The edit is the system's, not the test pool's, so the capability needs
+`appliance`: the next revert undoes it, and so does the next `catalog.sync`
+(the middleware runs one daily), which resets `app_versions.json`. The
+appliance runner's action turns ssh on and exports `TN_SSH` when booted with
+`ssh: 'true'`, which the appliance job passes; it also requires
+`older-app-version`, so losing ssh there fails the run rather than skipping
+both tests.
 
 The container journeys (`container-power.spec.ts`) act on the incus
 container stack, not on an app's containers. The spec makes one container in
@@ -628,6 +656,7 @@ Any TrueNAS you can reach works, provided it runs an API version
 | `TN_CREATE_POOL=1` | creating that pool off an appliance, which erases two unused disks; without it, and without `TN_TEST_POOL`, the mutating specs skip |
 | `TN_BASELINE` | the reset, on an appliance only; leave it unset on your own VM. With `truenas-appliance` on `PATH` it also lets the run create its pool |
 | `TN_NVMEOF=1` | declaring that NVMe-oF works on the system (the `nvmeof` capability) |
+| `TN_SSH` | the system's ssh as `host:port`, for the older app version (the `older-app-version` capability), on an appliance only: the suite gives `TN_USERNAME` password-less sudo while it edits the catalog |
 | `TN_REQUIRE` | the capabilities the run requires, comma-separated; one missing fails the run. Leave it unset on your own VM |
 
 With a password, mint a key, run, and delete the key:
@@ -660,12 +689,12 @@ environment and `truenas-appliance` on `PATH`. truenas/webui's
 `e2e/docs/05-ci.md` and cui's `docs/ci.md` are the reference for how that
 works; this document does not restate it.
 
-The job builds, boots the appliance with no baseline, sets
-`TN_ALLOW_SELF_SIGNED=1`, runs `truenas:key`, then takes the baseline itself
-(`truenas-appliance snapshot keyed`, `TN_BASELINE=keyed`), so a revert keeps
-the key (see Resetting an appliance), and runs `yarn test:truenas` with
-`TN_REQUIRE=appliance`, so the run fails rather than skips if the baseline or
-`truenas-appliance` is missing. It sets no `TN_TEST_POOL`: on an appliance
+The job builds, boots the appliance with no baseline and with ssh on
+(`TN_SSH`), sets `TN_ALLOW_SELF_SIGNED=1`, runs `truenas:key`, then takes the
+baseline itself (`truenas-appliance snapshot keyed`, `TN_BASELINE=keyed`), so
+a revert keeps the key (see Resetting an appliance), and runs `yarn
+test:truenas` with `TN_REQUIRE=appliance,older-app-version`, so the run fails
+rather than skips if the baseline, `truenas-appliance` or ssh is missing. It sets no `TN_TEST_POOL`: on an appliance
 the suite makes its own pool on two of the ten unused data disks, in the
 first mutating spec, then snapshots the appliance as `pooled` and reverts
 every later spec there, so the job's `TN_BASELINE=keyed` is reverted to only

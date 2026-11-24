@@ -37,10 +37,6 @@ const ALL_PRESENT: Capabilities = {
   'older-app-version': PRESENT,
 };
 
-const NO_OLDER_APP_VERSION = {
-  present: false,
-  why: expect.stringContaining('the TrueNAS catalog (truenas/apps) keeps only the newest version of each app'),
-};
 
 describe('readRequired', () => {
   it('requires nothing without TN_REQUIRE', () => {
@@ -99,15 +95,13 @@ describe('a missing capability nobody required', () => {
 });
 
 describe('detectCapabilities', () => {
-  it('finds each capability but older-app-version present on an appliance that answers every read', async () => {
+  it('finds each capability present on an appliance with its ssh that answers every read', async () => {
     const found = await detectCapabilities({
-      env: { ...TARGET_ENV, TN_BASELINE: 'keyed', TN_NVMEOF: '1' },
+      env: { ...TARGET_ENV, TN_BASELINE: 'keyed', TN_NVMEOF: '1', TN_SSH: '127.0.0.1:2222' },
       isOnPath: onPath,
       reads: reads(),
     });
-    expect(Object.entries(found).filter(([, verdict]) => !verdict.present)).toEqual([
-      ['older-app-version', NO_OLDER_APP_VERSION],
-    ]);
+    expect(Object.entries(found).filter(([, verdict]) => !verdict.present)).toEqual([]);
     expect(found.appliance).toEqual({ present: true, how: 'it reverts to TN_BASELINE keyed' });
     expect(found.pool).toEqual({ present: true, how: 'the run creates one (an appliance)' });
   });
@@ -136,7 +130,7 @@ describe('detectCapabilities', () => {
       nvmeof: { present: false, why: expect.stringContaining('TN_NVMEOF=1 not set') },
       egress: { present: false, why: 'the system did not reach Docker Hub: Name or service not known' },
       containers: { present: false, why: 'container.query failed: [ENOMETHOD] Method "query" not found in "container"' },
-      'older-app-version': NO_OLDER_APP_VERSION,
+      'older-app-version': { present: false, why: expect.stringContaining("only an appliance's revert undoes") },
     });
   });
 
