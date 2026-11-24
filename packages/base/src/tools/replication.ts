@@ -498,9 +498,10 @@ export const replicationRun: MutatingTool = {
     'so the plan says so and proceeds. THE RESULT IS ABOUT THE JOB THIS CALL ' +
     'STARTED, AND "STARTED" IS NOT "SUCCEEDED". This tool WATCHES THE JOB FOR ' +
     'AT MOST `watched_seconds` AND THEN RETURNS WHATEVER IT HAS, leaving the ' +
-    'run going; it never waits for the run to finish. THIS TOOL CANNOT STOP A ' +
-    "RUNNING JOB — `job_abort`, given this result's `job_id`, is how a run is " +
-    'stopped — it cannot create, change or delete a replication task, and it ' +
+    'run going; it never waits for the run to finish. NEITHER IT NOR ' +
+    '`job_abort` CAN STOP THE RUN: TrueNAS 28 reports a `replication.run` job ' +
+    'as not abortable. It cannot create, change or delete a replication task, ' +
+    'and it ' +
     'CANNOT UNDO WHAT THE RUN DESTROYS AT THE DESTINATION. ' +
     REPLICATION_FOLLOW_UP.trimEnd(),
   resultGuidance: REPLICATION_RUN_GUIDANCE,

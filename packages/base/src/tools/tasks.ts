@@ -2673,7 +2673,9 @@ export const snapshotTaskRun: MutatingTool = {
  * The job methods `job_abort` stops, each with what an aborted run leaves
  * behind. Data-movement jobs only, whose partial state the next run already
  * copes with; a pool replace or an update stopped half-way can be worse than
- * either end. `satisfies` makes a method that is not a job fail to compile.
+ * either end. `replication.run` is left off because TrueNAS 28 reports its
+ * jobs as not abortable (#140). `satisfies` makes a method that is not a job
+ * fail to compile.
  */
 const ABORTABLE_JOB_METHODS = {
   'cloudsync.sync':
@@ -2683,10 +2685,6 @@ const ABORTABLE_JOB_METHODS = {
   'cloud_backup.sync':
     'a cloud backup stopped part-way records no snapshot for the run, and what it had already uploaded may stay ' +
     'in the repository, unreferenced, until the repository is pruned (unconfirmed).',
-  'replication.run':
-    'a replication stopped part-way leaves the snapshots it had already sent on the destination, and the one in ' +
-    'flight is not received there, or is kept as resumable state where the task allows that; the source is not ' +
-    'changed by the abort (unconfirmed).',
   'rsynctask.run':
     'an rsync stopped part-way has copied some files and not others, and where the task deletes files the ' +
     'source no longer has, may already have deleted some of them at the destination (unconfirmed).',
@@ -2823,6 +2821,9 @@ export const jobAbort: MutatingTool = {
     Object.entries(ABORTABLE_JOB_METHODS)
       .map(([method, leaves]) => `\`${method}\`: ${leaves}`)
       .join(' ') +
+    ' Only `cloudsync.sync` has been seen on a live system to report itself abortable; the others are ' +
+    '(unconfirmed). A REPLICATION RUN CANNOT BE STOPPED: TrueNAS 28 reports a `replication.run` job as not ' +
+    'abortable.' +
     ' NOTHING ELSE IS ABORTED HERE: a pool replace, a system update, a certificate create or a pool or dataset ' +
     'operation stopped half-way can leave state worse than either end. The task-specific abort methods, which ' +
     'take a task id rather than a job id, are not used. `destructiveness` is `reversible` because an abort ' +

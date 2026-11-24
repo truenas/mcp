@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { concat, NEVER, Observable, of, throwError } from 'rxjs';
 import { Role } from '@/interfaces';
 import type { SystemHandle, ToolContext } from '@/catalog/tool';
-import { cloudsyncRun, jobAbort, snapshotTaskRun } from '@/tools/index';
+import { cloudsyncRun, jobAbort, replicationRun, snapshotTaskRun } from '@/tools/index';
 
 /**
  * `job_abort`'s tests have their own spec, as the ticket placed them (#202):
@@ -86,7 +86,6 @@ describe('job_abort', () => {
     for (const method of [
       'cloudsync.sync',
       'cloud_backup.sync',
-      'replication.run',
       'rsynctask.run',
       'pool.snapshottask.run',
       'vm.device.convert',
@@ -95,6 +94,16 @@ describe('job_abort', () => {
     }
     expect(jobAbort.description).toContain('(unconfirmed)');
     expect(jobAbort.description).toContain('WHAT THE RUN ALREADY DID IS NOT UNDONE');
+  });
+
+  it('does not offer to abort a replication run, which TrueNAS 28 reports as not abortable', async () => {
+    expect(jobAbort.description).not.toContain('`replication.run`: ');
+    expect(jobAbort.description).toContain('reports a `replication.run` job as not abortable');
+    expect(replicationRun.description).toContain('reports a `replication.run` job as not abortable');
+    expect(replicationRun.description).not.toContain('is how a run is stopped');
+    await expect(plan({ jobs: { value: [running({ method: 'replication.run' })] } })).rejects.toThrow(
+      'Job 42 runs `replication.run`, which this tool does not abort',
+    );
   });
 
   it('is pointed at by cloudsync_run and snapshot_task_run as how to stop a run', () => {

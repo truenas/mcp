@@ -152,10 +152,11 @@ confirmation UX, audit sinks) enters through injected interfaces.
   which after an HA failover it may not be.
   `job_abort` stops one running job by the `job_id` the job-backed tools
   return, and only a job whose method is on a fixed list of data-movement jobs
-  — `cloudsync.sync`, `cloud_backup.sync`, `replication.run`, `rsynctask.run`,
+  — `cloudsync.sync`, `cloud_backup.sync`, `rsynctask.run`,
   `pool.snapshottask.run` and `vm.device.convert` — and that reports itself
   abortable; its plan fails for anything else, and for a job that has already
-  ended. The plan names the job's method, description, progress and start
+  ended. `replication.run` is not on the list: TrueNAS 28 reports its jobs as
+  not abortable, so nothing here stops a replication run. The plan names the job's method, description, progress and start
   time, and what an aborted run of that method leaves behind. The confirmation
   binds the id rather than the job, so the call reads the job again first and
   refuses, sending nothing, where the id then names a job off the list or one
