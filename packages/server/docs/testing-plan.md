@@ -216,6 +216,37 @@ missing, and how many tests skipped for each missing one
 `tests/truenas/capabilities.spec.ts` checks the requirement, the skip reason
 and an unknown name without a system, in `yarn test`.
 
+**The output** reads like truenas/webui's e2e suite: `list-reporter.ts`
+(the lines are in `list-format.ts`) is modelled on webui's
+`e2e/support/list-reporter.ts`, which follows Playwright's list reporter. The run
+opens with `Running N test files using 1 worker`, counting files because
+vitest knows no test count yet. Each test then gets one line as it finishes:
+its mark (`✅` passed, `❌` failed, `➖` skipped), a running index, the
+duration in Playwright's format (`999ms`, `3.9s`, `3.9m`) padded inside `[ ]`,
+and `file:line:col > describe > title`:
+
+```
+✅   12  [  3.9m] > tests/truenas/pool-scrub.spec.ts:41:3 > pool_scrub_run > pauses a scrub
+➖   13  [   0ms] > tests/truenas/pool-scrub.spec.ts:58:3 > pool_scrub_run > resumes it [the scrub had finished before it could be paused]
+```
+
+A skip keeps its `context.skip(note)` reason in brackets after the title,
+the one place it differs from webui on purpose. The run ends with every
+failure in full and numbered: message, the source around the line, and the
+stack without `node_modules` frames. A failed `beforeAll` or `afterAll` is
+listed under its suite, and a module that fails to load under its file; a
+journey's setup runs in its hooks, so that is how a spec usually fails. The
+tests a failed `beforeAll` kept from starting get no line and count as did
+not run. Then come the `Slow test file:` lines for files of five minutes or
+more, the capability summary, and the tally in Playwright's words (`N failed`,
+`N interrupted` and `N flaky` each with their tests, `N skipped`, `N did not
+run`, `N passed (duration)`, and `N errors were not a part of any test` when
+there were any). A spec's own console output passes through as written.
+The revert's lines and each spec's `NODE_TLS_REJECT_UNAUTHORIZED` warning still
+fall between the test lines: they come from processes the reporter does not own.
+`tests/truenas/list-reporter.spec.ts` checks the format, and a nested vitest
+run over `tests/truenas/fixtures/list-reporter/`, in `yarn test`.
+
 **From a password to a key.** An appliance hands out `TN_PASSWORD`, not a
 key, so `yarn workspace @truenas/mcp run truenas:key` runs before the suite
 (`tests/truenas/bootstrap-key.ts`). It signs in with `TN_HOST`, `TN_USERNAME`

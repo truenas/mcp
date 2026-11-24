@@ -12,8 +12,11 @@ export default defineConfig({
     globals: true,
     include: ['tests/truenas/**/*.spec.ts'],
     globalSetup: ['tests/truenas/global-setup.ts'],
-    // The last lines: each capability, and the tests a missing one skipped.
-    reporters: ['default', './tests/truenas/capability-reporter.ts'],
+    // One line per test in truenas/webui's e2e list format, then the
+    // failures, the capability summary and the tally (list-reporter.ts).
+    reporters: ['./tests/truenas/list-reporter.ts'],
+    // file:line:col on each test's line.
+    includeTaskLocation: true,
     // One session against the system at a time.
     fileParallelism: false,
     // A real system over the network: connecting and logging in can take far
