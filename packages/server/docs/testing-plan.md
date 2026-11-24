@@ -337,7 +337,12 @@ An unreadable entry is a gap in the catalog, not in the tests: an agent
 cannot see that change at all, and each has an issue of its own.
 `pairings.spec.ts`, in `yarn test`, fails when a mutating tool in the
 catalog has no entry, so a new tool cannot land without deciding how an
-agent confirms it.
+agent confirms it. It also fails when no tier-4 spec calls a mutating tool
+(any `tests/truenas/*.spec.ts` that `yarn test` does not run, and
+`journey.ts`, which calls `pool_create`), unless `UNTESTED` in `pairings.ts`
+lists it with the reason; and when a tool listed there is called after all.
+A call is the tool named as an `actThenRead`'s `tool`, `planOnly`'s first
+argument or a `callTool`'s `name`, outside a comment line.
 
 - `dataset_create` makes a filesystem dataset under the pool.
 - `smb_share_create` shares a dataset the spec makes. TrueNAS refuses an SMB

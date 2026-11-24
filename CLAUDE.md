@@ -113,7 +113,8 @@ Inspector) and `test:hosts`.
   until `ARGUMENT_SOURCES` in `tests/truenas/sweep.ts` names where its value
   comes from. A new mutating tool fails `yarn test` until
   `tests/truenas/pairings.ts` names the read tool and field that show its
-  change, or why none can; a create journey reads its change back through
+  change, or why none can, and until a tier-4 spec calls it or `UNTESTED`
+  there says why none does; a create journey reads its change back through
   that read tool (`actThenRead` in `journey.ts`) and through `admin.ts`.
 - **Coverage floors are in each package's `vitest.config.ts`**: a global
   branches and statements floor, and per-file floors on the safety-model files.

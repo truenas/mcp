@@ -26,7 +26,7 @@ export default defineConfig({
     // likewise need no system: they check how the tier-4 key bootstrap hands
     // the key over, which capabilities a run has and requires, how the run's
     // output reads, how the catalog gets an older app version, that every
-    // mutating tool has a read tool or a reason it has none, what the
+    // mutating tool has a read tool and a tier-4 spec or a reason, what the
     // read-only sweep calls, skips and counts as passing, that the suite
     // refuses to write to a boot pool and when it may create a pool, when the
     // appliance reset reverts, and how an uptime is read.

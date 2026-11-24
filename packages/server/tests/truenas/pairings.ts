@@ -4,7 +4,8 @@
  * in the catalog rather than in the tests. A journey reads its change back
  * through this table (journey.ts). pairings.spec.ts, in `yarn test`, fails
  * when a mutating tool in the catalog has no entry, so a new tool cannot land
- * without deciding how an agent sees its work.
+ * without deciding how an agent sees its work, or without a tier-4 spec that
+ * calls it unless `UNTESTED` says why.
  *
  * `field` is `<list>[].<field>`: the list in the read tool's value (empty for
  * the value itself), and the field of the changed row. Where the field alone
@@ -240,6 +241,16 @@ export const PAIRINGS: Record<string, Pairing> = {
     note: "a new boot_id, against the tool's boot_id_before",
   },
   disk_identify: { read: 'disks_list', field: '[].identify_light', key: 'name', needs: [] },
+};
+
+/**
+ * The mutating tools no tier-4 spec calls, each with why. pairings.spec.ts
+ * fails when a mutating tool is neither called by a tier-4 spec nor here, and
+ * when one here is called after all.
+ */
+export const UNTESTED: Record<string, string> = {
+  cloudsync_run: 'no tier-4 spec yet; truenas-mcp#153 adds one',
+  disk_identify: 'no tier-4 spec yet; truenas-mcp#153 adds one',
 };
 
 /** The pairing's read tool, or a throw naming why there is none. */
