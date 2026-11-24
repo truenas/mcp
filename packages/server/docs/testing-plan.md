@@ -150,6 +150,10 @@ What it covers today, each described below:
   `nvmeof_subsystem_create` and `nvmeof_subsystem_update`, the same way
   (`iscsi-target-create.spec.ts`, `iscsi-target-update.spec.ts`,
   `nvmeof-subsystem-create.spec.ts`, `nvmeof-subsystem-update.spec.ts`);
+- the VM journeys: `vm_create`, `vm_update`, `vm_clone`, `vm_start`,
+  `vm_restart`, `vm_stop` and `vm_disk_image_import`, the same way
+  (`vm-create.spec.ts`, `vm-update.spec.ts`, `vm-clone.spec.ts`,
+  `vm-power.spec.ts`, `vm-disk-image-import.spec.ts`);
 - the pairing table: for every mutating tool, the read tool an agent
   confirms it with, or why none can (`pairings.ts`);
 - the optional appliance reset before a destructive spec (`reset.ts`);
@@ -389,6 +393,45 @@ The NVMe-oF journeys need `nvmeof`, which only `TN_NVMEOF=1` declares, so
 they skip on the appliance runner, a VM, naming it. They run against a
 system of your own that has NVMe-oF, with `TN_NVMEOF=1` set (see Running it
 against your own VM).
+
+The VM journeys make what they change through the suite's client
+(`tests/truenas/admin-vm.ts`), under a dataset each spec makes in the test
+pool. A machine has one vCPU, 256 MiB, no display, and a disk on a 16 MiB
+zvol with nothing on it: a guest needs no operating system to start and
+stop, and sits in its firmware. The middleware takes only letters, digits
+and `_` in a VM's name, so a machine is named `truenas_mcp_e2e_<tag>_<time>`
+(`e2eVmName` in `journey.ts`). Teardown deletes each machine with its zvols,
+stopping it first, then the dataset.
+
+- `vm_create` makes a stopped machine with a disk on a new zvol and a NIC on
+  the system's interface whose name sorts first. `vms_list` shows its name, state,
+  vCPUs, memory and autostart, and `vm_devices` the disk's zvol and the NIC's
+  interface.
+- `vm_update` gives a stopped machine the spec makes two vCPUs and twice the
+  memory.
+- `vm_clone` clones such a machine under a name the spec chooses; the clone
+  has a disk of its own, and the source keeps its disk.
+- `vm_start`, `vm_restart` and `vm_stop` run in that order on one machine
+  (`vm-power.spec.ts`). Nothing in it answers an ACPI shutdown, so the
+  restart's stop half forces it after the machine's 10-second
+  `shutdown_timeout`, inside the tool's watch, and the suite's client sees a
+  new process. The stop is forced.
+- `vm_disk_image_import` imports a raw image into a new zvol. The suite's
+  client cannot upload a file, so the spec makes the image on the system:
+  a zvol exported with `vm.device.convert`.
+
+All but the import need `virtualization`, which is what
+`vm.virtualization_details` reports. Whether the middleware defines a VM on a
+system without it is not established, so `vm_create`, `vm_update` and
+`vm_clone` need it as well as the power tools. The import runs `qemu-img`,
+not a guest, and needs only `pool`. On the appliance runner,
+`truenas-appliance-runner` boots the appliance under KVM with `-cpu host`, so
+it sees the runner's virtualization extensions where the runner's own KVM
+passes them on to a nested guest; whether it does was not established
+(unconfirmed), and the capability line at the end of each run says. Where it
+is missing the VM journeys skip there, naming it. A machine this size needs
+no more than the runner's default 6144 MB for the appliance
+(unconfirmed), so the job sets no `memory-mb`.
 
 **Resetting an appliance** (`tests/truenas/reset.ts`). `resetSystem()`, which
 `plan-confirm.spec.ts` and each create journey call first, reverts the system to a clean state where

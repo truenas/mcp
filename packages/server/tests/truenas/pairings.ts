@@ -104,7 +104,7 @@ export const PAIRINGS: Record<string, Pairing> = {
   vm_disk_image_import: {
     read: 'storage_list_datasets',
     field: '[].id',
-    needs: VM,
+    needs: POOL,
     note: "the zvol; whether the conversion succeeded is only its job's state in tasks_recent_runs",
   },
   container_start: { read: 'container_list', field: 'containers[].status', key: 'id', needs: VM },

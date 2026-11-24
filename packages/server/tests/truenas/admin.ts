@@ -3,6 +3,7 @@ import { createTrueNasClient, type DefaultApiDirectory, type TrueNasApiClient } 
 import { firstValueFrom, lastValueFrom } from 'rxjs';
 import { iscsi, nvmeof } from './admin-block';
 import { automatedTasks, scrubTasks, services, snapshotTasks } from './admin-tasks';
+import { vms } from './admin-vm';
 import type { TrueNasTarget } from './environment';
 
 /**
@@ -136,6 +137,23 @@ export interface NvmeofSubsystemRow {
   allow_any_host: boolean | null;
 }
 
+/** A virtual machine on the `vm` stack, as `vm.query` stores it. */
+export interface VmRow {
+  id: number;
+  name: string;
+  /** The middleware's own state word, as `vms_list` reports it. */
+  state: string | null;
+  /** The process running the machine; a restarted one has a new one. */
+  pid: number | null;
+  /** Virtual sockets, as stored; `vms_list` reports their product with cores and threads. */
+  vcpus: number | null;
+  cores: number | null;
+  threads: number | null;
+  /** MiB, as stored. */
+  memory: number | null;
+  autostart: boolean | null;
+}
+
 /** The reads capabilities.ts works a system's capabilities out from. Each
  * answers as the middleware did; judging the answer is capabilities.ts's. */
 export interface CapabilityReads {
@@ -258,6 +276,22 @@ export interface Admin extends CapabilityReads {
   createNvmeofSubsystem(name: string, allowAnyHost: boolean): Promise<number>;
   nvmeofSubsystem(name: string): Promise<NvmeofSubsystemRow | null>;
   deleteNvmeofSubsystem(name: string): Promise<void>;
+  /** The name of the system's network interface whose name sorts first. */
+  nicInterface(): Promise<string>;
+  /**
+   * Creates a stopped VM with one vCPU, 256 MiB, no display and no NIC, and
+   * one disk on a new 16 MiB zvol, and returns its id.
+   */
+  createVm(name: string, zvol: string): Promise<number>;
+  vm(name: string): Promise<VmRow | null>;
+  /** The `path` of each `DISK` device of the VM with this id. */
+  vmDiskPaths(id: number): Promise<string[]>;
+  /** Deletes the VM, stopping it and destroying its zvols, if it exists. */
+  deleteVm(name: string): Promise<void>;
+  /** Creates a zvol of `volsize` bytes. */
+  createVolume(name: string, volsize: number): Promise<void>;
+  /** Runs `vm.device.convert` from `source` to `destination` and waits for the job. */
+  convertDisk(source: string, destination: string): Promise<void>;
   close(): void;
 }
 
@@ -301,6 +335,7 @@ export async function connectAdmin(target: TrueNasTarget): Promise<Admin> {
     ...services(client),
     ...iscsi(client),
     ...nvmeof(client),
+    ...vms(client),
     ...capabilityReads(client),
     close: () => client.close(),
   };

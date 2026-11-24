@@ -1,0 +1,102 @@
+import { expect, it } from 'vitest';
+import { useJourney } from './journey';
+import { needs } from './needs';
+import { SYSTEM } from './session';
+import { useMachine } from './vm-fixture';
+
+/**
+ * Tier 4, the power journeys (journey.ts): vm_start, vm_restart and vm_stop,
+ * in that order, each planned, confirmed and read back off a real TrueNAS
+ * through vms_list and the suite's own client, on one machine the spec makes
+ * (vm-fixture.ts). A guest needs no operating system to start and stop: the
+ * machine has a blank disk and sits in its firmware. Nothing in it answers
+ * an ACPI shutdown, so the restart's stop half forces it after the machine's
+ * 10-second `shutdown_timeout`, inside the tool's 30-second watch; the
+ * suite's client sees a new process. The stop is forced. Each test starts
+ * where the last left the machine. Teardown deletes it, stopping it where a
+ * test failed with it running, then its dataset.
+ */
+
+needs('virtualization', 'pool').describe('vm_start, vm_restart and vm_stop on a real TrueNAS system', () => {
+  const journey = useJourney();
+  const machine = useMachine(journey, 'vmpw');
+
+  it('vm_start plans without starting, then starts the stopped machine', async () => {
+    const admin = journey.admin();
+    const id = machine.id();
+    const { value } = await journey.actThenRead({
+      tool: 'vm_start',
+      args: { id },
+      planned: async (plan) => {
+        expect(plan).toContain(`- [${SYSTEM}] Start the virtual machine "${machine.name}" (id ${id}).`);
+        expect(plan).toContain('Its state read as `STOPPED`');
+        expect(plan).toContain('Overcommit is off');
+        expect(await admin.vm(machine.name)).toMatchObject({ state: 'STOPPED' });
+      },
+      reads: { id, state: 'RUNNING' },
+    });
+
+    expect(value).toMatchObject({
+      vm_id: id,
+      previously_state: 'STOPPED',
+      resulting_state: 'RUNNING',
+      changed: true,
+      requested_overcommit: false,
+    });
+    expect(await admin.vm(machine.name)).toMatchObject({ state: 'RUNNING', pid: expect.any(Number) });
+  });
+
+  it('vm_restart plans without restarting, then brings the machine back up in a new process', async () => {
+    const admin = journey.admin();
+    const id = machine.id();
+    const before = await admin.vm(machine.name);
+    expect(before).toMatchObject({ state: 'RUNNING', pid: expect.any(Number) });
+    const { value } = await journey.actThenRead({
+      tool: 'vm_restart',
+      args: { id },
+      planned: async (plan) => {
+        expect(plan).toContain(`- [${SYSTEM}] Restart the virtual machine "${machine.name}" (id ${id}).`);
+        expect(plan).toContain('THE STOP HALF FORCES AFTER THE TIMEOUT');
+        expect(await admin.vm(machine.name)).toEqual(before);
+      },
+      reads: { id, state: 'RUNNING' },
+    });
+
+    expect(value).toMatchObject({
+      vm_id: id,
+      previously_state: 'RUNNING',
+      resulting_state: 'RUNNING',
+      ended: true,
+      succeeded: true,
+    });
+    const after = await admin.vm(machine.name);
+    expect(after).toMatchObject({ state: 'RUNNING', pid: expect.any(Number) });
+    expect(after?.pid).not.toBe(before?.pid);
+  });
+
+  it('vm_stop plans without stopping, then forces the running machine off', async () => {
+    const admin = journey.admin();
+    const id = machine.id();
+    const { value } = await journey.actThenRead({
+      tool: 'vm_stop',
+      args: { id, force: true },
+      planned: async (plan) => {
+        expect(plan).toContain(`- [${SYSTEM}] Stop the virtual machine "${machine.name}" (id ${id}).`);
+        expect(plan).toContain('THIS DESTROYS THE DOMAIN IMMEDIATELY');
+        expect(await admin.vm(machine.name)).toMatchObject({ state: 'RUNNING' });
+      },
+      reads: { id, state: 'STOPPED' },
+    });
+
+    expect(value).toMatchObject({
+      vm_id: id,
+      previously_state: 'RUNNING',
+      resulting_state: 'STOPPED',
+      changed: true,
+      requested_force: true,
+      ended: true,
+      succeeded: true,
+    });
+    expect(await admin.vm(machine.name)).toMatchObject({ state: 'STOPPED' });
+  });
+});

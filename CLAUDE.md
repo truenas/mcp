@@ -83,7 +83,8 @@ Inspector) and `test:hosts`.
   `TN_HOST`, `TN_USERNAME` and `TN_API_KEY` (`TN_ALLOW_SELF_SIGNED=1` for a
   self-signed certificate); without them every test skips and says so. A spec
   that writes makes datasets only in the test pool, never a boot pool, names
-  everything it makes `truenas-mcp-e2e-…` and removes it in teardown; the
+  everything it makes `truenas-mcp-e2e-…` (a VM, which takes no `-`,
+  `truenas_mcp_e2e_…` through `e2eVmName`) and removes it in teardown; the
   create journeys share that through `tests/truenas/journey.ts`. The test
   pool is the one `TN_TEST_POOL` names or, without it, one the run makes
   with `pool_create` on two unused disks (`ensureTestPool`), which erases

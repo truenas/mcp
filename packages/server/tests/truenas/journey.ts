@@ -46,6 +46,15 @@ export function e2eName(tag: string): string {
   return `${E2E_PREFIX}${tag}-${Date.now().toString(36)}`;
 }
 
+/**
+ * `e2eName` for a virtual machine, `truenas_mcp_e2e_<tag>_<time>`: the
+ * middleware takes only letters, digits and `_` in a VM's name, as read from
+ * its source (unconfirmed).
+ */
+export function e2eVmName(tag: string): string {
+  return e2eName(tag).replace(/-/g, '_');
+}
+
 const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
 /**
