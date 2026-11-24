@@ -10,8 +10,9 @@ import { SYSTEM } from './session';
  * applications; app_install installs the catalog's second-newest version of
  * a small app, or its only one; app_stop and app_start stop and start it, and
  * app_logs reads its containers' output; app_upgrade moves it to the newest
- * version and app_rollback back again, and both skip, saying so, where the
- * catalog lists one version. Each test starts where the last left the app.
+ * version and app_rollback back again, and both need `older-app-version`,
+ * which no system has today (capabilities.ts). Each test starts where the
+ * last left the app.
  * apps_pool_set only chooses a pool where none is, so on a system whose
  * applications already use one it skips, saying so, and the rest run only
  * where that pool is the test pool. Teardown deletes the app with its images
@@ -36,8 +37,6 @@ needs('pool').describe('the app journeys on a real TrueNAS system', () => {
   let train = '';
   let older = '';
   let newer = '';
-  /** Why app_upgrade and app_rollback skip: the catalog keeps only the newest version of most apps. */
-  let noOlder: string | null = null;
 
   journey.created({
     what: 'the applications pool',
@@ -104,9 +103,6 @@ needs('pool').describe('the app journeys on a real TrueNAS system', () => {
       train = catalog.train;
       [newer] = catalog.versions;
       older = catalog.versions[1] ?? newer;
-      if (catalog.versions[1] === undefined) {
-        noOlder = `the catalog lists one version of ${CATALOG_APP}, ${newer}, so there is no older version to move between`;
-      }
 
       const { value, row } = await journey.actThenRead({
         tool: 'app_install',
@@ -186,13 +182,10 @@ needs('pool').describe('the app journeys on a real TrueNAS system', () => {
     SLOW_MS,
   );
 
-  needs('egress').it(
+  needs('egress', 'older-app-version').it(
     'app_upgrade plans without upgrading, then moves the app to the newest version',
     async (context) => {
       needApp(context);
-      if (noOlder !== null) {
-        context.skip(noOlder);
-      }
       const admin = journey.admin();
       const { value } = await journey.actThenRead({
         tool: 'app_upgrade',
@@ -212,13 +205,10 @@ needs('pool').describe('the app journeys on a real TrueNAS system', () => {
     SLOW_MS,
   );
 
-  needs('egress').it(
+  needs('egress', 'older-app-version').it(
     'app_rollback plans without rolling back, then moves the app back to the version it ran',
     async (context) => {
       needApp(context);
-      if (noOlder !== null) {
-        context.skip(noOlder);
-      }
       const admin = journey.admin();
       const { value } = await journey.actThenRead({
         tool: 'app_rollback',

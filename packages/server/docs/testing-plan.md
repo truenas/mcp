@@ -198,6 +198,7 @@ and provides the answers to every spec:
 | `nvmeof` | `TN_NVMEOF=1` declares it, and `nvmet.global.config` answers: nothing the middleware reports says whether NVMe-oF works on a system |
 | `egress` | the system reaches Docker Hub (`app.image.dockerhub_rate_limit` answers with no error); the app catalog, on GitHub, is not checked separately |
 | `containers` | `container.query` answers: the suite makes and removes containers through `container.*`, which TrueNAS 26 added |
+| `older-app-version` | never, today: an app installed below the catalog's newest version, for `app_upgrade` and `app_rollback` to move between, which no system can offer (see the app journeys) |
 
 A read that fails or takes over 20 seconds makes its capability missing,
 naming the failure; it never fails the run. A spec or a single test declares
@@ -497,10 +498,15 @@ beyond what the tools do, and reads every change back
   for `RUNNING`, which `apps_list` shows too. `app_logs` then reads lines
   from its containers.
 - `app_upgrade` moves it to the newest version and `app_rollback` back to the
-  one it ran; `apps_list` shows each version. The TrueNAS catalog keeps only
-  the newest version of each app (one version directory per app in
-  truenas/apps), so where the catalog lists one version both skip, saying
-  so: there is no older version to install and move between.
+  one it ran; `apps_list` shows each version. Both need `older-app-version`,
+  which is missing on every system, so both skip and the run's last lines
+  say why. No system can install an app below the catalog's newest version:
+  the TrueNAS catalog keeps one version of each app (one version directory
+  per app in truenas/apps); `catalog.update` takes only the trains, with the
+  catalog's repository and branch fixed in the middleware, so it cannot be
+  pinned to an older commit; and `app.create` refuses a version
+  `catalog.get_app_details` does not list. Making the version available by
+  editing the appliance's catalog clone over ssh is truenas-mcp#147.
 
 Teardown deletes the app with its images and volumes, then clears the
 applications' pool where the spec chose it. All but `apps_pool_set` need

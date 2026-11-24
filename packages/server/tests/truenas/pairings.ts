@@ -15,7 +15,15 @@
  */
 
 /** The capability names of tier 4 (truenas-mcp#115). */
-export type Need = 'appliance' | 'pool' | 'virtualization' | 'ha' | 'nvmeof' | 'egress' | 'containers';
+export type Need =
+  | 'appliance'
+  | 'pool'
+  | 'virtualization'
+  | 'ha'
+  | 'nvmeof'
+  | 'egress'
+  | 'containers'
+  | 'older-app-version';
 
 export interface Readable {
   read: string;
@@ -208,8 +216,8 @@ export const PAIRINGS: Record<string, Pairing> = {
   },
   certificate_csr_create: { read: 'certificates_list', field: '[].name', needs: [] },
   app_install: { read: 'apps_list', field: '[].name', needs: APP },
-  app_upgrade: { read: 'apps_list', field: '[].version', key: 'name', needs: APP },
-  app_rollback: { read: 'apps_list', field: '[].version', key: 'name', needs: APP },
+  app_upgrade: { read: 'apps_list', field: '[].version', key: 'name', needs: [...APP, 'older-app-version'] },
+  app_rollback: { read: 'apps_list', field: '[].version', key: 'name', needs: [...APP, 'older-app-version'] },
   app_start: { read: 'apps_list', field: '[].state', key: 'name', needs: APP },
   app_stop: { read: 'apps_list', field: '[].state', key: 'name', needs: APP },
   apps_pool_set: { read: 'app_engine_status', field: 'apps_pool', needs: POOL },

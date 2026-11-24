@@ -18,7 +18,16 @@ import { readTestPool } from './test-pool';
  * capabilities.spec.ts checks it in `yarn test`.
  */
 
-export const CAPABILITIES = ['appliance', 'pool', 'virtualization', 'ha', 'nvmeof', 'egress', 'containers'] as const;
+export const CAPABILITIES = [
+  'appliance',
+  'pool',
+  'virtualization',
+  'ha',
+  'nvmeof',
+  'egress',
+  'containers',
+  'older-app-version',
+] as const;
 
 export type Capability = (typeof CAPABILITIES)[number];
 
@@ -176,6 +185,19 @@ async function containers(reads: CapabilityReads): Promise<Verdict> {
     : { present: true, how: 'container.query answers' };
 }
 
+/**
+ * An app installed below the catalog's newest version, for app_upgrade and
+ * app_rollback to move between. No system offers one: the official catalog
+ * keeps one version per app, and the middleware neither pins its catalog to an
+ * older commit nor creates an app at a version the catalog does not list.
+ */
+const OLDER_APP_VERSION: Verdict = {
+  present: false,
+  why:
+    'the TrueNAS catalog (truenas/apps) keeps only the newest version of each app, and the middleware can neither ' +
+    'pin it to an older commit nor create an app at a version it does not list, so no app can start below the newest',
+};
+
 function fromEnvironment(env: NodeJS.ProcessEnv, isOnPath: (command: string) => boolean): Pick<Capabilities, 'appliance' | 'pool'> {
   const plan = resetPlan(env, isOnPath);
   const appliance: Verdict =
@@ -200,9 +222,10 @@ function fromEnvironment(env: NodeJS.ProcessEnv, isOnPath: (command: string) => 
 
 /**
  * Works out every capability: `appliance` and `pool` from the environment,
- * the rest from the system through `reads`, which is null where no system is
- * named or it could not be reached (`unreachable` says why). A read that fails
- * makes its capability missing, naming the failure; it never fails the run.
+ * `older-app-version` as missing on every system, the rest from the system
+ * through `reads`, which is null where no system is named or it could not be
+ * reached (`unreachable` says why). A read that fails makes its capability
+ * missing, naming the failure; it never fails the run.
  */
 export async function detectCapabilities(options: {
   env: NodeJS.ProcessEnv;
@@ -215,7 +238,15 @@ export async function detectCapabilities(options: {
   if (reads === null) {
     const why = options.unreachable ?? 'no TrueNAS system named';
     const none: Verdict = { present: false, why };
-    return { ...local, virtualization: none, ha: none, nvmeof: none, egress: none, containers: none };
+    return {
+      ...local,
+      virtualization: none,
+      ha: none,
+      nvmeof: none,
+      egress: none,
+      containers: none,
+      'older-app-version': none,
+    };
   }
   const [virt, pair, nvme, out, incus] = await Promise.all([
     virtualization(reads),
@@ -224,7 +255,15 @@ export async function detectCapabilities(options: {
     egress(reads),
     containers(reads),
   ]);
-  return { ...local, virtualization: virt, ha: pair, nvmeof: nvme, egress: out, containers: incus };
+  return {
+    ...local,
+    virtualization: virt,
+    ha: pair,
+    nvmeof: nvme,
+    egress: out,
+    containers: incus,
+    'older-app-version': OLDER_APP_VERSION,
+  };
 }
 
 /**

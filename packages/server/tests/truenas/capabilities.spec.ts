@@ -34,6 +34,12 @@ const ALL_PRESENT: Capabilities = {
   nvmeof: PRESENT,
   egress: PRESENT,
   containers: PRESENT,
+  'older-app-version': PRESENT,
+};
+
+const NO_OLDER_APP_VERSION = {
+  present: false,
+  why: expect.stringContaining('the TrueNAS catalog (truenas/apps) keeps only the newest version of each app'),
 };
 
 describe('readRequired', () => {
@@ -50,7 +56,7 @@ describe('readRequired', () => {
 
   it('fails on an unknown name, naming it and the known ones', () => {
     expect(() => readRequired({ TN_REQUIRE: 'appliance,gpu' })).toThrow(
-      /TN_REQUIRE names "gpu", which is no capability; known: appliance, pool, virtualization, ha, nvmeof, egress, containers/,
+      /TN_REQUIRE names "gpu", which is no capability; known: appliance, pool, virtualization, ha, nvmeof, egress, containers, older-app-version/,
     );
   });
 });
@@ -93,13 +99,15 @@ describe('a missing capability nobody required', () => {
 });
 
 describe('detectCapabilities', () => {
-  it('finds each capability present on an appliance that answers every read', async () => {
+  it('finds each capability but older-app-version present on an appliance that answers every read', async () => {
     const found = await detectCapabilities({
       env: { ...TARGET_ENV, TN_BASELINE: 'keyed', TN_NVMEOF: '1' },
       isOnPath: onPath,
       reads: reads(),
     });
-    expect(Object.entries(found).filter(([, verdict]) => !verdict.present)).toEqual([]);
+    expect(Object.entries(found).filter(([, verdict]) => !verdict.present)).toEqual([
+      ['older-app-version', NO_OLDER_APP_VERSION],
+    ]);
     expect(found.appliance).toEqual({ present: true, how: 'it reverts to TN_BASELINE keyed' });
     expect(found.pool).toEqual({ present: true, how: 'the run creates one (an appliance)' });
   });
@@ -128,6 +136,7 @@ describe('detectCapabilities', () => {
       nvmeof: { present: false, why: expect.stringContaining('TN_NVMEOF=1 not set') },
       egress: { present: false, why: 'the system did not reach Docker Hub: Name or service not known' },
       containers: { present: false, why: 'container.query failed: [ENOMETHOD] Method "query" not found in "container"' },
+      'older-app-version': NO_OLDER_APP_VERSION,
     });
   });
 
@@ -161,7 +170,7 @@ describe('detectCapabilities', () => {
       reads: null,
     });
     expect(found.appliance.present).toBe(true);
-    for (const name of ['pool', 'virtualization', 'ha', 'nvmeof', 'egress', 'containers'] as const) {
+    for (const name of ['pool', 'virtualization', 'ha', 'nvmeof', 'egress', 'containers', 'older-app-version'] as const) {
       expect(found[name]).toEqual({ present: false, why: 'no TrueNAS system named' });
     }
     const unreachable = await detectCapabilities({
@@ -197,6 +206,7 @@ describe('formatCapabilities', () => {
       '  present  nvmeof — test',
       '  MISSING  egress — no internet; 1 test skipped for it',
       '  present  containers — test',
+      '  present  older-app-version — test',
     ]);
   });
 });
