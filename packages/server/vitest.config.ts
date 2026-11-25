@@ -22,10 +22,11 @@ export default defineConfig({
     // and plan-render.spec.ts decides when a collapsed elicitation still counts
     // as shown. tests/truenas/api-key.spec.ts, capabilities.spec.ts,
     // list-reporter.spec.ts, older-app-version.spec.ts, pairings.spec.ts,
-    // sweep.spec.ts, test-pool.spec.ts, reset.spec.ts and uptime.spec.ts
-    // likewise need no system: they check how the tier-4 key bootstrap hands
-    // the key over, which capabilities a run has and requires, how the run's
-    // output reads, how the catalog gets an older app version, that every
+    // sweep.spec.ts, test-pool.spec.ts, reset.spec.ts, tool-coverage.spec.ts
+    // and uptime.spec.ts likewise need no system: they check how the tier-4
+    // key bootstrap hands the key over, which capabilities a run has and
+    // requires, how the run's output reads, what it did to each mutating
+    // tool, how the catalog gets an older app version, that every
     // mutating tool has a read tool and a tier-4 spec or a reason, what the
     // read-only sweep calls, skips and counts as passing, that the suite
     // refuses to write to a boot pool and when it may create a pool, when the
@@ -43,6 +44,7 @@ export default defineConfig({
       'tests/truenas/reset.spec.ts',
       'tests/truenas/sweep.spec.ts',
       'tests/truenas/test-pool.spec.ts',
+      'tests/truenas/tool-coverage.spec.ts',
       'tests/truenas/uptime.spec.ts',
     ],
     coverage: {

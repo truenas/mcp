@@ -116,6 +116,8 @@ Inspector) and `test:hosts`.
   change, or why none can, and until a tier-4 spec calls it or `UNTESTED`
   there says why none does; a create journey reads its change back through
   that read tool (`actThenRead` in `journey.ts`) and through `admin.ts`.
+  A run ends by listing each mutating tool as changed, planned only, skipped
+  or not reached, from what the journeys record (`tool-coverage.ts`).
 - **Coverage floors are in each package's `vitest.config.ts`**: a global
   branches and statements floor, and per-file floors on the safety-model files.
   They are raised by hand in the pull request that raises the coverage and

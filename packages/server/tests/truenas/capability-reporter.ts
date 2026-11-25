@@ -8,7 +8,7 @@ import { CAPABILITIES_KEY, type Capability, formatCapabilities } from './capabil
  * around it, declared through needs.ts.
  */
 
-function declaredNeeds(test: TestCase): Capability[] {
+export function declaredNeeds(test: TestCase): Capability[] {
   let node: TestCase | TestSuite | TestModule = test;
   const found: Capability[] = [];
   while (node.type !== 'module') {

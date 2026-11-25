@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { type CallToolResult, ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js';
-import { afterAll, beforeAll, expect, inject } from 'vitest';
+import { afterAll, beforeAll, expect, inject, type TaskMeta } from 'vitest';
+import { getCurrentTest } from 'vitest/suite';
 import { resultsBlock } from '../helpers/results';
 import { type Admin, connectAdmin } from './admin';
 import { readTarget, skipReason } from './environment';
@@ -13,6 +14,7 @@ import { POOLED_BASELINE, onPath, resetPlan, resetSystem, snapshotSystem } from 
 import { SYSTEM, assertBuilt, auditHolds, childEnv, collect, distCli, text, writeConfig } from './session';
 import { checkResult } from './sweep';
 import { CREATED_POOL_KEY, pooledMarker, readTestPool } from './test-pool';
+import { type ToolOutcome, recordOutcome } from './tool-coverage';
 
 /**
  * What the tier-4 create journeys share (dataset-create.spec.ts and its
@@ -23,7 +25,10 @@ import { CREATED_POOL_KEY, pooledMarker, readTestPool } from './test-pool';
  * session of the built dist/cli.js with `requireElicitation: false`. A
  * journey with `approval: 'elicitation'` takes the default path instead: a
  * client that advertises elicitation, a config that leaves the setting unset,
- * and the plan approved in the one call that executes it.
+ * and the plan approved in the one call that executes it. Each tool a
+ * journey plans, and each it changes the system with, is recorded on the
+ * test, or on the suite whose hook called it, for the run's last lines
+ * (tool-coverage.ts).
  */
 
 /**
@@ -98,7 +103,7 @@ export interface Created {
  * read the pool off the system, on exactly the disks the plan named. It takes
  * the first two unused disks as one mirror.
  */
-export async function ensureTestPool(admin: Admin, dir: string): Promise<boolean> {
+export async function ensureTestPool(admin: Admin, dir: string, owner?: Owner): Promise<boolean> {
   if (!('target' in read) || testPool === null || !('create' in testPool)) {
     return false;
   }
@@ -115,7 +120,7 @@ export async function ensureTestPool(admin: Admin, dir: string): Promise<boolean
   const disks = free.slice(0, 2);
   const names = disks.map((disk) => disk.name).sort();
   const { value, row } = await actThenRead(
-    { dir, target: read.target },
+    { dir, target: read.target, owner },
     {
       tool: 'pool_create',
       args: { name: testPoolName, layout: 'MIRROR', vdevs: [disks] },
@@ -226,7 +231,7 @@ export function useJourney(): Journey {
   let tlsBefore: string | undefined;
   const items: Created[] = [];
 
-  beforeAll(async () => {
+  beforeAll(async (suite) => {
     if (!('target' in read)) {
       throw new Error('unreachable: the describe skips without a target');
     }
@@ -244,7 +249,7 @@ export function useJourney(): Journey {
     const marker = appliance && testPool !== null && 'create' in testPool ? pooledMarker(testPoolName) : null;
     await resetSystem(marker !== null && existsSync(marker) ? POOLED_BASELINE : undefined);
     admin = await connectAdmin(read.target);
-    if ((await ensureTestPool(admin, dir)) && marker !== null) {
+    if ((await ensureTestPool(admin, dir, suite)) && marker !== null) {
       admin.close();
       admin = undefined;
       await snapshotSystem(POOLED_BASELINE);
@@ -320,7 +325,18 @@ export function useJourney(): Journey {
   };
 }
 
-type Where = { dir: string; target: Parameters<typeof writeConfig>[1] };
+/** What a tool's outcome is recorded on: the running test, or a suite whose hook made the call. */
+type Owner = { meta: TaskMeta };
+
+type Where = { dir: string; target: Parameters<typeof writeConfig>[1]; owner?: Owner };
+
+/** Records on the running test, or `where.owner`, that `tool` was planned or changed the system (tool-coverage.ts). */
+function record(where: Where, tool: string, outcome: ToolOutcome): void {
+  const owner = where.owner ?? getCurrentTest();
+  if (owner !== undefined) {
+    owner.meta.tools = recordOutcome(owner.meta.tools, tool, outcome);
+  }
+}
 
 /**
  * A session of dist/cli.js auditing to `auditPath`: with `requireElicitation:
@@ -402,6 +418,7 @@ async function decline(
     const audit = await auditHolds(auditPath, '"plan"');
     expect(audit).toContain('"plan"');
     expect(audit).not.toContain('"execute"');
+    record(where, tool, 'planned');
     return text(result);
   } finally {
     await client.close();
@@ -420,6 +437,7 @@ async function planOnly(
     const result = (await client.callTool({ name: tool, arguments: { ...args, systems: SYSTEM } })) as CallToolResult;
     const plan = text(result);
     if (plan.includes('Confirmation token (single-use, expires)')) {
+      record(where, tool, 'planned');
       return { plan };
     }
     const outcome = checkResult(result, SYSTEM, false);
@@ -491,6 +509,7 @@ async function actThenRead(
       approve === undefined
         ? await planThenConfirm(client, call, args, stderr)
         : { confirmed: (await approve(call.tool, args)).result, token: undefined };
+    record(where, call.tool, 'planned');
     const answer = text(confirmed);
     expect(confirmed.isError, `${answer}\n${stderr.text()}`).toBeUndefined();
     if (elicited) {
@@ -502,6 +521,7 @@ async function actThenRead(
       rows.map(({ system, status }) => ({ system, status })),
       answer,
     ).toEqual([{ system: SYSTEM, status: 'SUCCESS' }]);
+    record(where, call.tool, 'changed');
 
     const audit = (await auditHolds(auditPath, '"execute"'))
       .split('\n')

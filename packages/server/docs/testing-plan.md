@@ -263,7 +263,8 @@ listed under its suite, and a module that fails to load under its file; a
 journey's setup runs in its hooks, so that is how a spec usually fails. The
 tests a failed `beforeAll` kept from starting get no line and count as did
 not run. Then come the `Slow test file:` lines for files of five minutes or
-more, the capability summary, and the tally in Playwright's words (`N failed`,
+more, what the run did to each mutating tool (below), the capability
+summary, and the tally in Playwright's words (`N failed`,
 `N interrupted` and `N flaky` each with their tests, `N skipped`, `N did not
 run`, `N passed (duration)`, and `N errors were not a part of any test` when
 there were any). A spec's own console output passes through as written.
@@ -271,6 +272,31 @@ The revert's lines and each spec's `NODE_TLS_REJECT_UNAUTHORIZED` warning still
 fall between the test lines: they come from processes the reporter does not own.
 `tests/truenas/list-reporter.spec.ts` checks the format, and a nested vitest
 run over `tests/truenas/fixtures/list-reporter/`, in `yarn test`.
+
+**What the run did to each tool.** That a spec calls a mutating tool
+(`pairings.spec.ts`) does not mean a run reached it, so the run also prints
+a count and one line per mutating tool in the catalog, the least covered
+first (`tool-reporter.ts`, the lines in `tool-coverage.ts`), for example:
+
+```
+tier 4 mutating tools: 53 changed the system, 1 planned only, 4 skipped, 1 not reached
+  skipped             alerts_dismiss — the system has raised no alert it reports as not one-shot, …
+  planned only        system_update_apply — also skipped: …
+  changed the system  pool_scrub_run — also skipped: the scrub had finished before it could be paused, …
+```
+
+A journey records each tool it planned (`planOnly`, `decline`, or the plan
+of an `actThenRead`) and each whose confirmed call returned `SUCCESS` on
+the test, or on the suite where a hook made the call, as `ensureTestPool`
+does. A tool is `changed the system` where any test recorded a change,
+`planned only` where tests recorded only plans, `skipped` where neither but
+a test whose source calls it skipped, and `not reached` where its tests
+failed or never started. Each line also gives the reason every skipped test
+that calls the tool gave, or the capability it lacked, so a variant that
+skipped beside one that ran, such as a scrub's pause, is seen too. A test's
+source runs from its line to the next test or suite in its file.
+`tests/truenas/tool-coverage.spec.ts` checks it, and a nested vitest run
+over `tests/truenas/fixtures/tool-reporter/`, in `yarn test`.
 
 **From a password to a key.** An appliance hands out `TN_PASSWORD`, not a
 key, so `yarn workspace @truenas/mcp run truenas:key` runs before the suite
@@ -389,8 +415,10 @@ agent confirms it. It also fails when no tier-4 spec calls a mutating tool
 (any `tests/truenas/*.spec.ts` that `yarn test` does not run, and
 `journey.ts`, which calls `pool_create`), unless `UNTESTED` in `pairings.ts`
 lists it with the reason; and when a tool listed there is called after all.
-A call is the tool named as an `actThenRead`'s `tool`, `planOnly`'s first
-argument or a `callTool`'s `name`, outside a comment line.
+A call is the tool named as an `actThenRead`'s `tool`, `planOnly`'s or
+`decline`'s first argument or a `callTool`'s `name`, outside a comment line.
+Whether a run reached each one is in the run's own last lines (see What the
+run did to each tool).
 
 - `dataset_create` makes a filesystem dataset under the pool.
 - `smb_share_create` shares a dataset the spec makes. TrueNAS refuses an SMB
@@ -817,6 +845,25 @@ before that first spec. On a failure it uploads the appliance's console, boot
 report and middleware errors, as cui does. There is no lease to release and
 no key to delete: the appliance lives and dies with its runner, and the
 runner's deletion is the release.
+
+**What no workflow runs.** These calls skip on every appliance run, and no
+other workflow makes them; each run's per-tool lines say so with the reason:
+
+- `nvmeof_subsystem_create` and `nvmeof_subsystem_update`: the runner lacks
+  `nvmeof`, which only `TN_NVMEOF=1` declares.
+- `disk_identify` lighting a disk: the runner's VM has no enclosure slot, so
+  only the plan's refusal runs, and the tool reads `skipped`.
+- `system_update_apply`: never confirmed, by design, and planned only where
+  the train has an update; otherwise it skips.
+- `alerts_dismiss` and `alerts_restore`: a fresh appliance has raised no
+  alert that is not one-shot, and no API call raises one (the middleware's
+  `alert.*` methods list, dismiss and restore). Whether the degraded mirror
+  `pool_device_set_online` leaves for a moment raises one in time is
+  unconfirmed.
+- `pool_scrub_run`'s `PAUSE` and `STOP`: a scrub of the run's two-disk pool
+  has usually finished before the pause, and nothing the suite does slows it.
+  `START` changes the system on every run, so the tool reads `changed the
+  system`, its line naming the skip.
 
 ## Coverage policy
 

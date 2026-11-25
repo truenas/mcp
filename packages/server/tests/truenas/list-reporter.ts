@@ -12,11 +12,13 @@ import {
   tallyLines,
   titlePath,
 } from './list-format';
+import { skippedOnPurpose, suiteFailed, toolCoverageLines } from './tool-reporter';
 
 /**
  * Tier 4's console output (list-format.ts has the lines): a header, one line
- * per test as it finishes, then every failure in full, the slow files, the
- * capability summary (capability-reporter.ts) and the tally. A failed
+ * per test as it finishes, then every failure in full, the slow files, what
+ * the run did to each mutating tool (tool-reporter.ts), the capability
+ * summary (capability-reporter.ts) and the tally. A failed
  * beforeAll or afterAll is listed under its suite, and a module that failed
  * to load under its file. A test vitest skipped because its suite's beforeAll
  * failed never started, so it is counted as did not run and gets no line; one
@@ -47,23 +49,6 @@ function readSource(file: string): string | undefined {
   } catch {
     return undefined;
   }
-}
-
-/** True when a suite around the test, or its module, reported an error: a hook failed. */
-function suiteFailed(test: TestCase): boolean {
-  let node: TestSuite | TestModule = test.parent;
-  while (node.type !== 'module') {
-    if (node.errors().length > 0) {
-      return true;
-    }
-    node = node.parent;
-  }
-  return node.errors().length > 0;
-}
-
-/** True for `it.skip`, `skipIf`, `needs(...)` and `describe.skip`; a test a failed beforeAll kept from starting is still `run`. */
-function skippedOnPurpose(test: TestCase): boolean {
-  return test.options.mode === 'skip' || test.options.mode === 'todo';
 }
 
 /** Failures in document order: a module's own errors, a suite's hook errors, a failed test. */
@@ -140,6 +125,7 @@ export default class ListReporter implements Reporter {
     all.forEach((failure, at) => this.printAll(failureBlock(at + 1, failure, readSource)));
     const files = modules.map((module) => ({ file: titlePath(module.moduleId, undefined, []), durationMs: module.diagnostic().duration }));
     this.printAll(slowFiles(files, SLOW_FILE_MS, SLOW_FILE_MAX));
+    this.printAll(['', ...toolCoverageLines(modules), '']);
     new CapabilityReporter().onTestRunEnd(modules);
     const unreported = modules.flatMap((module) => [...module.children.allTests()]).filter((test) => !this.printed.has(test.id));
     const interrupted = unreported.filter((test) => test.result().state === 'pending' && this.ready.has(test.id));

@@ -3,6 +3,7 @@ import { createDefaultCatalog, Role } from '@truenas/mcp-base';
 import { describe, expect, it } from 'vitest';
 import unitConfig from '../../vitest.config';
 import { PAIRINGS, UNTESTED, readPairing, rowShowing, splitField } from './pairings';
+import { callsTool, withoutComments } from './tool-coverage';
 
 const tools = createDefaultCatalog().list(Role.Full);
 const mutating = tools.filter((tool) => tool.mutating).map((tool) => tool.name);
@@ -10,19 +11,15 @@ const readOnly = new Set(tools.filter((tool) => !tool.mutating).map((tool) => to
 
 // The tier-4 specs are those `yarn test` does not also run; journey.ts is
 // read with them because its ensureTestPool is what calls pool_create. A tool
-// counts as called where it is the `tool` of an actThenRead, the first
-// argument of planOnly, or the `name` of a callTool, outside a comment line.
+// counts as called where callsTool (tool-coverage.ts) finds it outside a
+// comment line. Whether a run reached it is the run's own last lines.
 const here = new URL('.', import.meta.url);
 const unitSpecs = new Set(unitConfig.test?.include ?? []);
 const callers = readdirSync(here).filter(
   (name) => (name.endsWith('.spec.ts') && !unitSpecs.has(`tests/truenas/${name}`)) || name === 'journey.ts',
 );
-const tier4Source = callers
-  .flatMap((name) => readFileSync(new URL(name, here), 'utf8').split('\n'))
-  .filter((line) => !/^\s*(\/\/|\/?\*)/.test(line))
-  .join('\n');
-const calledInTier4 = (tool: string): boolean =>
-  new RegExp(`(\\btool: |\\bplanOnly\\(|\\bname: )['"]${tool}['"]`).test(tier4Source);
+const tier4Source = withoutComments(callers.map((name) => readFileSync(new URL(name, here), 'utf8')).join('\n'));
+const calledInTier4 = (tool: string): boolean => callsTool(tier4Source, tool);
 
 describe('PAIRINGS', () => {
   it('has an entry for every mutating tool in the catalog, and for nothing else', () => {
