@@ -3,6 +3,8 @@ import { of, throwError } from 'rxjs';
 import { failingSystem, fakeSystem } from '@/testing/fake-systems';
 import { datasetCreate, listDatasets } from '@/tools/storage';
 
+const GIB = 1024 ** 3;
+
 describe('dataset_create', () => {
   /** The parent row, as `pool.dataset.query` answers for it. */
   const projects = (over: Record<string, unknown> = {}) => ({
@@ -121,14 +123,29 @@ describe('dataset_create', () => {
       expect(normalize({ share_type: 'APPS' })).toEqual({ name: 'tank/projects/new', share_type: 'APPS' });
       expect(() => normalize({ comments: 3 })).toThrow('"comments" must be text');
       expect(() => normalize({ recordsize: '' })).toThrow('"recordsize" must be a size');
-      expect(normalize({ quota_bytes: 0, refquota_bytes: 1024, share_type: 'SMB', comments: '', recordsize: '1M' })).toEqual({
+      expect(normalize({ quota_bytes: 0, refquota_bytes: GIB, share_type: 'SMB', comments: '', recordsize: '1M' })).toEqual({
         name: 'tank/projects/new',
         comments: '',
         recordsize: '1M',
         quota_bytes: 0,
-        refquota_bytes: 1024,
+        refquota_bytes: GIB,
         share_type: 'SMB',
       });
+    });
+
+    it('refuses a limit under 1 GiB other than 0, which TrueNAS refuses on a create', async () => {
+      for (const key of ['quota_bytes', 'refquota_bytes']) {
+        const kind = key.replace('_bytes', '');
+        for (const small of [1, 536870912, GIB - 1]) {
+          expect(() => normalize({ [key]: small })).toThrow(
+            `TrueNAS refuses a \`${kind}\` under ${GIB} bytes (1 GiB) on a new dataset (read from the TrueNAS ` +
+              'implementation, not this API surface). Pass 0 for no limit, or 1073741824 or more',
+          );
+        }
+        await expect(plan({ [key]: 536870912 })).rejects.toThrow(`"${key}" is 536870912 bytes (512 MiB)`);
+        expect(normalize({ [key]: GIB })).toEqual({ name: 'tank/projects/new', [key]: GIB });
+        expect(normalize({ [key]: 0 })).toEqual({ name: 'tank/projects/new', [key]: 0 });
+      }
     });
 
     it('refuses atime beside the share types whose preset sets it off', () => {
@@ -167,11 +184,11 @@ describe('dataset_create', () => {
 
   describe('plan', () => {
     it('is one create step sending type FILESYSTEM and only what was passed', async () => {
-      const steps = await plan({ compression: 'LZ4', quota_bytes: 2048, share_type: 'NFS' });
+      const steps = await plan({ compression: 'LZ4', quota_bytes: 2 * GIB, share_type: 'NFS' });
       expect(steps).toEqual([
         expect.objectContaining({
           method: 'pool.dataset.create',
-          params: [{ name: 'tank/projects/new', type: 'FILESYSTEM', compression: 'LZ4', quota: 2048, share_type: 'NFS' }],
+          params: [{ name: 'tank/projects/new', type: 'FILESYSTEM', compression: 'LZ4', quota: 2 * GIB, share_type: 'NFS' }],
         }),
       ]);
       const [bare] = await plan();
