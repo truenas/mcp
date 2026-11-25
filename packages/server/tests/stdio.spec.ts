@@ -6,7 +6,12 @@ import type { Stream } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { LATEST_PROTOCOL_VERSION, type CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import {
+  ElicitRequestSchema,
+  LATEST_PROTOCOL_VERSION,
+  type CallToolResult,
+  type ElicitResult,
+} from '@modelcontextprotocol/sdk/types.js';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { resultsBlock } from './helpers/results';
 
@@ -80,15 +85,25 @@ function writeConfig(options: ConfigOptions = {}): { configPath: string; auditPa
 
 /** Connects an SDK client to a freshly spawned fixture; close() ends the
  * session and the child. The session e2e test below keeps its hand-rolled
- * transport because it exercises SIGTERM shutdown and reads stderr. */
-async function connectSession(args: string[]): Promise<{ client: Client; close(): Promise<void> }> {
+ * transport because it exercises SIGTERM shutdown and reads stderr. Given
+ * `onElicit`, the client advertises elicitation and answers with it. */
+async function connectSession(
+  args: string[],
+  onElicit?: (message: string) => ElicitResult,
+): Promise<{ client: Client; close(): Promise<void> }> {
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [fixture, ...args],
     env: childEnv(),
     stderr: 'pipe',
   });
-  const client = new Client({ name: 'tier2-suite', version: '0.0.0' }, {});
+  const client = new Client(
+    { name: 'tier2-suite', version: '0.0.0' },
+    onElicit ? { capabilities: { elicitation: {} } } : {},
+  );
+  if (onElicit) {
+    client.setRequestHandler(ElicitRequestSchema, (request) => onElicit(request.params.message));
+  }
   await client.connect(transport);
   // Drain stderr so a chatty child can never stall on a full pipe; the
   // tests using this helper assert nothing on it.
@@ -430,8 +445,99 @@ describe('multi-system fan-out', () => {
   }, 30_000);
 });
 
+interface AuditLine {
+  tool: string;
+  phase: string;
+  outcomes: { system: string; outcome: string }[];
+}
+
+function readAudit(auditPath: string): AuditLine[] {
+  return readFileSync(auditPath, 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as AuditLine);
+}
+
+describe('elicitation over stdio', () => {
+  const snapshot = { dataset: 'tank/data', name: 'before', systems: 'all' };
+
+  it('an accepted elicitation runs the change on every system within the same call, with no token in the result', async () => {
+    // requireElicitation left unset: the default, which this path must satisfy.
+    const { configPath, auditPath } = writeConfig({ systems: ['nas-a', 'nas-b'] });
+    const elicitations: string[] = [];
+    const session = await connectSession(['--config', configPath], (message) => {
+      elicitations.push(message);
+      return { action: 'accept', content: {} };
+    });
+    try {
+      const result = (await session.client.callTool({
+        name: 'snapshots_create',
+        arguments: snapshot,
+      })) as CallToolResult;
+
+      // One elicitation/create crossed the pipe, naming both systems' steps.
+      expect(elicitations).toHaveLength(1);
+      expect(elicitations[0]).toContain('Target systems: nas-a, nas-b');
+      expect(elicitations[0]).toContain('- [nas-a] Create snapshot "tank/data@before"');
+      expect(elicitations[0]).toContain('- [nas-b] Create snapshot "tank/data@before"');
+
+      expect(result.isError).toBeUndefined();
+      expect(parseResults(result)).toEqual([
+        { system: 'nas-a', status: 'SUCCESS', value: { created: 'tank/data@before' } },
+        { system: 'nas-b', status: 'SUCCESS', value: { created: 'tank/data@before' } },
+      ]);
+      // The token is minted for the server's own use and never reaches the model.
+      const body = (result.content[0] as { text: string }).text;
+      expect(body).not.toContain('Confirmation token');
+      expect(body).not.toContain('confirmation_token');
+
+      // One execute event, carrying one outcome per system.
+      await until(() => readFileSync(auditPath, 'utf8').includes('"execute"'));
+      const executes = readAudit(auditPath).filter(
+        (e) => e.tool === 'snapshots_create' && e.phase === 'execute',
+      );
+      expect(executes).toHaveLength(1);
+      expect(executes[0].outcomes).toEqual([
+        { system: 'nas-a', outcome: 'ok' },
+        { system: 'nas-b', outcome: 'ok' },
+      ]);
+    } finally {
+      await session.close();
+    }
+  }, 30_000);
+
+  it('a declined elicitation runs nothing and writes no execute event', async () => {
+    const { configPath, auditPath } = writeConfig({ systems: ['nas-a', 'nas-b'] });
+    let asked = 0;
+    const session = await connectSession(['--config', configPath], () => {
+      asked += 1;
+      return { action: 'decline' };
+    });
+    try {
+      const result = (await session.client.callTool({
+        name: 'snapshots_create',
+        arguments: snapshot,
+      })) as CallToolResult;
+      expect(asked).toBe(1);
+      const body = (result.content[0] as { text: string }).text;
+      expect(body).toContain('nothing was executed');
+      expect(body).not.toContain('"created"');
+      expect(body).not.toContain('Confirmation token');
+
+      // The call answers only after any execution it ran, so an execute event
+      // would already be recorded; the wait is for the sink's writes to land.
+      await until(() => readFileSync(auditPath, 'utf8').includes('"plan"'));
+      const events = readAudit(auditPath).filter((e) => e.tool === 'snapshots_create');
+      expect(events.some((e) => e.phase === 'plan')).toBe(true);
+      expect(events.some((e) => e.phase === 'execute')).toBe(false);
+    } finally {
+      await session.close();
+    }
+  }, 30_000);
+});
+
 describe('stdout purity (raw pipes)', () => {
-  it('stdout carries nothing but JSON-RPC frames for the whole session', async () => {
+  it('stdout carries nothing but JSON-RPC frames for the whole session, an elicitation exchange included', async () => {
     const { configPath } = writeConfig();
     const child = spawn(process.execPath, [fixture, '--config', configPath], {
       env: childEnv(),
@@ -442,6 +548,13 @@ describe('stdout purity (raw pipes)', () => {
     const stderr = collect(child.stderr);
     const exited = new Promise<void>((resolve) => child.on('close', () => resolve()));
     const stdout = (): string => Buffer.concat(out).toString();
+    // The complete frames so far; a trailing partial line is not one yet.
+    type Frame = { id?: number | string; method?: string; result?: unknown };
+    const frames = (): Frame[] =>
+      stdout()
+        .split('\n')
+        .slice(0, -1)
+        .map((line) => JSON.parse(line) as Frame);
 
     // Hand-rolled frames: this test must see the raw byte stream, which the
     // SDK transport would consume.
@@ -454,7 +567,7 @@ describe('stdout purity (raw pipes)', () => {
         method: 'initialize',
         params: {
           protocolVersion: LATEST_PROTOCOL_VERSION,
-          capabilities: {},
+          capabilities: { elicitation: {} },
           clientInfo: { name: 'raw', version: '0' },
         },
       }),
@@ -462,6 +575,29 @@ describe('stdout purity (raw pipes)', () => {
     child.stdin.write(frame({ jsonrpc: '2.0', method: 'notifications/initialized' }));
     child.stdin.write(frame({ jsonrpc: '2.0', id: 2, method: 'tools/list' }));
     await until(() => stdout().includes('"id":2'));
+
+    // A mutating call: the server asks over stdout, the client accepts, and
+    // the call's result follows on the same pipe.
+    child.stdin.write(
+      frame({
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: {
+          name: 'snapshots_create',
+          arguments: { dataset: 'tank/data', name: 'before', systems: 'all' },
+        },
+      }),
+    );
+    await until(() => frames().some((f) => f.method === 'elicitation/create'));
+    const request = frames().find((f) => f.method === 'elicitation/create');
+    expect(request, stdout()).toBeDefined();
+    child.stdin.write(
+      frame({ jsonrpc: '2.0', id: request?.id, result: { action: 'accept', content: {} } }),
+    );
+    await until(() => frames().some((f) => f.id === 3 && f.result !== undefined));
+    const called = frames().find((f) => f.id === 3 && f.result !== undefined);
+    expect(JSON.stringify(called?.result)).toContain('tank/data@before');
 
     child.kill('SIGTERM');
     await exited;
@@ -477,8 +613,11 @@ describe('stdout purity (raw pipes)', () => {
       const message = JSON.parse(line) as { jsonrpc?: string };
       expect(message.jsonrpc, line).toBe('2.0');
     }
-    // Both responses actually arrived through the pipe we audited.
+    // Every response, and the elicitation request, arrived through the pipe
+    // we audited.
     expect(stdout()).toContain('"id":1');
     expect(stdout()).toContain('"id":2');
+    expect(stdout()).toContain('"method":"elicitation/create"');
+    expect(called).toBeDefined();
   }, 30_000);
 });

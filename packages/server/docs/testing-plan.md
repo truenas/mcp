@@ -83,7 +83,11 @@ two suites under `tests/`, both run by `yarn test:dist` after `yarn build`:
 - `tests/stdio.spec.ts` (Phase 4) — the session e2e: a fixture running the
   exported `runServer` from `dist/` with a substituted `ClientFactory`
   (the Phase 2 seam), driven by the MCP SDK `Client`, plus a raw-pipe test
-  auditing that stdout carries nothing but JSON-RPC frames.
+  auditing that stdout carries nothing but JSON-RPC frames, an
+  `elicitation/create` exchange included. A client advertising elicitation,
+  with `requireElicitation` unset, accepts a two-system plan, which runs on
+  both systems in the same call with no token in its answer, and declines
+  one, which runs nothing and writes no `execute` event.
 
 ### Tier 3 — suite complete; nightly passing for Claude Code only
 
@@ -107,8 +111,8 @@ Where it stands, as of 2026-11-25:
   CPU it never made the tool call in time with the ~67k-token catalog
   prompt. It was verified by hand on 2026-08-10 and has not passed in CI.
 - **Every elicitation is declined.** No tier-3 test accepts one, so an
-  approved change through a real host is checked only in tier 1, in process
-  (truenas-mcp#158, #159).
+  approved change is checked only without a real host: in tier 1, in
+  process, and in tier 2, over real stdio (truenas-mcp#158, #159).
 
 ### Multi-system — covered at every tier
 
