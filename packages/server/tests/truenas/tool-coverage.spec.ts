@@ -92,6 +92,7 @@ describe('toolCoverage', () => {
 });
 
 describe('toolCoverageLines in a vitest run', () => {
+  // Starts a vitest run of its own, which outlasts the default timeout on a loaded runner.
   it('reads what tests and hooks recorded, and why each test calling a tool skipped', async () => {
     let lines: string[] = [];
     const root = fileURLToPath(new URL('./fixtures/tool-reporter/', import.meta.url));
@@ -122,5 +123,5 @@ describe('toolCoverageLines in a vitest run', () => {
     expect(lines).toContain(
       '  changed the system  pool_scrub_run — also skipped: the scrub had finished before it could be paused',
     );
-  });
+  }, 30_000);
 });

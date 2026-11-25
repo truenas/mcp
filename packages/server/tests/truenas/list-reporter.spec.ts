@@ -126,6 +126,7 @@ describe('the end of the run', () => {
 });
 
 describe('ListReporter in a vitest run', () => {
+  // Starts a vitest run of its own, which outlasts the default timeout on a loaded runner.
   it('prints a line per test, a skip beside a failed hook, the hook failure among the failures, and the tally', async () => {
     const lines: string[] = [];
     const root = fileURLToPath(new URL('./fixtures/list-reporter/', import.meta.url));
@@ -157,5 +158,5 @@ describe('ListReporter in a vitest run', () => {
     expect(output).toMatch(
       /^ {2}3 failed\n.*> fails\n.*> beforeAll or afterAll hook\n.*unloadable\.fixture\.ts\n {2}3 skipped\n {2}1 did not run\n {2}1 passed \(.*\)$/m,
     );
-  });
+  }, 30_000);
 });
