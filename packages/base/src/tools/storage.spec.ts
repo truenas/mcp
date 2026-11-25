@@ -1193,6 +1193,30 @@ describe('dataset_set_quota', () => {
       });
     });
 
+    it('refuses a limit under 1 GiB other than 0 or null, which TrueNAS refuses on an update', async () => {
+      for (const key of ['quota_bytes', 'refquota_bytes']) {
+        const kind = key.replace('_bytes', '');
+        for (const small of [1, 536870912, GIB - 1]) {
+          expect(() => datasetSetQuota.normalizeArgs?.({ dataset: 'tank/media', [key]: small })).toThrow(
+            `TrueNAS refuses a \`${kind}\` under ${GIB} bytes (1 GiB) on a dataset (read from the TrueNAS ` +
+              'implementation, not this API surface). Pass 0 for no limit, or 1073741824 or more',
+          );
+        }
+        // Refused before anything is read, even on a dataset holding less than the limit.
+        const empty = system({ 'pool.dataset.query': [media({ used: { parsed: 0 }, referenced: { parsed: 0 } })] });
+        await expect(datasetSetQuota.plan(empty.ctx, { dataset: 'tank/media', [key]: 536870912 })).rejects.toThrow(
+          `"${key}" is 536870912 bytes (512 MiB)`,
+        );
+        expect(empty.query).not.toHaveBeenCalled();
+        for (const allowed of [GIB, 0, null]) {
+          expect(datasetSetQuota.normalizeArgs?.({ dataset: 'tank/media', [key]: allowed })).toEqual({
+            dataset: 'tank/media',
+            [key]: allowed,
+          });
+        }
+      }
+    });
+
     it('is a full-access, reversible mutation', () => {
       expect(datasetSetQuota.mutating).toBe(true);
       expect(datasetSetQuota.destructiveness).toBe('reversible');
@@ -1240,11 +1264,11 @@ describe('dataset_set_quota', () => {
     it('fails naming a dataset the response does not list, compared on the id', async () => {
       // A dropped filter answers with the whole table; another dataset is not this one.
       const other = system({ 'pool.dataset.query': [media({ id: 'tank/other' }), 'junk'] });
-      await expect(datasetSetQuota.plan(other.ctx, { dataset: 'tank/media', quota_bytes: 1 })).rejects.toThrow(
+      await expect(datasetSetQuota.plan(other.ctx, { dataset: 'tank/media', quota_bytes: GIB })).rejects.toThrow(
         'Dataset "tank/media" does not exist on this system',
       );
       const failing = failingSystem({}, { 'pool.dataset.query': new Error('busy') });
-      await expect(datasetSetQuota.plan(failing.ctx, { dataset: 'tank/media', quota_bytes: 1 })).rejects.toThrow(
+      await expect(datasetSetQuota.plan(failing.ctx, { dataset: 'tank/media', quota_bytes: GIB })).rejects.toThrow(
         'Dataset "tank/media" could not be read (pool.dataset.query failed: busy), so nothing is planned',
       );
     });
@@ -1280,8 +1304,9 @@ describe('dataset_set_quota', () => {
       // Each limit is held against its own usage: a refquota under `used` but
       // over `referenced` is fine, and one under `referenced` is not.
       await expect(describeStep({ refquota_bytes: 2 * GIB })).resolves.not.toContain('WILL FAIL');
+      const larger = system({ 'pool.dataset.query': [media({ referenced: { parsed: 3 * GIB } })] });
       await expect(
-        datasetSetQuota.plan(system().ctx, { dataset: 'tank/media', refquota_bytes: GIB - 1 }),
+        datasetSetQuota.plan(larger.ctx, { dataset: 'tank/media', refquota_bytes: 2 * GIB }),
       ).rejects.toThrow(/is below its current `referenced`/);
     });
 
@@ -1343,8 +1368,9 @@ describe('dataset_set_quota', () => {
       expect(await describeStep({ quota_bytes: 1536 * GIB + 1 }, empty)).toContain(
         `${1536 * GIB + 1} bytes (about 1.5 TiB)`,
       );
-      expect(await describeStep({ quota_bytes: 1000 }, empty)).toContain('will be 1000 bytes;');
-      expect(await describeStep({ quota_bytes: 1 }, empty)).toContain('will be 1 byte;');
+      const used = (parsed: number) => ({ 'pool.dataset.query': [media({ used: { parsed } })] });
+      expect(await describeStep({ quota_bytes: GIB }, used(1000))).toContain('it currently has 1000 bytes `used`');
+      expect(await describeStep({ quota_bytes: GIB }, used(1))).toContain('it currently has 1 byte `used`');
     });
   });
 

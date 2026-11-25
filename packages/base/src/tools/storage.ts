@@ -791,6 +791,20 @@ const QUOTA_ARGS = { quota: 'quota_bytes', refquota: 'refquota_bytes' } as const
 
 type QuotaKind = keyof typeof QUOTA_ARGS;
 
+/** The middleware's create and update models take a `quota` or `refquota` of 0, null or at least 1 GiB. */
+const LIMIT_FLOOR = 1024 ** 3;
+
+/** Refuses a limit between 1 and {@link LIMIT_FLOOR}; `target` names the dataset in the message. */
+function refuseUnderLimitFloor(key: string, kind: QuotaKind, value: number, target: string): void {
+  if (value > 0 && value < LIMIT_FLOOR) {
+    throw new Error(
+      `"${key}" is ${bytesText(value)}, and TrueNAS refuses a \`${kind}\` under ${bytesText(LIMIT_FLOOR)} ` +
+        `on ${target} (read from the TrueNAS implementation, not this API surface). Pass 0 for no limit, ` +
+        `or ${LIMIT_FLOOR} or more`,
+    );
+  }
+}
+
 /** A limit not passed is absent; null is a value sent, meaning "no limit" as `0` does. */
 interface QuotaRequest {
   dataset: string;
@@ -811,6 +825,7 @@ function parseQuotaRequest(args: Record<string, unknown>): QuotaRequest {
     if (value !== null && (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0)) {
       throw new Error(`"${key}" must be a whole number of bytes, 0 or more, or null`);
     }
+    if (value !== null) refuseUnderLimitFloor(key, kind, value, 'a dataset');
     limits[kind] = value;
   }
   if (Object.keys(limits).length === 0) {
@@ -991,11 +1006,14 @@ export const datasetSetQuota: MutatingTool = {
       quota_bytes: {
         oneOf: [{ type: 'integer', minimum: 0 }, { type: 'null' }],
         description:
-          'The new `quota`, in bytes: caps the dataset with its descendants and snapshots. 0 or null removes it.',
+          'The new `quota`, in bytes: caps the dataset with its descendants and snapshots. 0 or null removes it; ' +
+          'any other value must be at least 1073741824 (1 GiB), which TrueNAS requires.',
       },
       refquota_bytes: {
         oneOf: [{ type: 'integer', minimum: 0 }, { type: 'null' }],
-        description: 'The new `refquota`, in bytes: caps the data the dataset itself holds. 0 or null removes it.',
+        description:
+          'The new `refquota`, in bytes: caps the data the dataset itself holds. 0 or null removes it; any other ' +
+          'value must be at least 1073741824 (1 GiB), which TrueNAS requires.',
       },
     },
     // "At least one limit" is enforced by the parse: some hosts refuse a
@@ -1582,9 +1600,6 @@ const CREATE_SETTINGS = {
 
 type CreateSetting = keyof typeof CREATE_SETTINGS;
 
-/** The middleware's create model takes a `quota` or `refquota` of 0 or at least 1 GiB. */
-const CREATE_LIMIT_FLOOR = 1024 ** 3;
-
 interface CreateRequest {
   name: string;
   parent: string;
@@ -1637,13 +1652,7 @@ function parseCreateRequest(args: Record<string, unknown>): CreateRequest {
     if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
       throw new Error(`"${key}" must be a whole number of bytes, 0 or more`);
     }
-    if (value > 0 && value < CREATE_LIMIT_FLOOR) {
-      throw new Error(
-        `"${key}" is ${bytesText(value)}, and TrueNAS refuses a \`${kind}\` under ${bytesText(CREATE_LIMIT_FLOOR)} ` +
-          'on a new dataset (read from the TrueNAS implementation, not this API surface). Pass 0 for no limit, ' +
-          `or ${CREATE_LIMIT_FLOOR} or more`,
-      );
-    }
+    refuseUnderLimitFloor(key, kind, value, 'a new dataset');
     settings[kind] = value;
   }
   const shareType = args['share_type'];
