@@ -12,8 +12,9 @@ server#19) and Phase 6 (server#23) have all landed. **Tier 4 has a suite and a
 workflow.** `yarn test:truenas` (truenas-mcp#96, #97, #98, #99, #103)
 runs locally against any TrueNAS, and `.github/workflows/truenas-appliance.yml`
 runs it nightly on a runner-attached appliance from the truenas-connect scale
-set. Whether this repository is admitted to that scale set's runner group is
-not yet confirmed (see Tier 4 and the open questions).
+set, whose `default` runner group admits this repository: its runs have
+picked up a runner since 2026-11-23, and the scheduled runs of 2026-11-24 and
+2026-11-25 passed.
 
 Figures below are measured against `main` of both repos as of 2026-08-05, after
 Phase 1/1b. The "Measured today" block under Coverage policy is the exception:
@@ -1561,14 +1562,14 @@ without any release machinery. Not currently planned.
 
 Carried here so they are not lost; none block tiers 0–2.
 
-- **Open: runner access for tier 4.** This repository is
+- **Answered: runner access for tier 4.** This repository is
   `truenas-connect/truenas-mcp`. The `truenas` organization's scale set, whose
   `e2e-appliances` runner group admits only truenas/webui, is out of reach,
   but truenas-connect has a GARM scale set of its own under the same
-  `truenas-appliance` label, which truenas-connect/cui runs its e2e on.
-  Whether its runner group admits this repository needs an org admin to see.
-  The workflow's first run answers it: picked up, it is admitted; queued with
-  no runner, an org admin has to add the repository to the group.
+  `truenas-appliance` label, which truenas-connect/cui runs its e2e on. Its
+  `default` runner group admits this repository: `truenas-appliance.yml`
+  has picked up a runner since 2026-11-23 (the nightly of 2026-11-25, run
+  45551908586, logs runner group `default`).
 - **Answered: a pool for the mutating specs.** A fresh appliance has only
   its boot pool, so the suite creates its own with `pool_create` on two of
   the appliance's unused data disks (see The test pool); the job sets no
