@@ -199,7 +199,10 @@ What it covers today, each described below:
 - the read-only sweep over every read-only tool (`read-only.spec.ts`).
 
 `tests/truenas/`, run by `yarn test:truenas` after `yarn build`
-(`vitest.truenas.config.ts`), in neither `verify` nor `ci.yml`. It is the one tier
+(`vitest.truenas.config.ts`), in neither `verify` nor `ci.yml`. The specs
+there that need no system are listed in `tests/truenas/system-free.ts`:
+`yarn test` runs them and `yarn test:truenas` leaves them out, so its tally
+counts only specs that talk to a system. It is the one tier
 with nothing substituted: it writes a config for one real system and spawns
 `dist/cli.js` over real stdio, driven by the MCP SDK `Client`, so the core's
 own `ClientFactory` connects. The system comes from the environment:

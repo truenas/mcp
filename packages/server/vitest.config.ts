@@ -1,5 +1,6 @@
 import { fileURLToPath } from 'node:url';
 import { coverageConfigDefaults, defineConfig } from 'vitest/config';
+import { SYSTEM_FREE_SPECS } from './tests/truenas/system-free';
 
 const srcDir = fileURLToPath(new URL('./src', import.meta.url));
 
@@ -20,32 +21,14 @@ export default defineConfig({
     // of this run. Two exceptions never spawn a host, so a broken helper fails
     // here instead of on the nightly: claude-trust.spec.ts merges a JSON file,
     // and plan-render.spec.ts decides when a collapsed elicitation still counts
-    // as shown. tests/truenas/api-key.spec.ts, capabilities.spec.ts,
-    // list-reporter.spec.ts, older-app-version.spec.ts, pairings.spec.ts,
-    // sweep.spec.ts, test-pool.spec.ts, reset.spec.ts, tool-coverage.spec.ts
-    // and uptime.spec.ts likewise need no system: they check how the tier-4
-    // key bootstrap hands the key over, which capabilities a run has and
-    // requires, how the run's output reads, what it did to each mutating
-    // tool, how the catalog gets an older app version, that every
-    // mutating tool has a read tool and a tier-4 spec or a reason, what the
-    // read-only sweep calls, skips and counts as passing, that the suite
-    // refuses to write to a boot pool and when it may create a pool, when the
-    // appliance reset reverts, and how an uptime is read.
+    // as shown. The tier-4 specs that need no system run here too, and
+    // vitest.truenas.config.ts leaves them out (tests/truenas/system-free.ts).
     include: [
       'src/**/*.spec.ts',
       'tests/helpers/**/*.spec.ts',
       'tests/hosts/claude-trust.spec.ts',
       'tests/hosts/plan-render.spec.ts',
-      'tests/truenas/api-key.spec.ts',
-      'tests/truenas/capabilities.spec.ts',
-      'tests/truenas/list-reporter.spec.ts',
-      'tests/truenas/older-app-version.spec.ts',
-      'tests/truenas/pairings.spec.ts',
-      'tests/truenas/reset.spec.ts',
-      'tests/truenas/sweep.spec.ts',
-      'tests/truenas/test-pool.spec.ts',
-      'tests/truenas/tool-coverage.spec.ts',
-      'tests/truenas/uptime.spec.ts',
+      ...SYSTEM_FREE_SPECS,
     ],
     coverage: {
       provider: 'v8',

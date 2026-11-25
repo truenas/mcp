@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { createDefaultCatalog, Role } from '@truenas/mcp-base';
 import { describe, expect, it } from 'vitest';
 import unitConfig from '../../vitest.config';
+import truenasConfig from '../../vitest.truenas.config';
 import { PAIRINGS, UNTESTED, readPairing, rowShowing, splitField } from './pairings';
 import { callsTool, withoutComments } from './tool-coverage';
 
@@ -53,6 +54,14 @@ describe('tier-4 coverage', () => {
   it('reads the tier-4 specs and none of the specs yarn test runs', () => {
     expect(callers).toContain('dataset-create.spec.ts');
     expect(callers).not.toContain('pairings.spec.ts');
+  });
+
+  it('leaves every tests/truenas spec yarn test runs out of yarn test:truenas', () => {
+    const unitTier4 = [...unitSpecs].filter((path) => path.startsWith('tests/truenas/'));
+    const specs = new Set(readdirSync(here).map((name) => `tests/truenas/${name}`));
+    expect(unitTier4).toContain('tests/truenas/pairings.spec.ts');
+    expect(unitTier4.filter((path) => !specs.has(path)), 'a listed spec that is not there').toEqual([]);
+    expect(unitTier4.filter((path) => !(truenasConfig.test?.exclude ?? []).includes(path))).toEqual([]);
   });
 
   it('has a tier-4 spec calling every mutating tool, or a reason in UNTESTED', () => {

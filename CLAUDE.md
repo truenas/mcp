@@ -82,6 +82,9 @@ Inspector) and `test:hosts`.
   `test:truenas` is tier 4, `dist/cli.js` against a real TrueNAS named by
   `TN_HOST`, `TN_USERNAME` and `TN_API_KEY` (`TN_ALLOW_SELF_SIGNED=1` for a
   self-signed certificate); without them every test skips and says so. A spec
+  under `tests/truenas/` that needs no system is listed in
+  `tests/truenas/system-free.ts`, which puts it in `yarn test` and out of
+  `test:truenas`. A spec
   that writes makes datasets only in the test pool, never a boot pool, names
   everything it makes `truenas-mcp-e2e-…` (a VM, which takes no `-`,
   `truenas_mcp_e2e_…` through `e2eVmName`) and removes it in teardown; the

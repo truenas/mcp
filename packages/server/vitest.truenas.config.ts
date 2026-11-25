@@ -1,4 +1,5 @@
-import { defineConfig } from 'vitest/config';
+import { configDefaults, defineConfig } from 'vitest/config';
+import { SYSTEM_FREE_SPECS } from './tests/truenas/system-free';
 
 // Tier-4 suite: the built dist/cli.js over real stdio against a real TrueNAS
 // system named in the environment (tests/truenas/environment.ts). Runs AFTER
@@ -11,6 +12,9 @@ export default defineConfig({
     environment: 'node',
     globals: true,
     include: ['tests/truenas/**/*.spec.ts'],
+    // The specs that need no system run in `yarn test` instead, so the tally
+    // counts only specs that talk to one (tests/truenas/system-free.ts).
+    exclude: [...configDefaults.exclude, ...SYSTEM_FREE_SPECS],
     globalSetup: ['tests/truenas/global-setup.ts'],
     // One line per test in truenas/webui's e2e list format, then the
     // failures, the capability summary and the tally (list-reporter.ts).
