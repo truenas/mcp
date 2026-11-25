@@ -21,6 +21,9 @@ export interface ArgumentSource {
   tool: string;
   /** What the system has none of when `pick` finds nothing, e.g. "dataset". */
   noun: string;
+  /** The specs that call the tool needing this argument against one they
+   * make, which the skip names in place of the system having none. */
+  readBy?: string;
   /** The arguments to call with, read from the source's value, or null. */
   pick(value: unknown): Row | null;
 }
@@ -47,6 +50,7 @@ export const ARGUMENT_SOURCES: Record<string, ArgumentSource> = {
   app_name: {
     tool: 'apps_list',
     noun: 'app',
+    readBy: 'apps.spec.ts',
     pick: (value) => {
       const row = rows(value).find((app) => typeof app['name'] === 'string');
       return row ? { app_name: row['name'] } : null;
@@ -56,6 +60,7 @@ export const ARGUMENT_SOURCES: Record<string, ArgumentSource> = {
     // vm_logs reads libvirt VMs only, by the numeric id vms_list reports.
     tool: 'vms_list',
     noun: 'libvirt VM',
+    readBy: 'vm-power.spec.ts',
     pick: (value) => {
       const row = rows(value, 'vms').find(
         (vm) => vm['source'] === 'vm' && typeof vm['id'] === 'number',
@@ -68,6 +73,7 @@ export const ARGUMENT_SOURCES: Record<string, ArgumentSource> = {
     // so a name one share has and a path another exports is not ambiguous.
     tool: 'shares_list',
     noun: 'SMB or NFS share',
+    readBy: 'smb-share-create.spec.ts and nfs-share-create.spec.ts',
     pick: (value) => {
       for (const share of rows(value, 'shares')) {
         const key = share['protocol'] === 'SMB' ? share['name'] : share['path'];
@@ -132,7 +138,13 @@ export function argumentsFor(
     }
     const picked = source.pick(passed.get(source.tool));
     if (picked === null) {
-      return { skip: `the system has no ${source.noun} to read: ${source.tool} reported none` };
+      return {
+        skip:
+          source.readBy === undefined
+            ? `the system has no ${source.noun} to read: ${source.tool} reported none`
+            : `read by ${source.readBy} against one made there; ` +
+              `${source.tool} reported no ${source.noun} here`,
+      };
     }
     args = { ...args, ...picked };
   }

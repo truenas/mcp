@@ -740,7 +740,15 @@ read from an earlier tool's result through `ARGUMENT_SOURCES` in
 `tests/truenas/sweep.ts`, keyed by argument name, not by tool: a new
 read-only tool is swept with no change, and one needing an argument with no
 source is skipped, naming that file. Where the system has none of the thing
-(no app, no share), the tool is skipped and says so. `sweep.spec.ts` checks
+(no app, no share), the tool is skipped and says so, naming the journey
+that calls it against one it makes (the source's `readBy`): `app_logs` in
+`apps.spec.ts`, `vm_logs` in `vm-power.spec.ts` while its machine runs, and
+`share_access` in `smb-share-create.spec.ts` and `nfs-share-create.spec.ts`
+for the share each made. Those calls check a value only a working call
+returns: log lines, and a report naming the share. Where the system names no
+log file for the running machine (`NO_LOG_PATH`, as a TrueNAS 28 nightly
+does), the `vm_logs` test checks the machine it matched and skips, saying so.
+`sweep.spec.ts` checks
 those decisions without a system, in `yarn test`. Other mutating tools and a
 workflow are follow-ups.
 

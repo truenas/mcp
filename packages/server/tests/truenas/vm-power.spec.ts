@@ -8,13 +8,15 @@ import { useMachine } from './vm-fixture';
  * Tier 4, the power journeys (journey.ts): vm_start, vm_restart and vm_stop,
  * in that order, each planned, confirmed and read back off a real TrueNAS
  * through vms_list and the suite's own client, on one machine the spec makes
- * (vm-fixture.ts). A guest needs no operating system to start and stop: the
- * machine has a blank disk and sits in its firmware. Nothing in it answers
- * an ACPI shutdown, so the restart's stop half forces it after the machine's
- * 10-second `shutdown_timeout`, inside the tool's 30-second watch; the
- * suite's client sees a new process. The stop is forced. Each test starts
- * where the last left the machine. Teardown deletes it, stopping it where a
- * test failed with it running, then its dataset.
+ * (vm-fixture.ts); while it runs, vm_logs reads the log libvirt keeps for it,
+ * through the server's file content reader. A guest needs no operating
+ * system to start and stop: the machine has a blank disk and sits in its
+ * firmware. Nothing in it answers an ACPI shutdown, so the restart's stop
+ * half forces it after the machine's 10-second `shutdown_timeout`, inside
+ * the tool's 30-second watch; the suite's client sees a new process. The stop
+ * is forced. Each test starts where the last left the machine. Teardown
+ * deletes it, stopping it where a test failed with it running, then its
+ * dataset.
  */
 
 needs('virtualization', 'pool').describe('vm_start, vm_restart and vm_stop on a real TrueNAS system', () => {
@@ -44,6 +46,26 @@ needs('virtualization', 'pool').describe('vm_start, vm_restart and vm_stop on a 
       requested_overcommit: false,
     });
     expect(await admin.vm(machine.name)).toMatchObject({ state: 'RUNNING', pid: expect.any(Number) });
+  });
+
+  it('vm_logs reads the log libvirt wrote for the running machine', async (context) => {
+    const id = machine.id();
+    const log = (await journey.read('vm_logs', { vm: machine.name, lines: 20 })) as {
+      id: unknown;
+      name: unknown;
+      log_status: unknown;
+      log_path: unknown;
+      lines: unknown[];
+    };
+    // vm.log_file_path answers null where /var/log/libvirt/qemu/<id>_<name>.log
+    // is absent, which a TrueNAS 28 nightly does for a running machine.
+    if (log.log_status === 'NO_LOG_PATH') {
+      expect(log).toMatchObject({ id, name: machine.name, log_path: null, lines: [], truncated: false });
+      context.skip('the system names no log file for the running machine (vm.log_file_path answered null)');
+    }
+    expect(log).toMatchObject({ id, name: machine.name, log_status: 'READ', log_path: expect.any(String) });
+    expect(log.lines.length).toBeGreaterThan(0);
+    expect(log.lines.length).toBeLessThanOrEqual(20);
   });
 
   it('vm_restart plans without restarting, then brings the machine back up in a new process', async () => {

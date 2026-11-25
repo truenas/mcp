@@ -9,7 +9,8 @@ import { SYSTEM } from './session';
  * client, exporting a dataset the spec creates in the test pool. The export
  * is read-only and admits only 192.0.2.0/24, a documentation range, so nobody
  * can mount it. shares_list shows neither, so the networks and read-only flag
- * are checked through the suite's client alone.
+ * are checked through the suite's client, and then through share_access,
+ * which reports them for the export with the ACL on its path.
  * Teardown removes the export and the dataset.
  */
 
@@ -50,5 +51,19 @@ needs('pool').describe('nfs_share_create on a real TrueNAS system', () => {
 
     expect(value).toMatchObject({ share: { path, networks: NETWORKS, ro: true }, confirmed: true });
     expect(await admin.nfsShares(path)).toEqual([expect.objectContaining({ path, networks: NETWORKS, ro: true })]);
+  });
+
+  it('share_access reports the new export, its networks, read-only switch and ACL', async () => {
+    const access = await journey.read('share_access', { share: path, protocol: 'NFS' });
+    expect(access).toMatchObject({
+      protocol: 'NFS',
+      name: null,
+      path,
+      read_only: true,
+      nfs: { networks: NETWORKS },
+      acl: { entries: expect.any(Array) },
+      acl_error: null,
+      account: null,
+    });
   });
 });

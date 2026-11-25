@@ -10,6 +10,7 @@ import { SYSTEM } from './session';
  * dataset the spec creates in the test pool. TrueNAS refuses an SMB share
  * until a local account has SMB access, so the spec makes one first. It
  * passes `start_service: false`, leaving the SMB service as it found it.
+ * share_access then reports the share it made, weighing that account.
  * Teardown removes the share, the account, its group and the dataset.
  */
 
@@ -60,5 +61,21 @@ needs('pool').describe('smb_share_create on a real TrueNAS system', () => {
 
     expect(value).toMatchObject({ share: { name: share, path }, confirmed: true });
     expect(await admin.smbShare(share)).toMatchObject({ name: share, path });
+  });
+
+  it('share_access reports the new share and its ACL, weighing the account', async () => {
+    const access = await journey.read('share_access', { share, protocol: 'SMB', account: smbUser });
+    expect(access).toMatchObject({
+      protocol: 'SMB',
+      name: share,
+      path,
+      enabled: true,
+      acl: { entries: expect.any(Array) },
+      acl_error: null,
+      account: {
+        username: smbUser,
+        access: expect.stringMatching(/^(NONE|READ|READ_WRITE|WRITE_ONLY|UNKNOWN)$/),
+      },
+    });
   });
 });

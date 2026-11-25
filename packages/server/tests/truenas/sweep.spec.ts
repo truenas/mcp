@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js';
 import { describe, expect, it } from 'vitest';
 import {
@@ -61,10 +62,29 @@ describe('argumentsFor', () => {
     });
   });
 
-  it('skips, saying the system has none, when the source listed nothing', () => {
+  it('skips, naming the spec that reads it, when the source listed nothing', () => {
     const passed = new Map<string, unknown>([['apps_list', []]]);
     expect(argumentsFor(tool('app_logs', true, ['app_name']), passed)).toEqual({
-      skip: 'the system has no app to read: apps_list reported none',
+      skip: 'read by apps.spec.ts against one made there; apps_list reported no app here',
+    });
+  });
+
+  it('names specs that exist and call the tool each source feeds', () => {
+    const reads: Record<string, string> = { app_name: 'app_logs', vm: 'vm_logs', share: 'share_access' };
+    for (const [argument, toolName] of Object.entries(reads)) {
+      const specs = ARGUMENT_SOURCES[argument]?.readBy?.split(' and ') ?? [];
+      expect(specs.length, argument).toBeGreaterThan(0);
+      for (const spec of specs) {
+        const source = readFileSync(new URL(spec, import.meta.url), 'utf8');
+        expect(source, spec).toContain(`'${toolName}'`);
+      }
+    }
+  });
+
+  it('skips, saying the system has none, when no spec reads it', () => {
+    const passed = new Map<string, unknown>([['storage_list_datasets', []]]);
+    expect(argumentsFor(tool('dataset_permissions', true, ['dataset']), passed)).toEqual({
+      skip: 'the system has no dataset to read: storage_list_datasets reported none',
     });
   });
 
