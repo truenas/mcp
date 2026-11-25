@@ -60,7 +60,7 @@ export const OVER_BUDGET: Readonly<Record<string, number>> = {
   reporting_space_trends: 5_071,
   reporting_utilisation: 3_260,
   scheduled_task_set_enabled: 4_434,
-  scheduled_task_set_schedule: 2_739,
+  scheduled_task_set_schedule: 2_731,
   security_config: 7_057,
   service_control: 7_391,
   services_status: 2_656,
@@ -98,7 +98,7 @@ export const OVER_BUDGET: Readonly<Record<string, number>> = {
  * A change that grows the list raises this number in the same diff, so growth
  * shows in review.
  */
-export const TOOLS_LIST_CHARS = 456_451;
+export const TOOLS_LIST_CHARS = 456_443;
 
 /**
  * How far the list may fall below {@link TOOLS_LIST_CHARS} before the number

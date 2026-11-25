@@ -34,7 +34,7 @@ import {
   TaskEffect,
 } from '@/tools/task-effects';
 import { CronFields, DailyWindow, describeSchedule, FULL_DAY_BEGIN, FULL_DAY_END } from '@/tools/schedule';
-import { cronJobStep, initShutdownStep, WebUiStep } from '@/tools/web-ui';
+import { cronJobStep, initShutdownStep, replicationAutoStep, WebUiStep, webUiSentence } from '@/tools/web-ui';
 
 /**
  * Tasks family: the work a system does to itself on a schedule, and the jobs
@@ -1254,8 +1254,9 @@ export const scheduledTaskSetEnabled: MutatingTool = {
  *
  * A replication task's null `schedule` means it runs after its snapshot task
  * (the UI's reading, unconfirmed), so setting one changes the trigger, and this
- * tool cannot set it back to null. The retention-change read is plan-time only,
- * so it is not a step.
+ * tool cannot set it back to null. One whose `auto` is false is refused, as
+ * TrueNAS refuses it. The retention-change read is plan-time only, so it is not
+ * a step.
  */
 
 /** The five cron fields, and a window only where one was asked for. */
@@ -1397,9 +1398,33 @@ function currentScheduleSentence(spec: TaskKind, row: Record<string, unknown>): 
     return 'It has no schedule of its own now (its `schedule` is null).';
   }
   return (
-    'It has no schedule of its own now (its `schedule` is null), which TrueNAS presents ' +
-    'as running after its periodic snapshot task (unconfirmed from this catalog), so ' +
-    'setting one changes what triggers it and not only when it runs.'
+    'It has no schedule of its own now (its `schedule` is null), which, for a task that ' +
+    'runs automatically, TrueNAS presents as running after its periodic snapshot task ' +
+    '(unconfirmed from this catalog), so setting one changes what triggers it and not ' +
+    'only when it runs.'
+  );
+}
+
+/**
+ * TrueNAS refuses a schedule on a replication task whose `auto` is false, so
+ * that refuses here; an unreadable `auto` refuses nothing and the plan says
+ * the call may be rejected. Empty for every other kind.
+ */
+function replicationAutoSentence(spec: TaskKind, row: Record<string, unknown>, id: number): string {
+  if (spec.kind !== 'replication') return '';
+  const auto = booleanOrNull(row['auto']);
+  if (auto === true) return '';
+  if (auto === null) {
+    return (
+      ' Whether it runs automatically (its `auto`) could not be read, and TrueNAS refuses a ' +
+      'schedule for a replication task that does not, so this call may be rejected.'
+    );
+  }
+  throw new Error(
+    `Refusing: the ${spec.noun} with ${taskLabels(spec, row).join(', ')} (id ${id}) does not ` +
+      'run automatically (its `auto` is false), and TrueNAS refuses a schedule for a replication ' +
+      `task that does not. ${webUiSentence(replicationAutoStep(textOrNull(row['name']), id))} ` +
+      'After that, this tool can set its schedule.',
   );
 }
 
@@ -1537,8 +1562,8 @@ export const scheduledTaskSetSchedule: MutatingTool = {
     '`scheduled_task_set_enabled` takes. Init/shutdown scripts have no schedule ' +
     'and are not covered. `schedule` takes ALL FIVE cron fields — `minute`, ' +
     '`hour`, `dom`, `month`, `dow`, as cron spells them — and refuses a schedule ' +
-    'missing any of them, because what the system would do with a missing field ' +
-    'is not established. `begin` and `end`, the daily window as `HH:MM`, are ' +
+    'missing any, as what the system does with a missing field is not ' +
+    'established. `begin` and `end`, the daily window as `HH:MM`, are ' +
     'accepted for `periodic_snapshot` and `replication` only, and only together. ' +
     'WHERE A WINDOW-BEARING TASK IS SENT NO WINDOW, WHETHER IT KEEPS ITS STORED ONE ' +
     'OR IS RESET TO THE WHOLE DAY IS NOT ESTABLISHED, and the plan says so. ONLY ' +
@@ -1550,16 +1575,17 @@ export const scheduledTaskSetSchedule: MutatingTool = {
     'listing tools use, beside the task in human terms and WHAT EACH RUN ' +
     'DELETES, never a cron job\'s `command`. ' +
     'A REPLICATION TASK WITH NO SCHEDULE OF ' +
-    'ITS OWN runs after its periodic snapshot task (the TrueNAS UI\'s reading, ' +
-    'unconfirmed here), so giving it one changes what triggers it, and the plan ' +
-    'says so; THIS TOOL CANNOT SET A SCHEDULE BACK TO NONE, so that change is not ' +
-    'undoable from this catalog. FOR A PERIODIC SNAPSHOT TASK THE SCHEDULE DECIDES ' +
+    'ITS OWN runs after its periodic snapshot task (unconfirmed here), so giving ' +
+    'it one changes what triggers it; THIS TOOL CANNOT SET A SCHEDULE BACK TO ' +
+    'NONE, so that is not undoable here. ONE THAT DOES NOT RUN AUTOMATICALLY ' +
+    '(`auto` false) IS REFUSED: TrueNAS rejects the call. ' +
+    'FOR A PERIODIC SNAPSHOT TASK THE SCHEDULE DECIDES ' +
     'WHICH EXISTING SNAPSHOTS ITS RETENTION OWNS, so the plan reports what ' +
     '`pool.snapshottask.update_will_change_retention_for` says the change does to ' +
     'them — snapshots this task stops owning can be kept indefinitely or fall to ' +
     "another task's retention — or that it could not be read, which does not fail " +
     'the plan. PLANNING AGAINST AN id NO TASK OF THAT KIND HAS FAILS, naming the ' +
-    'id, the kind searched and the tool that lists it, and a failure here is very ' +
+    'kind searched and the tool that lists it; a failure here is very ' +
     'often the wrong `kind` rather than a missing task. SENDING A TASK THE SCHEDULE ' +
     'IT ALREADY HAS IS NOT AN ERROR.',
   resultGuidance: SCHEDULE_SET_GUIDANCE,
@@ -1626,6 +1652,7 @@ export const scheduledTaskSetSchedule: MutatingTool = {
     const { spec, id, schedule } = parseScheduleChange(rawArgs);
     const row = rowWithId(await spec.read(ctx, id), id);
     if (row === null) throw noSuchTask(spec, id);
+    const auto = replicationAutoSentence(spec, row, id);
     const stored = readSchedule(spec, row['schedule']);
     const already =
       stored !== null && sameFields(sentFields(schedule), stored) === true
@@ -1642,7 +1669,7 @@ export const scheduledTaskSetSchedule: MutatingTool = {
         description:
           `Change when the ${spec.noun} with ${taskLabels(spec, row).join(', ')} (id ${id}) ` +
           `runs, to ${requestedWords(schedule)}. Only the schedule is sent. ` +
-          `${currentScheduleSentence(spec, row)}${already}${windowSentence(spec, schedule, row)}` +
+          `${currentScheduleSentence(spec, row)}${auto}${already}${windowSentence(spec, schedule, row)}` +
           `${retention} ${effect.account}`,
         caution: effect.caution,
       },

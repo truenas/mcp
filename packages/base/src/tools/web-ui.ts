@@ -127,6 +127,20 @@ export function initShutdownStep(comment: string | null, id: number | null): Web
 }
 
 /**
+ * A replication task's "Run Automatically" (`auto`), which TrueNAS requires
+ * before it takes a schedule. From `data-protection.routes.ts` and the form's
+ * `schedule-section.component.html`.
+ */
+export function replicationAutoStep(name: string | null, id: number | null): WebUiStep {
+  return {
+    page: 'Data Protection > Replication Tasks',
+    path: '/ui/data-protection/replication',
+    item: taskItem('replication task', 'a', 'name', name, id),
+    action: 'find it in the list, open Edit and tick "Run Automatically" under Replication Schedule, then save',
+  };
+}
+
+/**
  * The UPS shutdown command. This page and path were NOT read from the web UI's
  * source, so do not pass this step to `webUiSentence`, whose wording says so.
  */

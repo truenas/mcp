@@ -71,6 +71,7 @@ const kinds = [
       retention_policy: 'SOURCE',
       allow_from_scratch: false,
       enabled: true,
+      auto: true,
       schedule: AT_TWO,
     },
     named: 'name "media to backup", target dataset "backup/media"',
@@ -513,7 +514,9 @@ describe('scheduled_task_set_schedule', () => {
     it('says in the plan that this changes what triggers it', async () => {
       const text = await mutationText(system(replication, [unscheduled]).ctx, toThree(replication));
       expect(text).toContain('It has no schedule of its own now (its `schedule` is null)');
-      expect(text).toContain('running after its periodic snapshot task (unconfirmed');
+      expect(text).toContain(
+        'for a task that runs automatically, TrueNAS presents as running after its periodic snapshot task (unconfirmed',
+      );
       expect(text).toContain('changes what triggers it and not only when it runs');
     });
 
@@ -560,6 +563,43 @@ describe('scheduled_task_set_schedule', () => {
       expect(text).toContain(
         'Its schedule now is (not rendered in words here; `cloudsync_tasks_list` reports its cron fields).',
       );
+    });
+  });
+
+  describe('a replication task that does not run automatically (truenas-mcp#183)', () => {
+    it('refuses at plan time, naming the task and where in the web UI to change that', async () => {
+      const manual = { ...replication.row, auto: false, schedule: null };
+      const { ctx, call } = system(replication, [manual]);
+      const refusal = scheduledTaskSetSchedule.plan(ctx, toThree(replication));
+      await expect(refusal).rejects.toThrow(
+        'Refusing: the replication task with name "media to backup", target dataset "backup/media" ' +
+          '(id 3) does not run automatically (its `auto` is false), and TrueNAS refuses a schedule',
+      );
+      await expect(refusal).rejects.toThrow(
+        'open Data Protection > Replication Tasks (/ui/data-protection/replication) and, for the ' +
+          'replication task "media to backup" (id 3), find it in the list, open Edit and tick ' +
+          '"Run Automatically"',
+      );
+      expect(call).not.toHaveBeenCalled();
+    });
+
+    it('refuses only an explicit false: an unreadable `auto` plans, saying the call may be rejected', async () => {
+      for (const auto of [undefined, null, 'false', 0]) {
+        const text = await mutationText(
+          system(replication, [{ ...replication.row, auto }]).ctx,
+          toThree(replication),
+        );
+        expect(text).toContain(
+          'Whether it runs automatically (its `auto`) could not be read, and TrueNAS refuses a ' +
+            'schedule for a replication task that does not, so this call may be rejected.',
+        );
+      }
+    });
+
+    it('says nothing about `auto` for a task that runs automatically, or for another kind', async () => {
+      for (const spec of [replication, cloudSync]) {
+        expect(await mutationText(system(spec).ctx, toThree(spec))).not.toContain('automatically');
+      }
     });
   });
 
