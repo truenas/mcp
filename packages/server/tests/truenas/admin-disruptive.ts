@@ -6,8 +6,8 @@ import { flag, idOf, record, records, taskRow, text } from './admin-tasks';
 /**
  * The suite's own reads and writes for the disruptive journeys, for admin.ts:
  * boot environments, a local replication task, a pool device's state, and
- * when the system booted. Safe only on an appliance, where the revert between
- * specs undoes what these leave. Every lookup is matched on the response,
+ * when the system booted. Safe only on an appliance, where the revert after
+ * each such spec undoes what these leave. Every lookup is matched on the response,
  * since an unrecognised filter is dropped.
  */
 

@@ -7,7 +7,7 @@ import { needs } from './needs';
  * appliance only: it marks a clone of the running boot environment for the
  * next boot, read back through boot_pool_status and the suite's client, and
  * does not reboot. Teardown marks the environment that was marked before
- * again, then destroys the clone; the revert before the next spec undoes
+ * again, then destroys the clone; the revert after the spec undoes
  * whatever that leaves.
  */
 

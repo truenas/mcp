@@ -9,8 +9,17 @@ import { getCurrentTest } from 'vitest/suite';
 import { resultsBlock } from '../helpers/results';
 import { type Admin, connectAdmin } from './admin';
 import { readTarget, skipReason } from './environment';
+import { declaredNeeds } from './needs';
 import { type Readable, readPairing, rowShowing } from './pairings';
-import { POOLED_BASELINE, onPath, resetPlan, resetSystem, snapshotSystem } from './reset';
+import {
+  POOLED_BASELINE,
+  onPath,
+  resetPlan,
+  resetSystem,
+  revertAfter,
+  revertBefore,
+  snapshotSystem,
+} from './reset';
 import { SYSTEM, assertBuilt, auditHolds, childEnv, collect, distCli, text, writeConfig } from './session';
 import { checkResult } from './sweep';
 import { CREATED_POOL_KEY, pooledMarker, readTestPool } from './test-pool';
@@ -18,7 +27,7 @@ import { type ToolOutcome, recordOutcome } from './tool-coverage';
 
 /**
  * What the tier-4 create journeys share (dataset-create.spec.ts and its
- * siblings): the reset, the test pool and the suite's own client around a
+ * siblings): the revert, the test pool and the suite's own client around a
  * spec, teardown by name whether the spec passed or not, and act-then-read:
  * one tool planned without a token, confirmed with the plan's token, and its
  * effect read back through its paired read tool (pairings.ts), all in one
@@ -51,6 +60,43 @@ const testPool = skipReason() === null ? readTestPool() : null;
 /** The pool the mutating specs write under: TN_TEST_POOL's, or the one this run creates. */
 export const testPoolName =
   testPool === null || 'skip' in testPool ? '' : 'pool' in testPool ? testPool.pool : inject(CREATED_POOL_KEY);
+
+/**
+ * The marker of the `pooled` snapshot where the run makes its pool on an
+ * appliance, or null where there is no such snapshot to revert to.
+ */
+function pooledSnapshotMarker(): string | null {
+  const appliance = 'baseline' in resetPlan(process.env, onPath);
+  return appliance && testPool !== null && 'create' in testPool ? pooledMarker(testPoolName) : null;
+}
+
+function restoreTls(before: string | undefined): void {
+  if (before === undefined) {
+    delete process.env['NODE_TLS_REJECT_UNAUTHORIZED'];
+  } else {
+    process.env['NODE_TLS_REJECT_UNAUTHORIZED'] = before;
+  }
+}
+
+/**
+ * Reverts the appliance (reset.ts): to `pooled` once a spec has snapshotted
+ * it with the run's pool on it, so the pool survives, and to `TN_BASELINE`
+ * before that; a no-op without an appliance. The login it waits for accepts
+ * a self-signed certificate where the target allows one. Close the suite's
+ * client first: a connection opened before is stale after.
+ */
+export async function revertSystem(): Promise<void> {
+  const marker = pooledSnapshotMarker();
+  const tlsBefore = process.env['NODE_TLS_REJECT_UNAUTHORIZED'];
+  if ('target' in read && read.target.allowSelfSigned) {
+    process.env['NODE_TLS_REJECT_UNAUTHORIZED'] = '0';
+  }
+  try {
+    await resetSystem(marker !== null && existsSync(marker) ? POOLED_BASELINE : undefined);
+  } finally {
+    restoreTls(tlsBefore);
+  }
+}
 
 /** The prefix of everything a journey creates, so a long-lived VM can be
  * cleaned up by name. */
@@ -219,16 +265,34 @@ export interface Journey {
   read(tool: string, args: Record<string, unknown>): Promise<unknown>;
 }
 
+/** Removes each item, last registered first, and says what is left; never throws. */
+async function removeAll(admin: Admin, items: readonly Created[]): Promise<string[]> {
+  const left: string[] = [];
+  for (const item of [...items].reverse()) {
+    try {
+      await item.remove(admin);
+      if (await item.exists(admin)) {
+        left.push(`${item.what} left behind`);
+      }
+    } catch (error) {
+      left.push(`${item.what} not removed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  return left;
+}
+
 /**
- * Registers the journey's hooks in the calling describe: a reset first, as
- * plan-confirm.spec.ts does, then the suite's client and the test pool; in
- * teardown, everything registered through `created`, failing when any of it
- * is left.
+ * Registers the journey's hooks in the calling describe: a revert where
+ * `revertBefore` (reset.ts) asks for one, then the suite's client and the
+ * test pool; in teardown, everything registered through `created`, then a
+ * revert where `revertAfter` asks for one, failing when anything is left.
  */
 export function useJourney(): Journey {
   let dir: string | undefined;
   let admin: Admin | undefined;
   let tlsBefore: string | undefined;
+  /** Whether beforeAll got to its end; a setup that threw leaves the system unknown. */
+  let ready = false;
   const items: Created[] = [];
 
   beforeAll(async (suite) => {
@@ -243,12 +307,13 @@ export function useJourney(): Journey {
     if (read.target.allowSelfSigned) {
       process.env['NODE_TLS_REJECT_UNAUTHORIZED'] = '0';
     }
-    // On an appliance where the run makes its pool, later specs revert to a
-    // snapshot taken with the pool on it, instead of making it again.
-    const appliance = 'baseline' in resetPlan(process.env, onPath);
-    const marker = appliance && testPool !== null && 'create' in testPool ? pooledMarker(testPoolName) : null;
-    await resetSystem(marker !== null && existsSync(marker) ? POOLED_BASELINE : undefined);
+    if (revertBefore({ needs: declaredNeeds(suite) })) {
+      await revertSystem();
+    }
     admin = await connectAdmin(read.target);
+    // On an appliance where the run makes its pool, later reverts go to a
+    // snapshot taken with the pool on it, instead of making it again.
+    const marker = pooledSnapshotMarker();
     if ((await ensureTestPool(admin, dir, suite)) && marker !== null) {
       admin.close();
       admin = undefined;
@@ -256,36 +321,24 @@ export function useJourney(): Journey {
       writeFileSync(marker, '');
       admin = await connectAdmin(read.target);
     }
+    ready = true;
   }, 300_000);
 
-  afterAll(async () => {
-    const left: string[] = [];
+  afterAll(async (suite) => {
+    const left = admin === undefined ? [] : await removeAll(admin, items);
+    admin?.close();
     try {
-      if (admin !== undefined) {
-        for (const item of [...items].reverse()) {
-          try {
-            await item.remove(admin);
-            if (await item.exists(admin)) {
-              left.push(`${item.what} left behind`);
-            }
-          } catch (error) {
-            left.push(`${item.what} not removed: ${error instanceof Error ? error.message : String(error)}`);
-          }
-        }
+      if (revertAfter({ needs: declaredNeeds(suite), clean: ready && left.length === 0 })) {
+        await revertSystem();
       }
     } finally {
-      admin?.close();
-      if (tlsBefore === undefined) {
-        delete process.env['NODE_TLS_REJECT_UNAUTHORIZED'];
-      } else {
-        process.env['NODE_TLS_REJECT_UNAUTHORIZED'] = tlsBefore;
-      }
+      restoreTls(tlsBefore);
       if (dir !== undefined) {
         rmSync(dir, { recursive: true, force: true });
       }
     }
     expect(left).toEqual([]);
-  }, 60_000);
+  }, 300_000);
 
   return {
     pool: testPoolName,

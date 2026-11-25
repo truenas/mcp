@@ -195,7 +195,7 @@ What it covers today, each described below:
   `pool-device-set-online.spec.ts`, `system-update-apply.spec.ts`);
 - the pairing table: for every mutating tool, the read tool an agent
   confirms it with, or why none can (`pairings.ts`);
-- the optional appliance reset before a destructive spec (`reset.ts`);
+- the optional appliance revert around a spec that needs one (`reset.ts`);
 - the read-only sweep over every read-only tool (`read-only.spec.ts`).
 
 `tests/truenas/`, run by `yarn test:truenas` after `yarn build`
@@ -331,10 +331,10 @@ so only where that is allowed: always on an appliance (`TN_BASELINE` set and
 `truenas-appliance` on `PATH`, as for the reset), and elsewhere only with
 `TN_CREATE_POOL=1`. Without either the `pool` capability is missing and the
 mutating specs skip, and the run says why. Global setup names the pool
-`truenas-mcp-e2e-pool-<time>` and prints it. Each mutating spec, after its
-reset, makes the pool if it is not there, which is on the first spec only:
+`truenas-mcp-e2e-pool-<time>` and prints it. Each mutating spec, after any
+revert, makes the pool if it is not there, which is on the first spec only:
 on an appliance that spec then snapshots the system as `pooled`, and every
-later reset reverts there, pool and all (see Resetting an appliance), so
+later revert goes there, pool and all (see Resetting an appliance), so
 `pool_create` runs once per run. `ensureTestPool`
 (`tests/truenas/journey.ts`) reads the disks through
 the suite's own client, takes the first two that are in no pool, not a boot
@@ -375,7 +375,7 @@ the pool cannot fail it.
 follow the fallback for every mutating tool the suite calls, unless named
 below, and act then read, as an agent does: it confirms its own work with
 the catalog's read tools, not with a client of its own. Each skips without a
-test pool, calls `resetSystem()` first, and runs its tool through
+test pool, reverts first only where the rule below says, and runs its tool through
 `dist/cli.js` with `requireElicitation: false`, all in one session
 (`actThenRead`):
 
@@ -726,8 +726,8 @@ is (unconfirmed).
 
 The disruptive journeys change the system itself rather than something
 under the test pool, so each needs `appliance` and skips anywhere else,
-naming it: what one leaves behind is undone by the revert before the next
-spec, and on a VM of your own nothing would undo it. Each still tears down
+naming it: what one leaves behind is undone by the revert after it, and on
+a VM of your own nothing would undo it. Each still tears down
 what it makes, pass or fail (`tests/truenas/admin-disruptive.ts` holds the
 suite's side of them):
 
@@ -770,8 +770,8 @@ suite's side of them):
 `cloudsync_run` stays out: it needs real cloud credentials. `disk_identify`
 stays out too (truenas-mcp#116).
 
-**Resetting an appliance** (`tests/truenas/reset.ts`). `resetSystem()`, which
-`plan-confirm.spec.ts` and each create journey call first, reverts the system to a clean state where
+**Resetting an appliance** (`tests/truenas/reset.ts`). `resetSystem()`
+reverts the system to a clean state where
 the runner allows it: on an appliance booted by `truenas-appliance-runner`
 with a `baseline`, `truenas-appliance` is on `PATH` and `TN_BASELINE` names a
 snapshot of the running VM, memory included. It runs `truenas-appliance
@@ -781,13 +781,28 @@ its own pool, the first spec, once `pool_create` has made it, takes a second
 baseline, `truenas-appliance snapshot pooled`, waiting for a login the same
 way, and leaves a marker named after the pool in the temporary directory,
 since each spec file runs in a worker of its own; global teardown removes
-it. Every later reset reverts to `pooled` instead, so the pool is already
+it. Every later revert goes to `pooled` instead, so the pool is already
 there and its plan/confirm journey is asserted once per run. Taken after
 `keyed`, `pooled` keeps the key too. Without the command, or with
 `TN_BASELINE` unset or `none`, it does nothing and warns once, so the
-suite runs unchanged against a VM of your own. Specs keep their own teardown;
-the reset is an addition. Open the suite's own client after the reset, not
-before, and give the calling hook time for the wait.
+suite runs unchanged against a VM of your own. Open the suite's own client
+after a revert, not before, and give the calling hook time for the wait.
+
+A revert takes seconds and the login after it more, so the suite reverts only
+where a spec's own teardown cannot be relied on. `revertBefore` and
+`revertAfter` in `reset.ts` hold the rule, and the journeys' hooks
+(`useJourney`) and the sweep apply it:
+
+- before and after a spec that declares `appliance` or `older-app-version`,
+  in its describe or on any test in it: it changes the system itself, which
+  only the revert undoes;
+- after a spec whose setup threw, or whose teardown threw or left something
+  behind, so the next spec starts from the baseline;
+- before the read-only sweep (`read-only.spec.ts`), which reads the whole
+  system.
+
+Every other journey writes only in the test pool, removes what it made by
+name and fails if anything is left, so it runs straight after the last one.
 
 The revert takes the system back to the moment the baseline was taken, so a
 key minted after it is gone. **Take the baseline after `truenas:key`**, as
@@ -795,7 +810,8 @@ truenas/webui retakes it after licensing; the suite does not mint a key
 itself. A reset that cannot log in afterwards says so. `--delete` after the
 run is unaffected: the key is in the baseline, so it is still there.
 `tests/truenas/reset.spec.ts` checks the revert, the snapshot, the login
-wait and the no-appliance path without a system, in `yarn test`.
+wait, the no-appliance path and when the suite reverts without a system, in
+`yarn test`.
 
 **The read-only sweep** (`read-only.spec.ts`) calls every tool the session's
 `tools/list` marks `readOnlyHint`, each as its own case named after the tool,
@@ -892,9 +908,9 @@ baseline, `truenas-appliance`, ssh, nested virtualization, Docker Hub or the
 container stack is missing. It lacks `ha` and `nvmeof`, and no workflow runs
 what needs them. It sets no `TN_TEST_POOL`: on an appliance the suite makes
 its own pool on two of the ten unused data disks, in the
-first mutating spec, then snapshots the appliance as `pooled` and reverts
-every later spec there, so the job's `TN_BASELINE=keyed` is reverted to only
-before that first spec. On a failure it uploads the appliance's console, boot
+first mutating spec, then snapshots the appliance as `pooled` and every
+later revert goes there, so one goes to the job's `TN_BASELINE=keyed` only
+before the pool exists. On a failure it uploads the appliance's console, boot
 report and middleware errors, as cui does. There is no lease to release and
 no key to delete: the appliance lives and dies with its runner, and the
 runner's deletion is the release.

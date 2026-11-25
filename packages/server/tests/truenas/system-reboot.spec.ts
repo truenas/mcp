@@ -10,7 +10,7 @@ import { uptimeSeconds } from './uptime';
 
 /**
  * Tier 4, a journey (journey.ts) for system_reboot, on an appliance only: it
- * reboots the system for real, and the revert before the next spec puts it
+ * reboots the system for real, and the revert after the spec puts it
  * back. After the confirmed call the session itself waits for the system,
  * calling system_reboot_info until it answers with a new boot id, so the
  * server's own reconnect is what brings it back (truenas-mcp#28). Then

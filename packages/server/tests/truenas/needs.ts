@@ -1,4 +1,4 @@
-import { describe, inject, it, type TestFunction } from 'vitest';
+import { describe, inject, it, type RunnerTask, type RunnerTestSuite, type TestFunction } from 'vitest';
 import { getCurrentSuite } from 'vitest/suite';
 import { CAPABILITIES_KEY, type Capability, missingFrom } from './capabilities';
 
@@ -18,6 +18,22 @@ export function missing(...names: Capability[]): string | null {
     return 'the capabilities were not worked out: tests/truenas/global-setup.ts did not run';
   }
   return missingFrom(capabilities, names);
+}
+
+/**
+ * Everything `suite`, the suites around it and every suite and test inside it
+ * declare they need, skipped or not: what a hook of `suite` runs around.
+ */
+export function declaredNeeds(suite: Readonly<RunnerTestSuite>): Capability[] {
+  const inside = (task: Readonly<RunnerTask>): Capability[] => [
+    ...(task.meta.needs ?? []),
+    ...(task.type === 'suite' ? task.tasks.flatMap(inside) : []),
+  ];
+  const around: Capability[] = [];
+  for (let parent = suite.suite; parent !== undefined; parent = parent.suite) {
+    around.push(...(parent.meta.needs ?? []));
+  }
+  return [...new Set([...around, ...inside(suite)])];
 }
 
 export function needs(...names: Capability[]): {

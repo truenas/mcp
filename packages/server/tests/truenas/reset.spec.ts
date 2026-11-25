@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
-import { createReset, createSnapshot, type ResetDeps, resetPlan } from './reset';
+import { describe, expect, it, type RunnerTestSuite } from 'vitest';
+import { declaredNeeds } from './needs';
+import { createReset, createSnapshot, type ResetDeps, resetPlan, revertAfter, revertBefore } from './reset';
 
 const TARGET_ENV = { TN_HOST: 'nas.example', TN_USERNAME: 'admin', TN_API_KEY: 'k-secret' };
 
@@ -43,6 +44,46 @@ describe('resetPlan', () => {
     expect(resetPlan({ TN_BASELINE: 'fresh-install' }, () => false)).toEqual({
       unavailable: 'truenas-appliance is not on PATH',
     });
+  });
+});
+
+describe('revertBefore and revertAfter', () => {
+  it('revert before and after a spec that changes the system itself', () => {
+    for (const needs of [['appliance'], ['appliance', 'pool'], ['pool', 'egress', 'older-app-version']] as const) {
+      expect(revertBefore({ needs })).toBe(true);
+      expect(revertAfter({ needs, clean: true })).toBe(true);
+    }
+  });
+
+  it('skip both around a journey in the test pool whose teardown removed everything', () => {
+    for (const needs of [[], ['pool'], ['pool', 'virtualization', 'egress']] as const) {
+      expect(revertBefore({ needs })).toBe(false);
+      expect(revertAfter({ needs, clean: true })).toBe(false);
+    }
+  });
+
+  it('revert after a spec whose setup or teardown threw or left something behind', () => {
+    expect(revertAfter({ needs: ['pool'], clean: false })).toBe(true);
+    expect(revertAfter({ needs: [], clean: false })).toBe(true);
+  });
+
+  it('revert before the read-only sweep', () => {
+    expect(revertBefore('sweep')).toBe(true);
+  });
+
+  it('see what a test inside the journey or a suite around it declares (declaredNeeds)', () => {
+    const file = { type: 'suite', meta: { needs: ['egress'] }, tasks: [] };
+    const journey = {
+      type: 'suite',
+      meta: { needs: ['pool'] },
+      suite: file,
+      tasks: [
+        { type: 'test', meta: {} },
+        { type: 'test', meta: { needs: ['egress', 'older-app-version'] } },
+      ],
+    } as unknown as RunnerTestSuite;
+    expect(declaredNeeds(journey).sort()).toEqual(['egress', 'older-app-version', 'pool']);
+    expect(revertBefore({ needs: declaredNeeds(journey) })).toBe(true);
   });
 });
 

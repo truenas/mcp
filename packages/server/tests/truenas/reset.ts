@@ -2,10 +2,11 @@ import { spawn } from 'node:child_process';
 import { accessSync, constants } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { connectAdmin } from './admin';
+import type { Capability } from './capabilities';
 import { readTarget, type TrueNasTarget } from './environment';
 
 /**
- * Putting the system back to a clean state before a destructive spec, where
+ * Putting the system back to a clean state around a spec that needs it, where
  * the runner can. On an appliance booted by `truenas-appliance-runner` with a
  * baseline, `truenas-appliance` is on PATH and `TN_BASELINE` names a snapshot
  * of the running VM; reverting to it takes seconds. Anywhere else the reset
@@ -21,6 +22,41 @@ export const APPLIANCE_COMMAND = 'truenas-appliance';
 
 /** The snapshot taken once the run's test pool exists (journey.ts). */
 export const POOLED_BASELINE = 'pooled';
+
+/**
+ * Capabilities whose specs change the system itself, which only a revert
+ * undoes: `appliance` (a reboot, a boot environment, a pool's device) and
+ * `older-app-version` (the catalog, edited over ssh).
+ */
+const CHANGES_SYSTEM: readonly Capability[] = ['appliance', 'older-app-version'];
+
+/** A spec the suite may revert around: what it or any of its tests declares it needs (needs.ts). */
+export interface RevertedSpec {
+  needs: readonly Capability[];
+}
+
+function changesSystem(spec: RevertedSpec): boolean {
+  return spec.needs.some((name) => CHANGES_SYSTEM.includes(name));
+}
+
+/**
+ * Whether to revert before a spec: before one that changes the system
+ * itself, and before the read-only sweep, which reads the whole system. A
+ * journey that writes only in the test pool and removes what it made by name
+ * runs without one.
+ */
+export function revertBefore(spec: RevertedSpec | 'sweep'): boolean {
+  return spec === 'sweep' || changesSystem(spec);
+}
+
+/**
+ * Whether to revert after a spec: after one that changes the system itself,
+ * and after one whose setup or teardown threw or left something behind
+ * (`clean` false), so the next spec starts where the baseline does.
+ */
+export function revertAfter(spec: RevertedSpec & { clean: boolean }): boolean {
+  return !spec.clean || changesSystem(spec);
+}
 
 /** The baseline to revert to, or why there is no reset. */
 export function resetPlan(

@@ -9,7 +9,7 @@ import { needs } from './needs';
  * device's `status`) and the suite's client. The member is the first disk of
  * the first data mirror whose members are all ONLINE, which the pool the run
  * makes is; a test pool with none skips, saying so. Teardown brings the disk
- * back online where it is not, and the revert before the next spec undoes
+ * back online where it is not, and the revert after the spec undoes
  * the resilver that follows.
  */
 

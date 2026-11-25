@@ -10,6 +10,8 @@ import {
 } from '@modelcontextprotocol/sdk/types.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { readTarget, skipReason } from './environment';
+import { revertSystem } from './journey';
+import { revertBefore } from './reset';
 import { assertBuilt, childEnv, collect, distCli, SYSTEM, writeConfig } from './session';
 import { argumentsFor, checkResult, formatSummary, sweepOrder, type SweepOutcome } from './sweep';
 import { FILTER_CASES, filterArguments, filterCaseName } from './sweep-filters';
@@ -24,7 +26,8 @@ import { FILTER_CASES, filterArguments, filterCaseName } from './sweep-filters';
  * The cases are made from the server's own `tools/list`, so a first session
  * lists the tools while the file is collected and closes at once; the cases
  * call through a second, opened in beforeAll and closed in afterAll, so no
- * hook has to run for the first to be cleaned up.
+ * hook has to run for the first to be cleaned up. On an appliance the second
+ * opens after a revert (`revertBefore` in reset.ts).
  */
 
 // The executor gives a system up after two minutes; the call waits past that
@@ -106,8 +109,11 @@ describe.skipIf(swept === null)('every read-only tool against a real TrueNAS sys
   let session: Session | undefined;
 
   beforeAll(async () => {
+    if (revertBefore('sweep')) {
+      await revertSystem();
+    }
     session = await openSession();
-  });
+  }, 300_000);
 
   afterAll(async () => {
     console.warn(formatSummary(outcomes));
