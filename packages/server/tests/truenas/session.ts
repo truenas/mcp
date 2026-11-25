@@ -45,17 +45,18 @@ export function text(result: CallToolResult): string {
   return (result.content[0] as { type: 'text'; text: string }).text;
 }
 
-/** Polls the audit log until it holds `needle` or ~5s pass, then returns it;
- * the caller's assertion fails if it never held, and the read throws ENOENT
- * if the server never wrote the file. */
-export async function auditHolds(path: string, needle: string): Promise<string> {
+/** Polls the audit log from byte `from` on until that part holds `needle` or
+ * ~5s pass, then returns that part; the caller's assertion fails if it never
+ * held, and the read throws ENOENT if the server never wrote the file. */
+export async function auditHolds(path: string, needle: string, from = 0): Promise<string> {
+  const since = (): string => readFileSync(path).subarray(from).toString('utf8');
   for (let attempt = 0; attempt < 50; attempt += 1) {
-    if (existsSync(path) && readFileSync(path, 'utf8').includes(needle)) {
+    if (existsSync(path) && since().includes(needle)) {
       break;
     }
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
-  return readFileSync(path, 'utf8');
+  return since();
 }
 
 /** Env for the child with the suite's own and the server's variables

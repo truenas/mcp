@@ -122,6 +122,10 @@ Inspector) and `test:hosts`.
   change, or why none can, and until a tier-4 spec calls it or `UNTESTED`
   there says why none does; a create journey reads its change back through
   that read tool (`actThenRead` in `journey.ts`) and through `admin.ts`.
+  A spec's journeys share one `dist/cli.js` session for each approval path
+  (`journey-sessions.ts`), so a call meets whatever the spec's earlier calls
+  left in the server, such as an unused token; `plan-confirm.spec.ts` starts
+  one for each call, which keeps startup covered.
   A run ends by listing each mutating tool as changed, planned only, skipped
   or not reached, from what the journeys record (`tool-coverage.ts`).
 - **Coverage floors are in each package's `vitest.config.ts`**: a global

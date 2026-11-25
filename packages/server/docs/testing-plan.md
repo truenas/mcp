@@ -380,7 +380,14 @@ below, and act then read, as an agent does: it confirms its own work with
 the catalog's read tools, not with a client of its own. Each skips without a
 test pool, reverts first only where the rule below says, and runs its tool through
 `dist/cli.js` with `requireElicitation: false`, all in one session
-(`actThenRead`):
+(`actThenRead`). A spec's journeys share that session
+(`journey-sessions.ts`): starting `dist/cli.js` and connecting takes about
+3.6 seconds on the appliance, where a call takes tens of milliseconds. It
+opens at the spec's first call, one per approval path, and closes in
+`afterAll` before any revert, so each call reads only the audit events
+written since it began. `plan-confirm.spec.ts` and `ensureTestPool` start a
+fresh process for each call instead, so startup and the first connection stay
+covered ahead of a mutating call:
 
 1. the call without a token returns a plan naming the thing, and changes
    nothing;

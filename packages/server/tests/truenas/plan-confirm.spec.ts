@@ -14,7 +14,9 @@ import { SYSTEM } from './session';
  * tests/stdio.spec.ts step for step. It writes only under a throwaway dataset
  * it creates in the test pool, and destroys it, with its snapshots, in
  * teardown whether the tests passed or not. Each effect is read back through
- * snapshots_list and the suite's own client.
+ * snapshots_list and the suite's own client. Unlike the other journeys, each
+ * call starts dist/cli.js afresh, so the server's startup and first connection
+ * stay covered ahead of a mutating call.
  */
 
 /** The prefix of every snapshot this spec names; others on the dataset, such
@@ -29,7 +31,7 @@ async function ownSnapshots(admin: Admin, dataset: string): Promise<string[]> {
 }
 
 needs('pool').describe('the approval paths on a real TrueNAS system', () => {
-  const journey = useJourney();
+  const journey = useJourney({ freshProcess: true });
   const dataset = `${journey.pool}/${e2eName('snap')}`;
   const stamp = Date.now().toString(36);
   const declined = `${PREFIX}declined-${stamp}`;
