@@ -11,8 +11,10 @@ import { SYSTEM } from './session';
  * off a real TrueNAS through its paired read tool and the suite's client. The
  * plans that reschedule, enable and run the task must state its retention
  * (truenas-mcp#71). Both schedules are on a quiet weekday, so the task takes no
- * snapshot of its own during the run. Teardown removes the
- * task, then the dataset with the snapshot the run took.
+ * snapshot of its own during the run. `report_scheduled_removal` then reads no
+ * removal for the snapshot the run takes, off the schedule, and one naming the
+ * task for a snapshot the spec names on it. Teardown removes the task, then the
+ * dataset with both snapshots.
  */
 
 const quiet = quietWeekday();
@@ -135,5 +137,34 @@ needs('pool').describe('the periodic snapshot task tools on a real TrueNAS syste
     expect(taken).toHaveLength(1);
     const listed = (await journey.read('snapshots_list', { dataset })) as { snapshots: { name: string }[] };
     expect(listed.snapshots.map((snapshot) => snapshot.name)).toEqual(taken);
+
+    // A task's retention owns only the snapshots whose names fall on its
+    // schedule, so the run's own snapshot, taken off it, has no removal. One
+    // named for the task's next slot has one two weeks after that slot.
+    const slotName = scheduledName(quiet.dow, SECOND);
+    await admin.createSnapshot(dataset, slotName);
+    const slot = `${dataset}@${slotName}`;
+    const removal = (await journey.read('snapshots_list', { dataset, report_scheduled_removal: true })) as {
+      snapshots: { name: string; created: string; scheduled_removal: { at: string | null; periodic_snapshot_task_id: number | null } | null }[];
+    };
+    const named = (name: string | undefined) => removal.snapshots.find((snapshot) => snapshot.name === name);
+    expect(named(taken[0]), JSON.stringify(removal)).toMatchObject({ scheduled_removal: null });
+    const owned = named(slot);
+    expect(owned?.scheduled_removal, JSON.stringify(removal)).toMatchObject({ periodic_snapshot_task_id: id, at: expect.any(String) });
+    const lead = Date.parse(owned?.scheduled_removal?.at ?? '') - Date.parse(owned?.created ?? '');
+    expect(lead, JSON.stringify(owned)).toBeGreaterThan(13 * 86_400_000);
   });
 });
+
+/**
+ * The name the task's default naming schema, `auto-%Y-%m-%d_%H-%M`, gives
+ * the snapshot of its next run at `schedule` on `dow`, which `quietWeekday`
+ * puts three days after today in UTC.
+ */
+function scheduledName(dow: string, schedule: { hour: string; minute: string }): string {
+  const day = new Date();
+  day.setUTCDate(day.getUTCDate() + ((Number(dow) - day.getUTCDay() + 7) % 7));
+  const two = (value: string | number) => String(value).padStart(2, '0');
+  const date = `${day.getUTCFullYear()}-${two(day.getUTCMonth() + 1)}-${two(day.getUTCDate())}`;
+  return `auto-${date}_${two(schedule.hour)}-${two(schedule.minute)}`;
+}

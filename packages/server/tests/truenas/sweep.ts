@@ -14,7 +14,7 @@ import { resultsBlock } from '../helpers/results';
  * needs.
  */
 
-type Row = Record<string, unknown>;
+export type Row = Record<string, unknown>;
 
 /** Where a required argument's value comes from: an earlier tool's result. */
 export interface ArgumentSource {
@@ -28,12 +28,12 @@ export interface ArgumentSource {
   pick(value: unknown): Row | null;
 }
 
-function isRow(value: unknown): value is Row {
+export function isRow(value: unknown): value is Row {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 /** The rows of a list result: the value itself, or its `key` field. */
-function rows(value: unknown, key?: string): Row[] {
+export function rows(value: unknown, key?: string): Row[] {
   const list = key === undefined ? value : isRow(value) ? value[key] : undefined;
   return Array.isArray(list) ? list.filter(isRow) : [];
 }

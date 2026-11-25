@@ -10,6 +10,7 @@ import {
   requiredArguments,
   sweepOrder,
 } from './sweep';
+import { FILTER_CASES, filterArguments, filterCaseName, type FilterCase } from './sweep-filters';
 
 function tool(name: string, readOnly: boolean, required: string[] = []): Tool {
   return {
@@ -185,6 +186,232 @@ describe('checkResult', () => {
     expect(checkResult(other, 'tier4', false)).toMatchObject({
       failure: expect.stringContaining('not for tier4') as unknown,
     });
+  });
+});
+
+describe('FILTER_CASES', () => {
+  const NOW = Date.parse('2026-11-25T12:00:00.000Z');
+
+  function filterCase(name: string): FilterCase {
+    const found = FILTER_CASES.find((entry) => filterCaseName(entry) === name);
+    if (found === undefined) throw new Error(`no filter case ${name}`);
+    return found;
+  }
+
+  /** The case's arguments from the sweep's values, and its verdict on `value`. */
+  function judge(name: string, swept: Record<string, unknown>, value: unknown): { args: unknown; failure: string | null } {
+    const passed = new Map(Object.entries(swept));
+    const planned = filterArguments(filterCase(name), passed, NOW);
+    if ('skip' in planned) throw new Error(planned.skip);
+    return { args: planned.args, failure: filterCase(name).check(value, planned.args, passed) };
+  }
+
+  it('sends every optional filter the ticket names that has no journey', () => {
+    expect(FILTER_CASES.map(filterCaseName)).toEqual([
+      'audit_log_query with since',
+      'audit_log_query with user, service',
+      'tasks_recent_runs with failed_only',
+      'tasks_recent_runs with running_only',
+      'tasks_recent_runs with since',
+      'certificates_list with expiring_within_days',
+      'reporting_utilisation with start, end',
+      'reporting_disk_io with start, end',
+      'reporting_space_trends with start, end',
+      'disks_temperature with disks, history_days',
+      'snapshots_list with limit',
+      'app_catalog_details with apps, train',
+      'datasets_quota_report with threshold_percent',
+      'dataset_permissions with include_children',
+    ]);
+  });
+
+  it('names the two filters the journeys send, in the journeys', () => {
+    const apps = readFileSync(new URL('apps.spec.ts', import.meta.url), 'utf8');
+    expect(apps).toMatch(/'app_logs', \{ app_name: name, container: service/);
+    const task = readFileSync(new URL('snapshot-task.spec.ts', import.meta.url), 'utf8');
+    expect(task).toContain("'snapshots_list', { dataset, report_scheduled_removal: true }");
+  });
+
+  it('skips a case whose tool did not pass the sweep', () => {
+    expect(filterArguments(filterCase('snapshots_list with limit'), new Map(), NOW)).toEqual({
+      skip: "it reads the sweep's snapshots_list, which did not pass",
+    });
+  });
+
+  describe('audit_log_query', () => {
+    const swept = {
+      audit_log_query: {
+        entries: [
+          { timestamp: '2026-11-25T11:00:00.000Z', user: 'root', service: 'MIDDLEWARE' },
+          { timestamp: '2026-11-25T10:00:00.000Z', user: 'admin', service: 'SMB' },
+        ],
+      },
+    };
+
+    it('bounds since just after the oldest entry, which it must leave out', () => {
+      const since = '2026-11-25T10:00:00.001Z';
+      const kept = { since, entries: [swept.audit_log_query.entries[0]] };
+      expect(judge('audit_log_query with since', swept, kept)).toEqual({ args: { since }, failure: null });
+      const leaked = { since, entries: swept.audit_log_query.entries };
+      expect(judge('audit_log_query with since', swept, leaked).failure).toContain('an entry from before');
+      expect(judge('audit_log_query with since', swept, { since: 'x', entries: [] }).failure).toContain('reports the bound');
+    });
+
+    it('bounds since an hour ago when the bare call listed nothing', () => {
+      expect(judge('audit_log_query with since', { audit_log_query: { entries: [] } }, {}).args).toEqual({
+        since: '2026-11-25T11:00:00.000Z',
+      });
+    });
+
+    it('filters by a user and service the bare call listed, keeping only theirs', () => {
+      const name = 'audit_log_query with user, service';
+      const own = { entries: [swept.audit_log_query.entries[0]] };
+      expect(judge(name, swept, own)).toEqual({ args: { user: 'root', service: 'MIDDLEWARE' }, failure: null });
+      expect(judge(name, swept, swept.audit_log_query).failure).toContain('another user or service');
+      expect(judge(name, swept, { entries: [] }).failure).toContain('though the bare call listed one');
+      expect(judge(name, { audit_log_query: { entries: [] } }, { entries: [] })).toEqual({
+        args: { user: 'root', service: 'MIDDLEWARE' },
+        failure: null,
+      });
+    });
+
+    it('keeps the user and service filter on the window the bare call reported', () => {
+      const since = '2026-11-24T12:00:00.000Z';
+      const bounded = { audit_log_query: { ...swept.audit_log_query, since } };
+      expect(judge('audit_log_query with user, service', bounded, { entries: [] }).args).toEqual({
+        user: 'root',
+        service: 'MIDDLEWARE',
+        since,
+      });
+    });
+  });
+
+  describe('tasks_recent_runs', () => {
+    const runs = [
+      { id: 1, state: 'SUCCESS', started_at: '2026-11-25T09:00:00.000Z' },
+      { id: 2, state: 'FAILED', started_at: '2026-11-25T10:00:00.000Z' },
+      { id: 3, state: 'RUNNING', started_at: '2026-11-25T11:00:00.000Z' },
+    ];
+    const swept = { tasks_recent_runs: runs };
+
+    it('failed_only lists no run that succeeded, and every failed one', () => {
+      const name = 'tasks_recent_runs with failed_only';
+      expect(judge(name, swept, [runs[1]])).toEqual({
+        args: { failed_only: true, since: '2026-11-25T09:00:00.000Z' },
+        failure: null,
+      });
+      expect(judge(name, swept, runs.slice(0, 2)).failure).toContain('did not fail');
+      expect(judge(name, swept, []).failure).toContain('failed run the bare call listed is missing');
+      expect(judge(name, { tasks_recent_runs: [] }, []).args).toEqual({ failed_only: true });
+    });
+
+    it('running_only lists no run that has ended', () => {
+      const name = 'tasks_recent_runs with running_only';
+      expect(judge(name, swept, [runs[2]])).toEqual({ args: { running_only: true }, failure: null });
+      expect(judge(name, swept, runs).failure).toContain('has ended');
+    });
+
+    it('since just after the earliest start leaves that run out', () => {
+      const name = 'tasks_recent_runs with since';
+      expect(judge(name, swept, runs.slice(1))).toEqual({ args: { since: '2026-11-25T09:00:00.001Z' }, failure: null });
+      expect(judge(name, swept, runs).failure).toContain('started before');
+      expect(judge(name, swept, [{ ...runs[0], started_at: null }]).failure).toContain('leaves out is listed');
+    });
+  });
+
+  it('expiring_within_days keeps the soonest certificate and leaves later ones out', () => {
+    const name = 'certificates_list with expiring_within_days';
+    const soon = { name: 'a', days_until_expiry: 20 };
+    const later = { name: 'b', days_until_expiry: 300 };
+    const swept = { certificates_list: [later, soon] };
+    expect(judge(name, swept, [soon])).toEqual({ args: { expiring_within_days: 20 }, failure: null });
+    expect(judge(name, swept, [soon, later]).failure).toContain('expiring after 20 days');
+    expect(judge(name, swept, []).failure).toContain('within 20 days is missing');
+    expect(judge(name, { certificates_list: [] }, []).args).toEqual({ expiring_within_days: 30 });
+  });
+
+  it('a reporting range is echoed as sent, in ten-minute buckets where it buckets', () => {
+    const start = '2026-11-25T09:00:00.000Z';
+    const end = '2026-11-25T11:00:00.000Z';
+    const name = 'reporting_utilisation with start, end';
+    expect(judge(name, { reporting_utilisation: {} }, { start, end, bucket_seconds: 600 })).toEqual({
+      args: { start, end },
+      failure: null,
+    });
+    expect(judge(name, { reporting_utilisation: {} }, { start, end, bucket_seconds: 300 }).failure).toContain('it reports');
+    const trends = 'reporting_space_trends with start, end';
+    expect(judge(trends, { reporting_space_trends: {} }, { start, end, as_of: end }).failure).toBeNull();
+    expect(judge(trends, { reporting_space_trends: {} }, { start: end, end }).failure).toContain('it reports');
+  });
+
+  it('disks_temperature reports just the disk asked for, with the history days asked for', () => {
+    const name = 'disks_temperature with disks, history_days';
+    const swept = { disks_temperature: { disks: [{ name: 'sda' }, { name: 'sdb' }] } };
+    expect(judge(name, swept, { disks: [{ name: 'sda' }], history: { days: 2 } })).toEqual({
+      args: { disks: ['sda'], history_days: 2 },
+      failure: null,
+    });
+    expect(judge(name, swept, swept.disks_temperature).failure).toContain('it reports disks');
+    expect(judge(name, swept, { disks: [{ name: 'sda' }], history: null }).failure).toContain('not 2 days');
+    expect(judge(name, swept, { disks: null, unavailable: 'boom' }).failure).toContain('no disks');
+    expect(filterArguments(filterCase(name), new Map([['disks_temperature', { disks: null }]]), NOW)).toMatchObject({
+      skip: expect.stringContaining('no disk') as unknown,
+    });
+  });
+
+  it('limit 1 lists one snapshot, truncated, where the bare call listed more', () => {
+    const name = 'snapshots_list with limit';
+    const swept = { snapshots_list: { snapshots: [{ name: 'a' }, { name: 'b' }] } };
+    expect(judge(name, swept, { limit: 1, truncated: true, snapshots: [{ name: 'a' }] })).toEqual({
+      args: { limit: 1 },
+      failure: null,
+    });
+    expect(judge(name, swept, { limit: 1, truncated: true, snapshots: swept.snapshots_list.snapshots }).failure).toContain(
+      'past the limit',
+    );
+    expect(judge(name, swept, { limit: 1, truncated: false, snapshots: [{ name: 'a' }] }).failure).toContain('truncated');
+    expect(judge(name, swept, { limit: 100, snapshots: [] }).failure).toContain('not 1');
+    expect(judge(name, { snapshots_list: { snapshots: [] } }, { limit: 1, truncated: false, snapshots: [] }).failure).toBeNull();
+  });
+
+  it('apps and train list that app in that train only', () => {
+    const name = 'app_catalog_details with apps, train';
+    const swept = { app_catalog_details: { matches: [{ app: 'jellyfin', train: 'community' }] } };
+    const entry = { app: 'jellyfin', train: 'community' };
+    expect(judge(name, swept, { entries: [entry] })).toEqual({
+      args: { apps: ['jellyfin'], train: 'community' },
+      failure: null,
+    });
+    expect(judge(name, swept, { entries: [entry, { ...entry, train: 'stable' }] }).failure).toContain('another app or train');
+    expect(judge(name, swept, { entries: [] }).failure).toContain('no entry');
+    expect(
+      filterArguments(filterCase(name), new Map([['app_catalog_details', { matches: [] }]]), NOW),
+    ).toMatchObject({ skip: expect.stringContaining('matched no app') as unknown });
+  });
+
+  it('threshold_percent 0 keeps every dataset with a quota in use and none without', () => {
+    const name = 'datasets_quota_report with threshold_percent';
+    const quota = { id: 'tank/a', quota_used_percent: 12.5, refquota_used_percent: null };
+    const none = { id: 'tank/b', quota_used_percent: null, refquota_used_percent: null };
+    const swept = { datasets_quota_report: [quota, none] };
+    expect(judge(name, swept, [quota])).toEqual({ args: { threshold_percent: 0 }, failure: null });
+    expect(judge(name, swept, [quota, none]).failure).toContain('no quota in use');
+    expect(judge(name, swept, []).failure).toContain('with a quota is missing');
+  });
+
+  it('include_children lists a parent dataset\'s children, under it only', () => {
+    const name = 'dataset_permissions with include_children';
+    const swept = {
+      dataset_permissions: {},
+      storage_list_datasets: [{ id: 'boot' }, { id: 'tank' }, { id: 'tank/b' }, { id: 'tank/a' }],
+    };
+    const value = { dataset: { id: 'tank' }, children: [{ id: 'tank/a' }, { id: 'tank/b' }] };
+    expect(judge(name, swept, value)).toEqual({ args: { dataset: 'tank', include_children: true }, failure: null });
+    expect(judge(name, swept, { ...value, children: null }).failure).toContain('no children list');
+    expect(judge(name, swept, { ...value, children: [{ id: 'tankx/a' }] }).failure).toContain('not under tank');
+    expect(judge(name, swept, { ...value, children: [{ id: 'tank/b' }] }).failure).toContain('tank/a is missing');
+    const flat = { dataset_permissions: {}, storage_list_datasets: [{ id: 'boot' }] };
+    expect(judge(name, flat, { children: [] })).toEqual({ args: { dataset: 'boot', include_children: true }, failure: null });
   });
 });
 

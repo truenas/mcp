@@ -13,7 +13,7 @@ import { SYSTEM } from './session';
  * where the catalog lists one (older-app-version.ts), or else its only one,
  * approved by elicitation in the call that installs it;
  * app_stop and app_start stop and start it, and app_logs reads its
- * containers' output; app_upgrade moves it to the newest version and
+ * containers' output, all of them and one service's by `container`; app_upgrade moves it to the newest version and
  * app_rollback back again, and both need `older-app-version`. Each test
  * starts where the last left the app.
  * apps_pool_set only chooses a pool where none is, so on a system whose
@@ -181,14 +181,21 @@ needs('pool').describe('the app journeys on a real TrueNAS system', () => {
       await admin.waitForApp(name, 'RUNNING', APP_WAIT_MS);
       expect(await journey.read('apps_list', {})).toContainEqual(expect.objectContaining({ name, state: 'RUNNING' }));
 
-      const logs = (await journey.read('app_logs', { app_name: name, lines: 20 })) as {
-        containers: { container_id: unknown; log_status: string; lines: unknown[] }[];
-      };
+      type Logs = { containers: { service_name: unknown; container_id: unknown; log_status: string; lines: unknown[] }[] };
+      const logs = (await journey.read('app_logs', { app_name: name, lines: 20 })) as Logs;
       expect(logs.containers.length).toBeGreaterThan(0);
       expect(logs.containers.every((entry) => typeof entry.container_id === 'string')).toBe(true);
       expect(logs.containers.some((entry) => entry.log_status === 'READ' && entry.lines.length > 0), JSON.stringify(logs)).toBe(
         true,
       );
+
+      // `container` keeps the containers of that one service.
+      const service = logs.containers.find((entry) => typeof entry.service_name === 'string')?.service_name;
+      expect(service, JSON.stringify(logs)).toEqual(expect.any(String));
+      const one = (await journey.read('app_logs', { app_name: name, container: service, lines: 5 })) as Logs;
+      expect(one.containers.length).toBeGreaterThan(0);
+      expect(one.containers.every((entry) => entry.service_name === service), JSON.stringify(one)).toBe(true);
+      expect(one.containers.length).toBe(logs.containers.filter((entry) => entry.service_name === service).length);
     },
     SLOW_MS,
   );

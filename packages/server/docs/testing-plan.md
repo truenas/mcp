@@ -776,7 +776,20 @@ for the share each made. Those calls check a value only a working call
 returns: log lines, and a report naming the share. Where the system names no
 log file for the running machine (`NO_LOG_PATH`, as a TrueNAS 28 nightly
 does), the `vm_logs` test checks the machine it matched and skips, saying so.
-`sweep.spec.ts` checks
+After the bare calls, each optional filter a read-only tool builds into its
+query is sent once more and judged by its effect (`FILTER_CASES` in
+`tests/truenas/sweep-filters.ts`, keyed by tool and argument set): a case
+reads its arguments from what the bare calls listed, so it can say what the
+filter must keep and leave out. A case that expects what a bare call listed
+sends that call's window too, since a default window trails each call's
+clock. `limit: 1` lists at most one snapshot,
+`failed_only` no run that succeeded, a `since` just after the oldest event
+listed leaves that event out, and a reporting range is echoed back as sent.
+Two filters are sent by the journeys that make what they filter on:
+`app_logs`'s `container` in `apps.spec.ts`, and `snapshots_list`'s
+`report_scheduled_removal` in `snapshot-task.spec.ts`, where a snapshot named
+on the task's schedule names the task and the one its run takes off the
+schedule names no removal. `sweep.spec.ts` checks
 those decisions without a system, in `yarn test`. Other mutating tools and a
 workflow are follow-ups.
 

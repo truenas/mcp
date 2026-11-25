@@ -12,12 +12,14 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { readTarget, skipReason } from './environment';
 import { assertBuilt, childEnv, collect, distCli, SYSTEM, writeConfig } from './session';
 import { argumentsFor, checkResult, formatSummary, sweepOrder, type SweepOutcome } from './sweep';
+import { FILTER_CASES, filterArguments, filterCaseName } from './sweep-filters';
 
 /**
  * Tier 4: every tool `tools/list` marks read-only, called once against the
  * real system over the built binary's stdio. Each tool is its own case, so a
  * failing one hides none of the rest, and the run ends by printing every tool
- * as passed, failed or skipped with the reason (sweep.ts decides which).
+ * as passed, failed or skipped with the reason (sweep.ts decides which). Then
+ * each optional filter in sweep-filters.ts is sent and checked for its effect.
  *
  * The cases are made from the server's own `tools/list`, so a first session
  * lists the tools while the file is collected and closes at once; the cases
@@ -135,18 +137,7 @@ describe.skipIf(swept === null)('every read-only tool against a real TrueNAS sys
           outcomes.push({ tool: tool.name, status: 'SKIP', reason: planned.skip });
           return context.skip(planned.skip);
         }
-        session.current.tool = tool.name;
-        let checked: ReturnType<typeof checkResult>;
-        try {
-          const result = (await session.client.callTool(
-            { name: tool.name, arguments: { ...planned.args, systems: SYSTEM } },
-            undefined,
-            { timeout: CALL_TIMEOUT_MS },
-          )) as CallToolResult;
-          checked = checkResult(result, SYSTEM, session.elicited.has(tool.name));
-        } catch (error) {
-          checked = { failure: error instanceof Error ? error.message : String(error) };
-        }
+        const checked = await call(session, tool.name, planned.args);
         if ('failure' in checked) {
           outcomes.push({ tool: tool.name, status: 'FAIL', reason: checked.failure });
           expect.fail(`${tool.name}: ${checked.failure}`);
@@ -157,4 +148,51 @@ describe.skipIf(swept === null)('every read-only tool against a real TrueNAS sys
       CALL_TIMEOUT_MS + 30_000,
     );
   }
+
+  // After every bare call, so each case can read what those calls listed.
+  for (const entry of FILTER_CASES) {
+    const name = filterCaseName(entry);
+    it(
+      name,
+      async (context) => {
+        if (session === undefined) {
+          throw new Error('unreachable: beforeAll opens the session');
+        }
+        const planned = filterArguments(entry, passed, Date.now());
+        if ('skip' in planned) {
+          outcomes.push({ tool: name, status: 'SKIP', reason: planned.skip });
+          return context.skip(planned.skip);
+        }
+        const checked = await call(session, entry.tool, planned.args);
+        const failure =
+          'failure' in checked ? checked.failure : entry.check(checked.value, planned.args, passed);
+        if (failure !== null) {
+          const reason = `${failure} (sent ${JSON.stringify(planned.args)})`;
+          outcomes.push({ tool: name, status: 'FAIL', reason });
+          expect.fail(`${name}: ${reason}`);
+        }
+        outcomes.push({ tool: name, status: 'PASS' });
+      },
+      CALL_TIMEOUT_MS + 30_000,
+    );
+  }
 });
+
+/** One call for the one system, judged by checkResult. */
+async function call(
+  session: Session,
+  tool: string,
+  args: Record<string, unknown>,
+): Promise<ReturnType<typeof checkResult>> {
+  session.current.tool = tool;
+  try {
+    const result = (await session.client.callTool(
+      { name: tool, arguments: { ...args, systems: SYSTEM } },
+      undefined,
+      { timeout: CALL_TIMEOUT_MS },
+    )) as CallToolResult;
+    return checkResult(result, SYSTEM, session.elicited.has(tool));
+  } catch (error) {
+    return { failure: error instanceof Error ? error.message : String(error) };
+  }
+}
