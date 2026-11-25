@@ -1341,7 +1341,8 @@ installed, is the only LLM-driven option with no per-run cost.
 
 **Scheduled: `.github/workflows/nightly-hosts.yml`** (decision 2026-08-10:
 Ollama-backed, no model-API spend in CI). The nightly job builds and runs
-`test:hosts`. Goose is off unless a `workflow_dispatch` sets `goose_enabled`:
+`test:hosts` on GitHub-hosted `ubuntu-latest`, which needs no lab runner.
+Goose is off unless a `workflow_dispatch` sets `goose_enabled`:
 llama3.2:1b on CPU (run 38602359949) never makes the tool call in time with
 the ~67k-token catalog prompt, so the Ollama install and pull are skipped
 with it. `goose_model` still selects the tag when goose is turned back on;

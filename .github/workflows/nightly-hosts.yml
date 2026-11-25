@@ -13,8 +13,12 @@ name: Nightly hosts (tier 3)
 # skipped and those rows skip. The job does not fail for a host that was
 # not asked to run.
 #
-# The job runs on truenas-lab-large, a fresh machine per job: 16GB, no swap,
-# 8 vCPU. The image is not assumed to ship Node.
+# The job runs on GitHub-hosted ubuntu-latest, a fresh machine per job. The
+# claude-code half needs no lab hardware: Node, a C++ toolchain for node-pty
+# (it ships no Linux prebuilds), and outbound HTTPS. The goose half, when a
+# dispatch turns it on, needs far more CPU or a GPU than this runner has (see
+# the ollama step); give it a runner of its own before enabling it again.
+# No step assumes the image ships Node.
 
 on:
   schedule:
@@ -48,8 +52,11 @@ permissions:
 jobs:
   hosts:
     name: real MCP hosts (goose/Ollama + claude-code)
-    # The runner is registered under this label alone.
-    runs-on: truenas-lab-large
+    # GitHub-hosted, so it never waits on a self-hosted pool. No runner this
+    # repository can reach answers to truenas-lab-large, and webui's
+    # truenas-lab-xlarge is registered in the truenas org, whose runners
+    # cannot take truenas-connect jobs.
+    runs-on: ubuntu-latest
     # Headroom for the worst case: six tests, each bounded by the suite's
     # 20-minute testTimeout and run strictly in sequence (fileParallelism:
     # false), plus ~6 minutes of setup — 6 x 20 + 6 = 126. The margin above
