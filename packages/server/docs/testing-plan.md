@@ -1,10 +1,11 @@
 # Testing plan — tiers 0–4
 
-**Status:** working document, last updated 2026-11-23. Temporary. It exists so
+**Status:** working document, last updated 2026-11-25. Temporary. It exists so
 the tier model and the phase breakdown are reviewable in one place; fold it into
 permanent documentation once tier 4 runs in CI.
 
-**Progress: tiers 0–3 are complete, including multi-system coverage.**
+**Progress: tiers 0–2 are complete, including multi-system coverage. Tier 3's
+suite is complete, and its nightly has passed once (see Tier 3).**
 Phases 0, 1 and 1b (server#7, server#9, base#5, base#6), Phase 2 (server#11),
 Phase 3 (server#13), Phase 4 (server#15), Phase 5 (server#17, server#18,
 server#19) and Phase 6 (server#23) have all landed. **Tier 4 has a suite and a
@@ -84,13 +85,30 @@ two suites under `tests/`, both run by `yarn test:dist` after `yarn build`:
   (the Phase 2 seam), driven by the MCP SDK `Client`, plus a raw-pipe test
   auditing that stdout carries nothing but JSON-RPC frames.
 
-### Tier 3 — complete
+### Tier 3 — suite complete; nightly passing for Claude Code only
 
 `tests/hosts/` (Phase 5), run by `yarn test:hosts`, nightly and
 non-blocking: a host-agnostic core (`harness.ts`) plus thin per-host adapters
 (`adapters.ts`), with `headless.spec.ts` and `interactive.spec.ts` asserting
-against our own `--trace` and audit JSONL. Claude Code and goose/Ollama are
-both verified, headless and interactive.
+against our own `--trace` and audit JSONL. It drives the tier-2 fixture's two
+fake systems, never a TrueNAS.
+
+Where it stands, as of 2026-11-25:
+
+- **The nightly runs on `ubuntu-latest`** (truenas-mcp#169). It last asked
+  for `truenas-lab-large`, which no runner this repository can reach serves,
+  so every scheduled run from 2026-10-16 to 2026-11-25 queued without a
+  runner and was cancelled (truenas-mcp#160).
+- **It has passed once in this repository**: run 45636765583 on 2026-11-25,
+  dispatched on the #169 branch, with Claude Code 2.1.332. The headless test
+  and both interactive tests passed; the three goose tests skipped. No
+  scheduled run has passed yet; the first on `ubuntu-latest` is 2026-11-26.
+- **Only Claude Code runs in CI.** Goose/Ollama is off on the schedule: on
+  CPU it never made the tool call in time with the ~67k-token catalog
+  prompt. It was verified by hand on 2026-08-10 and has not passed in CI.
+- **Every elicitation is declined.** No tier-3 test accepts one, so an
+  approved change through a real host is checked only in tier 1, in process
+  (truenas-mcp#158, #159).
 
 ### Multi-system — covered at every tier
 
@@ -1324,10 +1342,10 @@ claims.
 
 | Host | Headless | Elicitation | Status |
 | --- | --- | --- | --- |
-| Claude Code CLI | yes | yes, cancels headless | **verified 2026-08-07; interactive render verified 2026-08-08** |
+| Claude Code CLI | yes | yes, cancels headless | **verified 2026-08-07; interactive render verified 2026-08-08; passing in CI since 2026-11-25 (2.1.332)** |
 | MCP Inspector | CLI mode | n/a | not yet probed |
 | Codex CLI | likely | unknown | not installed here |
-| Goose / Ollama-backed (qwen3:4b-instruct) | yes | **yes** — fails closed unattended, shape varies (error exit, or error response); never accepts | **verified 2026-08-10, incl. interactive render** |
+| Goose / Ollama-backed (qwen3:4b-instruct) | yes | **yes** — fails closed unattended, shape varies (error exit, or error response); never accepts | **verified by hand 2026-08-10, incl. interactive render; off in CI, never passed there** |
 | Claude Desktop, IDE plugins | no | yes | manual only |
 
 The probe that fills a row is the same three steps each time: point the host at
@@ -1347,14 +1365,17 @@ llama3.2:1b on CPU (run 38602359949) never makes the tool call in time with
 the ~67k-token catalog prompt, so the Ollama install and pull are skipped
 with it. `goose_model` still selects the tag when goose is turned back on;
 the schedule leaves that input alone. The claude-code adapter is included when
-either of the workflow's dedicated credential secrets is configured — named for this
-workflow rather than reusing the review workflow's `CLAUDE_API_KEY`, so each
-can be rotated or revoked independently: `TEST_HOSTS_CLAUDE_API_KEY` (an
+one of three credential secrets is configured. The first two are named for
+this workflow rather than reusing the review workflow's `CLAUDE_API_KEY`, so
+each can be rotated or revoked independently: `TEST_HOSTS_CLAUDE_API_KEY` (an
 Anthropic API key, passed to the CLI as `ANTHROPIC_API_KEY`; per-token
 billing) or `TEST_HOSTS_CLAUDE_OAUTH_TOKEN` (minted with `claude setup-token`;
-bills a claude.ai subscription). The job exports exactly one — the API key
-wins when both exist — so the CLI never sees an ambiguous auth environment.
-Without either secret the install step is skipped and the claude rows skip.
+bills a claude.ai subscription). The third, last in precedence, is the org's
+`UX_CLAUDE_CODE_OAUTH_TOKEN`, which the review workflow also uses; neither
+dedicated secret is set today, so this is the one the nightly signs in with.
+The job exports exactly one, in that order, so the CLI never sees an
+ambiguous auth environment. Without any of them the install step is skipped
+and the claude rows skip.
 The job does not fail for a host that was not asked to run. The adapter pins the
 cheapest current model (`claude-haiku-4-5`, $1/$5 per MTok vs the default
 tier's $10/$50; override via `TNMCP_CLAUDE_MODEL`) — the assertions are
