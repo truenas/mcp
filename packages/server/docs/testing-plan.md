@@ -420,7 +420,14 @@ A call is the tool named as an `actThenRead`'s `tool`, `planOnly`'s or
 Whether a run reached each one is in the run's own last lines (see What the
 run did to each tool).
 
-- `dataset_create` makes a filesystem dataset under the pool.
+- `dataset_create` makes a filesystem dataset under the pool three times:
+  with the name alone; with `comments`, `compression`, `atime`,
+  `recordsize`, `quota_bytes` and `refquota_bytes`, each read back as set on
+  the dataset (`storage_list_datasets` asking for the properties, source
+  `LOCAL`; the quotas in bytes and `comments` through the suite's client,
+  since no read tool reports `comments`; the refquota is 1 GiB, the least
+  TrueNAS takes other than 0); and with `share_type` SMB, whose preset the
+  suite's client reads back as case-insensitive names.
 - `smb_share_create` shares a dataset the spec makes. TrueNAS refuses an SMB
   share until a local account has SMB access, which `user_create` cannot
   give, so the spec first makes one through the suite's client with a random
@@ -444,8 +451,11 @@ suite's client, a dataset and, for the snapshot tools, a snapshot of it:
   name and not the old one (`gone` in `actThenRead`).
 - `snapshot_set_hold` places TrueNAS's hold and then releases it, each read
   back through `snapshots_list` with `report_held`, while the suite's client
-  reads every hold tag. Teardown releases a hold left behind before the
-  dataset goes, since a held snapshot cannot be destroyed.
+  reads every hold tag. Then it does both again with `recursive`, on a
+  dataset with a child and a snapshot of each under one name, reading the
+  child's snapshot back, which only the recursion reaches. Teardown releases
+  a hold left behind before the dataset goes, since a held snapshot cannot be
+  destroyed.
 - `snapshot_clone` clones the snapshot beside the dataset, read back through
   `storage_list_datasets`; teardown destroys the clone first, since it pins
   the snapshot.
@@ -487,6 +497,16 @@ task states what it deletes (truenas-mcp#71):
   `cron_jobs`, as the pairing's note says (`through` in `actThenRead`).
   `automated_task_set_enabled` switches a POSTINIT init/shutdown script on
   and off.
+- On a disabled rsync task that deletes nothing and would push a dataset the
+  spec makes to a module on 127.0.0.1, the same two tools reschedule it and
+  switch it on and off, read back through `automated_tasks_list`'s
+  `rsync_tasks`. It is never run, so nothing need listen there.
+- The cloud sync and replication kinds run on the tasks `cloudsync_run` and
+  `replication_run` already make, after each run (below).
+- The `cloud_backup` kind has no journey: creating a cloud backup task
+  initialises its restic repository at the remote end, as read from the
+  TrueNAS source (unconfirmed), and the appliance has no S3-compatible remote
+  to hold one.
 - `pool_scrub_task_create` makes a scrub task on the test pool and
   `pool_scrub_task_update` reschedules and disables it. TrueNAS allows one
   per pool, so the spec first removes the pool's own and teardown puts it
@@ -496,8 +516,10 @@ task states what it deletes (truenas-mcp#71):
   paused and then stopped; on a pool this small it has usually finished,
   before the pause or as it lands, and that test skips, saying so. Teardown
   stops a scrub still under way.
-- `service_control` starts and stops FTP, and `service_set_start_on_boot`
-  turns its start at boot on and off. Nothing else in the suite uses FTP; the
+- `service_control` starts, restarts and stops FTP, and
+  `service_set_start_on_boot` turns its start at boot on and off. The
+  restart reads `RUNNING` on both sides, which is what one that worked reads
+  as. Nothing else in the suite uses FTP; the
   spec stops it first where it runs, and teardown puts back what it found.
 
 The alert, certificate, job, cloud sync and disk journeys
@@ -533,7 +555,10 @@ The alert, certificate, job, cloud sync and disk journeys
   Python's `http.server`, first stopping one an earlier run left on the
   port, and returns once the file is served. Once the job has ended in `SUCCESS`,
   `cloudsync_tasks_list` reads the task `SUCCESS` with no error, and the
-  suite's client lists the file in the destination. The target needs no
+  suite's client lists the file in the destination. Then
+  `scheduled_task_set_schedule` moves the task to a quiet weekday and
+  `scheduled_task_set_enabled` switches it off and on, each read back through
+  `cloudsync_tasks_list`. The target needs no
   internet, but the spec needs `egress` as the pairing does. Teardown removes
   the task, its credential and both datasets; the server exits on its own
   after two minutes.
@@ -589,7 +614,13 @@ stopping it first, then the dataset.
   (`vm-power.spec.ts`). Nothing in it answers an ACPI shutdown, so the
   restart's stop half forces it after the machine's 10-second
   `shutdown_timeout`, inside the tool's watch, and the suite's client sees a
-  new process. The stop is forced.
+  new process. `vm_stop` is planned graceful with no fallback and not
+  confirmed: the machine outlasts the timeout, and TrueNAS then fails the
+  stop's job with `ETIMEDOUT`, so that call cannot end in `SUCCESS` on a
+  guest with no operating system, which needs `force_after_timeout` to
+  finish. Graceful with `force_after_timeout`, it is forced off after the
+  timeout, inside the watch. Forced, once the suite's client has started it
+  again, it goes off at once.
 - `vm_disk_image_import` imports a raw image into a new zvol. The suite's
   client cannot upload a file, so the spec makes the image on the system:
   a zvol exported with `vm.device.convert`.
@@ -676,8 +707,12 @@ the test pool through the suite's client, from the alpine image of the
 system's container image registry, which the system downloads, and stops it
 where it came up running. `container_start`, `container_restart` and
 `container_stop` run in that order, each read back through
-`container_list`; the restart and the stop are forced, and the suite's client
-sees the restarted container in a new process. Teardown deletes the
+`container_list`. The restart runs forced and then graceful (`force: false`),
+and the suite's client sees the restarted container in a new process each
+time; the stop runs graceful, and then forced once the suite's client has
+started the container again. On TrueNAS 26 and later `force` also sets
+`force_after_timeout`, so the graceful runs are the only ones that leave the
+container to go on its own. Teardown deletes the
 container. They need `pool` and `egress`, not `virtualization`: a container
 is not a guest of the hypervisor. The suite's client makes the container
 with `container.*`, so they also need `containers`, and skip before TrueNAS
@@ -715,7 +750,12 @@ suite's side of them):
   The read waits for the run's job to end in `SUCCESS` (`settle`), since the
   task can read `PENDING` until the run gets going; then `replication_status`
   reads `FINISHED`, and `snapshots_list` on the target and the suite's
-  client each show the snapshot.
+  client each show the snapshot. TrueNAS refuses a schedule on a task that
+  is not `auto`, so the suite's client then makes it `auto` with a schedule
+  on a quiet weekday, and `scheduled_task_set_schedule` moves it to another
+  time that day; `scheduled_task_set_enabled` switches it off and on.
+  `replication_status` reports no schedule, so the schedule is read off the
+  tool's answer and through the suite's client.
 - `pool_device_set_online` takes one member of a mirror in the test pool
   offline, then brings it back online, each read back through
   `storage_pool_topology`'s device `status`. A test pool with no data mirror

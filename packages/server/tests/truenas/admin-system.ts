@@ -1,7 +1,7 @@
 import type { DefaultApiDirectory, TrueNasApiClient } from '@truenas/api-client';
 import { firstValueFrom, lastValueFrom } from 'rxjs';
-import type { Admin, AlertRow, CertificateRow, DiskSlotRow, JobRow } from './admin';
-import { flag, idOf, record, records, text } from './admin-tasks';
+import type { Admin, AlertRow, CertificateRow, DiskSlotRow, JobRow, TaskRow } from './admin';
+import { flag, idOf, record, records, taskRow, text } from './admin-tasks';
 
 /**
  * The suite's own reads and writes of alerts, certificates, cloud sync tasks
@@ -85,6 +85,7 @@ export function cloudSync(
   | 'deleteCloudCredential'
   | 'createCloudSync'
   | 'cloudSyncId'
+  | 'cloudSyncTask'
   | 'deleteCloudSync'
   | 'runCloudSync'
   | 'fileNames'
@@ -95,14 +96,14 @@ export function cloudSync(
     ).find((candidate) => candidate['name'] === name && typeof candidate['id'] === 'number');
     return row === undefined ? null : (row['id'] as number);
   };
-  const cloudSyncId = async (description: string): Promise<number | null> => {
-    const row = records(
-      await firstValueFrom(
-        client.api.query('cloudsync.query', [['description', '=', description]], { select: ['id', 'description'] }),
+  const cloudSyncTask = async (description: string): Promise<TaskRow | null> =>
+    taskRow(
+      records(await firstValueFrom(client.api.query('cloudsync.query', [['description', '=', description]]))).find(
+        (candidate) => candidate['description'] === description && typeof candidate['id'] === 'number',
       ),
-    ).find((candidate) => candidate['description'] === description && typeof candidate['id'] === 'number');
-    return row === undefined ? null : (row['id'] as number);
-  };
+    );
+  const cloudSyncId = async (description: string): Promise<number | null> =>
+    (await cloudSyncTask(description))?.id ?? null;
   return {
     async createHttpCredential(name, url) {
       return idOf(
@@ -137,6 +138,7 @@ export function cloudSync(
       return idOf(created);
     },
     cloudSyncId,
+    cloudSyncTask,
     async deleteCloudSync(description) {
       const id = await cloudSyncId(description);
       if (id !== null) {

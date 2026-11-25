@@ -11,10 +11,15 @@ import { needs } from './needs';
  * suite's client from the image registry's alpine image, which the system
  * downloads (admin-apps.ts), and stops it where it came up running. That
  * client calls `container.*`, which TrueNAS 26 added, so the spec needs
- * `containers` and skips before then. The restart and the stop are forced;
- * the suite's client sees the restarted container in a new process. Teardown
- * deletes the container.
+ * `containers` and skips before then. The restart runs forced and then
+ * graceful, and the suite's client sees the restarted container in a new
+ * process each time; the stop runs graceful and then, once the suite's client
+ * has started the container again, forced. Teardown deletes the container.
  */
+
+/** The sentence a plan with `force: false` carries, on TrueNAS 26 and later as on 25.10. */
+const GRACEFUL =
+  'Force is false for this call, so the container is asked to stop and is given the chance to go on its own.';
 
 needs('pool', 'egress', 'containers').describe('container_start, container_restart and container_stop on a real TrueNAS system', () => {
   const journey = useJourney();
@@ -91,8 +96,64 @@ needs('pool', 'egress', 'containers').describe('container_start, container_resta
     expect(after?.pid).not.toBe(before?.pid);
   });
 
+  it('container_restart plans a graceful restart, then the container comes back in a new process', async () => {
+    const admin = journey.admin();
+    const before = await admin.container(name);
+    expect(before).toMatchObject({ state: 'RUNNING', pid: expect.any(Number) });
+    const { value } = await journey.actThenRead({
+      tool: 'container_restart',
+      args: { id: id(), force: false },
+      planned: async (plan) => {
+        expect(plan).toContain(`Restart the container "${name}" (id \`${id()}\`).`);
+        expect(plan).toContain(GRACEFUL);
+        expect(plan).not.toContain('FORCE IS TRUE');
+        expect(await admin.container(name)).toEqual(before);
+      },
+      reads: { id: id(), status: 'RUNNING' },
+    });
+
+    expect(value).toMatchObject({
+      container_id: id(),
+      previously_status: 'RUNNING',
+      resulting_status: 'RUNNING',
+      requested_force: false,
+      operation_ended: true,
+    });
+    const after = await admin.container(name);
+    expect(after).toMatchObject({ state: 'RUNNING', pid: expect.any(Number) });
+    expect(after?.pid).not.toBe(before?.pid);
+  });
+
+  it('container_stop plans a graceful stop, then the container goes off on its own', async () => {
+    const admin = journey.admin();
+    const { value } = await journey.actThenRead({
+      tool: 'container_stop',
+      args: { id: id(), force: false },
+      planned: async (plan) => {
+        expect(plan).toContain(`Stop the container "${name}" (id \`${id()}\`).`);
+        expect(plan).toContain(GRACEFUL);
+        expect(plan).not.toContain('FORCE IS TRUE');
+        expect(await admin.container(name)).toMatchObject({ state: 'RUNNING' });
+      },
+      reads: { id: id(), status: 'STOPPED' },
+    });
+
+    expect(value).toMatchObject({
+      container_id: id(),
+      previously_status: 'RUNNING',
+      resulting_status: 'STOPPED',
+      changed: true,
+      requested_force: false,
+      operation_ended: true,
+      job_succeeded: true,
+    });
+    expect(await admin.container(name)).toMatchObject({ state: 'STOPPED' });
+  });
+
   it('container_stop plans without stopping, then forces the running container off', async () => {
     const admin = journey.admin();
+    await admin.startContainer(Number(id()));
+    expect(await admin.container(name)).toMatchObject({ state: 'RUNNING' });
     const { value } = await journey.actThenRead({
       tool: 'container_stop',
       args: { id: id(), force: true },

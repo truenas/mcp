@@ -12,7 +12,16 @@ import { SYSTEM } from './session';
  * automated_tasks_list's `cron_jobs` (the pairing's note names it for that
  * kind), and automated_task_set_enabled on a POSTINIT init/shutdown script.
  * Neither plan may repeat the command. They write nothing in the test pool but
- * skip without one, as every journey does. Teardown removes each.
+ * skip without one, as every journey does. The same two scheduled task tools
+ * then act on a disabled rsync task, deleting nothing, that would push a
+ * dataset the spec makes to a module on 127.0.0.1, read back through
+ * automated_tasks_list's `rsync_tasks`; it is never run, so nothing need
+ * listen there. Teardown removes each.
+ *
+ * The `cloud_backup` kind has no journey: creating a cloud backup task
+ * initialises its restic repository at the remote end, as read from the
+ * TrueNAS source (unconfirmed), and the appliance has no S3-compatible
+ * remote to hold one.
  */
 
 const quiet = quietWeekday();
@@ -24,8 +33,16 @@ const RUNS_AS_ROOT =
 const ROOT_CAUTION =
   '    Caution: Runs an operator\'s command as user "root", which can change or delete anything that user can';
 
+const DELETES_NOTHING =
+  'Its delete option is off: each run deletes nothing at the destination, and overwrites files there that differ ' +
+  'from the source.';
+
 function cronJobs(field: string): { read: string; field: string; key: string } {
   return { read: 'automated_tasks_list', field: `cron_jobs.entries[].${field}`, key: 'id' };
+}
+
+function rsyncTasks(field: string): { read: string; field: string; key: string } {
+  return { read: 'automated_tasks_list', field: `rsync_tasks.entries[].${field}`, key: 'id' };
 }
 
 needs('pool').describe('the scheduled task tools on a cron job of a real TrueNAS system', () => {
@@ -107,6 +124,91 @@ needs('pool').describe('the scheduled task tools on a cron job of a real TrueNAS
 
     expect(value).toMatchObject({ previously_enabled: true, resulting_enabled: false, confirmed: true });
     expect(await admin.cronJob(description)).toMatchObject({ id, enabled: false });
+  });
+});
+
+needs('pool').describe('the scheduled task tools on an rsync task of a real TrueNAS system', () => {
+  const journey = useJourney();
+  const dataset = `${journey.pool}/${e2eName('rsyn')}`;
+  const description = e2eName('rsync');
+  const label = `the rsync task with description "${description}", path "/mnt/${dataset}", direction "PUSH"`;
+  let id = 0;
+  journey.created({
+    what: `dataset ${dataset}`,
+    remove: (admin) => admin.destroyDataset(dataset),
+    exists: (admin) => admin.datasetExists(dataset),
+  });
+  journey.created({
+    what: `rsync task ${description}`,
+    remove: (admin) => admin.deleteRsyncTask(description),
+    exists: async (admin) => (await admin.rsyncTask(description)) !== null,
+  });
+
+  beforeAll(async () => {
+    await journey.admin().createDataset(dataset);
+    id = await journey.admin().createRsyncTask(description, `/mnt/${dataset}`, FIRST);
+  }, 60_000);
+
+  it('plans a new schedule, stating that each run deletes nothing, then sends it', async () => {
+    const admin = journey.admin();
+    const { value } = await journey.actThenRead({
+      tool: 'scheduled_task_set_schedule',
+      args: { kind: 'rsync', id, schedule: SECOND },
+      planned: async (plan) => {
+        expect(plan).toContain(
+          `- [${SYSTEM}] Change when ${label} (id ${id}) runs, to at 04:30, on ${quiet.name}. Only the schedule ` +
+            `is sent. Its schedule now is at 03:00, on ${quiet.name}. ${DELETES_NOTHING}`,
+        );
+        expect(plan).not.toContain('Caution:');
+        expect((await admin.rsyncTask(description))?.schedule).toMatchObject(FIRST);
+      },
+      through: rsyncTasks('schedule'),
+      reads: { id, description, schedule: expect.objectContaining(SECOND) },
+    });
+
+    expect(value).toMatchObject({ kind: 'rsync', id, lookup: 'FOUND', changed: true, confirmed: true });
+    expect((await admin.rsyncTask(description))?.schedule).toMatchObject(SECOND);
+  });
+
+  it('plans switching it on, stating that each run deletes nothing, then switches it on', async () => {
+    const admin = journey.admin();
+    const { value } = await journey.actThenRead({
+      tool: 'scheduled_task_set_enabled',
+      args: { kind: 'rsync', id, enabled: true },
+      planned: async (plan) => {
+        expect(plan).toContain(
+          `- [${SYSTEM}] Enable ${label}, schedule at 04:30, on ${quiet.name} (id ${id}). Only the enabled flag ` +
+            `is sent. It is disabled, so this will enable it. ${DELETES_NOTHING}`,
+        );
+        expect(plan).not.toContain('Caution:');
+        expect(await admin.rsyncTask(description)).toMatchObject({ id, enabled: false });
+      },
+      through: rsyncTasks('enabled'),
+      reads: { id, description, enabled: true },
+    });
+
+    expect(value).toMatchObject({ previously_enabled: false, resulting_enabled: true, confirmed: true });
+    expect(await admin.rsyncTask(description)).toMatchObject({ id, enabled: true });
+  });
+
+  it('plans switching it off, then switches it off', async () => {
+    const admin = journey.admin();
+    const { value } = await journey.actThenRead({
+      tool: 'scheduled_task_set_enabled',
+      args: { kind: 'rsync', id, enabled: false },
+      planned: async (plan) => {
+        expect(plan).toContain(
+          `- [${SYSTEM}] Disable ${label}, schedule at 04:30, on ${quiet.name} (id ${id}). Only the enabled flag ` +
+            'is sent. It is enabled, so this will disable it.',
+        );
+        expect(plan).not.toContain('Caution:');
+      },
+      through: rsyncTasks('enabled'),
+      reads: { id, enabled: false },
+    });
+
+    expect(value).toMatchObject({ previously_enabled: true, resulting_enabled: false, confirmed: true });
+    expect(await admin.rsyncTask(description)).toMatchObject({ id, enabled: false });
   });
 });
 

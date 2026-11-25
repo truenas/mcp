@@ -193,7 +193,7 @@ export function sshAccess(client: Client): Pick<Admin, 'sshAccess' | 'setSshAcce
 
 export function containers(client: Client): Pick<
   Admin,
-  'createContainer' | 'container' | 'stopContainer' | 'deleteContainer'
+  'createContainer' | 'container' | 'startContainer' | 'stopContainer' | 'deleteContainer'
 > {
   const api = looseApi(client);
   const container = async (name: string): Promise<ContainerRow | null> => {
@@ -232,6 +232,10 @@ export function containers(client: Client): Pick<
       return id;
     },
     container,
+    async startContainer(id) {
+      // A plain call, not a job, as the client's own containerStart makes it.
+      await firstValueFrom(api.call('container.start', [id]));
+    },
     async stopContainer(id) {
       await lastValueFrom(api.job('container.stop', [id, { force: true, force_after_timeout: true }]));
     },

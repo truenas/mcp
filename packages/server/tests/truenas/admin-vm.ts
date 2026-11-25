@@ -40,7 +40,7 @@ export function vms(
   client: Client,
 ): Pick<
   Admin,
-  'nicInterface' | 'createVm' | 'vm' | 'vmDiskPaths' | 'deleteVm' | 'createVolume' | 'convertDisk'
+  'nicInterface' | 'createVm' | 'vm' | 'startVm' | 'vmDiskPaths' | 'deleteVm' | 'createVolume' | 'convertDisk'
 > {
   const vm = async (name: string): Promise<VmRow | null> => {
     const row = records(await firstValueFrom(client.api.query('vm.query', [['name', '=', name]]))).find(
@@ -100,6 +100,9 @@ export function vms(
       return id;
     },
     vm,
+    async startVm(id) {
+      await firstValueFrom(client.api.call('vm.start', [id, { overcommit: false }]));
+    },
     async vmDiskPaths(id) {
       return records(await firstValueFrom(client.api.query('vm.device.query', [['vm', '=', id]])))
         .filter((row) => row['vm'] === id)

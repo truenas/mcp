@@ -1,11 +1,11 @@
 import type { DefaultApiDirectory, TrueNasApiClient } from '@truenas/api-client';
 import { firstValueFrom, lastValueFrom } from 'rxjs';
-import type { Admin, CronJobRow, InitScriptRow, ScrubTaskRow, ServiceRow, SnapshotTaskRow } from './admin';
+import type { Admin, CronJobRow, InitScriptRow, ScrubTaskRow, ServiceRow, SnapshotTaskRow, TaskRow } from './admin';
 
 /**
  * The suite's own reads and writes of tasks and services, for admin.ts: the
- * periodic snapshot tasks, scrub tasks, cron jobs, init/shutdown scripts and
- * services the task journeys make, change and put back. Every lookup is
+ * periodic snapshot tasks, scrub tasks, cron jobs, rsync tasks, init/shutdown
+ * scripts and services the task journeys make, change and put back. Every lookup is
  * matched on the response, since an unrecognised filter is dropped.
  */
 
@@ -36,6 +36,13 @@ function number(value: unknown): number | null {
 
 export function record(value: unknown): Record<string, unknown> | null {
   return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : null;
+}
+
+/** A task row's id, switch and schedule; null where the row carries no numeric id. */
+export function taskRow(row: Record<string, unknown> | undefined): TaskRow | null {
+  return row === undefined || typeof row['id'] !== 'number'
+    ? null
+    : { id: row['id'], enabled: flag(row['enabled']), schedule: record(row['schedule']) };
 }
 
 export function idOf(created: unknown): number {
@@ -138,8 +145,22 @@ export function automatedTasks(
   client: Client,
 ): Pick<
   Admin,
-  'createCronJob' | 'cronJob' | 'deleteCronJob' | 'createInitScript' | 'initScript' | 'deleteInitScript'
+  | 'createCronJob'
+  | 'cronJob'
+  | 'deleteCronJob'
+  | 'createRsyncTask'
+  | 'rsyncTask'
+  | 'deleteRsyncTask'
+  | 'createInitScript'
+  | 'initScript'
+  | 'deleteInitScript'
 > {
+  const rsyncTask = async (description: string): Promise<TaskRow | null> =>
+    taskRow(
+      records(await firstValueFrom(client.api.query('rsynctask.query', [['desc', '=', description]]))).find(
+        (candidate) => candidate['desc'] === description && typeof candidate['id'] === 'number',
+      ),
+    );
   const cronJob = async (description: string): Promise<CronJobRow | null> => {
     const row = records(
       await firstValueFrom(client.api.query('cronjob.query', [['description', '=', description]])),
@@ -182,6 +203,34 @@ export function automatedTasks(
       const row = await cronJob(description);
       if (row !== null) {
         await firstValueFrom(client.api.call('cronjob.delete', [row.id]));
+      }
+    },
+    async createRsyncTask(description, path, schedule) {
+      // MODULE mode names a host and a module and takes no credential; the
+      // task is never run, so nothing listens there.
+      const created: unknown = await firstValueFrom(
+        client.api.call('rsynctask.create', [
+          {
+            desc: description,
+            path,
+            user: 'root',
+            mode: 'MODULE',
+            remotehost: '127.0.0.1',
+            remotemodule: 'truenas-mcp-e2e',
+            direction: 'PUSH',
+            delete: false,
+            enabled: false,
+            schedule,
+          },
+        ]),
+      );
+      return idOf(created);
+    },
+    rsyncTask,
+    async deleteRsyncTask(description) {
+      const row = await rsyncTask(description);
+      if (row !== null) {
+        await firstValueFrom(client.api.call('rsynctask.delete', [row.id]));
       }
     },
     async createInitScript(comment) {

@@ -1,7 +1,7 @@
 import type { DefaultApiDirectory, TrueNasApiClient } from '@truenas/api-client';
 import { firstValueFrom } from 'rxjs';
-import type { Admin, BootEnvironmentRow, PoolDeviceRow } from './admin';
-import { flag, idOf, record, records, text } from './admin-tasks';
+import type { Admin, BootEnvironmentRow, PoolDeviceRow, TaskRow } from './admin';
+import { flag, idOf, record, records, taskRow, text } from './admin-tasks';
 
 /**
  * The suite's own reads and writes for the disruptive journeys, for admin.ts:
@@ -38,13 +38,17 @@ export function bootEnvironments(
 
 export function replication(
   client: Client,
-): Pick<Admin, 'createLocalReplication' | 'replicationId' | 'deleteReplication'> {
-  const replicationId = async (name: string): Promise<number | null> => {
-    const row = records(await firstValueFrom(client.api.query('replication.query', [['name', '=', name]]))).find(
-      (candidate) => candidate['name'] === name && typeof candidate['id'] === 'number',
+): Pick<
+  Admin,
+  'createLocalReplication' | 'scheduleReplication' | 'replicationId' | 'replicationTask' | 'deleteReplication'
+> {
+  const replicationTask = async (name: string): Promise<TaskRow | null> =>
+    taskRow(
+      records(await firstValueFrom(client.api.query('replication.query', [['name', '=', name]]))).find(
+        (candidate) => candidate['name'] === name && typeof candidate['id'] === 'number',
+      ),
     );
-    return row === undefined ? null : (row['id'] as number);
-  };
+  const replicationId = async (name: string): Promise<number | null> => (await replicationTask(name))?.id ?? null;
   return {
     async createLocalReplication(name, source, target, schema) {
       const created: unknown = await firstValueFrom(
@@ -65,7 +69,11 @@ export function replication(
       );
       return idOf(created);
     },
+    async scheduleReplication(id, schedule) {
+      await firstValueFrom(client.api.call('replication.update', [id, { auto: true, schedule } as never]));
+    },
     replicationId,
+    replicationTask,
     async deleteReplication(name) {
       const id = await replicationId(name);
       if (id !== null) {

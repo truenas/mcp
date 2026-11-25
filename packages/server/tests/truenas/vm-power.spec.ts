@@ -13,11 +13,20 @@ import { useMachine } from './vm-fixture';
  * system to start and stop: the machine has a blank disk and sits in its
  * firmware. Nothing in it answers an ACPI shutdown, so the restart's stop
  * half forces it after the machine's 10-second `shutdown_timeout`, inside
- * the tool's 30-second watch; the suite's client sees a new process. The stop
- * is forced. Each test starts where the last left the machine. Teardown
- * deletes it, stopping it where a test failed with it running, then its
- * dataset.
+ * the tool's 30-second watch; the suite's client sees a new process. vm_stop
+ * is planned graceful with no fallback and not confirmed: TrueNAS fails that
+ * stop's job with ETIMEDOUT once the timeout passes, so it cannot end in
+ * SUCCESS on this guest. It runs graceful with `force_after_timeout`, which
+ * forces the machine off after that timeout, and, once the suite's client has
+ * started it again, forced. Each test starts where the last left the machine.
+ * Teardown deletes it, stopping it where a test failed with it running, then
+ * its dataset.
  */
+
+const GRACEFUL =
+  "This asks the guest to shut down over ACPI and waits for it to go: how long it waits is the VM's own " +
+  '`shutdown_timeout`, which this system records as 10 — THE API DECLARES NO UNIT FOR THAT NUMBER and none is ' +
+  'asserted here, so it is not to be converted.';
 
 needs('virtualization', 'pool').describe('vm_start, vm_restart and vm_stop on a real TrueNAS system', () => {
   const journey = useJourney();
@@ -96,9 +105,51 @@ needs('virtualization', 'pool').describe('vm_start, vm_restart and vm_stop on a 
     expect(after?.pid).not.toBe(before?.pid);
   });
 
+  it('vm_stop plans a graceful stop with no fallback, and is not confirmed', async () => {
+    const admin = journey.admin();
+    const id = machine.id();
+    const before = await admin.vm(machine.name);
+    expect(before).toMatchObject({ state: 'RUNNING', pid: expect.any(Number) });
+    const planned = await journey.planOnly('vm_stop', { id, force: false, force_after_timeout: false });
+
+    expect(planned).toHaveProperty('plan');
+    const plan = 'plan' in planned ? planned.plan : '';
+    expect(plan).toContain(`- [${SYSTEM}] Stop the virtual machine "${machine.name}" (id ${id}).`);
+    expect(plan).toContain(`${GRACEFUL} \`force_after_timeout\` is false, so the domain is NOT destroyed`);
+    expect(await admin.vm(machine.name)).toEqual(before);
+  });
+
+  it('vm_stop plans a graceful stop that forces after the timeout, then the machine goes off', async () => {
+    const admin = journey.admin();
+    const id = machine.id();
+    const { value } = await journey.actThenRead({
+      tool: 'vm_stop',
+      args: { id, force_after_timeout: true },
+      planned: async (plan) => {
+        expect(plan).toContain(`- [${SYSTEM}] Stop the virtual machine "${machine.name}" (id ${id}).`);
+        expect(plan).toContain(`${GRACEFUL} IF THE GUEST HAS NOT STOPPED BY THEN THE DOMAIN IS DESTROYED ANYWAY`);
+        expect(await admin.vm(machine.name)).toMatchObject({ state: 'RUNNING' });
+      },
+      reads: { id, state: 'STOPPED' },
+    });
+
+    expect(value).toMatchObject({
+      vm_id: id,
+      previously_state: 'RUNNING',
+      resulting_state: 'STOPPED',
+      changed: true,
+      requested_force: false,
+      requested_force_after_timeout: true,
+      ended: true,
+      succeeded: true,
+    });
+    expect(await admin.vm(machine.name)).toMatchObject({ state: 'STOPPED' });
+  });
+
   it('vm_stop plans without stopping, then forces the running machine off', async () => {
     const admin = journey.admin();
     const id = machine.id();
+    await admin.startVm(id);
     const { value } = await journey.actThenRead({
       tool: 'vm_stop',
       args: { id, force: true },

@@ -7,7 +7,7 @@ import { SYSTEM } from './session';
 /**
  * Tier 4, update journeys (journey.ts) on the FTP service, which nothing in the
  * suite uses (SSH and SMB are: the diagnostics step and the SMB journey):
- * service_control starting and stopping it, and service_set_start_on_boot
+ * service_control starting, restarting and stopping it, and service_set_start_on_boot
  * turning start at boot on and off, each planned, confirmed and read back off
  * a real TrueNAS through services_status and the suite's client. The spec
  * first stops the service and turns start at boot off where they are not, and
@@ -82,6 +82,37 @@ needs('pool').describe('service_control and service_set_start_on_boot on a real 
       previously_state: 'STOPPED',
       resulting_state: 'RUNNING',
       changed: true,
+      ended: true,
+      succeeded: true,
+    });
+    expect(await admin.service(SERVICE)).toMatchObject({ state: 'RUNNING', enable: false });
+  });
+
+  it('plans a restart without restarting, then restarts the running service', async () => {
+    const admin = journey.admin();
+    const { value } = await journey.actThenRead({
+      tool: 'service_control',
+      args: { service: SERVICE, verb: 'RESTART' },
+      planned: async (plan) => {
+        expect(plan).toContain(
+          `- [${SYSTEM}] Restart the FTP service\n` +
+            '    Caution: Disconnects everyone using the FTP service\n' +
+            `    RESTART the service "${SERVICE}" on this system. Its state read as \`RUNNING\` when this plan was made.`,
+        );
+        expect(plan).toContain('A RESTART STOPS THE SERVICE AND STARTS IT AGAIN');
+        expect(plan).not.toContain('ALREADY READ AS');
+        expect(await admin.service(SERVICE)).toMatchObject({ state: 'RUNNING' });
+      },
+      reads: { service: SERVICE, state: 'RUNNING', start_on_boot: false },
+    });
+
+    // RUNNING on both sides is what a restart that worked reads as.
+    expect(value).toMatchObject({
+      verb: 'RESTART',
+      expected_state: 'RUNNING',
+      previously_state: 'RUNNING',
+      resulting_state: 'RUNNING',
+      changed: false,
       ended: true,
       succeeded: true,
     });

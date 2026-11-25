@@ -114,6 +114,14 @@ export interface CronJobRow {
   schedule: Record<string, unknown> | null;
 }
 
+/** A cloud sync, replication or rsync task's switch and schedule, as stored. */
+export interface TaskRow {
+  id: number;
+  enabled: boolean | null;
+  /** The cron fields, and for replication the daily window, as stored; null where it stores none. */
+  schedule: Record<string, unknown> | null;
+}
+
 export interface InitScriptRow {
   id: number;
   comment: string;
@@ -264,6 +272,8 @@ export interface Admin extends CapabilityReads {
   datasetType(name: string): Promise<string | null>;
   /** A ZFS property by its ZFS name, or null where the dataset does not exist or reports no such property. */
   datasetProperty(name: string, property: string): Promise<PropertyRow | null>;
+  /** The dataset's `comments`, or null where it does not exist or stores none. */
+  datasetComments(name: string): Promise<string | null>;
   /** The full names (`dataset@snap`) of the dataset's own snapshots. */
   snapshotsOf(dataset: string): Promise<string[]>;
   /** Takes a snapshot `dataset@name`. */
@@ -325,6 +335,14 @@ export interface Admin extends CapabilityReads {
   createCronJob(description: string, schedule: CronSchedule): Promise<number>;
   cronJob(description: string): Promise<CronJobRow | null>;
   deleteCronJob(description: string): Promise<void>;
+  /**
+   * Creates a disabled rsync task that would push `path` to a module on
+   * 127.0.0.1 as root, deleting nothing, under the description, and returns
+   * its id. It is never run.
+   */
+  createRsyncTask(description: string, path: string, schedule: CronSchedule): Promise<number>;
+  rsyncTask(description: string): Promise<TaskRow | null>;
+  deleteRsyncTask(description: string): Promise<void>;
   /** Creates a disabled POSTINIT command running `true`, under the comment, and returns its id. */
   createInitScript(comment: string): Promise<number>;
   initScript(comment: string): Promise<InitScriptRow | null>;
@@ -351,6 +369,7 @@ export interface Admin extends CapabilityReads {
    * path, after the pre-script, and returns its id. */
   createCloudSync(description: string, credentials: number, path: string, preScript: string): Promise<number>;
   cloudSyncId(description: string): Promise<number | null>;
+  cloudSyncTask(description: string): Promise<TaskRow | null>;
   deleteCloudSync(description: string): Promise<void>;
   /** Starts the cloud sync task and returns its job's id. */
   runCloudSync(id: number): Promise<number>;
@@ -390,6 +409,8 @@ export interface Admin extends CapabilityReads {
    */
   createVm(name: string, zvol: string): Promise<number>;
   vm(name: string): Promise<VmRow | null>;
+  /** Starts the stopped VM, without overcommitting memory. */
+  startVm(id: number): Promise<void>;
   /** The `path` of each `DISK` device of the VM with this id. */
   vmDiskPaths(id: number): Promise<string[]>;
   /** Deletes the VM, stopping it and destroying its zvols, if it exists. */
@@ -428,6 +449,8 @@ export interface Admin extends CapabilityReads {
   /** Creates a container from the image registry's alpine image in the pool, and returns its id. */
   createContainer(name: string, pool: string): Promise<number>;
   container(name: string): Promise<ContainerRow | null>;
+  /** Starts the stopped container. */
+  startContainer(id: number): Promise<void>;
   /** Forces the container off and waits for the job. */
   stopContainer(id: number): Promise<void>;
   /** Deletes the container, with `force`, if it exists. */
@@ -445,7 +468,14 @@ export interface Admin extends CapabilityReads {
    * `schema`, keeping every snapshot at the target, and returns its id.
    */
   createLocalReplication(name: string, source: string, target: string, schema: string): Promise<number>;
+  /**
+   * Makes the replication task run automatically, on `schedule`: TrueNAS
+   * refuses a schedule on a task that is not `auto`, and an `auto` PUSH task
+   * with no periodic snapshot task needs one.
+   */
+  scheduleReplication(id: number, schedule: Record<string, string>): Promise<void>;
   replicationId(name: string): Promise<number | null>;
+  replicationTask(name: string): Promise<TaskRow | null>;
   deleteReplication(name: string): Promise<void>;
   /** The device of the pool whose disk is `disk`, or null where the pool lists none. */
   poolDevice(pool: string, disk: string): Promise<PoolDeviceRow | null>;
@@ -601,13 +631,13 @@ function text(value: unknown): string | null {
 
 function datasets(client: Client): Pick<
   Admin,
-  'createDataset' | 'destroyDataset' | 'datasetExists' | 'datasetType' | 'datasetProperty'
+  'createDataset' | 'destroyDataset' | 'datasetExists' | 'datasetType' | 'datasetProperty' | 'datasetComments'
 > {
-  const datasetRow = async (name: string): Promise<{ type?: unknown } | null> => {
+  const datasetRow = async (name: string): Promise<Record<string, unknown> | null> => {
     const rows = await firstValueFrom(
       client.api.query('pool.dataset.query', [['id', '=', name]], { extra: { retrieve_children: false } }),
     );
-    return rows.find((row) => row.id === name) ?? null;
+    return (rows.find((row) => row.id === name) as Record<string, unknown> | undefined) ?? null;
   };
   const datasetExists = async (name: string): Promise<boolean> => (await datasetRow(name)) !== null;
   return {
@@ -622,7 +652,7 @@ function datasets(client: Client): Pick<
     datasetExists,
     async datasetType(name) {
       const row = await datasetRow(name);
-      return row === null ? null : String(row.type ?? null);
+      return row === null ? null : String(row['type'] ?? null);
     },
     async datasetProperty(name, property) {
       const rows = await firstValueFrom(
@@ -637,6 +667,18 @@ function datasets(client: Client): Pick<
       }
       const { value, source, parsed } = held as Record<string, unknown>;
       return { value: text(value), source: text(source), parsed };
+    },
+    async datasetComments(name) {
+      // A user property, not a ZFS one, so the whole row is read rather than naming it in `properties`.
+      // The client's types put it on the row on v25.10 and under `user_properties` from v26.
+      const row = await datasetRow(name);
+      const nested = row?.['user_properties'];
+      const comments =
+        row?.['comments'] ??
+        (typeof nested === 'object' && nested !== null ? (nested as Record<string, unknown>)['comments'] : null);
+      return typeof comments === 'object' && comments !== null
+        ? text((comments as Record<string, unknown>)['value'])
+        : text(comments);
     },
   };
 }
