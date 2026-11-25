@@ -2435,20 +2435,31 @@ function recursionSentence(task: Record<string, unknown>): string {
     : 'It snapshots that dataset only, not its children.';
 }
 
+/**
+ * A task's retention appears to own only the snapshots whose names fall on
+ * its schedule (unconfirmed), and a run takes one named for when it runs, so
+ * the task's retention is not stated as the run's own snapshot's (#180).
+ */
+const RUN_SNAPSHOT_REMOVAL =
+  "The snapshot this run takes is named for the time it runs, and a task's retention covers " +
+  'only the snapshots whose names fall on its schedule (unconfirmed), so where this run is off ' +
+  "the task's schedule NO TASK'S RETENTION IS REPORTED TO REMOVE ITS SNAPSHOT: " +
+  '`snapshots_list` with `report_scheduled_removal` reports, once it is taken, whether any ' +
+  'removal applies to it.';
+
 /** An unreadable retention is stated as such, never as snapshots kept forever. */
 function retentionSentence(task: Record<string, unknown>): string {
   const value = numberOrNull(task['lifetime_value']);
   const unit = textOrNull(task['lifetime_unit']);
   if (value === null || unit === null) {
     return (
-      "This task's own retention could not be read here, so how long the snapshot this run " +
-      'takes will be kept is NOT established — which is a gap in this reading rather than a ' +
-      'task that keeps its snapshots forever.'
+      "This task's own retention could not be read here — which is a gap in this reading " +
+      `rather than a task that keeps its snapshots forever. ${RUN_SNAPSHOT_REMOVAL}`
     );
   }
   return (
-    `Its own retention is ${value} ${unit}, as \`snapshot_tasks_list\` reports it, so the ` +
-    'snapshot this run takes is destroyed that long after it is taken.'
+    `Its own retention is ${value} ${unit}, as \`snapshot_tasks_list\` reports it. ` +
+    RUN_SNAPSHOT_REMOVAL
   );
 }
 

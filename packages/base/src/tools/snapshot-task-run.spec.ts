@@ -228,9 +228,21 @@ describe('snapshot_task_run', () => {
 
     it("states the task's own retention as the listing reports it", async () => {
       expect(await planText()).toContain(
-        'Its own retention is 2 WEEK, as `snapshot_tasks_list` reports it, so the snapshot ' +
-          'this run takes is destroyed that long after it is taken.',
+        'Its own retention is 2 WEEK, as `snapshot_tasks_list` reports it. The snapshot',
       );
+    });
+
+    it("does not put the run's own snapshot under the task's retention", async () => {
+      // Off the schedule, the system reports no removal for the run's snapshot.
+      const text = await planText();
+      expect(text).toContain(
+        "The snapshot this run takes is named for the time it runs, and a task's retention " +
+          'covers only the snapshots whose names fall on its schedule (unconfirmed), so where ' +
+          "this run is off the task's schedule NO TASK'S RETENTION IS REPORTED TO REMOVE ITS " +
+          'SNAPSHOT: `snapshots_list` with `report_scheduled_removal` reports, once it is taken, ' +
+          'whether any removal applies to it.',
+      );
+      expect(text).not.toContain('destroyed that long after');
     });
 
     it.each([
@@ -242,8 +254,8 @@ describe('snapshot_task_run', () => {
       // none either — and neither is a task that keeps its snapshots forever.
       const text = await planText([row]);
       expect(text).toContain(
-        "This task's own retention could not be read here, so how long the snapshot this run " +
-          'takes will be kept is NOT established',
+        "This task's own retention could not be read here — which is a gap in this reading " +
+          'rather than a task that keeps its snapshots forever. The snapshot this run takes',
       );
       expect(text).not.toContain('Its own retention is');
     });

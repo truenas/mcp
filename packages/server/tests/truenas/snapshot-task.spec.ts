@@ -118,9 +118,12 @@ needs('pool').describe('the periodic snapshot task tools on a real TrueNAS syste
         expect(plan).toContain(
           `- [${SYSTEM}] Run the periodic snapshot task with dataset "${dataset}", schedule at 04:30, ` +
             `on ${quiet.name} (id ${id}) now. It snapshots that dataset only, not its children. Its own retention ` +
-            'is 2 WEEK, as `snapshot_tasks_list` reports it, so the snapshot this run takes is destroyed ' +
-            'that long after it is taken. The task was enabled when this plan was made. RUNNING THIS DOES ' +
-            'NOT ONLY TAKE A SNAPSHOT.',
+            'is 2 WEEK, as `snapshot_tasks_list` reports it. The snapshot this run takes is named for the ' +
+            "time it runs, and a task's retention covers only the snapshots whose names fall on its " +
+            "schedule (unconfirmed), so where this run is off the task's schedule NO TASK'S RETENTION IS " +
+            'REPORTED TO REMOVE ITS SNAPSHOT: `snapshots_list` with `report_scheduled_removal` reports, once ' +
+            'it is taken, whether any removal applies to it. The task was enabled when this plan was made. ' +
+            'RUNNING THIS DOES NOT ONLY TAKE A SNAPSHOT.',
         );
         expect(await admin.snapshotsOf(dataset)).toEqual([]);
       },
