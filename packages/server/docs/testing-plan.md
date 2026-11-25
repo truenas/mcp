@@ -145,7 +145,8 @@ What it covers today, each described below:
 - the API key bootstrap from a password (`truenas:key`);
 - the test pool, made with `pool_create` where `TN_TEST_POOL` is unset and
   the run may erase disks (`test-pool.ts`, `journey.ts`);
-- the plan/confirm round trip on a throwaway dataset (`plan-confirm.spec.ts`);
+- both approval paths, elicitation accepted and declined and the token
+  fallback, on a throwaway dataset (`plan-confirm.spec.ts`);
 - the create journeys: `dataset_create`, `smb_share_create`,
   `nfs_share_create`, `user_create` and `group_create`, each planned,
   confirmed and read back through the catalog's own read tool and the
@@ -323,20 +324,33 @@ teardown exports the pool with `destroy`, pass or fail, and fails if it is
 still there. `tests/truenas/test-pool.spec.ts` checks when the suite may
 create a pool and the boot-pool refusal without a system, in `yarn test`.
 
-**The mutating path** (`plan-confirm.spec.ts`) is tier 2's approval path
-against the real system, as a create journey (below) for
-`snapshots_create`. The spec creates a dataset in the test pool through
-`@truenas/api-client` (`tests/truenas/admin.ts`); the snapshot is read back
-through `snapshots_list` and the suite's client, and is still the only one
-after the token was refused a second time. Only the spec's own `tier4-`
-snapshots count, so a periodic snapshot task on the pool cannot fail it.
+**The approval paths** (`plan-confirm.spec.ts`) run `snapshots_create`
+against the real system on both paths, as create journeys (below). The spec
+creates a dataset in the test pool through `@truenas/api-client`
+(`tests/truenas/admin.ts`), then:
+
+- the default path, declined: a client that advertises elicitation, with
+  `requireElicitation` unset, declines the plan it is sent. The answer says
+  nothing ran and carries no token, the audit log holds a `plan` event and no
+  `execute`, and neither `snapshots_list` nor the suite's client shows a
+  snapshot;
+- the default path, accepted: the same client accepts, and the one call
+  returns the snapshot created, with no token anywhere in its answer, and an
+  `execute` event in the audit log;
+- the fallback, tier 2's approval path step for step: planned, confirmed with
+  the token, and the token refused a second time.
+
+Each snapshot is read back through `snapshots_list` and the suite's client.
+Only the spec's own `tier4-` snapshots count, so a periodic snapshot task on
+the pool cannot fail it.
 
 **The create journeys** (`tests/truenas/journey.ts` and one spec per tool)
-follow that path for the catalog's most-used creates, and act then read, as
-an agent does: it confirms its own work with the catalog's read tools, not
-with a client of its own. Each skips without a test pool, calls
-`resetSystem()` first, and runs its tool through `dist/cli.js` with
-`requireElicitation: false`, all in one session (`actThenRead`):
+follow the fallback for every mutating tool the suite calls, unless named
+below, and act then read, as an agent does: it confirms its own work with
+the catalog's read tools, not with a client of its own. Each skips without a
+test pool, calls `resetSystem()` first, and runs its tool through
+`dist/cli.js` with `requireElicitation: false`, all in one session
+(`actThenRead`):
 
 1. the call without a token returns a plan naming the thing, and changes
    nothing;
@@ -348,6 +362,16 @@ with a client of its own. Each skips without a test pool, calls
 4. the suite's own client reads the key field off the system as well, so a
    mistake the tool and its read tool share (they often share helpers)
    cannot pass.
+
+A journey with `approval: 'elicitation'` takes the default path instead,
+from a client that advertises elicitation against a config that leaves
+`requireElicitation` unset: one call, in which the plan arrives as the
+elicitation's message for step 1, the client accepts, and the call's own
+answer holds the `SUCCESS` and no token, with no reuse to refuse. Steps 3
+and 4 are the same. Two journeys take it: the accepted `snapshots_create` in
+`plan-confirm.spec.ts` and `app_install` in the app journeys, a long job, so
+that the answer and the execution are shown to fit in one call against a
+real system. Every other journey, and `ensureTestPool`, takes the fallback.
 
 Everything a journey makes is named `truenas-mcp-e2e-<tag>-<time>`, so a
 long-lived VM can be cleaned up by name, and teardown removes it by name,
@@ -568,8 +592,9 @@ beyond what the tools do, and reads every change back
   healthy and supported, or at its only one, with no folder attached, once
   the engine is up and the catalog synced. Where the catalog lists one
   version and `older-app-version` is present, the suite first adds a second
-  (below). `apps_list` shows its name and version, and the suite's client
-  waits for it to read `RUNNING`.
+  (below). It is approved by elicitation, so the install runs inside the
+  call that asked. `apps_list` shows its name and version, and the suite's
+  client waits for it to read `RUNNING`.
 - `app_stop` stops it and `app_start` starts it again; `apps_list` shows the
   state. A started app reads `DEPLOYING` until its health check passes, so
   the read after the start takes either, and the suite's client then waits

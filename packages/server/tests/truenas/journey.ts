@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import { type CallToolResult, ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { afterAll, beforeAll, expect, inject } from 'vitest';
 import { resultsBlock } from '../helpers/results';
 import { type Admin, connectAdmin } from './admin';
@@ -20,8 +20,22 @@ import { CREATED_POOL_KEY, pooledMarker, readTestPool } from './test-pool';
  * spec, teardown by name whether the spec passed or not, and act-then-read:
  * one tool planned without a token, confirmed with the plan's token, and its
  * effect read back through its paired read tool (pairings.ts), all in one
- * session of the built dist/cli.js with `requireElicitation: false`.
+ * session of the built dist/cli.js with `requireElicitation: false`. A
+ * journey with `approval: 'elicitation'` takes the default path instead: a
+ * client that advertises elicitation, a config that leaves the setting unset,
+ * and the plan approved in the one call that executes it.
  */
+
+/**
+ * The budget for a call approved by elicitation, which holds the plan, the
+ * answer and the execution: the client answers at once, and the longest tool
+ * watches its job for a bounded time (packages/base/CLAUDE.md, Jobs and
+ * watches). The SDK's own default is 60 seconds.
+ */
+const ELICITED_CALL_MS = 300_000;
+
+/** The gate's answer to a declined plan, which executes nothing (src/server.ts). */
+const DECLINED = 'The user declined the plan (or did not respond) — nothing was executed.';
 
 const read = readTarget();
 // Read only once a system is named, so a boot pool fails the file but an
@@ -139,6 +153,9 @@ export interface ActThenRead {
   args: Record<string, unknown>;
   /** Checks the plan's text, and that nothing changed yet. */
   planned: (plan: string) => Promise<void>;
+  /** `elicitation` approves the plan in the host's place within one call; by
+   * default the plan comes back with a token the journey confirms with. */
+  approval?: 'token' | 'elicitation';
   /** The paired read tool's arguments, beside `systems`; or worked out from
    * the confirmed call's value, as a job's id. */
   readArgs?: Record<string, unknown> | ((value: unknown) => Record<string, unknown>);
@@ -172,13 +189,25 @@ export interface Journey {
    * Calls `tool` without a token and hands the plan's text to `planned`. Then
    * confirms with the plan's token, expects one `SUCCESS` and an `execute`
    * audit event for the tool, and that the token is refused a second time.
-   * Then, in the same session and after `settle`, calls the tool's paired read tool
-   * (pairings.ts, or `through`) and finds the row whose pairing field holds what `reads`
-   * gives it, which must match the rest of `reads`, and none for `gone`. Returns the confirmed
-   * call's value and that row. A spec still checks the key field through
-   * `admin()`, so a mistake the tool and its read tool share cannot pass.
+   * With `approval: 'elicitation'`, one call instead: the elicitation's
+   * message goes to `planned` and is accepted, and the call's own answer
+   * must hold the one `SUCCESS` and no token. Then, in the same session and
+   * after `settle`, calls the tool's paired read tool (pairings.ts, or
+   * `through`) and finds the row whose pairing field holds what `reads` gives
+   * it, which must match the rest of `reads`, and none for `gone`. Returns the
+   * executing call's value and text, and that row. A spec still checks the
+   * key field through `admin()`, so a mistake the tool and its read tool
+   * share cannot pass.
    */
-  actThenRead(call: ActThenRead): Promise<{ value: unknown; row: Record<string, unknown> }>;
+  actThenRead(call: ActThenRead): Promise<{ value: unknown; text: string; row: Record<string, unknown> }>;
+  /**
+   * Calls `tool` from a client that advertises elicitation, hands the
+   * elicitation's message to `planned` and declines it. Expects the gate's
+   * answer that nothing ran, and a `plan` audit event with no `execute`.
+   * Returns the answer's text; a spec checks through a read tool and
+   * `admin()` that nothing changed.
+   */
+  decline(tool: string, args: Record<string, unknown>, planned: (plan: string) => Promise<void>): Promise<string>;
   /** Calls `tool` without a token and confirms nothing: the plan's text, or why planning failed. */
   planOnly(tool: string, args: Record<string, unknown>): Promise<{ plan: string } | { failure: string }>;
   /** Calls a read-only tool and returns its value, failing where the tool failed. */
@@ -270,6 +299,12 @@ export function useJourney(): Journey {
       }
       return actThenRead({ dir, target: read.target }, call);
     },
+    async decline(tool, args, planned) {
+      if (!('target' in read) || dir === undefined) {
+        throw new Error('unreachable: beforeAll ran');
+      }
+      return decline({ dir, target: read.target }, tool, args, planned);
+    },
     async planOnly(tool, args) {
       if (!('target' in read) || dir === undefined) {
         throw new Error('unreachable: beforeAll ran');
@@ -287,18 +322,90 @@ export function useJourney(): Journey {
 
 type Where = { dir: string; target: Parameters<typeof writeConfig>[1] };
 
-/** A session of dist/cli.js with `requireElicitation: false`, auditing to `auditPath`. */
-function session(where: Where, name: string): { client: Client; transport: StdioClientTransport; auditPath: string } {
+/**
+ * A session of dist/cli.js auditing to `auditPath`: with `requireElicitation:
+ * false`, or with `elicitation` a client that advertises it and a config that
+ * leaves the setting at its default.
+ */
+function session(
+  where: Where,
+  name: string,
+  elicitation = false,
+): { client: Client; transport: StdioClientTransport; auditPath: string } {
   const configPath = join(where.dir, `${name}.config.json`);
   const auditPath = join(where.dir, `${name}.audit.jsonl`);
-  writeConfig(configPath, where.target, auditPath, { requireElicitation: false });
+  writeConfig(configPath, where.target, auditPath, elicitation ? {} : { requireElicitation: false });
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [distCli, '--config', configPath],
     env: childEnv(),
     stderr: 'pipe',
   });
-  return { client: new Client({ name: 'tier4-suite', version: '0.0.0' }, {}), transport, auditPath };
+  const client = new Client(
+    { name: 'tier4-suite', version: '0.0.0' },
+    elicitation ? { capabilities: { elicitation: {} } } : {},
+  );
+  return { client, transport, auditPath };
+}
+
+/**
+ * Calls `tool` once, answering the one elicitation it sends with `answer`
+ * once `planned` has passed on its message; a check that fails declines it
+ * and is thrown after the call returns. Register before connecting.
+ */
+function answering(
+  client: Client,
+  answer: 'accept' | 'decline',
+  planned: (plan: string) => Promise<void>,
+): (tool: string, args: Record<string, unknown>) => Promise<{ result: CallToolResult; plan: string }> {
+  const plans: string[] = [];
+  let failed: { error: unknown } | undefined;
+  client.setRequestHandler(ElicitRequestSchema, async (request) => {
+    plans.push(request.params.message);
+    try {
+      await planned(request.params.message);
+    } catch (error) {
+      failed ??= { error };
+      return { action: 'decline' };
+    }
+    return { action: answer };
+  });
+  return async (tool, args) => {
+    const result = (await client.callTool({ name: tool, arguments: args }, undefined, {
+      timeout: ELICITED_CALL_MS,
+    })) as CallToolResult;
+    if (failed !== undefined) {
+      throw failed.error;
+    }
+    expect(plans, `${tool} sent ${plans.length} elicitations: ${text(result)}`).toHaveLength(1);
+    const plan = plans[0] ?? '';
+    expect(plan).toContain(`Target systems: ${SYSTEM}`);
+    expect(plan).not.toContain('planning failed');
+    return { result, plan };
+  };
+}
+
+async function decline(
+  where: Where,
+  tool: string,
+  args: Record<string, unknown>,
+  planned: (plan: string) => Promise<void>,
+): Promise<string> {
+  const { client, transport, auditPath } = session(where, `${tool}.decline`, true);
+  const stderr = collect(transport.stderr);
+  const call = answering(client, 'decline', planned);
+  try {
+    await client.connect(transport);
+    const { result } = await call(tool, { ...args, systems: SYSTEM });
+    expect(result.isError, `${text(result)}\n${stderr.text()}`).toBeUndefined();
+    expect(text(result)).toBe(DECLINED);
+    const audit = await auditHolds(auditPath, '"plan"');
+    expect(audit).toContain('"plan"');
+    expect(audit).not.toContain('"execute"');
+    return text(result);
+  } finally {
+    await client.close();
+  }
 }
 
 async function planOnly(
@@ -341,35 +448,59 @@ async function readTool(where: Where, tool: string, args: Record<string, unknown
   }
 }
 
+/**
+ * The token path's two calls: the plan, checked by `planned`, then the call
+ * confirmed with its token. Returns the confirmed call and its token.
+ */
+async function planThenConfirm(
+  client: Client,
+  call: ActThenRead,
+  args: Record<string, unknown>,
+  stderr: { text(): string },
+): Promise<{ confirmed: CallToolResult; token: string }> {
+  const plannedResult = (await client.callTool({ name: call.tool, arguments: args })) as CallToolResult;
+  const plan = text(plannedResult);
+  expect(plannedResult.isError, `${plan}\n${stderr.text()}`).toBeUndefined();
+  expect(plan).toContain(`Target systems: ${SYSTEM}`);
+  expect(plan).not.toContain('planning failed');
+  await call.planned(plan);
+
+  const token = /Confirmation token \(single-use, expires\): (\S+)/.exec(plan)?.[1];
+  expect(token, plan).toBeDefined();
+  const confirmed = (await client.callTool({
+    name: call.tool,
+    arguments: { ...args, confirmation_token: token },
+  })) as CallToolResult;
+  return { confirmed, token: token ?? '' };
+}
+
 async function actThenRead(
   where: Where,
   call: ActThenRead,
-): Promise<{ value: unknown; row: Record<string, unknown> }> {
+): Promise<{ value: unknown; text: string; row: Record<string, unknown> }> {
   const pairing = call.through ?? readPairing(call.tool);
-  const { client, transport, auditPath } = session(where, call.tool);
+  const elicited = call.approval === 'elicitation';
+  const { client, transport, auditPath } = session(where, call.tool, elicited);
   const stderr = collect(transport.stderr);
   const args = { ...call.args, systems: SYSTEM };
+  const approve = elicited ? answering(client, 'accept', call.planned) : undefined;
   try {
     await client.connect(transport);
 
-    const plannedResult = (await client.callTool({ name: call.tool, arguments: args })) as CallToolResult;
-    const plan = text(plannedResult);
-    expect(plannedResult.isError, `${plan}\n${stderr.text()}`).toBeUndefined();
-    expect(plan).toContain(`Target systems: ${SYSTEM}`);
-    expect(plan).not.toContain('planning failed');
-    await call.planned(plan);
-
-    const token = /Confirmation token \(single-use, expires\): (\S+)/.exec(plan)?.[1];
-    expect(token, plan).toBeDefined();
-    const confirmed = (await client.callTool({
-      name: call.tool,
-      arguments: { ...args, confirmation_token: token },
-    })) as CallToolResult;
-    expect(confirmed.isError, `${text(confirmed)}\n${stderr.text()}`).toBeUndefined();
-    const rows = JSON.parse(resultsBlock(text(confirmed)).json) as { system: string; status: string; value: unknown }[];
+    const { confirmed, token } =
+      approve === undefined
+        ? await planThenConfirm(client, call, args, stderr)
+        : { confirmed: (await approve(call.tool, args)).result, token: undefined };
+    const answer = text(confirmed);
+    expect(confirmed.isError, `${answer}\n${stderr.text()}`).toBeUndefined();
+    if (elicited) {
+      expect(answer).toMatch(/^Approved by the user in the client UI\./);
+      expect(answer).not.toContain('Confirmation token');
+    }
+    const rows = JSON.parse(resultsBlock(answer).json) as { system: string; status: string; value: unknown }[];
     expect(
       rows.map(({ system, status }) => ({ system, status })),
-      text(confirmed),
+      answer,
     ).toEqual([{ system: SYSTEM, status: 'SUCCESS' }]);
 
     const audit = (await auditHolds(auditPath, '"execute"'))
@@ -378,13 +509,15 @@ async function actThenRead(
       .map((line) => JSON.parse(line) as { tool: string; phase: string });
     expect(audit.some((e) => e.tool === call.tool && e.phase === 'execute')).toBe(true);
 
-    const reused = (await client.callTool({
-      name: call.tool,
-      arguments: { ...args, confirmation_token: token },
-    })) as CallToolResult;
-    expect(reused.isError).toBe(true);
-    expect(text(reused)).toContain('Unknown confirmation token');
-    expect(await auditHolds(auditPath, '"denied"')).toContain('"denied"');
+    if (token !== undefined) {
+      const reused = (await client.callTool({
+        name: call.tool,
+        arguments: { ...args, confirmation_token: token },
+      })) as CallToolResult;
+      expect(reused.isError).toBe(true);
+      expect(text(reused)).toContain('Unknown confirmation token');
+      expect(await auditHolds(auditPath, '"denied"')).toContain('"denied"');
+    }
 
     const value = rows[0]?.value;
     await call.settle?.(value, async (tool, toolArgs) =>
@@ -406,7 +539,7 @@ async function actThenRead(
     if (call.gone !== undefined) {
       expect(rowShowing(readBack.value, pairing, call.gone), `${pairing.read} still shows it`).toBeUndefined();
     }
-    return { value, row: row ?? {} };
+    return { value, text: answer, row: row ?? {} };
   } finally {
     await client.close();
   }

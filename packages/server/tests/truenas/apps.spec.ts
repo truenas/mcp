@@ -10,7 +10,8 @@ import { SYSTEM } from './session';
  * tool and the suite's client: apps_pool_set chooses the test pool for
  * applications; app_install installs the catalog's second-newest version of
  * a small app, which with `older-app-version` it first adds to the catalog
- * where the catalog lists one (older-app-version.ts), or else its only one;
+ * where the catalog lists one (older-app-version.ts), or else its only one,
+ * approved by elicitation in the call that installs it;
  * app_stop and app_start stop and start it, and app_logs reads its
  * containers' output; app_upgrade moves it to the newest version and
  * app_rollback back again, and both need `older-app-version`. Each test
@@ -115,6 +116,8 @@ needs('pool').describe('the app journeys on a real TrueNAS system', () => {
       const { value, row } = await journey.actThenRead({
         tool: 'app_install',
         args: { catalog_app: CATALOG_APP, app_name: name, version: older },
+        // The long install runs inside the one call that asks for approval.
+        approval: 'elicitation',
         planned: async (plan) => {
           expect(plan).toContain(`(${train} train), version ${older}`);
           expect(plan).toContain(`as the application "${name}"`);
