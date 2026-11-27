@@ -225,7 +225,7 @@ and provides the answers to every spec:
 | `ha` | `failover.licensed` is true |
 | `nvmeof` | `TN_NVMEOF=1` declares it, and `nvmet.global.config` answers: nothing the middleware reports says whether NVMe-oF works on a system |
 | `egress` | the system reaches Docker Hub (`app.image.dockerhub_rate_limit` answers with no error); the app catalog, on GitHub, is not checked separately |
-| `containers` | `container.query` answers: the suite makes and removes containers through `container.*`, which TrueNAS 26 added |
+| `containers` | `container.query` answers: the suite makes and removes containers through `container.*`, which TrueNAS 27 added |
 | `older-app-version` | the suite can add an app version below the catalog's newest, for `app_upgrade` and `app_rollback` to move between: `appliance` is present, `TN_SSH` names the system's ssh as `host:port`, `TN_USERNAME` is set, and `ssh` and `ssh-keygen` are on `PATH` (see the app journeys) |
 
 A read that fails or takes over 20 seconds makes its capability missing,
@@ -711,16 +711,16 @@ appliance runner's action turns ssh on and exports `TN_SSH` when booted with
 `older-app-version`, so losing ssh there fails the run rather than skipping
 both tests.
 
-The container journeys (`container-power.spec.ts`) act on the incus
-container stack, not on an app's containers. The spec makes one container in
-the test pool through the suite's client, from the alpine image of the
+The container journeys (`container-power.spec.ts`) act on the container
+stack (`container.*`, TrueNAS 27 and later), not on an app's containers. The
+spec makes one container in the test pool through the suite's client, from the alpine image of the
 system's container image registry, which the system downloads, and stops it
 where it came up running. `container_start`, `container_restart` and
 `container_stop` run in that order, each read back through
 `container_list`. The restart runs forced and then graceful (`force: false`),
 and the suite's client sees the restarted container in a new process each
 time; the stop runs graceful, and then forced once the suite's client has
-started the container again. On TrueNAS 26 and later `force` also sets
+started the container again. On TrueNAS 27 and later `force` also sets
 `force_after_timeout`, so the graceful runs are the only ones that leave the
 container to go on its own. Teardown deletes the
 container. They need `pool` and `egress`, not `virtualization`: a container

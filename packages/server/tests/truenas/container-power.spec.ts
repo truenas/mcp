@@ -6,18 +6,18 @@ import { needs } from './needs';
  * Tier 4, the container power journeys (journey.ts): container_start,
  * container_restart and container_stop, in that order, each planned,
  * confirmed and read back off a real TrueNAS through container_list and the
- * suite's client. They act on the incus container stack, not an app's
- * containers, so the spec makes one container in the test pool through the
- * suite's client from the image registry's alpine image, which the system
- * downloads (admin-apps.ts), and stops it where it came up running. That
- * client calls `container.*`, which TrueNAS 26 added, so the spec needs
- * `containers` and skips before then. The restart runs forced and then
+ * suite's client. They act on the container stack, not an app's containers,
+ * so the spec makes one container in the test pool through the suite's client
+ * from the image registry's alpine image, which the system downloads
+ * (admin-apps.ts), and stops it where it came up running. That client calls
+ * `container.*`, which TrueNAS 27 added, so the spec needs `containers` and
+ * skips before then. The restart runs forced and then
  * graceful, and the suite's client sees the restarted container in a new
  * process each time; the stop runs graceful and then, once the suite's client
  * has started the container again, forced. Teardown deletes the container.
  */
 
-/** The sentence a plan with `force: false` carries, on TrueNAS 26 and later as on 25.10. */
+/** The sentence a plan with `force: false` carries, on TrueNAS 27 and later as on 25.10. */
 const GRACEFUL =
   'Force is false for this call, so the container is asked to stop and is given the chance to go on its own.';
 

@@ -34,7 +34,7 @@ const virtRow = (extra: Record<string, unknown> = {}): Record<string, unknown> =
   ...extra,
 });
 
-/** A `container.query` row, as TrueNAS 26 and later answer with one. */
+/** A `container.query` row, as TrueNAS 27 and later answer with one. */
 const containerRow = (extra: Record<string, unknown> = {}): Record<string, unknown> => ({
   id: 7,
   uuid: 'c0ffee',
@@ -126,7 +126,7 @@ describe('container_list', () => {
     });
   });
 
-  it('reports the fields TrueNAS 26 populates, which are the other ones', async () => {
+  it('reports the fields TrueNAS 27 populates, which are the other ones', async () => {
     const { ctx } = opsSystem('v27.0.0', listing('v27.0.0'));
     expect(await containerList.handler(ctx, {})).toEqual({
       api_version: 'v27.0.0',
@@ -323,8 +323,11 @@ describe('the container power tools', () => {
 
   it('name the container stack and the tools for the other one', () => {
     for (const tool of tools) {
-      expect(tool.description).toContain('THIS IS THE INCUS-BACKED CONTAINER STACK');
+      expect(tool.description).toContain('THIS IS THE CONTAINER STACK AND NOT EITHER VM STACK');
       expect(tool.description).toContain('`vm_start`, `vm_stop` and `vm_restart` power the');
+      expect(tool.description).toContain(
+        'an incus instance name on TrueNAS 25.10, a decimal `container.*` id on 27 and later',
+      );
     }
   });
 
@@ -369,7 +372,7 @@ describe('the container power tools', () => {
     const { ctx } = opsSystem('v27.0.0', listing('v27.0.0'));
     const [read] = await tool.plan(ctx, { id: '7', force: false });
     expect(read.description).toContain('`virt.instance.query` filtered to containers');
-    expect(read.description).toContain('`container.query` on 26 and later');
+    expect(read.description).toContain('`container.query` on 27 and later');
   });
 
   it.each(tools)('names the version the system negotiated in the plan', async (tool) => {
@@ -413,7 +416,7 @@ describe('container_start', () => {
     expect(steps[1].description).toContain('Start the container "web" (id `web`)');
     expect(steps[1].description).toContain('Its state read as `RUNNING`');
     expect(steps[1].description).toContain('`virt.instance.start` — a background job');
-    expect(steps[1].description).toContain('`container.start` on 26 and later');
+    expect(steps[1].description).toContain('`container.start` on 27 and later');
   });
 
   it('says so where the container reported no name', async () => {
@@ -454,7 +457,7 @@ describe('container_start', () => {
     expect(job.mock.calls).toEqual([['virt.instance.start', ['web']]]);
   });
 
-  it('reports no job on 26, where the operation is synchronous', async () => {
+  it('reports no job on 27, where the operation is synchronous', async () => {
     // WHAT OPTION 2 BUYS (2/3). That this emits `null` and never a job record is
     // the real mapping's behaviour — `container.start` piped through `map(() =>
     // null)` — and it is the fact the `SYNCHRONOUS` dispatch exists for.
@@ -689,7 +692,7 @@ describe('container_stop', () => {
     expect(job.mock.calls).toEqual([['virt.instance.stop', ['web', { force: false, timeout: 10 }]]]);
   });
 
-  it('doubles force and drops the timeout on 26, because the API has no timeout', async () => {
+  it('doubles force and drops the timeout on 27, because the API has no timeout', async () => {
     // WHAT OPTION 2 BUYS (3/3). Both halves of this are the real mapping's:
     // `force` is written into `force_after_timeout` as well, and `timeout` never
     // reaches the wire. A faked `ops` would have asserted neither.
@@ -805,7 +808,7 @@ describe('container_restart', () => {
       "`virt.instance.restart`'s own `stop_args` on TrueNAS 25.10",
     );
     expect(containerRestart.description).toContain(
-      "the stopping half's `container.stop` options on 26 and later",
+      "the stopping half's `container.stop` options on 27 and later",
     );
   });
 
@@ -847,7 +850,7 @@ describe('container_restart', () => {
     expect(call).not.toHaveBeenCalled();
   });
 
-  it('is a stop job and then a synchronous start on 26', async () => {
+  it('is a stop job and then a synchronous start on 27', async () => {
     const { ctx, job, call } = opsSystem('v27.0.0', {
       'container.query': { emits: [[containerRow()]] },
       'container.stop': { emits: [runningJob(), finishedJob()] },
@@ -883,7 +886,7 @@ describe('container_restart', () => {
     expect(call).toHaveBeenCalledTimes(1);
   });
 
-  it('reports nothing at all on 26 while the stop is still running', async () => {
+  it('reports nothing at all on 27 while the stop is still running', async () => {
     // The composition buffers the stop's updates before re-emitting them, so a
     // watch that runs out mid-stop sees nothing — where the very same answer
     // reaches `container_stop` as a job in progress. This is the difference the

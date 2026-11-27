@@ -471,7 +471,8 @@ families.
 - **`common.ts` holds what says the same thing for every family** — guards,
   stated absences, `watchJob`, the switching helpers (`rowWithId`,
   `switchSentence`, `readStep`, `switchOutcome`), `agreement`, `refuseArgs`,
-  `isMissingMethod`, the timestamp and path checks. What is a family's own — a
+  `isMissingMethod`, `incusVms` (the legacy incus VM read, which a system
+  without `virt.*` answers as none), the timestamp and path checks. What is a family's own — a
   limit's default, a state vocabulary, a field name, a sentence's words — stays
   in that family and is passed in. The per-family `attempt` helpers are not
   merged yet; do not add another copy of something already in `common.ts`.

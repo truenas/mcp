@@ -31,6 +31,7 @@ describe('system_reboot', () => {
     bootId?: Answer;
     vms?: Answer;
     instances?: Answer;
+    containers?: Answer;
     apps?: Answer;
     nfs3?: Answer;
     nfs4?: Answer;
@@ -89,9 +90,21 @@ describe('system_reboot', () => {
     });
     const start = vi.fn(() => options.started ?? of(91));
     const track = vi.fn(() => options.job ?? of(jobAt('SUCCESS')));
+    // Rows as the client's mapping hands them to `container_list`, whose own
+    // spec runs that mapping; the reboot only reads `name` and `status` back.
+    const containerQuery = vi.fn(() =>
+      emit(
+        options.containers ?? {
+          value: [
+            { id: '1', name: 'pihole', status: 'RUNNING' },
+            { id: '2', name: 'idle', status: 'STOPPED' },
+          ],
+        },
+      ),
+    );
     const system = {
       name: 'nas',
-      client: { api: { query, call, callAndGetJobId: start, trackJob: track } },
+      client: { api: { query, call, callAndGetJobId: start, trackJob: track }, ops: { containerQuery } },
     } as unknown as SystemHandle;
     return { ctx: { system }, call, start };
   }
@@ -130,8 +143,7 @@ describe('system_reboot', () => {
 
   it('says in the description and the plan which sessions it does not read', async () => {
     const unread =
-      'running incus containers (`container_list` lists them), SMB sessions (`smb_clients` lists them), ' +
-      'iSCSI initiators (`iscsi_list` ' +
+      'SMB sessions (`smb_clients` lists them), iSCSI initiators (`iscsi_list` ' +
       'reports its sessions), NVMe-oF hosts and Fibre Channel clients are NOT READ';
     expect(systemReboot.description).toContain(unread);
     expect(await rebootStep()).toContain(`THIS IS NOT EVERYTHING THE REBOOT INTERRUPTS: ${unread}`);
@@ -170,9 +182,11 @@ describe('system_reboot', () => {
       expect(steps[1]?.params).toEqual(['  kernel update ']);
     });
 
-    it('lists running VMs, running apps, NFS clients and running jobs', async () => {
+    it('lists running VMs, running containers, running apps, NFS clients and running jobs', async () => {
       const description = await rebootStep();
       expect(description).toContain('1 virtual machine not reported STOPPED will be interrupted: web (RUNNING)');
+      expect(description).toContain('1 container not reported STOPPED will be interrupted: pihole (RUNNING)');
+      expect(description).not.toContain('idle (');
       expect(description).toContain('1 application not reported STOPPED or CRASHED will be interrupted: plex (RUNNING)');
       expect(description).not.toContain('old (');
       expect(description).not.toContain('broken (');
@@ -207,19 +221,30 @@ describe('system_reboot', () => {
     it('says nothing was found where every read succeeded and found nothing', async () => {
       const description = await rebootStep({
         vms: { value: [] },
+        containers: { value: [] },
         apps: { value: [] },
         nfs3: { value: [] },
         jobs: { value: [] },
       });
       expect(description).toContain('No virtual machine was read in a state other than STOPPED.');
+      expect(description).toContain('No container was read in a state other than STOPPED.');
       expect(description).toContain('No application was read in a state other than STOPPED or CRASHED.');
       expect(description).toContain('No job was read in a state other than SUCCESS');
     });
 
     it('names each read that failed as not established, and still plans', async () => {
       const down = { fails: new Error('down') };
-      const description = await rebootStep({ apps: down, jobs: down, nfs3: down, nfs4: down, bootId: down });
+      const description = await rebootStep({
+        apps: down,
+        containers: down,
+        jobs: down,
+        nfs3: down,
+        nfs4: down,
+        bootId: down,
+      });
       expect(description).toContain('Applications were NOT READ (apps_list failed: down)');
+      expect(description).toContain('Containers were NOT READ (container_list failed: down)');
+      expect(description).not.toContain('No container');
       expect(description).toContain('Running jobs were NOT READ (tasks_recent_runs failed: down)');
       expect(description).toContain('NFSv3 mounts were NOT READ (down), so none is not established');
       expect(description).toContain('NFSv4 clients were NOT READ (down)');
@@ -238,6 +263,14 @@ describe('system_reboot', () => {
     it('says a VM list is incomplete where one stack could not be read', async () => {
       const description = await rebootStep({ instances: { fails: new Error('no incus') } });
       expect(description).toContain('THAT LIST IS INCOMPLETE: the virt_instance stack could not be read (no incus)');
+    });
+
+    it('reads a system with no incus stack as a complete VM list', async () => {
+      const description = await rebootStep({
+        instances: { fails: { code: -32601, message: 'Method does not exist' } },
+      });
+      expect(description).toContain('1 virtual machine not reported STOPPED will be interrupted: web (RUNNING).');
+      expect(description).not.toContain('INCOMPLETE');
     });
 
     it('says the connected node reboots on an HA system, and where that could not be read', async () => {

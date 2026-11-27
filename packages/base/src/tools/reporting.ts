@@ -8,6 +8,7 @@ import {
   NO_REASON,
   booleanOrNull,
   errorText,
+  incusVms,
   numberOrNull,
   plural,
   requestedInstant,
@@ -1180,7 +1181,7 @@ const NO_APP_STATS =
   'this system exposes per-app CPU and memory only through a subscription, which this tool does not open';
 
 const NO_INSTANCE_STATS =
-  'this system exposes no CPU or memory consumption for an incus-backed instance that this tool can read';
+  'this system exposes no CPU or memory consumption for a legacy incus-backed VM that this tool can read';
 
 const NO_VM_CPU =
   'this system exposes no per-virtual-machine CPU consumption that this tool can read';
@@ -1340,8 +1341,8 @@ export const reportingAppVmUsage: ReadOnlyTool = {
     '`vms_list` report what each workload was GIVEN rather than what it is ' +
     'using. `entries` holds one entry per app and per virtual machine, in one ' +
     'list: `kind` is `app` or `vm`, and `source` is which listing it came from ' +
-    '— `app`, `vm` for the older libvirt-backed VMs, or `virt_instance` for the ' +
-    'newer incus-backed ones. Apps are listed first, then `vm` entries, then ' +
+    '— `app`, `vm` for libvirt VMs, the current stack, or `virt_instance` ' +
+    'for legacy incus VMs, on v25.10 only. Apps are listed first, then `vm` entries, then ' +
     '`virt_instance` ones, each in the order the system listed them. `id` is ' +
     'the identifier that listing uses and is unique only within its own ' +
     '`source`, so two entries may share a `name` or an `id` while being ' +
@@ -1370,9 +1371,9 @@ export const reportingAppVmUsage: ReadOnlyTool = {
     'RUNNING NO APPS AND NO VMs. `failures` names each listing that could not ' +
     'be read at all, as `source` and the `error` the system gave, and WHILE IT ' +
     'IS NOT EMPTY THE LIST IS INCOMPLETE — a system whose VMs all live in the ' +
-    'stack that failed reports none of them. A stack absent from a given ' +
-    'TrueNAS release appears here as a failure for that reason. Incus ' +
-    'containers are excluded, as in `vms_list`. This tool reports consumption ' +
+    'stack that failed reports none of them. A system with no incus method ' +
+    'has no incus stack, which is not a failure. Containers are excluded, as ' +
+    'in `vms_list`. This tool reports consumption ' +
     'now, not over a range: `reporting_utilisation` is the host over time, ' +
     '`reporting_disk_io` is per-disk activity, and `vms_list` and `apps_list` ' +
     'are what a workload is allocated and what version it runs. It does not ' +
@@ -1391,12 +1392,7 @@ export const reportingAppVmUsage: ReadOnlyTool = {
         ),
       ),
       listing('vm', () => firstValueFrom(system.client.api.query('vm.query'))),
-      listing('virt_instance', () =>
-        firstValueFrom(
-          // Inlined: hoisted to a `const`, the filter widens out of the tuple type.
-          system.client.api.query('virt.instance.query', [['type', '=', 'VM']]),
-        ),
-      ),
+      listing('virt_instance', () => incusVms(system)),
     ]);
 
     const readings = vms.rows.map(vmReading);
@@ -1409,9 +1405,7 @@ export const reportingAppVmUsage: ReadOnlyTool = {
       entries: [
         ...apps.rows.map(fromApp),
         ...vms.rows.map((entry, position) => fromVm(entry, readings[position], memories[position])),
-        // Re-checked: an unrecognised filter is dropped, not refused, which
-        // would let containers through.
-        ...instances.rows.filter((entry) => entry.type === 'VM').map(fromInstance),
+        ...instances.rows.map(fromInstance),
       ],
       failures: [apps.failure, vms.failure, instances.failure].filter(
         (failure): failure is UsageFailure => failure !== null,

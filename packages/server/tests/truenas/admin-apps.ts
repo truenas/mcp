@@ -13,7 +13,7 @@ import type { Admin, AppRow, ContainerRow } from './admin';
 
 type Client = TrueNasApiClient<DefaultApiDirectory>;
 
-/** `container.*` is on TrueNAS 26 and later only, outside the oldest surface the client is typed for. */
+/** `container.*` is on TrueNAS 27 and later only, outside the oldest surface the client is typed for. */
 interface LooseApi {
   call(method: string, params?: unknown[]): Observable<unknown>;
   job(method: string, params?: unknown[]): Observable<unknown>;

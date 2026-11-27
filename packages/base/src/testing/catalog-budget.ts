@@ -88,7 +88,6 @@ export const OVER_BUDGET: Readonly<Record<string, number>> = {
   vm_restart: 6_379,
   vm_start: 3_944,
   vm_stop: 5_704,
-  vm_update: 2_003,
   vms_list: 3_673,
 };
 

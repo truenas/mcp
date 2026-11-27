@@ -58,7 +58,7 @@ export interface GuardedSystem {
  * given up on has an unknown outcome.
  *
  * A `client.ops` operation already started is the exception: it is left to
- * run, because one can be composed of stages (a v26+ restart is a stop, then a
+ * run, because one can be composed of stages (a v27+ restart is a stop, then a
  * start not yet sent), and unsubscribing it part-way would leave it half done.
  */
 export function guardSystem(handle: SystemHandle): GuardedSystem {

@@ -91,7 +91,7 @@ describe('guardSystem', () => {
 
   it('lets a composed operation already started finish its later stage after giving up', async () => {
     const fake = queueingApi();
-    // The shape of a v26+ restart: a stop, then a start dialled only once the stop has finished.
+    // The shape of a v27+ restart: a stop, then a start dialled only once the stop has finished.
     const containerRestart = () =>
       fake.request('container.stop').pipe(
         toArray(),

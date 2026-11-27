@@ -5,6 +5,7 @@ import type { MutatingTool, PlanStep, ToolContext } from '@/catalog/tool';
 import { ApiSurface, ReadOnlyTool, SystemHandle } from '@/catalog/tool';
 import { appsList } from '@/tools/apps';
 import { readEnvironments, soleMarked } from '@/tools/boot';
+import { containerList } from '@/tools/containers';
 import {
   MAX_TIME_MS,
   MiddlewareDate,
@@ -1209,6 +1210,7 @@ const REBOOT_ENDED_JOB_STATES = new Set(['SUCCESS', 'FINISHED', 'FAILED', 'ERROR
 
 const VM_NOT_RUNNING = new Set(['STOPPED']);
 const APP_NOT_RUNNING = new Set(['STOPPED', 'CRASHED']);
+const CONTAINER_NOT_RUNNING = new Set(['STOPPED']);
 
 /** Names per kind in the plan; counts cover everything. */
 const REBOOT_NAMED_MAX = 10;
@@ -1245,11 +1247,11 @@ function namedList(names: string[]): string {
  * Rows not in a known stopped state, as `name (STATE)`. A row whose state could
  * not be read is kept: dropping it moves towards "nothing is interrupted".
  */
-function notStopped(rows: unknown[], stopped: ReadonlySet<string>): string[] {
+function notStopped(rows: unknown[], stopped: ReadonlySet<string>, stateKey = 'state'): string[] {
   const kept: string[] = [];
   for (const row of rows) {
     const held = recordOrNull(row);
-    const state = textOrNull(held?.['state']);
+    const state = textOrNull(held?.[stateKey]);
     if (state !== null && stopped.has(state)) continue;
     const name = textOrNull(held?.['name']) ?? 'one the system reported no name for';
     kept.push(`${name} (${state ?? 'state not read'})`);
@@ -1286,6 +1288,17 @@ function appSentence(read: { value: unknown; error: string | null }): string {
   return running.length === 0
     ? 'No application was read in a state other than STOPPED or CRASHED.'
     : `${plural(running.length, 'application')} not reported STOPPED or CRASHED will be interrupted: ${namedList(running)}.`;
+}
+
+function containerSentence(read: { value: unknown; error: string | null }): string {
+  const containers = recordOrNull(read.value)?.['containers'];
+  if (read.error !== null || !Array.isArray(containers)) {
+    return `Containers were NOT READ (container_list failed: ${read.error ?? 'no list came back'}), so it is not established that none is running.`;
+  }
+  const running = notStopped(containers, CONTAINER_NOT_RUNNING, 'status');
+  return running.length === 0
+    ? 'No container was read in a state other than STOPPED.'
+    : `${plural(running.length, 'container')} not reported STOPPED will be interrupted: ${namedList(running)}.`;
 }
 
 function nfsSentence(read: { value: unknown; error: string | null }): string {
@@ -1340,8 +1353,7 @@ function haSentence(licensed: { value: unknown; error: string | null }): string 
 
 /** Shared by plan and description, so an empty account is not read as "nothing is interrupted". */
 const UNREAD_SESSIONS =
-  'THIS IS NOT EVERYTHING THE REBOOT INTERRUPTS: running incus containers (`container_list` lists them), SMB ' +
-  'sessions (`smb_clients` lists them), iSCSI initiators (`iscsi_list` reports its sessions), NVMe-oF hosts and Fibre Channel clients are ' +
+  'THIS IS NOT EVERYTHING THE REBOOT INTERRUPTS: SMB sessions (`smb_clients` lists them), iSCSI initiators (`iscsi_list` reports its sessions), NVMe-oF hosts and Fibre Channel clients are ' +
   'NOT READ here, and every one of them is stopped or loses the server while the system is down.';
 
 /** The read `execute` makes before the call, so the plan names every call. */
@@ -1383,9 +1395,10 @@ export const systemReboot: MutatingTool = {
     'confirmation_token it returns a plan for user approval; called with one it starts the reboot. `reason` is ' +
     'required and is passed to `system.reboot` exactly as written; it is an argument, so it is recorded in the ' +
     'audit trail — DO NOT PUT ANYTHING SECRET IN IT. `delay` is refused: the reboot is immediate. The plan names ' +
-    'what the reboot interrupts — virtual machines not reported stopped, applications not reported stopped or ' +
-    'crashed, connected NFS clients, and jobs not reported as ended — read through `vms_list`, `apps_list`, ' +
-    '`nfs_clients` and `tasks_recent_runs` WHEN THE PLAN IS MADE AND NOT AGAIN, and names every one of those reads ' +
+    'what the reboot interrupts — virtual machines and containers not reported stopped, applications not reported ' +
+    'stopped or crashed, connected NFS clients, and jobs not reported as ended — read through `vms_list`, ' +
+    '`container_list`, `apps_list`, `nfs_clients` and `tasks_recent_runs` WHEN THE PLAN IS MADE AND NOT AGAIN, and ' +
+    'names every one of those reads ' +
     'that failed as not established rather than as nothing running. ' +
     UNREAD_SESSIONS +
     ' It also states the boot id the system had then. ON AN HA SYSTEM THIS REBOOTS THE NODE THE CATALOG IS CONNECTED TO; whether a failover follows is ' +
@@ -1422,10 +1435,11 @@ export const systemReboot: MutatingTool = {
     // No read may fail the plan; each sentence states what its read
     // established. The listings are the tools' own handlers, so "running"
     // means what those tools report.
-    const [licensed, bootId, vms, apps, nfs, jobs] = await Promise.all([
+    const [licensed, bootId, vms, containers, apps, nfs, jobs] = await Promise.all([
       composed(() => firstValueFrom(ctx.system.client.api.call('failover.licensed'))),
       readBootId(ctx.system),
       composed(() => vmsList.handler(ctx, {})),
+      composed(() => containerList.handler(ctx, {})),
       composed(() => appsList.handler(ctx, {})),
       composed(() => nfsClients.handler(ctx, {})),
       // From the epoch rather than the listing's default day: a job started
@@ -1446,7 +1460,7 @@ export const systemReboot: MutatingTool = {
           `as the system goes down, and the job is followed through the client's own tracking, which reads ` +
           `\`core.get_jobs\` and changes nothing, for at most ${REBOOT_WATCH_SECONDS} seconds.` +
           `${haSentence(licensed)} ${boot} WHAT THE REBOOT INTERRUPTS, as read when this plan was made and not ` +
-          `read again: ${vmSentence(vms)} ${appSentence(apps)} ${nfsSentence(nfs)} ${jobSentence(jobs)} The ` +
+          `read again: ${vmSentence(vms)} ${containerSentence(containers)} ${appSentence(apps)} ${nfsSentence(nfs)} ${jobSentence(jobs)} The ` +
           'scheduled runs of cron jobs and init/shutdown scripts do not go through the job system and are not ' +
           `covered by that last read. ${UNREAD_SESSIONS}`,
       },

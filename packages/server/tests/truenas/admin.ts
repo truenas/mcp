@@ -211,7 +211,7 @@ export interface AppRow {
   version: string | null;
 }
 
-/** A container on the incus stack, as `container.query` (TrueNAS 26 and later) stores it. */
+/** A container as `container.query` (TrueNAS 27 and later) stores it. */
 export interface ContainerRow {
   id: number;
   name: string;
@@ -247,7 +247,7 @@ export interface CapabilityReads {
   nvmetGlobalConfig(): Promise<unknown>;
   /** `app.image.dockerhub_rate_limit`, which the system answers by asking Docker Hub. */
   dockerHubRateLimit(): Promise<unknown>;
-  /** `container.query`; rejects where the system has no such method, as before TrueNAS 26. */
+  /** `container.query`; rejects where the system has no such method, as before TrueNAS 27. */
   containerQuery(): Promise<unknown>;
 }
 
@@ -670,7 +670,7 @@ function datasets(client: Client): Pick<
     },
     async datasetComments(name) {
       // A user property, not a ZFS one, so the whole row is read rather than naming it in `properties`.
-      // The client's types put it on the row on v25.10 and under `user_properties` from v26.
+      // The client's types put it on the row on v25.10 and under `user_properties` from v27.
       const row = await datasetRow(name);
       const nested = row?.['user_properties'];
       const comments =

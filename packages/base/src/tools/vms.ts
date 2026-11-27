@@ -16,6 +16,7 @@ import {
   bytesText,
   checkNewDatasetName,
   errorText,
+  incusVms,
   numberOrNull,
   plainPathArg,
   plural,
@@ -28,11 +29,11 @@ import {
 } from '@/tools/common';
 
 /*
- * TrueNAS carries libvirt-backed VMs under `vm.*` and incus-backed instances
- * under `virt.*`, both on the oldest API surface. Which one a system uses is
- * not knowable in advance, so the read tools read both and tag each row.
- * Rows are mapped through an allowlist: a `virt.instance` row carries the
- * whole raw incus config and environment, a `vm.query` row every device.
+ * `vm.*` is the libvirt stack, the current one on every supported version.
+ * `virt.*` carries legacy incus VMs on v25.10 only (`incusVms`), so the read
+ * tools read both and tag each row. Rows are mapped through an allowlist: a
+ * `virt.instance` row carries the whole raw incus config and environment, a
+ * `vm.query` row every device.
  */
 
 type VmSource = 'vm' | 'virt_instance';
@@ -143,11 +144,11 @@ export const vmsList: ReadOnlyTool = {
   name: 'vms_list',
   description:
     'Virtual machines configured on a TrueNAS system, with the state each is ' +
-    'in and the CPU and memory it has been given. TrueNAS runs VMs under two ' +
-    'stacks and both are read: `source` is `vm` for the older libvirt-backed ' +
-    'VMs and `virt_instance` for the newer incus-backed instances. A system ' +
-    'normally uses one or the other, and `vm` entries are listed before ' +
-    '`virt_instance` ones. `id` is the identifier that stack uses — a number ' +
+    'in and the CPU and memory it has been given. Two stacks are read: ' +
+    '`source` is `vm` for libvirt VMs, the current stack, and `virt_instance` ' +
+    'for legacy incus VMs from TrueNAS 25.04.0 or 25.04.1, which only 25.10 ' +
+    'still carries; 27 and later have none. `vm` entries are listed ' +
+    'first. `id` is the identifier that stack uses — a number ' +
     'on `vm`, a string on `virt_instance` — and is null where the system ' +
     'reported none; it is unique only within its own `source`, so two entries ' +
     'may share a `name` or an `id` while being different machines. `state` is ' +
@@ -185,9 +186,9 @@ export const vmsList: ReadOnlyTool = {
     'read at all, as `source` and the `error` the system gave, and WHILE IT IS ' +
     'NOT EMPTY THE LIST IS INCOMPLETE — a system whose VMs all live in the ' +
     'stack that failed reports no VMs and a failure, which is not a system ' +
-    'without any. A stack that is simply absent from a given TrueNAS release ' +
-    'appears here as a failure for that reason. This tool reports only virtual ' +
-    'machines: incus containers are excluded and applications are ' +
+    'without any. A system with no incus method has no incus stack, which is ' +
+    'not a failure. This tool reports only virtual machines: containers are ' +
+    '`container_list` and applications are ' +
     "`apps_list`. A VM's log output is `vm_logs`, which reads one machine on " +
     'the `vm` stack. This does not report a VM\'s disks, network interfaces, ' +
     'display or passthrough devices, which are `vm_devices` and are likewise ' +
@@ -200,12 +201,7 @@ export const vmsList: ReadOnlyTool = {
   async handler({ system }) {
     const [vms, instances] = await Promise.all([
       attempt('vm', () => firstValueFrom(system.client.api.query('vm.query'))),
-      attempt('virt_instance', () =>
-        firstValueFrom(
-          // Inline: a hoisted const widens and fails the filter tuple type.
-          system.client.api.query('virt.instance.query', [['type', '=', 'VM']]),
-        ),
-      ),
+      attempt('virt_instance', () => incusVms(system)),
     ]);
 
     const failures: VmFailure[] = [];
@@ -213,12 +209,7 @@ export const vmsList: ReadOnlyTool = {
     if (instances.failure !== null) failures.push(instances.failure);
 
     return {
-      vms: [
-        ...(vms.value ?? []).map(fromVmStack),
-        // Re-checked: an unrecognised filter is dropped, which would let
-        // containers through.
-        ...(instances.value ?? []).filter((instance) => instance.type === 'VM').map(fromVirtStack),
-      ],
+      vms: [...(vms.value ?? []).map(fromVmStack), ...(instances.value ?? []).map(fromVirtStack)],
       failures,
     };
   },
@@ -300,24 +291,16 @@ async function libvirtVms(system: SystemHandle, selector: string): Promise<VmRow
 }
 
 /**
- * Whether the name is an incus instance instead; read only after the libvirt
+ * Whether the name is a legacy incus VM instead; read only after the libvirt
  * stack found no match. Its failure is reported in the not-found message.
  */
 async function incusMatch(
   system: SystemHandle,
   selector: string,
 ): Promise<Attempt<VmRow | undefined>> {
-  const read = await attempt('virt_instance', () =>
-    firstValueFrom(
-      // Inline, and re-checked below: an unrecognised filter is dropped.
-      system.client.api.query('virt.instance.query', [['type', '=', 'VM']]),
-    ),
-  );
+  const read = await attempt('virt_instance', () => incusVms(system));
   return {
-    value: (read.value ?? [])
-      .filter((instance) => instance.type === 'VM')
-      .map(fromVirtStack)
-      .find((row) => matchesVm(row, selector)),
+    value: (read.value ?? []).map(fromVirtStack).find((row) => matchesVm(row, selector)),
     failure: read.failure,
   };
 }
@@ -342,11 +325,11 @@ export const vmLogs: ReadOnlyTool = {
   description:
     'The recent log output of one virtual machine — the last lines of the log ' +
     'file TrueNAS keeps for it. `vm` names the machine: its name, or its ' +
-    'numeric id. ONLY THE OLDER LIBVIRT-BACKED VMs HAVE A LOG HERE, the ones ' +
+    'numeric id. ONLY THE LIBVIRT-BACKED VMs HAVE A LOG HERE, the ones ' +
     '`vms_list` reports with `source` `vm`, and `source` is always `vm` in ' +
-    'this result for that reason. TrueNAS also runs newer incus-backed ' +
-    'instances — `source` `virt_instance` — and NOTHING ON THIS API CAN ' +
-    'RETRIEVE A LOG FOR ONE, so naming one is an error saying so rather than ' +
+    'this result for that reason. A legacy incus-backed VM on v25.10 — ' +
+    '`source` `virt_instance` — HAS NO LOG THIS API CAN RETRIEVE, so naming ' +
+    'one is an error saying so rather than ' +
     'an empty log. A name matching no virtual machine at all is an error ' +
     'naming it, and one matching more than one machine is an error rather ' +
     'than a guess at which was meant. `lines` is the most lines to return: 100 ' +
@@ -429,7 +412,7 @@ export const vmLogs: ReadOnlyTool = {
       const other = await incusMatch(system, selector);
       if (other.value !== undefined) {
         throw new Error(
-          `"${selector}" is an incus-backed instance, and TrueNAS keeps no log this API can ` +
+          `"${selector}" is a legacy incus-backed VM, and TrueNAS keeps no log this API can ` +
             'retrieve for that stack. Only the libvirt-backed virtual machines `vms_list` ' +
             'reports with `source` `vm` have one.',
         );
@@ -697,10 +680,10 @@ export const vmDevices: ReadOnlyTool = {
     "`vms_list` REPORTS FOR AN ENTRY WHOSE `source` IS `vm` — that is how a " +
     'device is attributed to a machine, and there is no other join. `vm` is ' +
     'null where the system reported no id this tool could read, and such a ' +
-    'device cannot be attributed to any machine. ONLY THE OLDER LIBVIRT-BACKED ' +
+    'device cannot be attributed to any machine. ONLY THE LIBVIRT-BACKED ' +
     'VMs HAVE DEVICES HERE, the ones `vms_list` reports with `source` `vm`. ' +
-    'TrueNAS also runs newer incus-backed instances — `source` `virt_instance` ' +
-    '— and THIS TOOL REPORTS NO DEVICE FOR ANY OF THEM, because the devices of ' +
+    'For the legacy incus-backed VMs v25.10 carries — `source` `virt_instance` ' +
+    '— THIS TOOL REPORTS NO DEVICE, because the devices of ' +
     'those machines are not on this API surface at all. An empty result on a ' +
     'system whose VMs are all incus-backed is that, and not a fleet of ' +
     'machines with no hardware attached. `id` is the device\'s own identifier ' +
@@ -803,15 +786,16 @@ const VM_IDS_FROM =
   'the ids these tools take come from `vms_list`, from an entry whose `source` is `vm`';
 
 /**
- * Strict integer: `"4"` or `4.5` names no VM. The message names the other
- * stack because a `virt_instance` string id is the mistake this catches.
+ * Strict integer: `"4"` or `4.5` names no VM. The message names the string ids
+ * a caller might pass instead: a legacy incus VM's and a container's.
  */
 function parseVmId(args: Record<string, unknown>): number {
   return requiredId(
     args['id'],
     ' — the numeric `id` `vms_list` reports for an entry whose `source` is `vm`. An entry whose ' +
-      '`source` is `virt_instance` carries a STRING id and is the other stack, which these tools ' +
-      'cannot reach at all.',
+      '`source` is `virt_instance` carries a STRING id and is a legacy incus VM, which these ' +
+      'tools cannot reach at all, and a container is powered by `container_start`, ' +
+      '`container_stop` and `container_restart`.',
   );
 }
 
@@ -1046,7 +1030,7 @@ export const vmStart: MutatingTool = {
   description:
     'Powers on one virtual machine on a TrueNAS system. Two-phase: called ' +
     'without a confirmation_token it returns a plan for user approval; called ' +
-    'with one it starts the VM. ONLY THE OLDER LIBVIRT-BACKED VMs CAN BE ' +
+    'with one it starts the VM. ONLY THE LIBVIRT-BACKED VMs CAN BE ' +
     'STARTED HERE — the ones `vms_list` reports with `source` `vm`. `id` is ' +
     "that entry's numeric `id` on the system being targeted; AN ENTRY WHOSE " +
     '`source` IS `virt_instance` HAS A STRING id AND IS A DIFFERENT STACK THIS ' +
@@ -1250,7 +1234,7 @@ export const vmStop: MutatingTool = {
   description:
     'Powers off one virtual machine on a TrueNAS system and reports how far it ' +
     'got. Two-phase: called without a confirmation_token it returns a plan for ' +
-    'user approval; called with one it starts the stop. ONLY THE OLDER ' +
+    'user approval; called with one it starts the stop. ONLY THE ' +
     'LIBVIRT-BACKED VMs CAN BE STOPPED HERE — the ones `vms_list` reports with ' +
     "`source` `vm`. `id` is that entry's numeric `id` on the system being " +
     'targeted; AN ENTRY WHOSE `source` IS `virt_instance` HAS A STRING id AND ' +
@@ -1446,7 +1430,7 @@ export const vmRestart: MutatingTool = {
     'Restarts one virtual machine on a TrueNAS system — stopping it and ' +
     'starting it again — and reports how far it got. Two-phase: called ' +
     'without a confirmation_token it returns a plan for user approval; called ' +
-    'with one it starts the restart. ONLY THE OLDER LIBVIRT-BACKED VMs CAN BE ' +
+    'with one it starts the restart. ONLY THE LIBVIRT-BACKED VMs CAN BE ' +
     'RESTARTED HERE — the ones `vms_list` reports with `source` `vm`. `id` is ' +
     "that entry's numeric `id` on the system being targeted; AN ENTRY WHOSE " +
     '`source` IS `virt_instance` HAS A STRING id AND IS A DIFFERENT STACK THIS ' +
@@ -1931,7 +1915,7 @@ export const vmClone: MutatingTool = {
     'Copies one virtual machine on a TrueNAS system — its configuration, its ' +
     'devices, and the zvols behind its disks — into a new virtual machine. ' +
     'Two-phase: called without a confirmation_token it returns a plan for user ' +
-    'approval; called with one it makes the copy. ONLY THE OLDER ' +
+    'approval; called with one it makes the copy. ONLY THE ' +
     'LIBVIRT-BACKED VMs CAN BE CLONED HERE — the ones `vms_list` reports with ' +
     "`source` `vm`. `id` is that entry's numeric `id` on the system being " +
     'targeted, AND IT NAMES THE MACHINE THAT IS COPIED, which this tool does ' +
@@ -1991,7 +1975,7 @@ export const vmClone: MutatingTool = {
     'disks, and there is no tool here that does either. The TrueNAS web ' +
     'interface is where a clone is removed. THIS TOOL DOES NOT START THE CLONE ' +
     '(`vm_start` does), does not create, change or delete a virtual machine, ' +
-    'and does not clone an incus-backed instance.',
+    'and does not clone a legacy incus-backed VM.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -2477,7 +2461,7 @@ const VM_CREATE_GUIDANCE =
 export const vmCreate: MutatingTool = {
   name: 'vm_create',
   description:
-    'Creates one new virtual machine on the older libvirt-backed `vm` stack of a TrueNAS system — the stack ' +
+    'Creates one new virtual machine on the libvirt-backed `vm` stack of a TrueNAS system — the stack ' +
     '`vms_list` reports with `source` `vm` — with one disk on a NEW zvol, one network interface and optionally ' +
     'one CDROM holding an installer ISO, and LEAVES IT STOPPED. Two-phase: called without a confirmation_token ' +
     'it returns a plan for user approval; called with one it makes the machine. `vcpus`, `cores` and `threads` ' +
@@ -3172,7 +3156,7 @@ export const vmUpdate: MutatingTool = {
   description:
     "Changes one virtual machine's vCPU allocation, memory or autostart on a TrueNAS system. Two-phase: " +
     'called without a confirmation_token it returns a plan for user approval; called with one it sends the ' +
-    'change. ONLY THE OLDER LIBVIRT-BACKED VMs CAN BE CHANGED HERE — the ones `vms_list` reports with `source` ' +
+    'change. ONLY THE LIBVIRT-BACKED VMs CAN BE CHANGED HERE — the ones `vms_list` reports with `source` ' +
     "`vm`; `id` is that entry's numeric `id`. At least one of `vcpus`, `cores`, `threads`, `memory` and " +
     '`autostart` is required, and ONLY THE FIELDS NAMED ARE SENT; every other field stays as it is. `vcpus`, ' +
     '`cores` and `threads` are virtual sockets, cores per socket and threads per core, as `vm_create` takes ' +

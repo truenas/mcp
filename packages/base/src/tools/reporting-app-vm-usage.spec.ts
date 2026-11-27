@@ -1,3 +1,4 @@
+import { TrueNasApiError } from '@truenas/api-client';
 import { describe, expect, it, vi } from 'vitest';
 import { of, throwError } from 'rxjs';
 import { SystemHandle, ToolContext } from '@/catalog/tool';
@@ -337,6 +338,16 @@ describe('reporting_app_vm_usage', () => {
       { source: 'vm', error: 'vm stack absent' },
       { source: 'virt_instance', error: 'virt stack absent' },
     ]);
+  });
+
+  it('reads a system with no incus method as one with no incus stack, not as a failure', async () => {
+    const missing = new TrueNasApiError(
+      { code: -32601, message: 'Method does not exist' },
+      'virt.instance.query',
+    );
+    const report = await reported(usageSystem({ failures: { ['virt.instance.query']: missing } }));
+    expect(report.entries.map((entry) => entry.source)).toEqual(['app', 'vm']);
+    expect(report.failures).toEqual([]);
   });
 
   it('reports a system running nothing as empty, with nothing to explain', async () => {

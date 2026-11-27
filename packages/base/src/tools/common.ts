@@ -150,6 +150,27 @@ function namesMissingMethod(text: unknown): boolean {
   return typeof text === 'string' && text.includes(NO_SUCH_METHOD);
 }
 
+type IncusInstance = ApiSurface['call']['virt.instance.query']['entity'];
+
+/**
+ * The legacy incus VMs, which only v25.10 still carries. A system without
+ * `virt.instance.query` (v27+) has no incus stack, so that
+ * rejection reads as none; any other is thrown. Rows are re-checked because an
+ * unrecognised filter is dropped, which would let containers through.
+ */
+export async function incusVms(system: SystemHandle): Promise<IncusInstance[]> {
+  try {
+    const rows = await firstValueFrom(
+      // Inline: a hoisted const widens and fails the filter tuple type.
+      system.client.api.query('virt.instance.query', [['type', '=', 'VM']]),
+    );
+    return rows.filter((row) => row.type === 'VM');
+  } catch (reason) {
+    if (isMissingMethod(reason)) return [];
+    throw reason;
+  }
+}
+
 /**
  * Whether `got` matches `wanted` on every key of `wanted`: false on any
  * definite mismatch, null where none mismatches but a value was unread on

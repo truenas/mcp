@@ -1,3 +1,4 @@
+import { TrueNasApiError } from '@truenas/api-client';
 import { describe, expect, it, vi } from 'vitest';
 import { FileContentError } from '@/content/file-content';
 import type { FileTail } from '@/interfaces';
@@ -184,6 +185,19 @@ describe('vms_list', () => {
       vms: [expect.objectContaining({ source: 'vm', name: 'buildbox' })],
       failures: [{ source: 'virt_instance', error: 'unknown method' }],
     });
+  });
+
+  it('reads a system with no incus method as one with no incus stack, not as a failure', async () => {
+    // v27+ has no `virt.*`; this is the error the client rejects with there.
+    for (const reason of [
+      new TrueNasApiError({ code: -32601, message: 'Method does not exist' }, 'virt.instance.query'),
+      { errname: 'ENOMETHOD', reason: 'Method does not exist' },
+    ]) {
+      expect(await readFailing({ ['virt.instance.query']: reason })).toEqual({
+        vms: [expect.objectContaining({ source: 'vm', name: 'buildbox' })],
+        failures: [],
+      });
+    }
   });
 
   it('keeps the VMs of the stack that answered when the other one fails', async () => {
@@ -390,11 +404,26 @@ describe('vm_logs', () => {
     );
   });
 
-  it('says an incus instance has no retrievable log, rather than reporting an empty one', async () => {
+  it('says a legacy incus VM has no retrievable log, rather than reporting an empty one', async () => {
     // The two answers mean different things: only one of them says the machine
     // has written nothing.
     const { ctx } = wired({ ['vm.query']: [], ['virt.instance.query']: [instance()] });
-    await expect(vmLogs.handler(ctx, { vm: 'web' })).rejects.toThrow(/is an incus-backed instance/);
+    await expect(vmLogs.handler(ctx, { vm: 'web' })).rejects.toThrow(/is a legacy incus-backed VM/);
+  });
+
+  it('reports no incus failure on a system that has no incus stack', async () => {
+    const { ctx } = wiredFailing(
+      { ['vm.query']: [] },
+      {
+        ['virt.instance.query']: new TrueNasApiError(
+          { code: -32601, message: 'Method does not exist' },
+          'virt.instance.query',
+        ),
+      },
+    );
+    await expect(vmLogs.handler(ctx, { vm: 'web' })).rejects.toThrow(
+      /No libvirt-backed virtual machine matching "web" exists on this system$/,
+    );
   });
 
   it('does not read a container as the instance asked about', async () => {

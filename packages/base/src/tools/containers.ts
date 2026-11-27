@@ -14,10 +14,11 @@ import {
 } from '@/tools/common';
 
 /**
- * Containers family (incus). Written against `client.ops`, not `api.call`,
- * because every operation changes SHAPE between versions:
+ * Containers family: incus on v25.10, `container.*` on v27+. Written against
+ * `client.ops`, not `api.call`, because every operation changes SHAPE between
+ * versions:
  *
- * | operation         | v25.10                                  | v26+                               |
+ * | operation         | v25.10                                  | v27+                               |
  * |--------------------|-----------------------------------------|------------------------------------|
  * | `containerQuery`   | `virt.instance.query`, `type=CONTAINER` | `container.query`                  |
  * | `containerStart`   | `virt.instance.start`, a job            | `container.start`, synchronous     |
@@ -98,7 +99,7 @@ const CONTAINER_LIST_RESULT_GUIDANCE =
   'THE FIELDS BELOW CANNOT BE READ WITHOUT IT. The client normalizes two ' +
   'different middleware payloads into one shape and neither fills all of it: ' +
   'on v25.10 `cpu`, `memory` and `image_description` are reported and ' +
-  '`description` is NEVER SET; on v26 and later `description` is reported and ' +
+  '`description` is NEVER SET; on v27 and later `description` is reported and ' +
   '`cpu`, `memory` and `image_description` are NEVER SET. A null in any of the ' +
   'four therefore has THREE CAUSES AND THIS TOOL SEPARATES NONE OF THEM: this ' +
   'version does not report that field at all; or it does and the container has ' +
@@ -114,7 +115,7 @@ const CONTAINER_LIST_RESULT_GUIDANCE =
   'reported as a failure for that system rather than as an empty list. `id` is ' +
   'the identifier the three power tools take, ON THIS SYSTEM AND AT THIS ' +
   'VERSION: it is the incus instance name on v25.10 and the decimal container ' +
-  'id on v26 and later, so it is not portable between systems and must be read ' +
+  'id on v27 and later, so it is not portable between systems and must be read ' +
   'from this tool against the system being targeted. `status` is the state ' +
   'word the client normalized the payload to — `RUNNING`, `STOPPED`, ' +
   '`STOPPING`, `DEPLOYING`, `SUSPENDED`, `SUSPENDING`, `ERROR` or `UNKNOWN` — ' +
@@ -122,7 +123,7 @@ const CONTAINER_LIST_RESULT_GUIDANCE =
   'rest. `SUSPENDED` is paused with its memory retained and is not stopped ' +
   'either. IT IS NEVER NULL: the mapping is total over the state word, and a ' +
   'state it cannot read at all FAILS THE WHOLE LISTING rather than nulling one ' +
-  "container's. `autostart` is whether the system brings it up at boot; on v26 and " +
+  "container's. `autostart` is whether the system brings it up at boot; on v27 and " +
   'later a container that reported no value for it reads `false`, which is the ' +
   "client's own default and not a value read off the system. `memory` is a " +
   'bare number WITH NO UNIT REPORTED — the API declares none and none is ' +
@@ -131,17 +132,18 @@ const CONTAINER_LIST_RESULT_GUIDANCE =
   "image record; the rest of that record is not reported. This tool reads and " +
   'changes nothing. IT DOES NOT LIST VIRTUAL MACHINES OF ANY KIND — the ' +
   'operation behind it filters to containers, and `vms_list` is what reports ' +
-  'the libvirt-backed and incus-backed VMs.';
+  'VMs: the libvirt-backed ones, and the legacy incus-backed ones TrueNAS ' +
+  '25.10 still carries.';
 
 export const containerList: ReadOnlyTool = {
   name: 'container_list',
   description:
-    'Lists the containers on a TrueNAS system — the incus-backed container ' +
-    'stack — with the state each is in, whether it starts at boot, and what ' +
-    'the system records about its size and image. THIS IS THE CONTAINER STACK ' +
-    'AND NOT EITHER VM STACK: `vms_list` reports virtual machines, including ' +
-    'the incus-backed ones that share this subsystem, and nothing here ' +
-    'overlaps it. It reads through the version-agnostic container operation, ' +
+    'Lists the containers on a TrueNAS system — incus on TrueNAS 25.10, ' +
+    '`container.*` on 27 and later — with the state each is in, whether it ' +
+    'starts at boot, and what the system records about its size and image. ' +
+    'THIS IS THE CONTAINER STACK AND NOT EITHER VM STACK: `vms_list` reports ' +
+    'virtual machines, including the legacy incus-backed VMs that share this ' +
+    'subsystem on 25.10, and nothing here overlaps it. It reads through the version-agnostic container operation, ' +
     'so it answers on every supported TrueNAS version without the caller ' +
     'choosing a method — but the two versions populate DIFFERENT FIELDS, which ' +
     'is why the negotiated version is reported beside the containers. ' +
@@ -171,7 +173,7 @@ const CONTAINER_IDS_FROM =
   'the ids these tools take come from `container_list`, read against the system being targeted';
 
 /**
- * A number is refused: it is a VM id, and v26+ parses the container id as a
+ * A number is refused: it is a VM id, and v27+ parses the container id as a
  * decimal integer, so a VM's number would silently name some container.
  */
 function parseContainerId(args: Record<string, unknown>): string {
@@ -179,7 +181,7 @@ function parseContainerId(args: Record<string, unknown>): string {
   if (typeof id !== 'string' || id.length === 0) {
     throw new Error(
       '"id" is required and must be a non-empty STRING — the `id` `container_list` reports, ' +
-        'which is the incus instance name on TrueNAS 25.10 and the decimal container id on 26 ' +
+        'which is the incus instance name on TrueNAS 25.10 and the decimal container id on 27 ' +
         'and later. A NUMBER is the id the `vm_start`/`vm_stop`/`vm_restart` tools take for a ' +
         'libvirt-backed virtual machine, which is a different stack these tools cannot reach.',
     );
@@ -299,7 +301,7 @@ function containerReadStep(seconds: number): PlanStep {
       'List every container on this system, to report the state this one was in before the ' +
       'call. Changes nothing. This is the version-agnostic container query: it reaches ' +
       '`virt.instance.query` filtered to containers on TrueNAS 25.10 and `container.query` on ' +
-      '26 and later, and it takes no filter, so the whole list is read and the container is ' +
+      '27 and later, and it takes no filter, so the whole list is read and the container is ' +
       `found in it. THIS SAME READ IS MADE AGAIN WHEN THE WATCH BELOW ENDS — UP TO ${seconds} ` +
       'SECONDS AFTER THE CALL IS MADE, AND NOT WHEN THE OPERATION FINISHES — to report the ' +
       'state reached by then. It is listed once because it is one call made twice.',
@@ -326,7 +328,7 @@ interface WatchedOperation {
  * a coarser split is possible. An error before any emission fails the call
  * (even though the operation may have started); one after ends the watch.
  *
- * THE BOUND MUST NOT UNSUBSCRIBE. v26+ `containerRestart` is a stop job piped
+ * THE BOUND MUST NOT UNSUBSCRIBE. v27+ `containerRestart` is a stop job piped
  * through `toArray()` into a deferred `container.start`; unsubscribing at the
  * bound would leave the start NEVER SENT. So the timer races the subscription
  * and the subscription is left to end with the operation. Late errors are
@@ -459,12 +461,12 @@ const CONTAINER_OUTCOME_GUIDANCE =
   'failed call.';
 
 const CONTAINER_VERB_PREAMBLE =
-  'THIS IS THE INCUS-BACKED CONTAINER STACK AND NOT EITHER VM STACK: `vm_start`, ' +
+  'THIS IS THE CONTAINER STACK AND NOT EITHER VM STACK: `vm_start`, ' +
   '`vm_stop` and `vm_restart` power the libvirt-backed virtual machines and ' +
-  'take a NUMERIC id, and nothing in this catalog powers an incus-backed VM at ' +
-  'all. `id` is the STRING `container_list` reports for this container on the ' +
-  'system being targeted — the incus instance name on TrueNAS 25.10 and the ' +
-  'decimal container id on 26 and later — so it is per-system and per-version, ' +
+  'take a NUMERIC id, and nothing here powers a legacy incus VM. ' +
+  '`id` is the STRING `container_list` reports for this container on the ' +
+  'system being targeted — an incus instance name on TrueNAS 25.10, a ' +
+  'decimal `container.*` id on 27 and later — so it is per-system and per-version, ' +
   'and a number is refused with an error saying which tools take one. PLANNING ' +
   'AGAINST AN id NO CONTAINER HAS FAILS naming that id, so an approved plan is ' +
   'always about a container that existed when it was made. WHETHER THE ' +
@@ -505,7 +507,7 @@ export const containerStart: MutatingTool = {
     CONTAINER_VERB_PREAMBLE +
     ' WHETHER THIS STARTS A BACKGROUND JOB DEPENDS ON THE VERSION, and the ' +
     'result says which happened rather than assuming: TrueNAS 25.10 runs it as ' +
-    'a job, and 26 and later perform it inline and report no job at all.',
+    'a job, and 27 and later perform it inline and report no job at all.',
   resultGuidance: CONTAINER_START_GUIDANCE,
   inputSchema: {
     type: 'object',
@@ -541,7 +543,7 @@ export const containerStart: MutatingTool = {
         description:
           `Start ${describeContainer(reading, id)}. ${containerStateSentence(reading)} ` +
           `${versionSentence(ctx)} This reaches \`virt.instance.start\` — a background job — on ` +
-          'TrueNAS 25.10, and `container.start` on 26 and later, where it is performed inline ' +
+          'TrueNAS 25.10, and `container.start` on 27 and later, where it is performed inline ' +
           `and starts no job. ${watchSentence(CONTAINER_START_WATCH_SECONDS)}`,
       },
     ];
@@ -565,7 +567,7 @@ export const containerStart: MutatingTool = {
 // ─── container_stop ──────────────────────────────────────────────────────────
 
 /*
- * On v26+ the mapping writes `force` into both `container.stop`'s `force` and
+ * On v27+ the mapping writes `force` into both `container.stop`'s `force` and
  * `force_after_timeout`, and does not send `timeout`, which that API lacks.
  * `timeout` has no declared unit, so none is asserted.
  */
@@ -602,7 +604,7 @@ const RESTART_FORCE_ON_2510 =
 
 function forceSentence(force: boolean, timeout: number | null, olderForce: string): string {
   const chosen = force
-    ? `FORCE IS TRUE FOR THIS CALL. ${olderForce} On 26 and later this one ` +
+    ? `FORCE IS TRUE FOR THIS CALL. ${olderForce} On 27 and later this one ` +
       'argument sets BOTH `container.stop`\'s `force` and its `force_after_timeout`, so the ' +
       'container is brought down whether or not it goes on its own. EITHER WAY, ANYTHING THE ' +
       'CONTAINER HAD NOT WRITTEN TO DISK CAN BE LOST.'
@@ -615,7 +617,7 @@ function forceSentence(force: boolean, timeout: number | null, olderForce: strin
     timeout === null
       ? 'No timeout was named, so none is sent and the system\'s own default applies.'
       : `A timeout of ${timeout} was named. THE API DECLARES NO UNIT FOR THAT NUMBER and none ` +
-        'is asserted here. IT IS HONOURED ONLY ON TrueNAS 25.10: `container.stop` on 26 and ' +
+        'is asserted here. IT IS HONOURED ONLY ON TrueNAS 25.10: `container.stop` on 27 and ' +
         'later has no timeout parameter at all, so on those versions THIS NUMBER IS NOT SENT ' +
         'and the system\'s own default applies instead.';
   return `${chosen} ${wait}`;
@@ -640,11 +642,11 @@ export const containerStop: MutatingTool = {
     'true` brings the container down without waiting for it and ANYTHING IT HAD ' +
     'NOT WRITTEN TO DISK CAN BE LOST; `force: false` asks it to stop and lets ' +
     'it go on its own. WHAT `force` REACHES DIFFERS BY VERSION: on TrueNAS ' +
-    "25.10 it is `virt.instance.stop`'s own force, and on 26 and later this one " +
+    "25.10 it is `virt.instance.stop`'s own force, and on 27 and later this one " +
     "argument sets BOTH `container.stop`'s `force` and its " +
     '`force_after_timeout`, so there is no way here to ask for "graceful, then ' +
     'force" on those versions. `timeout` is optional and IS NOT SENT AT ALL ON ' +
-    '26 AND LATER, where `container.stop` has no timeout parameter — a number ' +
+    '27 AND LATER, where `container.stop` has no timeout parameter — a number ' +
     'given there is silently not applied by the API, which is why this tool ' +
     'says so rather than implying the guest was given that long. NO UNIT IS ' +
     'ASSERTED for it: the API declares none and it is not to be converted. ' +
@@ -666,7 +668,7 @@ export const containerStop: MutatingTool = {
         description:
           'Bring the container down without waiting for it to stop on its own. ' +
           'Required — there is no default. Unwritten data can be lost. On ' +
-          'TrueNAS 26 and later this also sets `force_after_timeout`.',
+          'TrueNAS 27 and later this also sets `force_after_timeout`.',
       },
       timeout: {
         type: 'integer',
@@ -674,7 +676,7 @@ export const containerStop: MutatingTool = {
         description:
           'How long the system waits for the container to stop, in the unit ' +
           'the API declares for it, which is none. HONOURED ONLY ON TrueNAS ' +
-          '25.10: it is not sent on 26 and later, which have no such ' +
+          '25.10: it is not sent on 27 and later, which have no such ' +
           "parameter. Omitted, the system's own default applies.",
       },
     },
@@ -706,7 +708,7 @@ export const containerStop: MutatingTool = {
         description:
           `Stop ${describeContainer(reading, args.id)}. ${containerStateSentence(reading)} ` +
           `${versionSentence(ctx)} This reaches \`virt.instance.stop\` on TrueNAS 25.10 and ` +
-          '`container.stop` on 26 and later, a background job on both. ' +
+          '`container.stop` on 27 and later, a background job on both. ' +
           `${forceSentence(args.force, args.timeout, STOP_FORCE_ON_2510)} ` +
           watchSentence(CONTAINER_STOP_WATCH_SECONDS),
       },
@@ -747,9 +749,9 @@ function restartOptions(args: ContainerRestartArgs): RestartOptions {
 
 /** One text so no edit keeps "stop then start" and drops that a failed stop still starts. */
 const RESTART_COMPOSITION =
-  'A RESTART IS ONE MIDDLEWARE JOB ON TrueNAS 25.10 AND TWO CALLS ON 26 AND LATER, and the ' +
+  'A RESTART IS ONE MIDDLEWARE JOB ON TrueNAS 25.10 AND TWO CALLS ON 27 AND LATER, and the ' +
   'difference is not cosmetic. On 25.10 this is `virt.instance.restart`, which the middleware ' +
-  'performs as a single job. On 26 and later THERE IS NO SUCH METHOD and the operation composes ' +
+  'performs as a single job. On 27 and later THERE IS NO SUCH METHOD and the operation composes ' +
   'one: it runs `container.stop` as a job and then calls `container.start` inline once that job ' +
   'COMPLETES — INCLUDING WHERE THE STOP JOB COMPLETED IN A FAILED STATE, so a failed stop does ' +
   'not prevent the start being attempted; only a stop that errors outright does. On those ' +
@@ -789,12 +791,12 @@ export const containerRestart: MutatingTool = {
     ' `force` IS REQUIRED AND HAS NO DEFAULT, and it governs how the container ' +
     'is BROUGHT DOWN — `virt.instance.restart`\'s own `stop_args` on TrueNAS ' +
     '25.10, where the restart is one job, and the stopping half\'s ' +
-    '`container.stop` options on 26 and later, where it is two calls. `force: ' +
+    '`container.stop` options on 27 and later, where it is two calls. `force: ' +
     'true` brings the container down without waiting for it and ' +
     'ANYTHING IT HAD NOT WRITTEN TO DISK CAN BE LOST; `force: false` asks it to ' +
-    'stop and lets it go on its own. On TrueNAS 26 and later this one argument ' +
+    'stop and lets it go on its own. On TrueNAS 27 and later this one argument ' +
     'sets BOTH the stop\'s `force` and its `force_after_timeout`. `timeout` is ' +
-    'optional, IS NOT SENT AT ALL ON 26 AND LATER — those versions have no such ' +
+    'optional, IS NOT SENT AT ALL ON 27 AND LATER — those versions have no such ' +
     'parameter — and NO UNIT IS ASSERTED for it. Omitted, the system\'s own ' +
     'default applies. THE RESULT IS ABOUT THE OPERATION THIS CALL STARTED, AND ' +
     '"STARTED" IS NOT "RESTARTED".',
@@ -813,7 +815,7 @@ export const containerRestart: MutatingTool = {
         description:
           'Bring the container down without waiting for it to stop on its own, ' +
           'in the stopping half of the restart. Required — there is no ' +
-          'default. Unwritten data can be lost. On TrueNAS 26 and later this ' +
+          'default. Unwritten data can be lost. On TrueNAS 27 and later this ' +
           'also sets `force_after_timeout`.',
       },
       timeout: {
@@ -822,7 +824,7 @@ export const containerRestart: MutatingTool = {
         description:
           'How long the system waits for the container to stop, in the unit ' +
           'the API declares for it, which is none. HONOURED ONLY ON TrueNAS ' +
-          '25.10: it is not sent on 26 and later, which have no such ' +
+          '25.10: it is not sent on 27 and later, which have no such ' +
           "parameter. Omitted, the system's own default applies.",
       },
     },

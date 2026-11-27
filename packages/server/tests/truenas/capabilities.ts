@@ -178,7 +178,7 @@ async function egress(reads: CapabilityReads): Promise<Verdict> {
     : { present: false, why: `the system did not reach Docker Hub: ${String(error)}` };
 }
 
-/** The suite makes and removes containers through `container.*`, which TrueNAS 26 added. */
+/** The suite makes and removes containers through `container.*`, which TrueNAS 27 added. */
 async function containers(reads: CapabilityReads): Promise<Verdict> {
   const read = await attempt(() => reads.containerQuery());
   return 'failed' in read
@@ -237,7 +237,7 @@ export async function detectCapabilities(options: {
       'older-app-version': none,
     };
   }
-  const [virt, pair, nvme, out, incus] = await Promise.all([
+  const [virt, pair, nvme, out, lxc] = await Promise.all([
     virtualization(reads),
     ha(reads),
     nvmeof(env, reads),
@@ -250,7 +250,7 @@ export async function detectCapabilities(options: {
     ha: pair,
     nvmeof: nvme,
     egress: out,
-    containers: incus,
+    containers: lxc,
     'older-app-version': olderAppVersion(env, isOnPath, local.appliance),
   };
 }

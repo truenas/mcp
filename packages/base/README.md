@@ -68,10 +68,11 @@ confirmation UX, audit sinks) enters through injected interfaces.
   `system_reboot` and `pool_create` the twenty that start a background job,
   which each watches for a bounded time and then reports on rather than waiting
   out — and `container_start` the one whose answer depends on the version it is
-  talking to, a job on TrueNAS 25.10 and a synchronous call on 26 and later,
+  talking to, a job on TrueNAS 25.10 and a synchronous call on 27 and later,
   which its result says rather than flattening.
   The three VM power tools, `vm_clone`, `vm_create` and `vm_update` are the catalog's only mutations
-  over the older libvirt-backed `vm` stack, and the power tools between them are
+  over the libvirt-backed `vm` stack, the current one on every supported
+  version, and the power tools between them are
   what makes
   `destructiveness: 'reversible'` true in the strong sense for the first time
   here: the reversal of a start is a stop, and both are tools rather than calls
@@ -140,11 +141,11 @@ confirmation UX, audit sinks) enters through injected interfaces.
   previously marked environment, which is what undoes the change.
   `system_reboot` reboots a system with a required reason, passed to
   `system.reboot` unmodified; `delay` is refused. Its plan names what the
-  reboot interrupts — VMs and apps not reported stopped, connected NFS clients
-  and jobs not reported as ended, read through `vms_list`, `apps_list`,
-  `nfs_clients` and `tasks_recent_runs` — and names any of those reads that
-  failed as not established. Incus containers and SMB, iSCSI, NVMe-oF and Fibre
-  Channel sessions are not read, and the plan says so. On an HA system it reboots the connected node
+  reboot interrupts — VMs, containers and apps not reported stopped, connected
+  NFS clients and jobs not reported as ended, read through `vms_list`,
+  `container_list`, `apps_list`, `nfs_clients` and `tasks_recent_runs` — and
+  names any of those reads that failed as not established. SMB, iSCSI, NVMe-oF
+  and Fibre Channel sessions are not read, and the plan says so. On an HA system it reboots the connected node
   and points at `ha_status`. The connection dropping mid-job is the ordinary
   outcome, so `ended: false` is not a failed reboot; the result carries the
   `system.boot_id` read just before the call, to compare against
@@ -476,9 +477,10 @@ confirmation UX, audit sinks) enters through injected interfaces.
   answer short.
   `container_list` and the three container power tools are the first family
   written against the client's `ops` layer rather than `api.call`, because every
-  one of these operations changes SHAPE between TrueNAS versions and not just
-  name — a query that moves method, a start that stops being a job, a restart
-  that has no method at all on the newer versions and is composed from a stop
+  one of these operations changes SHAPE between API versions and not just
+  name — incus's `virt.instance.*` on TrueNAS 25.10 and `container.*` on 27
+  and later: a query that moves method, a start that stops being a job, a
+  restart that has no method at all on 27 and later and is composed from a stop
   and a start. What `ops` does not absorb is reported rather than hidden: the
   negotiated version is in every result and every plan, because two versions
   populate different fields of one container row and `force` reaches a different
