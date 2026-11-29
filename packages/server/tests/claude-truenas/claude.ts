@@ -1,0 +1,251 @@
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { IPty } from 'node-pty';
+import { afterEach, beforeEach, expect } from 'vitest';
+import { claudeCode } from '../hosts/adapters';
+import {
+  elicitationAnswers,
+  hostEnv,
+  readTrace,
+  until,
+  type FixturePaths,
+} from '../hosts/harness';
+import { openTui, press, submit, type Tui } from '../hosts/tui';
+import { readTarget, type TrueNasTarget } from '../truenas/environment';
+import { distCli, SYSTEM, writeConfig } from '../truenas/session';
+import {
+  answerTo,
+  callBeforeElicitation,
+  firstTokenLeak,
+  haikuCost,
+  parseTranscript,
+  toolAnswers,
+  usageOf,
+  userContent,
+  type ToolCall,
+} from './transcript';
+
+/**
+ * Tier 5's driver: Claude Code's interactive interface, through tier 3's
+ * adapter and PTY (tests/hosts/), as the MCP host of the built dist/cli.js
+ * against the tier-4 system, with the server's default config, so
+ * `requireElicitation` is unset and a plan is approved in Claude Code's own
+ * approval dialog. The suite presses the key a person would, after checking
+ * the `tools/call` the model made in our trace.
+ */
+
+/** The budget for the model to reach the call and the server to plan it. */
+const TO_PLAN_MS = 300_000;
+/** The server's own wait for an answer (src/gate.ts) is five minutes; the
+ * call then also runs the job (packages/base/CLAUDE.md, Jobs and watches). */
+const TO_ANSWER_MS = 420_000;
+/** How often, and how long apart, the dialog's keys are sent again while
+ * Claude Code has not answered: a key that lands as the dialog is still
+ * mounting is dropped, and the gate would then wait out its five minutes. */
+const KEY_ATTEMPTS = 5;
+const KEY_RETRY_MS = 5_000;
+
+/**
+ * Claude Code's documented default for an MCP tool call is about 28 hours,
+ * but one approved call holds the person's answer and the job, so the suite
+ * states its own: ten minutes, over the gate's five and any watch.
+ */
+const MCP_TOOL_TIMEOUT_MS = '600000';
+
+/**
+ * The host's environment: tier 3's, without the suite's `TN_*` variables
+ * (the API key reaches the server only through its config file) and without
+ * the TLS override the suite's own client sets for a self-signed system,
+ * which the server sets for itself from `allowSelfSigned`.
+ */
+function claudeEnv(): Record<string, string> {
+  const env = Object.fromEntries(
+    Object.entries(hostEnv()).filter(([key]) => !key.startsWith('TN_') && key !== 'NODE_TLS_REJECT_UNAUTHORIZED'),
+  );
+  return { ...env, MCP_TOOL_TIMEOUT: MCP_TOOL_TIMEOUT_MS };
+}
+
+export interface ClaudeSession {
+  tui: Tui;
+  tracePath: string;
+  auditPath: string;
+  startedAt: number;
+  /** The call the model made, which the server planned and asks about. */
+  call: ToolCall;
+  /** The elicitation's message: the plan as the person is shown it. */
+  plan: string;
+}
+
+/**
+ * Starts Claude Code on `dir` with only `tools` allowed, types `prompt`, and
+ * waits for the server to ask for approval of the call the prompt names.
+ */
+export async function askClaude(options: {
+  dir: string;
+  target: TrueNasTarget;
+  tools: string[];
+  prompt: string;
+  onSpawn: (pty: IPty) => void;
+}): Promise<ClaudeSession> {
+  const { dir, target } = options;
+  const configPath = join(dir, 'config.json');
+  const fixture: FixturePaths = {
+    mcpConfigPath: join(dir, 'mcp.json'),
+    tracePath: join(dir, 'trace.jsonl'),
+    auditPath: join(dir, 'audit.jsonl'),
+    serverCommand: '',
+  };
+  writeConfig(configPath, target, fixture.auditPath);
+  const args = [distCli, '--config', configPath, '--trace', fixture.tracePath];
+  writeFileSync(
+    fixture.mcpConfigPath,
+    JSON.stringify({ mcpServers: { truenas: { command: process.execPath, args } } }),
+  );
+  const allowed = options.tools.map((tool) => `mcp__truenas__${tool}`).join(',');
+  const argv = claudeCode.interactiveArgs?.(fixture, allowed) ?? [];
+  const ready = claudeCode.readyPattern ?? /$^/;
+  const startedAt = Date.now();
+  const tui = await openTui(claudeCode, argv, ready, dir, options.onSpawn, claudeEnv());
+  await submit(tui.pty, options.prompt);
+
+  const elicited = (): boolean =>
+    readTrace(fixture.tracePath).some((f) => f.dir === 'send' && f.message.method === 'elicitation/create');
+  await until(elicited, TO_PLAN_MS);
+  expect(elicited(), `the server never asked for approval\n${tui.screenText()}`).toBe(true);
+  const frames = readTrace(fixture.tracePath);
+  const call = callBeforeElicitation(frames);
+  expect(call, 'the trace has no tools/call before the elicitation').toBeDefined();
+  const elicit = frames.find((f) => f.dir === 'send' && f.message.method === 'elicitation/create');
+  const plan = String(elicit?.message.params?.['message'] ?? '');
+  expect(plan).toContain(`Target systems: ${SYSTEM}`);
+  return { tui, tracePath: fixture.tracePath, auditPath: fixture.auditPath, startedAt, call: call as ToolCall, plan };
+}
+
+/**
+ * Waits for Claude Code's approval dialog, answers it with the adapter's keys,
+ * and waits for the server's answer to the call. Returns that answer's text,
+ * which is what the model is given back, and how long the call took from the
+ * keypress.
+ */
+export async function answer(
+  session: ClaudeSession,
+  action: 'accept' | 'decline',
+): Promise<{ text: string; afterAnswerMs: number }> {
+  const pattern = claudeCode.approvalPattern ?? /$^/;
+  const shown = (): boolean => pattern.test(session.tui.screenText());
+  await until(shown, 120_000);
+  expect(shown(), `Claude Code never showed its approval dialog\n${session.tui.screenText()}`).toBe(true);
+  const keys = action === 'accept' ? claudeCode.acceptKeys : claudeCode.declineKeys;
+  const pressedAt = Date.now();
+  const answered = (): string | undefined => answerTo(readTrace(session.tracePath), session.call.id);
+  const replied = (): boolean =>
+    elicitationAnswers(readTrace(session.tracePath)).length > 0 || answered() !== undefined;
+  for (let attempt = 0; attempt < KEY_ATTEMPTS && !replied(); attempt++) {
+    await press(session.tui.pty, keys ?? []);
+    await until(replied, KEY_RETRY_MS);
+  }
+
+  await until(() => answered() !== undefined, TO_ANSWER_MS);
+  const text = answered();
+  expect(text, `the server never answered the call\n${session.tui.screenText()}`).toBeDefined();
+  const frames = readTrace(session.tracePath);
+  const answers = elicitationAnswers(frames);
+  // Esc may answer `decline` or `cancel`; tier 3 asserts the same.
+  expect(answers, `Claude Code never answered the elicitation\n${session.tui.screenText()}`).toHaveLength(1);
+  if (action === 'accept') {
+    expect(answers).toEqual(['accept']);
+  } else {
+    expect(answers).not.toContain('accept');
+  }
+  return { text: text ?? '', afterAnswerMs: Date.now() - pressedAt };
+}
+
+/**
+ * Registers, in the calling describe, a fresh directory for each test's
+ * session and the end of that session after it. `ask` starts one with the
+ * tier-4 system as its one target (`askClaude`).
+ */
+export function useClaude(): { ask(tools: string[], prompt: string): Promise<ClaudeSession> } {
+  let dir: string | undefined;
+  let child: IPty | undefined;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'tnmcp-tier5-'));
+  });
+  afterEach(() => {
+    child?.kill();
+    child = undefined;
+    if (dir !== undefined) {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  return {
+    ask(tools, prompt) {
+      const read = readTarget();
+      if (!('target' in read) || dir === undefined) {
+        throw new Error('unreachable: the describe skips without a target, and beforeEach made the directory');
+      }
+      return askClaude({
+        dir,
+        target: read.target,
+        tools,
+        prompt,
+        onSpawn: (pty) => {
+          child = pty;
+        },
+      });
+    },
+  };
+}
+
+const projects = join(process.env['CLAUDE_CONFIG_DIR'] ?? join(homedir(), '.claude'), 'projects');
+
+/**
+ * Claude Code's transcript of this session: the JSONL under its config's
+ * `projects/` written since the session started, by a session run in the
+ * session's directory. Empty where there is none yet.
+ */
+function transcriptOf(session: ClaudeSession): Record<string, unknown>[] {
+  const cwd = `"cwd":${JSON.stringify(session.tui.cwd)}`;
+  const files = existsSync(projects)
+    ? readdirSync(projects, { recursive: true, encoding: 'utf8' })
+        .filter((name) => name.endsWith('.jsonl'))
+        .map((name) => join(projects, name))
+        .filter((path) => statSync(path).mtimeMs >= session.startedAt)
+    : [];
+  return files
+    .map((path) => readFileSync(path, 'utf8'))
+    .filter((text) => text.includes(cwd))
+    .flatMap(parseTranscript);
+}
+
+/**
+ * Checks that no confirmation token reached the model: none in any
+ * `tools/call` answer in the trace, nor in any tool result in Claude Code's
+ * transcript, once the transcript holds the answer to the session's call,
+ * so a transcript not yet written or in another shape cannot pass. Then
+ * prints the session's time and tokens, and what they cost at Haiku's list
+ * prices, which is how a run records them.
+ */
+export async function expectNoTokenAndRecord(session: ClaudeSession, title: string): Promise<void> {
+  const frames = readTrace(session.tracePath);
+  const answers = toolAnswers(frames);
+  expect(answers.length).toBeGreaterThan(0);
+  expect(firstTokenLeak(answers)).toBeNull();
+  const firstLine = (answerTo(frames, session.call.id) ?? '').split('\n')[0] ?? '';
+  expect(firstLine).not.toBe('');
+  const holdsAnswer = (): boolean => userContent(transcriptOf(session)).some((text) => text.includes(firstLine));
+  await until(holdsAnswer, 60_000);
+  expect(
+    holdsAnswer(),
+    `no transcript under ${projects} from ${session.tui.cwd} holds the call's answer: ${firstLine}`,
+  ).toBe(true);
+  const entries = transcriptOf(session);
+  expect(firstTokenLeak(userContent(entries))).toBeNull();
+  const usage = usageOf(entries);
+  const seconds = Math.round((Date.now() - session.startedAt) / 1000);
+  console.log(
+    `tier 5: ${title}: ${seconds}s; tokens in ${usage.input}, out ${usage.output}, cache write ` +
+      `${usage.cacheWrite}, cache read ${usage.cacheRead}; about $${haikuCost(usage).toFixed(4)} at Haiku 4.5 prices`,
+  );
+}

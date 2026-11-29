@@ -1,4 +1,4 @@
-# Testing plan — tiers 0–4
+# Testing plan — tiers 0–5
 
 **Status:** working document, last updated 2026-11-25. Temporary. It exists so
 the tier model and the phase breakdown are reviewable in one place; fold it into
@@ -50,10 +50,11 @@ scope. Each covers something the others structurally cannot.
 | 2 | Real MCP session over real stdio, against the built artifact | GitHub Actions, every PR | yes |
 | 3 | Real MCP clients (Claude Code CLI, goose/Ollama-backed) | GitHub Actions, nightly | no |
 | 4 | Real TrueNAS | GitHub Actions, nightly, on a runner-attached TrueNAS appliance; and locally | no, until reliably green |
+| 5 | A real host approving changes to a real TrueNAS: Claude Code, by elicitation | GitHub Actions, nightly, on an appliance of its own; and locally | no |
 
 Tiers 0–2 need no secrets, no network egress and no lab access, which is what
 makes them safe as required checks on every PR. Tier 3 needs model
-credentials and tier 4 a TrueNAS system, so neither is a PR check.
+credentials, tier 4 a TrueNAS system and tier 5 both, so none is a PR check.
 
 ## What exists today
 
@@ -111,9 +112,10 @@ Where it stands, as of 2026-11-25:
 - **Only Claude Code runs in CI.** Goose/Ollama is off on the schedule: on
   CPU it never made the tool call in time with the ~67k-token catalog
   prompt. It was verified by hand on 2026-08-10 and has not passed in CI.
-- **Every elicitation is declined.** No tier-3 test accepts one, so an
-  approved change is checked only without a real host: in tier 1, in
-  process, and in tier 2, over real stdio (truenas-mcp#158, #159).
+- **Every elicitation is declined.** No tier-3 test accepts one. A real host
+  accepting is tier 5's (truenas-mcp#174); below it, an approved change is
+  checked in tier 1, in process, and in tiers 2 and 4, over real stdio
+  from an SDK client (truenas-mcp#158, #159).
 
 ### Multi-system — covered at every tier
 
@@ -944,6 +946,87 @@ other workflow makes them; each run's per-tool lines say so with the reason:
   `START` changes the system on every run, so the tool reads `changed the
   system`, its line naming the skip.
 
+### Tier 5 — Claude Code approves changes to a real TrueNAS
+
+What only tier 5 covers is the path production takes by default, end to
+end: a real host advertises elicitation, a person approves the plan in its
+interface, and the server mints the token and runs the change in that same
+`tools/call`, on a real TrueNAS. Tier 3 has the real host but fake systems
+and only declines; tier 4 has the real system but an SDK client.
+
+`tests/claude-truenas/`, run by `yarn test:claude-truenas` after `yarn
+build` (`vitest.claude-truenas.config.ts`), reuses both:
+
+- from tier 4, the system in `TN_*`, its global setup (capabilities,
+  `TN_REQUIRE`, the test pool and its teardown), and `useJourney`: the test
+  pool, the suite's own client and teardown by name. Tier 5's journeys write
+  only in the test pool, so `revertBefore` reverts before neither spec, and
+  the suite's reads share one `dist/cli.js` session per spec, apart from the
+  one Claude Code starts;
+- from tier 3, the Claude Code adapter (`adapters.ts`, which also holds the
+  keys that accept), its folder trust, the PTY and terminal emulator
+  (`tui.ts`, shared with `interactive.spec.ts`), and the trace.
+
+Claude Code runs `dist/cli.js` with the server's default config, so
+`requireElicitation` is unset, pinned to Haiku, with only the tool under
+test allowed. Each journey (`claude.ts`, `journeys.ts`) prompts for one
+call, waits for the server's `elicitation/create`, checks the `tools/call`
+arguments in the trace and the plan's text, and only then presses Enter on
+Claude Code's `Accept`, or Esc. It then checks the call's answer, the audit
+log, and the change through the pairing's read tool and the suite's client:
+
+- `snapshots_create`, accepted (`storage.spec.ts`);
+- `dataset_create`, accepted;
+- `snapshots_create`, declined: the gate's answer that nothing ran, no
+  `execute` event, and no snapshot through either read;
+- `vm_start`, accepted, a job watched inside the call, so one call lasts
+  through the answer and the job (`vm-start.spec.ts`, which needs
+  `virtualization`).
+
+Every journey then checks that no confirmation token, nor its name, is in
+any `tools/call` answer in the trace or in any user turn of Claude Code's
+session transcript, which is where it puts the tool results the model
+reads. The transcript is checked only once it holds the call's answer, so
+one not yet written, or in a shape the suite does not read, fails rather
+than passes. `transcript.spec.ts` checks that reading without a host, in `yarn
+test`. Without `claude` on `PATH`, or with neither `ANTHROPIC_API_KEY` nor
+`CLAUDE_CODE_OAUTH_TOKEN` set, every test skips and global setup says why.
+
+**Runtime and cost.** Each journey prints a `tier 5:` line with its seconds,
+the tokens its transcript records, and what they cost at Haiku 4.5's list
+prices; `vm_start` also prints how long the call took after the keypress.
+On the first appliance run (Claude Code 2.1.332), the four journeys took
+13s, 34s, 10s and 16s and cost about $0.40 together; `vm_start` answered 5s
+after Enter. The suite step took two minutes and the whole job five, most
+of it the boot.
+
+**What was settled, and how** (truenas-mcp#174):
+
+1. **Enter sends accept.** Claude Code's approval dialog renders
+   `❯ Accept    Decline` with Accept highlighted, and Enter confirms the
+   highlighted row (`acceptKeys` in `adapters.ts`). The suite asserts the
+   answer in the trace is `accept`, and the three accepted journeys passed on
+   the first appliance run. On the second, Enter was dropped in two of them
+   and the gate waited out its five minutes, so `answer` (`claude.ts`) now
+   sends the dialog's keys again, every five seconds and up to five times,
+   until the trace holds Claude Code's answer.
+2. **Long calls.** Claude Code reads `MCP_TOOL_TIMEOUT` for an MCP tool call,
+   whose documented default is about 28 hours. The suite sets it to ten
+   minutes, above the gate's five-minute wait for the answer plus any watch,
+   so a release that changes the default cannot cut the call short.
+3. **The appliance runner reaches Anthropic.** The job's first step after
+   the build fetches `claude.ai` and `api.anthropic.com` and fails, naming
+   which, where either is out of reach. On the first run both answered.
+
+**Where it runs in CI.** The `tier5` job of
+`.github/workflows/truenas-appliance.yml`, nightly with tier 4, on demand,
+and on the pull requests that change either suite, on an appliance of its
+own, so neither tier's failure or reverts affect the other. It boots and keys the
+appliance as tier 4 does, checks it reaches Anthropic, installs Claude
+Code, and runs with `TN_REQUIRE=appliance,virtualization`. Without any of
+the tier-3 nightly's three Claude secrets it boots nothing and says so. It
+is non-blocking.
+
 ## Coverage policy
 
 ### Measured today
@@ -1461,12 +1544,15 @@ scrubbed from the child env as a precaution but was not the cause.
 
 #### Footnote: automating the *accept* answer
 
-Distinct from the above, and still out of scope. Making a real host return
-`accept` unattended is not reachable through any supported Claude CLI surface
-(the four probes above), and a purpose-built client that auto-accepts would be
-*our* client again — which tier 3 exists to stop relying on. The accept path's
-server-side behaviour is covered at tier 1 across all six matrix cells, and by
-Phase 4 over real stdio.
+Headless Claude Code cannot return `accept` (the four probes above), and a
+purpose-built client that auto-accepts would be *our* client again — which
+tier 3 exists to stop relying on. Neither applies to pressing Accept in
+Claude Code's interactive interface, the same stand-in for a person as the
+Esc that declines, so tier 5 does that (see Tier 5). Tier 3 itself still
+only declines. Below tier 5, the accept path's server-side behaviour is
+covered at tier 1 across all six matrix cells, and over real stdio by the
+SDK client that accepts in tier 2 (`stdio.spec.ts`) and in tier 4
+(`plan-confirm.spec.ts`).
 
 #### Harness shape — generic core, thin per-host adapter
 

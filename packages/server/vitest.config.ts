@@ -21,14 +21,17 @@ export default defineConfig({
     // of this run. Two exceptions never spawn a host, so a broken helper fails
     // here instead of on the nightly: claude-trust.spec.ts merges a JSON file,
     // and plan-render.spec.ts decides when a collapsed elicitation still counts
-    // as shown. The tier-4 specs that need no system run here too, and
-    // vitest.truenas.config.ts leaves them out (tests/truenas/system-free.ts).
+    // as shown. Tier 5's transcript.spec.ts, which reads a trace and a
+    // transcript, runs here for the same reason. The tier-4 specs that need
+    // no system run here too, and vitest.truenas.config.ts leaves them out
+    // (tests/truenas/system-free.ts).
     // tests/release/ checks the repository's .releaserc.json against the
     // PR-title check's pattern; it lives here to run in `yarn test`.
     include: [
       'src/**/*.spec.ts',
       'tests/release/**/*.spec.ts',
       'tests/helpers/**/*.spec.ts',
+      'tests/claude-truenas/transcript.spec.ts',
       'tests/hosts/claude-trust.spec.ts',
       'tests/hosts/plan-render.spec.ts',
       ...SYSTEM_FREE_SPECS,

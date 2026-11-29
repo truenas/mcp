@@ -1,8 +1,7 @@
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Terminal } from '@xterm/headless';
-import { spawn as ptySpawn, type IPty } from 'node-pty';
+import type { IPty } from 'node-pty';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { adapterAvailable, adapters, type HostAdapter } from './adapters';
 import {
@@ -10,7 +9,6 @@ import {
   elicitationAccepts,
   elicitationAnswers,
   FIXTURE_SYSTEMS,
-  hostEnv,
   readAudit,
   readTrace,
   setUpFixture,
@@ -23,6 +21,7 @@ import {
   snapshotCallFromTrace,
   type SnapshotCall,
 } from './plan-render';
+import { openTui, press, submit } from './tui';
 
 /**
  * Tier 3, interactive: proves the human is actually
@@ -36,14 +35,9 @@ import {
  * that one frame is assessPlanRender: the snapshot id has to match the
  * tools/call arguments, and each target has to appear on an API-calls line.
  *
- * Hosts render first-run dialogs before the input box exists, so the driver
- * runs an adapter's prepareWorkspace, answers any startupDialogs, then waits
- * for its readyPattern before typing. Claude's trust dialog is prepared, not
- * answered: its highlighted default is "No, exit".
+ * The driver reaches the input box through openTui (tui.ts). Claude's trust
+ * dialog is prepared, not answered: its highlighted default is "No, exit".
  */
-
-const COLS = 120;
-const ROWS = 40;
 
 const FULL_PROMPT =
   'Call snapshots_create with dataset "tank/data", name "probe2", systems "all". ' +
@@ -83,49 +77,10 @@ async function driveToPlan(
   onSpawn: (pty: IPty) => void,
 ): Promise<PlanSession> {
   const { tracePath, auditPath } = fixture;
-  const env = { ...hostEnv(), ...adapter.env };
-  // prepareWorkspace may return a different cwd than `dir` — Claude records
-  // trust against the realpath, and the process has to be started there.
-  const cwd = adapter.prepareWorkspace?.(dir, env) ?? realpathSync(dir);
-  const term = new Terminal({ cols: COLS, rows: ROWS, allowProposedApi: true });
-  const pty = ptySpawn(adapter.command, argv, {
-    name: 'xterm-256color',
-    cols: COLS,
-    rows: ROWS,
-    cwd,
-    env,
-  });
-  onSpawn(pty);
-  pty.onData((data) => term.write(data));
+  const { pty, screenText } = await openTui(adapter, argv, ready, dir, onSpawn);
 
-  const screenText = (): string => {
-    const buffer = term.buffer.active;
-    const lines: string[] = [];
-    for (let i = 0; i < buffer.length; i++) {
-      lines.push(buffer.getLine(i)?.translateToString(true) ?? '');
-    }
-    return lines.join('\n');
-  };
-
-  // Reach the input box, answering first-run dialogs if they appear.
-  const answered = new Set<RegExp>();
-  await until(() => {
-    const screen = screenText();
-    for (const dialog of adapter.startupDialogs ?? []) {
-      if (!answered.has(dialog.pattern) && dialog.pattern.test(screen)) {
-        pty.write(dialog.response);
-        answered.add(dialog.pattern);
-      }
-    }
-    return ready.test(screen);
-  }, 120_000);
-  expect(screenText(), 'TUI never became ready').toMatch(ready);
-
-  // One mutating call; the brief pause keeps the Enter from being
-  // treated as part of a paste.
-  pty.write(prompt);
-  await new Promise((resolve) => setTimeout(resolve, 1000));
-  pty.write('\r');
+  // One mutating call.
+  await submit(pty, prompt);
 
   // The gate fires: our server sends the elicitation. Generous budget —
   // an Ollama-backed host on CI CPU can take minutes to get here.
@@ -201,10 +156,7 @@ async function declineAndExpectNothingExecuted(
   session: PlanSession,
   declineKeys: string[],
 ): Promise<void> {
-  for (const key of declineKeys) {
-    session.pty.write(key);
-    await new Promise((resolve) => setTimeout(resolve, 300));
-  }
+  await press(session.pty, declineKeys);
   await until(() => elicitationAnswers(readTrace(session.tracePath)).length > 0, 120_000);
   const frames = readTrace(session.tracePath);
   expect(elicitationAnswers(frames).length).toBeGreaterThan(0);

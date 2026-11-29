@@ -1,8 +1,10 @@
-name: TrueNAS appliance (tier 4)
+name: TrueNAS appliance (tiers 4 and 5)
 
-# Tier 4 of the testing plan: `yarn test:truenas` against a real TrueNAS
-# appliance attached to the runner (packages/server/docs/testing-plan.md,
-# Tier 4). Non-blocking: no branch protection requires it until it has been
+# Tiers 4 and 5 of the testing plan, each against a real TrueNAS appliance
+# attached to its runner (packages/server/docs/testing-plan.md): tier 4 is
+# `yarn test:truenas`, tier 5 `yarn test:claude-truenas`, with Claude Code as
+# the MCP host. Each is a job of its own on an appliance of its own.
+# Non-blocking: no branch protection requires either until it has been
 # reliably green.
 #
 # The runner comes from the truenas-connect GARM scale set, selected by the
@@ -27,7 +29,10 @@ on:
     paths:
       - .github/workflows/truenas-appliance.yml
       - packages/server/tests/truenas/**
+      - packages/server/tests/claude-truenas/**
+      - packages/server/tests/hosts/**
       - packages/server/vitest.truenas.config.ts
+      - packages/server/vitest.claude-truenas.config.ts
 
 permissions:
   contents: read
@@ -129,3 +134,94 @@ jobs:
           name: diagnostics
           path: diagnostics/
           if-no-files-found: ignore
+
+  tier5:
+    name: tier 5 (Claude Code on a TrueNAS appliance)
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: truenas-appliance
+    # Four tests, each bounded by the suite's 20-minute testTimeout and run in
+    # sequence (vitest.claude-truenas.config.ts), plus the boot and the two
+    # specs' resets. A healthy run finishes far sooner; raise this with the
+    # test count.
+    timeout-minutes: 100
+    env:
+      # Gate only, as in nightly-hosts.yml: the credential itself reaches the
+      # suite's step and no other, so the installer never sees it. The same
+      # three secrets, in the same order.
+      HAS_CLAUDE_AUTH: ${{ secrets.TEST_HOSTS_CLAUDE_API_KEY != '' || secrets.TEST_HOSTS_CLAUDE_OAUTH_TOKEN != '' || secrets.UX_CLAUDE_CODE_OAUTH_TOKEN != '' }}
+    steps:
+      - name: No Claude credential
+        if: env.HAS_CLAUDE_AUTH != 'true'
+        run: echo "tier 5 skipped — none of TEST_HOSTS_CLAUDE_API_KEY, TEST_HOSTS_CLAUDE_OAUTH_TOKEN or UX_CLAUDE_CODE_OAUTH_TOKEN is available to this run"
+      - uses: actions/checkout@v4
+        if: env.HAS_CLAUDE_AUTH == 'true'
+      # Also compiles node-pty, which the suite drives Claude Code through.
+      - uses: iXsystems/ux-github-workflows/.github/actions/prepare@master
+        if: env.HAS_CLAUDE_AUTH == 'true'
+        with:
+          yarn-cache: 'true'
+      - if: env.HAS_CLAUDE_AUTH == 'true'
+        run: yarn build
+
+      # Claude Code needs claude.ai for its installer and api.anthropic.com
+      # for the model. Checked first, so a runner that cannot reach them
+      # fails here, naming which, before the appliance boots.
+      - name: Reach Anthropic
+        if: env.HAS_CLAUDE_AUTH == 'true'
+        run: |
+          for url in https://claude.ai/install.sh https://api.anthropic.com/; do
+            code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 20 "$url")" || {
+              echo "::error::this runner cannot reach $url"
+              exit 1
+            }
+            echo "$url answered $code"
+          done
+      - name: Install claude-code
+        if: env.HAS_CLAUDE_AUTH == 'true'
+        run: |
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          curl -fsSL https://claude.ai/install.sh | bash
+          # Skips the first-run onboarding, which would precede the input
+          # box; the suite merges each test's folder trust into this file.
+          echo '{"hasCompletedOnboarding": true}' > "$HOME/.claude.json"
+
+      # As tier 4: boot, accept the certificate, mint the key, then take the
+      # baseline the suite reverts to, with the key in it.
+      - name: Boot the appliance
+        if: env.HAS_CLAUDE_AUTH == 'true'
+        uses: iXsystems/ux-github-workflows/.github/actions/truenas-appliance-runner@master
+        with:
+          baseline: ''
+      - name: Accept the appliance's certificate
+        if: env.HAS_CLAUDE_AUTH == 'true'
+        run: echo "TN_ALLOW_SELF_SIGNED=1" >> "$GITHUB_ENV"
+      - name: Mint the suite's API key
+        if: env.HAS_CLAUDE_AUTH == 'true'
+        run: yarn workspace @truenas/mcp run truenas:key
+      - name: Snapshot the appliance as `keyed`
+        if: env.HAS_CLAUDE_AUTH == 'true'
+        run: |
+          truenas-appliance snapshot keyed
+          echo "TN_BASELINE=keyed" >> "$GITHUB_ENV"
+
+      # Required: what the journeys need, so a missing one fails the job
+      # rather than skipping vm_start.
+      - name: Tier 5
+        if: env.HAS_CLAUDE_AUTH == 'true'
+        env:
+          TN_REQUIRE: appliance,virtualization
+          API_KEY: ${{ secrets.TEST_HOSTS_CLAUDE_API_KEY }}
+          OAUTH_TOKEN: ${{ secrets.TEST_HOSTS_CLAUDE_OAUTH_TOKEN }}
+          ORG_OAUTH_TOKEN: ${{ secrets.UX_CLAUDE_CODE_OAUTH_TOKEN }}
+        run: |
+          # Exactly one credential, in nightly-hosts.yml's order.
+          if [ -n "$API_KEY" ]; then
+            export ANTHROPIC_API_KEY="$API_KEY"
+          elif [ -n "$OAUTH_TOKEN" ]; then
+            export CLAUDE_CODE_OAUTH_TOKEN="$OAUTH_TOKEN"
+          else
+            export CLAUDE_CODE_OAUTH_TOKEN="$ORG_OAUTH_TOKEN"
+          fi
+          unset API_KEY OAUTH_TOKEN ORG_OAUTH_TOKEN
+          claude --version
+          yarn workspace @truenas/mcp run test:claude-truenas

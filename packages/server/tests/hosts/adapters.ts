@@ -20,8 +20,9 @@ export interface HostAdapter {
   env?: Record<string, string>;
   /** argv for a single non-interactive (headless) prompt. */
   headlessArgs(fixture: FixturePaths, prompt: string): string[];
-  /** argv to launch the interactive TUI; omit for hosts without one. */
-  interactiveArgs?(fixture: FixturePaths): string[];
+  /** argv to launch the interactive TUI; omit for hosts without one.
+   * `allowedTools`, where the host takes one, replaces ALLOWED_TOOLS. */
+  interactiveArgs?(fixture: FixturePaths, allowedTools?: string): string[];
   /** First-run dialogs that may precede the input box (trust prompts,
    * telemetry consent). Answered at most once each, only if seen. */
   startupDialogs?: { pattern: RegExp; response: string }[];
@@ -29,6 +30,10 @@ export interface HostAdapter {
   readyPattern?: RegExp;
   /** Keystrokes declining the rendered elicitation, sent in order. */
   declineKeys?: string[];
+  /** Keystrokes accepting it, as tier 5 sends them in a person's place. */
+  acceptKeys?: string[];
+  /** On screen while the host asks for the answer to an elicitation. */
+  approvalPattern?: RegExp;
   /**
    * Workspace setup before the host is spawned (headless or interactive).
    * Returns the cwd to use when it must differ from the temp dir (Claude
@@ -73,14 +78,14 @@ export const claudeCode: HostAdapter = {
     '--output-format',
     'json',
   ],
-  interactiveArgs: (fixture) => [
+  interactiveArgs: (fixture, allowedTools = ALLOWED_TOOLS) => [
     '--model',
     CLAUDE_MODEL,
     '--mcp-config',
     fixture.mcpConfigPath,
     '--strict-mcp-config',
     '--allowedTools',
-    ALLOWED_TOOLS,
+    allowedTools,
   ],
   // The temp cwd is marked trusted before spawn, which is what keeps this
   // dialog from appearing. It is still answered if it does: the highlighted
@@ -90,6 +95,10 @@ export const claudeCode: HostAdapter = {
   startupDialogs: [{ pattern: /trust this folder/i, response: '\x1b[B\r' }],
   readyPattern: /\? for shortcuts/,
   declineKeys: ['\x1b'],
+  // The approval dialog renders `❯ Accept    Decline` with Accept
+  // highlighted, and Enter confirms the highlighted row.
+  acceptKeys: ['\r'],
+  approvalPattern: /Accept[\s\S]*Decline/,
   expectsElicitation: true,
   deterministicUnattendedShape: true,
 };

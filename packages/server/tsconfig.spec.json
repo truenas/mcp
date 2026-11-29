@@ -4,6 +4,6 @@
     "types": ["node", "vitest/globals"],
     "noEmit": true
   },
-  "include": ["src/**/*.spec.ts", "tests/**/*.spec.ts", "tests/truenas/bootstrap-key.ts", "tests/truenas/global-setup.ts", "tests/truenas/capability-reporter.ts", "tests/truenas/list-reporter.ts"],
+  "include": ["src/**/*.spec.ts", "tests/**/*.spec.ts", "tests/truenas/bootstrap-key.ts", "tests/truenas/global-setup.ts", "tests/truenas/capability-reporter.ts", "tests/truenas/list-reporter.ts", "tests/claude-truenas/global-setup.ts"],
   "exclude": ["dist", "node_modules"]
 }

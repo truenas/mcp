@@ -41,7 +41,7 @@ scripts/release.mjs       `yarn release`: the starting tag and the npm token che
 RELEASING.md              how a commit title becomes a release, and the NPM_TOKEN it waits for
 packages/base/            the core; see its CLAUDE.md
 packages/server/src/      cli, config, init, run (connect and serve), server (MCP wiring), gate (elicitation), content (file downloads), audit, trace, shutdown
-packages/server/tests/    tier 2 (dist.spec.ts, stdio.spec.ts, fixtures/), tier 3 (hosts/), tier 4 (truenas/), helpers/, release/ (.releaserc.json)
+packages/server/tests/    tier 2 (dist.spec.ts, stdio.spec.ts, fixtures/), tier 3 (hosts/), tier 4 (truenas/), tier 5 (claude-truenas/), helpers/, release/ (.releaserc.json)
 packages/server/docs/testing-plan.md  the test tiers and the coverage policy
 ```
 
@@ -63,7 +63,7 @@ yarn test:truenas         # tier 4, against dist/ and the TrueNAS system in TN_*
 
 `yarn workspace @truenas/mcp run <script>` runs one package's script, e.g.
 `start` (the server from source through tsx), `init`, `inspect` (the MCP
-Inspector) and `test:hosts`.
+Inspector), `test:hosts` and `test:claude-truenas`.
 
 ## What a newcomer gets wrong
 
@@ -129,6 +129,13 @@ Inspector) and `test:hosts`.
   one for each call, which keeps startup covered.
   A run ends by listing each mutating tool as changed, planned only, skipped
   or not reached, from what the journeys record (`tool-coverage.ts`).
+  `test:claude-truenas` is tier 5: Claude Code's interactive interface as
+  the host of `dist/cli.js` against the tier-4 system, approving plans by
+  elicitation. It reuses tier 4's setup and `useJourney` and tier 3's
+  adapter and `tui.ts`, needs the `TN_*` system, `claude` on `PATH` and
+  `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`, and skips without them.
+  The `tier5` job of `truenas-appliance.yml` runs it nightly beside tier 4,
+  on an appliance of its own.
 - **Coverage floors are in each package's `vitest.config.ts`**: a global
   branches and statements floor, and per-file floors on the safety-model files.
   They are raised by hand in the pull request that raises the coverage and
