@@ -338,6 +338,15 @@ export function jobMillis(value: unknown): number | null {
   return Math.abs(raw) <= MAX_TIME_MS ? raw : null;
 }
 
+/**
+ * Epoch milliseconds from a `$date` envelope alone, bounded as in
+ * {@link jobMillis}. A string is not parsed and a bare number names no unit,
+ * so either is null, like a malformed envelope.
+ */
+export function envelopeMillis(value: unknown): number | null {
+  return recordOrNull(value) === null ? null : jobMillis(value);
+}
+
 export function isoOrNull(millis: number | null): string | null {
   return millis === null ? null : new Date(millis).toISOString();
 }

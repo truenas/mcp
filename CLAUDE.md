@@ -27,7 +27,7 @@ every change.
   dependency-free rules workspace of `truenas/tn-common-typescript`, a git
   dependency pinned to a commit. Shorten a long comment rather than raising
   the limit, and never move its prose into a tool description.
-- `@truenas/api-client` ^9 and `rxjs` 7.8: a peer dependency of the base, a
+- `@truenas/api-client` ^14 and `rxjs` 7.8: a peer dependency of the base, a
   direct one of the server. The server adds `@modelcontextprotocol/sdk`.
 
 ## Layout

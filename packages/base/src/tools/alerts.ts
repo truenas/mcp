@@ -2,7 +2,15 @@ import type { CallParams, CallResponse } from '@truenas/api-client';
 import { firstValueFrom } from 'rxjs';
 import { Role } from '@/interfaces';
 import { ApiSurface, MutatingTool, PlanStep, ReadOnlyTool, ToolContext } from '@/catalog/tool';
-import { agreement, booleanOrNull, errorText, recordOrNull, textOrNull } from '@/tools/common';
+import {
+  agreement,
+  booleanOrNull,
+  envelopeMillis,
+  errorText,
+  isoOrNull,
+  recordOrNull,
+  textOrNull,
+} from '@/tools/common';
 
 export const alertsList: ReadOnlyTool = {
   name: 'alerts_list',
@@ -17,6 +25,9 @@ export const alertsList: ReadOnlyTool = {
     'alert, and IS NOT THAT ARGUMENT: nothing states that it ' +
     "names one system's alert instance, so acting on it would be ambiguous " +
     'wherever the same condition is raised on more than one system.',
+  resultGuidance:
+    '`datetime` is when the alert fired, as an ISO 8601 UTC time, and null ' +
+    'where the system sent no time this tool could read.',
   inputSchema: { type: 'object', properties: {} },
   requiredRole: Role.ReadOnly,
   mutating: false,
@@ -32,7 +43,7 @@ export const alertsList: ReadOnlyTool = {
       // Null when the middleware could not format it. The raw `text` template
       // carries unsubstituted placeholders, so it is not surfaced instead.
       formatted: alert.formatted,
-      datetime: alert.datetime,
+      datetime: isoOrNull(envelopeMillis(alert.datetime)),
       dismissed: alert.dismissed,
     }));
   },

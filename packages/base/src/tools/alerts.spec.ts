@@ -6,7 +6,7 @@ import { ConfirmationService } from '@/execution/confirmation';
 import { ToolExecutor } from '@/execution/executor';
 import { Role } from '@/interfaces';
 import { SystemRegistry } from '@/registry/system-registry';
-import { fakeSystem, failingSystem } from '@/testing/fake-systems';
+import { fakeSystem, failingSystem, wireDate } from '@/testing/fake-systems';
 import { alertClassSet, alertsDismiss, alertSettings, alertsList, alertsRestore } from '@/tools/index';
 
 describe('alerts_list', () => {
@@ -19,8 +19,8 @@ describe('alerts_list', () => {
     args: { pool: 'tank' },
     node: 'A',
     key: '[]',
-    datetime: '2026-08-28T12:00:00+00:00',
-    last_occurrence: '2026-08-28T13:00:00+00:00',
+    datetime: wireDate('2026-08-28T12:00:00Z'),
+    last_occurrence: wireDate('2026-08-28T13:00:00Z'),
     dismissed: false,
     mail: null,
     text: 'Pool %(pool)s is low on space.',
@@ -40,12 +40,24 @@ describe('alerts_list', () => {
         klass: 'ZpoolCapacityWarning',
         level: 'WARNING',
         formatted: 'Pool tank is low on space.',
-        datetime: '2026-08-28T12:00:00+00:00',
+        datetime: '2026-08-28T12:00:00.000Z',
         dismissed: false,
       },
     ]);
     // The tool reads the alert list and nothing else.
     expect(call.mock.calls).toEqual([['alert.list']]);
+  });
+
+  it('reads datetime from the $date envelope only, never from text or a bare number', async () => {
+    const { ctx } = fakeSystem({
+      ['alert.list']: [
+        alert({ datetime: '2026-08-28T12:00:00+00:00' }),
+        alert({ datetime: 1_756_382_400_000 }),
+        alert({ datetime: { $date: 'soon' } }),
+      ],
+    });
+    const rows = (await alertsList.handler(ctx, {})) as Record<string, unknown>[];
+    expect(rows.map((row) => row['datetime'])).toEqual([null, null, null]);
   });
 
   it('does not surface a field the middleware adds later', async () => {
@@ -353,7 +365,7 @@ describe('alerts_dismiss and alerts_restore', () => {
     klass: 'ZpoolCapacityWarning',
     level: 'WARNING',
     formatted: 'Pool tank is 85% full.',
-    datetime: '2026-08-28T12:00:00+00:00',
+    datetime: wireDate('2026-08-28T12:00:00Z'),
     dismissed: false,
     ...over,
   });

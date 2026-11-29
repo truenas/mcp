@@ -4,7 +4,9 @@ import type { MutatingTool, PlanStep } from '@/catalog/tool';
 import { ReadOnlyTool, SystemHandle } from '@/catalog/tool';
 import {
   booleanOrNull,
+  envelopeMillis,
   errorText,
+  isoOrNull,
   numberOrNull,
   recordOrNull,
   textOrNull,
@@ -101,8 +103,7 @@ function mapEnvironment(row: unknown): BootEnvironment {
     // one; renamed so it cannot be read as `active`.
     active_on_reboot: held === null ? null : booleanOrNull(held['activated']),
     size_bytes: held === null ? null : numberOrNull(held['used_bytes']),
-    // Passed through as text: the format and zone are not stated.
-    created_at: held === null ? null : textOrNull(held['created']),
+    created_at: held === null ? null : isoOrNull(envelopeMillis(held['created'])),
   };
 }
 
@@ -212,8 +213,8 @@ export const bootPoolStatus: ReadOnlyTool = {
     'QUESTIONS: an environment activated but not yet booted into has ' +
     '`active_on_reboot` true and `active` false, which is a system whose next ' +
     'restart changes what it runs. `size_bytes` is what the environment ' +
-    'occupies on the boot pool and `created_at` is when it was made, as the ' +
-    'system reports it, in whatever format the system used. Any field is null ' +
+    'occupies on the boot pool and `created_at` is when it was made, as an ' +
+    'ISO 8601 UTC time. Any field is null ' +
     'where the system reported no value this tool could read. AN ENTRY WHOSE ' +
     'FIELDS ARE ALL NULL IS STILL AN ENVIRONMENT THE SYSTEM LISTED: it is ' +
     'kept rather than dropped, so the number of entries stays true — and ' +

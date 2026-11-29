@@ -6,9 +6,9 @@ import {
   agreement,
   booleanOrNull,
   bytesText,
+  envelopeMillis,
   errorText,
   isoOrNull,
-  jobMillis,
   listText,
   numberOrNull,
   plural,
@@ -202,14 +202,12 @@ interface ScanTimes {
 }
 
 /**
- * Only the `$date` envelope is read: a string is not parsed, and a bare number
- * names no unit, so either is null like a malformed envelope. The duration is
+ * Only the `$date` envelope is read ({@link envelopeMillis}). The duration is
  * null for a running scan or a time that was not read.
  */
 function scanTimes(startTime: unknown, endTime: unknown): ScanTimes {
-  const envelope = (value: unknown) => (recordOrNull(value) === null ? null : jobMillis(value));
-  const started = envelope(startTime);
-  const finished = envelope(endTime);
+  const started = envelopeMillis(startTime);
+  const finished = envelopeMillis(endTime);
   return {
     started_at: isoOrNull(started),
     finished_at: isoOrNull(finished),

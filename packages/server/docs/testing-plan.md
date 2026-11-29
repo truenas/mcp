@@ -1803,7 +1803,7 @@ Carried here so they are not lost; none block tiers 0–2.
   truenas/webui `master` is typed against, 28 now; one version, not a
   matrix. The appliance has to run an API version the client is typed
   against, or every call fails (05-ci.md, lessons). Here that client is
-  `@truenas/api-client` ^9, whose mappings the base's specs exercise for
+  `@truenas/api-client` ^14, whose mappings the base's specs exercise for
   v25.10, v27 and v28, so a 28 image is in range.
 - ~~For tier 3, is there appetite for model API calls in a nightly job, or
   should an Ollama-backed host be the only LLM-driven one?~~ Answered

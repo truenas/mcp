@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { Role } from '@/interfaces';
-import { fakeSystem, failingSystem } from '@/testing/fake-systems';
+import { fakeSystem, failingSystem, wireDate } from '@/testing/fake-systems';
 import { bootEnvironmentActivate, bootPoolStatus } from '@/tools/index';
 
 describe('boot_pool_status', () => {
@@ -29,7 +29,7 @@ describe('boot_pool_status', () => {
     dataset: 'boot-pool/ROOT/25.10.0',
     active: true,
     activated: true,
-    created: '2026-08-01T10:00:00',
+    created: wireDate('2026-08-01T10:00:00Z'),
     used_bytes: 3_221_225_472,
     used: '3 GiB',
     keep: false,
@@ -151,16 +151,25 @@ describe('boot_pool_status', () => {
           active: true,
           active_on_reboot: true,
           size_bytes: 3_221_225_472,
-          created_at: '2026-08-01T10:00:00',
+          created_at: '2026-08-01T10:00:00.000Z',
         },
         {
           name: '25.04.1',
           active: false,
           active_on_reboot: false,
           size_bytes: 3_221_225_472,
-          created_at: '2026-08-01T10:00:00',
+          created_at: '2026-08-01T10:00:00.000Z',
         },
       ]);
+  });
+
+  it('reads created_at from the $date envelope only, never from text or a bare number', async () => {
+    const rows = await entries([
+      environment({ created: '2026-08-01T10:00:00' }),
+      environment({ created: 1_785_578_400_000 }),
+      environment({ created: { $date: 'soon' } }),
+    ]);
+    expect(rows.map((row) => row['created_at'])).toEqual([null, null, null]);
   });
 
   it('keeps active and active_on_reboot apart on an environment activated but not booted', async () => {
@@ -262,7 +271,7 @@ describe('boot_environment_activate', () => {
     dataset: 'boot-pool/ROOT/25.10.1',
     active: true,
     activated: true,
-    created: '2026-09-01T10:00:00',
+    created: wireDate('2026-09-01T10:00:00Z'),
     used_bytes: 3_221_225_472,
     used: '3 GiB',
     keep: false,
