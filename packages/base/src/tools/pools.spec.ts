@@ -352,10 +352,9 @@ describe('storage_pool_topology', () => {
 
 describe('storage_scrub_history', () => {
   // Every field a scan record carries, so the assertions below show what the
-  // tool drops as well as what it keeps. `bytes_to_process`, `bytes_processed`,
-  // `bytes_issued`, `percentage` and `total_secs_left` are the progress
-  // counters, and are here to be dropped: they describe how far a scrub got,
-  // where this tool answers what it found and how long ago.
+  // tool keeps. `bytes_to_process`, `bytes_processed`, `bytes_issued`,
+  // `percentage` and `total_secs_left` are the progress counters, reported as
+  // sent, except that `total_secs_left` is kept only for a running scrub.
   const scan = (over: Record<string, unknown>) => ({
     function: 'SCRUB',
     state: 'FINISHED',
@@ -389,6 +388,15 @@ describe('storage_scrub_history', () => {
     return copy;
   };
 
+  /** The progress fields of an entry that reports no scrub, or a scan that sent none. */
+  const NO_PROGRESS = {
+    percentage: null,
+    bytes_to_process: null,
+    bytes_processed: null,
+    bytes_issued: null,
+    total_secs_left: null,
+  };
+
   it('reports the outcome and age of the last finished scrub', async () => {
     const { ctx, query } = fakeSystem({ ['pool.query']: [pool({})] });
     expect(await scrubHistory.handler(ctx, {})).toEqual([
@@ -399,6 +407,12 @@ describe('storage_scrub_history', () => {
         finished_at: '2026-08-20T04:30:00+00:00',
         duration_seconds: 12600,
         errors: 0,
+        // Where the scrub got to, with no estimate: nothing is left to run.
+        percentage: 100,
+        bytes_to_process: 4000787030016,
+        bytes_processed: 4000787030016,
+        bytes_issued: 4000787030016,
+        total_secs_left: null,
       },
     ]);
     // `scan` is part of a pool row as it stands, so the tool asks for the pool
@@ -425,7 +439,18 @@ describe('storage_scrub_history', () => {
     // alternative is a duration measured against now, which would read as a
     // finished scrub of that length.
     const { ctx } = fakeSystem({
-      ['pool.query']: [pool({ scan: scan({ state: 'SCANNING', end_time: null, percentage: 40 }) })],
+      ['pool.query']: [
+        pool({
+          scan: scan({
+            state: 'SCANNING',
+            end_time: null,
+            percentage: 40,
+            bytes_processed: 1600314812006,
+            bytes_issued: 1500000000000,
+            total_secs_left: 7200,
+          }),
+        }),
+      ],
     });
     expect(await scrubHistory.handler(ctx, {})).toEqual([
       {
@@ -435,6 +460,12 @@ describe('storage_scrub_history', () => {
         finished_at: null,
         duration_seconds: null,
         errors: 0,
+        // How far it has got and the system's estimate of what is left.
+        percentage: 40,
+        bytes_to_process: 4000787030016,
+        bytes_processed: 1600314812006,
+        bytes_issued: 1500000000000,
+        total_secs_left: 7200,
       },
     ]);
   });
@@ -463,17 +494,54 @@ describe('storage_scrub_history', () => {
     ]);
   });
 
+  it("keeps a paused scrub's progress but not its estimate, which is no ETA", async () => {
+    // A paused scrub is not moving toward the estimate it last sent, so
+    // reporting it would read as a finish time that will not arrive.
+    const { ctx } = fakeSystem({
+      ['pool.query']: [
+        pool({
+          scan: scan({
+            state: 'SCANNING',
+            end_time: null,
+            pause: '2026-08-20T02:00:00+00:00',
+            percentage: 25,
+            bytes_processed: 1000196757504,
+            bytes_issued: 900000000000,
+            total_secs_left: 9000,
+          }),
+        }),
+      ],
+    });
+    const [result] = (await scrubHistory.handler(ctx, {})) as Record<string, unknown>[];
+    expect(result).toMatchObject({
+      state: 'PAUSED',
+      percentage: 25,
+      bytes_to_process: 4000787030016,
+      bytes_processed: 1000196757504,
+      bytes_issued: 900000000000,
+      total_secs_left: null,
+    });
+  });
+
   it('reports a cancelled scrub as CANCELED rather than as a completed one', async () => {
     const { ctx } = fakeSystem({
       ['pool.query']: [
         pool({
-          scan: scan({ state: 'CANCELED', end_time: '2026-08-20T01:30:00+00:00', percentage: 12 }),
+          scan: scan({
+            state: 'CANCELED',
+            end_time: '2026-08-20T01:30:00+00:00',
+            percentage: 12,
+            total_secs_left: 30000,
+          }),
         }),
       ],
     });
     const [result] = (await scrubHistory.handler(ctx, {})) as Record<string, unknown>[];
     expect(result['state']).toBe('CANCELED');
     expect(result['duration_seconds']).toBe(1800);
+    // Where it stopped, and no estimate for a scrub that will not continue.
+    expect(result['percentage']).toBe(12);
+    expect(result['total_secs_left']).toBeNull();
   });
 
   it('reports a pool that has never been scanned instead of omitting it', async () => {
@@ -494,6 +562,7 @@ describe('storage_scrub_history', () => {
         finished_at: null,
         duration_seconds: null,
         errors: null,
+        ...NO_PROGRESS,
       },
       {
         pool: 'silent',
@@ -502,6 +571,7 @@ describe('storage_scrub_history', () => {
         finished_at: null,
         duration_seconds: null,
         errors: null,
+        ...NO_PROGRESS,
       },
     ]);
   });
@@ -530,6 +600,7 @@ describe('storage_scrub_history', () => {
         finished_at: null,
         duration_seconds: null,
         errors: null,
+        ...NO_PROGRESS,
       },
     ]);
   });
@@ -540,7 +611,7 @@ describe('storage_scrub_history', () => {
     // from is not there. Reported as NEVER_SCRUBBED it would raise the one
     // alarm this tool exists to raise, about a pool nobody can answer for.
     // The second pool is the same case carrying a stale scan anyway: the
-    // record cannot be read as current, so the state and the four fields agree
+    // record cannot be read as current, so the state and the other fields agree
     // that nothing is known rather than reporting a scrub the state denies.
     const { ctx } = fakeSystem({
       ['pool.query']: [
@@ -556,6 +627,7 @@ describe('storage_scrub_history', () => {
         finished_at: null,
         duration_seconds: null,
         errors: null,
+        ...NO_PROGRESS,
       },
       {
         pool: 'stale',
@@ -564,6 +636,7 @@ describe('storage_scrub_history', () => {
         finished_at: null,
         duration_seconds: null,
         errors: null,
+        ...NO_PROGRESS,
       },
     ]);
   });
@@ -572,12 +645,13 @@ describe('storage_scrub_history', () => {
     // An omitted field is reported as null, so the caller meets the shape the
     // description promised with a value missing rather than a key missing.
     // A scrub with no state of its own is still a scrub on record, so its
-    // times and error count stand: a null state says only that ZFS's own word
-    // for the outcome is missing, where UNKNOWN says the scrub is unreadable.
+    // times, error count and counters stand: a null state says only that ZFS's
+    // own word for the outcome is missing, where UNKNOWN says the scrub is
+    // unreadable.
     const { ctx } = fakeSystem({
       ['pool.query']: [
         pool({
-          scan: without('errors', without('state', without('start_time', scan({})))),
+          scan: without('errors', without('state', without('start_time', without('percentage', scan({}))))),
         }),
       ],
     });
@@ -590,6 +664,11 @@ describe('storage_scrub_history', () => {
         finished_at: '2026-08-20T04:30:00+00:00',
         duration_seconds: null,
         errors: null,
+        percentage: null,
+        bytes_to_process: 4000787030016,
+        bytes_processed: 4000787030016,
+        bytes_issued: 4000787030016,
+        total_secs_left: null,
       },
     ]);
     // Expecting null above is what enforces the normalization: `toEqual`
@@ -600,6 +679,40 @@ describe('storage_scrub_history', () => {
     expect(Object.keys(results[0])).toContain('started_at');
     expect(Object.keys(results[0])).toContain('errors');
     expect(Object.keys(results[0])).toContain('state');
+    expect(Object.keys(results[0])).toContain('percentage');
+  });
+
+  it('reads a counter it cannot read as a number as null, not as zero', async () => {
+    // A running scrub whose estimate is missing and whose counters arrive in a
+    // shape the tool was not told about: none may pass through as sent.
+    const { ctx } = fakeSystem({
+      ['pool.query']: [
+        pool({
+          scan: without(
+            'total_secs_left',
+            scan({
+              state: 'SCANNING',
+              end_time: null,
+              percentage: '40',
+              bytes_to_process: null,
+              bytes_processed: { value: 1 },
+              bytes_issued: Number.NaN,
+            }),
+          ),
+        }),
+      ],
+    });
+    const [result] = (await scrubHistory.handler(ctx, {})) as Record<string, unknown>[];
+    expect(result).toMatchObject({ state: 'SCANNING', ...NO_PROGRESS });
+  });
+
+  it('describes the progress fields where the first result arrives, and names them up front', () => {
+    const guidance = scrubHistory.resultGuidance ?? '';
+    expect(guidance).toContain('`total_secs_left`');
+    expect(guidance).toContain('a `PAUSED` one included');
+    expect(guidance).toContain('where it got to, not progress being made');
+    expect(scrubHistory.description).toContain('`total_secs_left`');
+    expect(scrubHistory.description).not.toContain(guidance);
   });
 
   it('gives no duration for a timestamp it cannot read', async () => {
@@ -619,7 +732,7 @@ describe('storage_scrub_history', () => {
     ]);
   });
 
-  it('surfaces neither the progress counters nor a field a later release adds', async () => {
+  it('surfaces no field a later release adds', async () => {
     const { ctx } = fakeSystem({
       ['pool.query']: [
         pool({
@@ -636,6 +749,11 @@ describe('storage_scrub_history', () => {
       'finished_at',
       'duration_seconds',
       'errors',
+      'percentage',
+      'bytes_to_process',
+      'bytes_processed',
+      'bytes_issued',
+      'total_secs_left',
     ]);
   });
 

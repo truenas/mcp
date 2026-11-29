@@ -173,7 +173,26 @@ function scanDuration(
   return Math.round((finished - started) / 1000);
 }
 
-interface ScrubReport {
+interface ScanProgress {
+  percentage: number | null;
+  bytes_to_process: number | null;
+  bytes_processed: number | null;
+  bytes_issued: number | null;
+  total_secs_left: number | null;
+}
+
+/** A scan's progress counters, as sent. Only a running scan's estimate is live; a paused one's would read as an ETA. */
+function scanProgressOf(scan: Record<string, unknown> | null, state: string | null): ScanProgress {
+  return {
+    percentage: numberOrNull(scan?.['percentage']),
+    bytes_to_process: numberOrNull(scan?.['bytes_to_process']),
+    bytes_processed: numberOrNull(scan?.['bytes_processed']),
+    bytes_issued: numberOrNull(scan?.['bytes_issued']),
+    total_secs_left: state === 'SCANNING' ? numberOrNull(scan?.['total_secs_left']) : null,
+  };
+}
+
+interface ScrubReport extends ScanProgress {
   state: string | null;
   started_at: string | null;
   finished_at: string | null;
@@ -192,14 +211,31 @@ function scrubReportOf(topology: unknown, scanValue: unknown): ScrubReport {
   const scan = (readable ? (scanValue as ScanRecord | null | undefined) : null) ?? null;
   // A resilver's fields are never presented as a scrub's.
   const scrub = scan?.function === 'SCRUB' ? scan : null;
+  const state = scrubState(readable, scan, scrub);
   return {
-    state: scrubState(readable, scan, scrub),
+    state,
     started_at: orNull(scrub?.start_time),
     finished_at: orNull(scrub?.end_time),
     duration_seconds: scanDuration(scrub?.start_time, scrub?.end_time),
     errors: scrub?.errors ?? null,
+    ...scanProgressOf(recordOrNull(scrub), state),
   };
 }
+
+/**
+ * The account of the progress fields, in `storage_scrub_history`'s guidance and in
+ * `pool_scrub_run`'s, which reports its `scrub` in the same fields.
+ */
+const SCRUB_PROGRESS_GUIDANCE =
+  '`percentage`, `bytes_to_process`, `bytes_processed` and `bytes_issued` are the ' +
+  "system's progress counters for the scrub, reported as sent and not recomputed. On a " +
+  '`SCANNING` or `PAUSED` scrub they are how far it has got; on a `FINISHED` or `CANCELED` ' +
+  'one they are where it got to, not progress being made. (unconfirmed) `percentage` runs ' +
+  "from 0 to 100. `total_secs_left` is the system's estimate of the seconds remaining and " +
+  'is reported only while `state` is `SCANNING`; it is null in every other state, a ' +
+  '`PAUSED` one included, because a paused scrub is not progressing toward it. Each is ' +
+  'null where the system sent nothing this tool could read as a number, which is not ' +
+  'zero, and all five are null whenever `state` is `NEVER_SCRUBBED` or `UNKNOWN`.';
 
 export const scrubHistory: ReadOnlyTool = {
   name: 'storage_scrub_history',
@@ -228,8 +264,12 @@ export const scrubHistory: ReadOnlyTool = {
     'count while one is still going. All four are null whenever `state` is ' +
     '`NEVER_SCRUBBED` or `UNKNOWN`, because the record then describes a ' +
     'resilver, or nothing at all, rather than a scrub; a null `state` still ' +
-    'carries them, because a scrub is on record either way. ' +
+    'carries them, because a scrub is on record either way. Each entry also ' +
+    'carries the progress counters (`percentage`, `bytes_to_process`, ' +
+    '`bytes_processed`, `bytes_issued`) and `total_secs_left`, the estimated ' +
+    'seconds remaining, which is reported only for a running scrub. ' +
     '`pool` matches `name` in `storage_pool_status`.',
+  resultGuidance: SCRUB_PROGRESS_GUIDANCE,
   inputSchema: { type: 'object', properties: {} },
   requiredRole: Role.ReadOnly,
   mutating: false,
@@ -278,13 +318,7 @@ function resilverReportOf(topology: unknown, scanValue: unknown) {
     finished_at: finishedAt,
     duration_seconds: scanDuration(startedAt, finishedAt),
     errors: numberOrNull(resilver?.['errors']),
-    percentage: numberOrNull(resilver?.['percentage']),
-    bytes_to_process: numberOrNull(resilver?.['bytes_to_process']),
-    bytes_processed: numberOrNull(resilver?.['bytes_processed']),
-    bytes_issued: numberOrNull(resilver?.['bytes_issued']),
-    // Only a running resilver's estimate is live; a paused one's would read as an ETA.
-    total_secs_left:
-      state === 'SCANNING' ? numberOrNull(resilver?.['total_secs_left']) : null,
+    ...scanProgressOf(resilver, state),
   };
 }
 
@@ -1281,8 +1315,8 @@ async function attemptScrubReport(ctx: ToolContext, name: string): Promise<Scrub
 
 /** Bears on choosing the tool as well as reading it, so it is in both description and guidance. */
 const SCRUB_FOLLOW_UP =
-  'TO FOLLOW A SCRUB AFTERWARDS, call `storage_scrub_history` for the pool\'s state, start time ' +
-  'and running error count, and `tasks_recent_runs` with this result\'s `job_id` for the job\'s ' +
+  'TO FOLLOW A SCRUB AFTERWARDS, call `storage_scrub_history` for the pool\'s state, start time, ' +
+  'running error count and progress, and `tasks_recent_runs` with this result\'s `job_id` for the job\'s ' +
   'own state and progress. ';
 
 const SCRUB_RUN_GUIDANCE =
@@ -1294,6 +1328,8 @@ const SCRUB_RUN_GUIDANCE =
   'read listed the pool, `NOT_FOUND` where it completed and did not, and `UNREADABLE` where it ' +
   'failed, with `scrub_read_error` saying why; `scrub` is null under the last two, which is this ' +
   'tool being unable to say and not the scrub having failed. ' +
+  SCRUB_PROGRESS_GUIDANCE +
+  ' ' +
   SCRUB_FOLLOW_UP +
   '`ended` is whether the job was ESTABLISHED to have reached a state it will not move out of; ' +
   'FALSE MEANS NOTHING WAS ESTABLISHED AND IS NOT ONE ANSWER — the job is still going, or ' +

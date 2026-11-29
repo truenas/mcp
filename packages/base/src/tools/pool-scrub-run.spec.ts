@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { concat, EMPTY, NEVER, Observable, of, throwError } from 'rxjs';
 import { Role } from '@/interfaces';
 import { PlanStep, SystemHandle, ToolContext } from '@/catalog/tool';
-import { poolScrubRun } from '@/tools/index';
+import { poolScrubRun, scrubHistory } from '@/tools/index';
 
 describe('pool_scrub_run', () => {
   /** A scan record as a pool row carries one. */
@@ -112,6 +112,10 @@ describe('pool_scrub_run', () => {
         expect(text).toContain('`storage_scrub_history`');
         expect(text).toContain('`tasks_recent_runs` with this result\'s `job_id`');
       }
+    });
+
+    it("accounts for the scrub's progress fields as storage_scrub_history does", () => {
+      expect(poolScrubRun.resultGuidance).toContain(scrubHistory.resultGuidance ?? 'no guidance');
     });
 
     it('does not partition a false ended', () => {
@@ -253,6 +257,12 @@ describe('pool_scrub_run', () => {
           finished_at: null,
           duration_seconds: null,
           errors: 0,
+          // This scan carries no counters, so each reads as not sent rather than as zero.
+          percentage: null,
+          bytes_to_process: null,
+          bytes_processed: null,
+          bytes_issued: null,
+          total_secs_left: null,
         },
         watched_seconds: 30,
         job_id: 77,
@@ -268,8 +278,17 @@ describe('pool_scrub_run', () => {
     it('reports a scrub still running when the watch ran out, without calling it a failure', async () => {
       vi.useFakeTimers();
       try {
+        const running = scanOf({
+          state: 'SCANNING',
+          end_time: null,
+          percentage: 40,
+          bytes_to_process: 1000,
+          bytes_processed: 400,
+          bytes_issued: 380,
+          total_secs_left: 600,
+        });
         const { ctx } = jobSystem({
-          reads: [{ rows: [pool({ scan: scanOf({ state: 'SCANNING', end_time: null }) })] }],
+          reads: [{ rows: [pool({ scan: running })] }],
           job: concat(of(jobAt('RUNNING')), NEVER),
         });
         const pending = poolScrubRun.execute(ctx, startArgs);
@@ -278,7 +297,14 @@ describe('pool_scrub_run', () => {
           ended: false,
           succeeded: null,
           job_state: 'RUNNING',
-          scrub: { state: 'SCANNING' },
+          scrub: {
+            state: 'SCANNING',
+            percentage: 40,
+            bytes_to_process: 1000,
+            bytes_processed: 400,
+            bytes_issued: 380,
+            total_secs_left: 600,
+          },
         });
       } finally {
         vi.useRealTimers();
