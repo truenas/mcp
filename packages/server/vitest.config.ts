@@ -23,8 +23,11 @@ export default defineConfig({
     // and plan-render.spec.ts decides when a collapsed elicitation still counts
     // as shown. The tier-4 specs that need no system run here too, and
     // vitest.truenas.config.ts leaves them out (tests/truenas/system-free.ts).
+    // tests/release/ checks the repository's .releaserc.json against the
+    // PR-title check's pattern; it lives here to run in `yarn test`.
     include: [
       'src/**/*.spec.ts',
+      'tests/release/**/*.spec.ts',
       'tests/helpers/**/*.spec.ts',
       'tests/hosts/claude-trust.spec.ts',
       'tests/hosts/plan-render.spec.ts',

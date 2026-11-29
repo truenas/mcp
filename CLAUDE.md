@@ -34,13 +34,14 @@ every change.
 
 ```
 package.json              the root scripts; each runs across both workspaces
-.changeset/               pending changesets; config.json puts both packages in one fixed group
-.github/workflows/        ci.yml (the gate and the release job), pr-title.yml, claude.yml (review), nightly-hosts.yml
+.releaserc.json           semantic-release: release rules, header patterns, the two-package publish
+scripts/release.mjs       `yarn release`: the starting tag and the npm token check, then semantic-release
+.github/workflows/        ci.yml (the gate, then the release job on main), pr-title.yml, claude.yml (review), nightly-hosts.yml
 .claude/review-prompt.md  what the Claude Review check is told to look for, per package
-RELEASING.md              changesets and cutting a release
+RELEASING.md              how a commit title becomes a release, and the NPM_TOKEN it waits for
 packages/base/            the core; see its CLAUDE.md
 packages/server/src/      cli, config, init, run (connect and serve), server (MCP wiring), gate (elicitation), content (file downloads), audit, trace, shutdown
-packages/server/tests/    tier 2 (dist.spec.ts, stdio.spec.ts, fixtures/), tier 3 (hosts/), tier 4 (truenas/), helpers/
+packages/server/tests/    tier 2 (dist.spec.ts, stdio.spec.ts, fixtures/), tier 3 (hosts/), tier 4 (truenas/), helpers/, release/ (.releaserc.json)
 packages/server/docs/testing-plan.md  the test tiers and the coverage policy
 ```
 
@@ -135,14 +136,23 @@ Inspector) and `test:hosts`.
   renamed file carries its key. Coverage comes from tiers 0–1 only:
   `cli.ts` and `run.ts` are excluded because subprocesses test them; do not
   "fix" that by deleting the subprocess tests.
-- **A change to what either package ships needs a changeset** (`yarn
-  changeset`); tests, CI and docs alone need none. Both packages share one
-  version. See `RELEASING.md`.
-- **Pull requests are squash-merged, so the title is the commit subject on
-  `main`.** It must be a Conventional Commit (the `pr-title` check), with the
-  scope naming the area: `fix(tools): …`, `feat(tools): …`,
-  `fix(execution): …`, `fix(catalog): …`, `fix(server): …`, `chore: …`. The
-  subject says what the code does now, in the present tense.
+- **The PR title is the squash commit's subject on `main`, and it decides the
+  release**; the PR description is the commit's body. semantic-release reads
+  the title's type on every push to `main` (`RELEASING.md`):
+  - `feat`, `fix`, `perf`, `refactor` release a patch; any type with `!`
+    releases a minor (the 0.x convention); `docs`, `style`, `test`,
+    `build`, `ci`, `chore` and `revert` release nothing. A change to what
+    either package ships takes a releasing type, and one that changes only
+    tests, CI or docs does not.
+  - The form is `type(scope): subject`, checked by `pr-title`. The scope names
+    the area (`tools`, `execution`, `catalog`, `server`, `hosts`, `truenas`…);
+    the subject says what the code does now, in the present tense. A
+    `<ticket> / ` prefix is optional: `TNC-1234 / fix(tools): …`.
+  - A breaking change is marked with `!` in the title. The PR description
+    carries no `BREAKING CHANGE:` footer unless the title has `!`, since the
+    footer alone releases a minor.
+  - Commits on a branch follow the same form. Squash-merge keeps them off
+    `main`, but they keep the branch readable.
 - **`.claude/review-prompt.md` steers the review check.** When a package's
   responsibilities or safety rules change, keep its section in step.
 

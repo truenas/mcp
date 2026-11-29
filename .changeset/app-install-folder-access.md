@@ -1,5 +1,0 @@
----
-"@truenas/mcp-base": minor
----
-
-`app_install` can now give an app access to the folders it attaches. The plan says, folder by folder, whether its permissions let in the account the app runs as. Where they do not and the folder is empty, the plan offers an entry, and `grant_access: true` on that folder adds one entry for that user through the install form's own ACL option: read access for a folder attached read-only, modify for one attached read-write, never full control, and nothing already on the folder is removed or changed. Nothing is added that `grant_access` did not ask for, and `force` is never sent. `grant_access` on a folder that already holds files, has ACLs switched off, or already lets the app in fails the plan. Without it, such a folder is left as it is, and the plan says whether the app will reach it and names the web UI page where a person can give access. If the system refuses the install because a folder filled up before the call, the result says plainly that nothing was installed.
