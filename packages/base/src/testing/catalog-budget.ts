@@ -51,7 +51,7 @@ export const OVER_BUDGET: Readonly<Record<string, number>> = {
   nfs_clients: 6_101,
   nvmeof_list: 8_850,
   pool_device_set_online: 2_780,
-  pool_resilver_config: 4_853,
+  pool_resilver_config: 4_722,
   privileges_list: 3_883,
   replication_run: 2_334,
   replication_topology: 4_514,
@@ -97,7 +97,7 @@ export const OVER_BUDGET: Readonly<Record<string, number>> = {
  * A change that grows the list raises this number in the same diff, so growth
  * shows in review.
  */
-export const TOOLS_LIST_CHARS = 456_597;
+export const TOOLS_LIST_CHARS = 458_203;
 
 /**
  * How far the list may fall below {@link TOOLS_LIST_CHARS} before the number

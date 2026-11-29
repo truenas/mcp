@@ -90,6 +90,7 @@ export {
   poolTopology,
   scrubHistory,
   poolResilverConfig,
+  poolResilverStatus,
   poolScrubTasksList,
   bootPoolStatus,
   listDatasets,

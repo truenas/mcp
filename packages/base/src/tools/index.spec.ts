@@ -145,7 +145,7 @@ describe('tools that run on one system per call (truenas-mcp#73)', () => {
 });
 
 describe('createDefaultCatalog', () => {
-  it('registers the one hundred and twenty-two sketch tools', () => {
+  it('registers the one hundred and twenty-three sketch tools', () => {
     expect(createDefaultCatalog().list(Role.Full).map((t) => t.name)).toEqual([
       'system_info',
       'system_update_status',
@@ -160,6 +160,7 @@ describe('createDefaultCatalog', () => {
       'storage_pool_topology',
       'storage_scrub_history',
       'pool_resilver_config',
+      'pool_resilver_status',
       'pool_scrub_tasks_list',
       'boot_pool_status',
       'storage_list_datasets',
@@ -601,6 +602,12 @@ describe('createDefaultCatalog', () => {
   it('advertises storage_scrub_history to a read-only credential', () => {
     expect(createDefaultCatalog().list(Role.ReadOnly).map((t) => t.name)).toContain(
       'storage_scrub_history',
+    );
+  });
+
+  it('advertises pool_resilver_status to a read-only credential', () => {
+    expect(createDefaultCatalog().list(Role.ReadOnly).map((t) => t.name)).toContain(
+      'pool_resilver_status',
     );
   });
 

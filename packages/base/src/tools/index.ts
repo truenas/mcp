@@ -49,6 +49,7 @@ import {
   poolCreate,
   poolDeviceSetOnline,
   poolResilverConfig,
+  poolResilverStatus,
   poolScrubRun,
   poolScrubTaskCreate,
   poolScrubTasksList,
@@ -147,6 +148,7 @@ export function createDefaultCatalog(): ToolCatalog {
   catalog.register(poolTopology);
   catalog.register(scrubHistory);
   catalog.register(poolResilverConfig);
+  catalog.register(poolResilverStatus);
   catalog.register(poolScrubTasksList);
   catalog.register(bootPoolStatus);
   catalog.register(listDatasets);
@@ -322,6 +324,7 @@ export {
   poolCreate,
   poolDeviceSetOnline,
   poolResilverConfig,
+  poolResilverStatus,
   poolScrubRun,
   poolScrubTaskCreate,
   poolScrubTasksList,

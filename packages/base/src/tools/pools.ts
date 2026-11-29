@@ -161,11 +161,14 @@ function scrubState(
   return orNull(scrub.state);
 }
 
-/** Seconds, or null for a running scrub or a timestamp `Date.parse` rejects. */
-function scrubDuration(scan: ScanRecord | null): number | null {
-  if (!scan?.start_time || !scan.end_time) return null;
-  const started = Date.parse(scan.start_time);
-  const finished = Date.parse(scan.end_time);
+/** Seconds, or null for a running scan or a timestamp `Date.parse` rejects. */
+function scanDuration(
+  startTime: string | null | undefined,
+  endTime: string | null | undefined,
+): number | null {
+  if (!startTime || !endTime) return null;
+  const started = Date.parse(startTime);
+  const finished = Date.parse(endTime);
   if (Number.isNaN(started) || Number.isNaN(finished)) return null;
   return Math.round((finished - started) / 1000);
 }
@@ -193,7 +196,7 @@ function scrubReportOf(topology: unknown, scanValue: unknown): ScrubReport {
     state: scrubState(readable, scan, scrub),
     started_at: orNull(scrub?.start_time),
     finished_at: orNull(scrub?.end_time),
-    duration_seconds: scrubDuration(scrub),
+    duration_seconds: scanDuration(scrub?.start_time, scrub?.end_time),
     errors: scrub?.errors ?? null,
   };
 }
@@ -212,7 +215,8 @@ export const scrubHistory: ReadOnlyTool = {
     'the system holds no scan of any kind for; `UNKNOWN`, a pool whose last ' +
     'scrub cannot be read; and null, a scrub the system reported no state ' +
     'for. `UNKNOWN` covers a pool whose most recent scan was a resilver, ' +
-    'which replaces the record of the scrub before it, and a pool the system ' +
+    'which replaces the record of the scrub before it and which ' +
+    '`pool_resilver_status` reports, and a pool the system ' +
     'reports no layout for — one it is not currently reading, so that no ' +
     'scan record is available to read. Neither is evidence that the pool has ' +
     'never been scrubbed, and neither is evidence that it is clean. ' +
@@ -233,6 +237,118 @@ export const scrubHistory: ReadOnlyTool = {
     // Not `pool.scrub.query`, which lists scrub tasks and carries no outcome.
     const pools = await firstValueFrom(system.client.api.query('pool.query'));
     return pools.map((pool) => ({ pool: pool.name, ...scrubReportOf(pool.topology, pool.scan) }));
+  },
+};
+
+/** What a pool's scan record says about its last resilver, and the record where it is one. */
+interface ResilverReading {
+  state: string | null;
+  resilver: Record<string, unknown> | null;
+}
+
+/**
+ * The three answers that report no resilver keep the record out, so no field
+ * can describe a scrub or an unreadable record as a resilver.
+ */
+function resilverReading(topology: unknown, scanValue: unknown): ResilverReading {
+  // As in `scrubReportOf`: an unimported pool's scan is no evidence either way.
+  if (!topology) return { state: 'UNKNOWN', resilver: null };
+  if (scanValue === null || scanValue === undefined) {
+    return { state: 'NEVER_SCANNED', resilver: null };
+  }
+  const scan = recordOrNull(scanValue);
+  const operation = scan === null ? null : textOrNull(scan['function']);
+  if (operation === 'SCRUB') return { state: 'LAST_SCAN_WAS_SCRUB', resilver: null };
+  if (scan === null || operation !== 'RESILVER') return { state: 'UNKNOWN', resilver: null };
+  const state = textOrNull(scan['state']);
+  // Any pause time counts: read as SCANNING, a paused resilver would look like progress.
+  if (state === 'SCANNING' && (scan['pause'] ?? null) !== null) {
+    return { state: 'PAUSED', resilver: scan };
+  }
+  return { state, resilver: scan };
+}
+
+function resilverReportOf(topology: unknown, scanValue: unknown) {
+  const { state, resilver } = resilverReading(topology, scanValue);
+  const startedAt = textOrNull(resilver?.['start_time']);
+  const finishedAt = textOrNull(resilver?.['end_time']);
+  return {
+    state,
+    started_at: startedAt,
+    finished_at: finishedAt,
+    duration_seconds: scanDuration(startedAt, finishedAt),
+    errors: numberOrNull(resilver?.['errors']),
+    percentage: numberOrNull(resilver?.['percentage']),
+    bytes_to_process: numberOrNull(resilver?.['bytes_to_process']),
+    bytes_processed: numberOrNull(resilver?.['bytes_processed']),
+    bytes_issued: numberOrNull(resilver?.['bytes_issued']),
+    // Only a running resilver's estimate is live; a paused one's would read as an ETA.
+    total_secs_left:
+      state === 'SCANNING' ? numberOrNull(resilver?.['total_secs_left']) : null,
+  };
+}
+
+const RESILVER_STATUS_GUIDANCE =
+  '`state` is ZFS\'s own word for the resilver on record — `SCANNING` running ' +
+  'now, `FINISHED`, `CANCELED`, or any other word the system sent, passed ' +
+  'through — except that a resilver reported as scanning with a pause time is ' +
+  '`PAUSED`, because it is not progressing. A null `state` is a resilver on ' +
+  'record with no state this tool could read, and its other fields still ' +
+  'stand. `LAST_SCAN_WAS_SCRUB`, `NEVER_SCANNED` and `UNKNOWN` carry every ' +
+  'other field as null: the record then describes a scrub, nothing, or ' +
+  'nothing this tool can read. A resilver before a later scrub is not ' +
+  'recoverable from this record. ' +
+  '`started_at` and `finished_at` are timestamps as the system reports them; ' +
+  '`finished_at` is null for a resilver that has not ended. ' +
+  '`duration_seconds` is the difference between the two, null whenever ' +
+  'either is missing or not a timestamp this tool can read. `errors` is the ' +
+  "scan record's error count for the resilver, a running count while it goes. " +
+  '`percentage`, `bytes_to_process`, `bytes_processed` and `bytes_issued` are ' +
+  "the system's progress counters, reported as sent and not recomputed; on a " +
+  '`FINISHED` or `CANCELED` resilver they are where it got to, not progress ' +
+  'being made. (unconfirmed) `percentage` runs from 0 to 100. ' +
+  '`total_secs_left` is the system\'s estimate of the seconds remaining and ' +
+  'is reported only while `state` is `SCANNING`; it is null in every other ' +
+  'state, a `PAUSED` one included, and null where the system sent no ' +
+  'estimate. Each counter is null where the system sent nothing this tool ' +
+  'could read as a number, which is not zero.';
+
+export const poolResilverStatus: ReadOnlyTool = {
+  name: 'pool_resilver_status',
+  description:
+    'The state and progress of the most recent resilver on each ZFS pool, ' +
+    'one entry per pool. A resilver rebuilds redundancy after a disk is ' +
+    'replaced or comes back online, and until it finishes the pool runs with ' +
+    'less redundancy than it is configured for. ZFS keeps one scan record per ' +
+    'pool, of either kind, so a resilver is reported only while it is the ' +
+    "pool's most recent scan: a scrub started after it replaces its record. " +
+    '`state` is the resilver\'s: `SCANNING` (running now), `PAUSED`, ' +
+    '`FINISHED`, `CANCELED`, or another word the system sent. Three answers ' +
+    'report no resilver: `LAST_SCAN_WAS_SCRUB`; `NEVER_SCANNED`, a pool the ' +
+    'system holds no scan of either kind for; and `UNKNOWN`, a pool the ' +
+    'system reports no layout for (one it is not currently reading) or a scan ' +
+    'record this tool cannot read. NONE OF THE THREE MEANS NO RESILVER IS ' +
+    'NEEDED, AND NONE MEANS THE POOL IS HEALTHY; NOR DOES `FINISHED`. Whether ' +
+    'a pool is degraded is in `storage_pool_status`, and a member being ' +
+    'replaced now is visible in `storage_pool_topology`. Each entry also ' +
+    'carries the start and end times, the duration, the error count, and the ' +
+    'progress counters (`percentage`, `bytes_to_process`, `bytes_processed`, ' +
+    '`bytes_issued`) and `total_secs_left`, the estimated seconds remaining, ' +
+    'which is reported only for a running resilver. `storage_scrub_history` ' +
+    'reports scrubs; its `UNKNOWN` for a pool whose last scan was a resilver ' +
+    'is answered here. `pool_resilver_config` is the system-wide priority ' +
+    'window, not any pool\'s state. This tool only reads: it does not start, ' +
+    'pause or stop a resilver. `pool` matches `name` in `storage_pool_status`.',
+  resultGuidance: RESILVER_STATUS_GUIDANCE,
+  inputSchema: { type: 'object', properties: {} },
+  requiredRole: Role.ReadOnly,
+  mutating: false,
+  async handler({ system }) {
+    const pools = await firstValueFrom(system.client.api.query('pool.query'));
+    return pools.map((pool) => ({
+      pool: pool.name,
+      ...resilverReportOf(pool.topology, pool.scan),
+    }));
   },
 };
 
@@ -332,13 +448,12 @@ export const poolResilverConfig: ReadOnlyTool = {
     'one where the window is off. ' +
     'THIS IS THE CONFIGURATION AND NOTHING ELSE. It does NOT establish that a ' +
     'resilver is running, that one ever ran, how far along one is, or how long ' +
-    'one took, and no field above is evidence about any of that. A device ' +
-    'being replaced right now is visible in `storage_pool_topology`, which ' +
-    'lists the outgoing and incoming disks beneath the member being replaced. ' +
-    '`storage_scrub_history` covers the sibling operation and reports scrubs ' +
-    'rather than resilvers — a pool whose most recent scan was a resilver ' +
-    'reports `UNKNOWN` there, which is that tool refusing to read a resilver ' +
-    'as a scrub and is not a report on the resilver. ' +
+    'one took, and no field above is evidence about any of that: ' +
+    '`pool_resilver_status` reports each pool\'s last resilver and its ' +
+    'progress. A device being replaced right now is visible in ' +
+    '`storage_pool_topology`, which lists the outgoing and incoming disks ' +
+    'beneath the member being replaced. `storage_scrub_history` reports ' +
+    'scrubs, not resilvers. ' +
     'THIS TOOL ONLY READS. It does not change the window, does not start, ' +
     'pause or stop a resilver, and does not replace a disk — ' +
     '`pool.resilver.update` is the mutating counterpart and is not in this ' +
