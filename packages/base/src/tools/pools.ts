@@ -261,6 +261,21 @@ function scrubReportOf(topology: unknown, scanValue: unknown): ScrubReport {
 }
 
 /**
+ * What each counter `scanProgressOf` passes through means, as `zpool status`
+ * shows it for the same scan. Checked on a running resilver (#203).
+ */
+const SCAN_COUNTER_MEANINGS =
+  "THE COUNTERS KEEP THE MIDDLEWARE'S NAMES, WHICH READ BACKWARDS: `bytes_processed` is the " +
+  'TOTAL the scan has to examine (the second figure of `zpool status`\'s "scanned" line), and ' +
+  '`bytes_to_process` is the amount SCANNED SO FAR (its first figure), not what remains. ' +
+  '`bytes_issued` is the amount issued so far (the first figure of the "issued" line). ' +
+  '`percentage` is what has been issued as a share of what is to be issued, from 0 to 100; that ' +
+  'total is in no field and is a little less than `bytes_processed`, so `bytes_issued` over ' +
+  '`bytes_processed` only approximates it. `bytes_issued` and `percentage` are the progress: the ' +
+  'scanned figure can stay unchanged for minutes while they rise, which is normal and not a ' +
+  'stalled scan. ';
+
+/**
  * The account of the progress fields, in `storage_scrub_history`'s guidance and in
  * `pool_scrub_run`'s, which reports its `scrub` in the same fields.
  */
@@ -268,8 +283,11 @@ const SCRUB_PROGRESS_GUIDANCE =
   '`percentage`, `bytes_to_process`, `bytes_processed` and `bytes_issued` are the ' +
   "system's progress counters for the scrub, reported as sent and not recomputed. On a " +
   '`SCANNING` or `PAUSED` scrub they are how far it has got; on a `FINISHED` or `CANCELED` ' +
-  'one they are where it got to, not progress being made. (unconfirmed) `percentage` runs ' +
-  "from 0 to 100. `total_secs_left` is the system's estimate of the seconds remaining and " +
+  'one they are where it got to, not progress being made. ' +
+  SCAN_COUNTER_MEANINGS +
+  'Those meanings were checked against `zpool status` on a resilver, which writes the same ' +
+  "scan record; on a scrub they are (unconfirmed). `total_secs_left` is the system's " +
+  'estimate of the seconds remaining and ' +
   'is reported only while `state` is `SCANNING`; it is null in every other state, a ' +
   '`PAUSED` one included, because a paused scrub is not progressing toward it. Each is ' +
   'null where the system sent nothing this tool could read as a number, which is not ' +
@@ -292,7 +310,7 @@ export const scrubHistory: ReadOnlyTool = {
     'which replaces the record of the scrub before it and which ' +
     '`pool_resilver_status` reports, and a pool the system ' +
     'reports no layout for — one it is not currently reading, so that no ' +
-    'scan record is available to read. Neither is evidence that the pool has ' +
+    'scan record is available. Neither is evidence that the pool has ' +
     'never been scrubbed, and neither is evidence that it is clean. ' +
     '`started_at` and `finished_at` are ISO 8601 times in UTC, each null ' +
     'where the system sent no time this tool could read; `finished_at` is ' +
@@ -304,7 +322,8 @@ export const scrubHistory: ReadOnlyTool = {
     'resilver, or nothing at all, rather than a scrub; a null `state` still ' +
     'carries them, because a scrub is on record either way. Each entry also ' +
     'carries the progress counters (`percentage`, `bytes_to_process`, ' +
-    '`bytes_processed`, `bytes_issued`) and `total_secs_left`, the estimated ' +
+    '`bytes_processed`, `bytes_issued`; `bytes_processed` is the total and ' +
+    '`bytes_to_process` the amount scanned so far) and `total_secs_left`, the estimated ' +
     'seconds remaining, which is reported only for a running scrub. ' +
     '`pool` matches `name` in `storage_pool_status`.',
   resultGuidance: SCRUB_PROGRESS_GUIDANCE,
@@ -374,7 +393,9 @@ const RESILVER_STATUS_GUIDANCE =
   '`percentage`, `bytes_to_process`, `bytes_processed` and `bytes_issued` are ' +
   "the system's progress counters, reported as sent and not recomputed; on a " +
   '`FINISHED` or `CANCELED` resilver they are where it got to, not progress ' +
-  'being made. (unconfirmed) `percentage` runs from 0 to 100. ' +
+  'being made. ' +
+  SCAN_COUNTER_MEANINGS +
+  'How much a resilver has rewritten (`zpool status`\'s "resilvered") is in no field. ' +
   '`total_secs_left` is the system\'s estimate of the seconds remaining and ' +
   'is reported only while `state` is `SCANNING`; it is null in every other ' +
   'state, a `PAUSED` one included, and null where the system sent no ' +
@@ -401,7 +422,8 @@ export const poolResilverStatus: ReadOnlyTool = {
     'replaced now is visible in `storage_pool_topology`. Each entry also ' +
     'carries the start and end times, the duration, the error count, and the ' +
     'progress counters (`percentage`, `bytes_to_process`, `bytes_processed`, ' +
-    '`bytes_issued`) and `total_secs_left`, the estimated seconds remaining, ' +
+    '`bytes_issued`; `bytes_processed` is the total and `bytes_to_process` the amount ' +
+    'scanned so far) and `total_secs_left`, the estimated seconds remaining, ' +
     'which is reported only for a running resilver. `storage_scrub_history` ' +
     'reports scrubs; its `UNKNOWN` for a pool whose last scan was a resilver ' +
     'is answered here. `pool_resilver_config` is the system-wide priority ' +

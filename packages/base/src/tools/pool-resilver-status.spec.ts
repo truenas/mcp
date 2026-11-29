@@ -4,15 +4,19 @@ import { fakeSystem, wireDate } from '@/testing/fake-systems';
 import { poolResilverConfig, poolResilverStatus, scrubHistory } from '@/tools/index';
 
 describe('pool_resilver_status', () => {
-  /** A resilver's scan record, with every field the middleware sends. */
+  /**
+   * A resilver's scan record, with every field the middleware sends. As on a
+   * real system, `bytes_processed` is the total and `bytes_to_process` the
+   * amount scanned so far.
+   */
   const scan = (over: Record<string, unknown> = {}) => ({
     function: 'RESILVER',
     state: 'SCANNING',
     start_time: wireDate('2026-11-29T10:00:00Z'),
     end_time: null,
     percentage: 42.5,
-    bytes_to_process: 4000000000000,
-    bytes_processed: 1800000000000,
+    bytes_to_process: 1800000000000,
+    bytes_processed: 4000000000000,
     bytes_issued: 1700000000000,
     pause: null,
     errors: 0,
@@ -73,8 +77,8 @@ describe('pool_resilver_status', () => {
         duration_seconds: null,
         errors: 0,
         percentage: 42.5,
-        bytes_to_process: 4000000000000,
-        bytes_processed: 1800000000000,
+        bytes_to_process: 1800000000000,
+        bytes_processed: 4000000000000,
         bytes_issued: 1700000000000,
         total_secs_left: 5400,
       },
@@ -91,7 +95,7 @@ describe('pool_resilver_status', () => {
           state: 'FINISHED',
           end_time: wireDate('2026-11-29T13:30:00Z'),
           percentage: 100,
-          bytes_processed: 4000000000000,
+          bytes_to_process: 4000000000000,
           bytes_issued: 4000000000000,
           errors: 2,
           total_secs_left: 0,
@@ -204,8 +208,8 @@ describe('pool_resilver_status', () => {
       duration_seconds: null,
       errors: null,
       percentage: null,
-      bytes_to_process: 4000000000000,
-      bytes_processed: 1800000000000,
+      bytes_to_process: 1800000000000,
+      bytes_processed: 4000000000000,
       bytes_issued: null,
       total_secs_left: null,
     });
@@ -280,6 +284,33 @@ describe('pool_resilver_status', () => {
       'bytes_issued',
       'total_secs_left',
     ]);
+  });
+
+  it('passes a real running resilver\'s counters through under their own names', async () => {
+    // `zpool status` read "7.83T / 11.0T scanned, 5.28T / 10.9T issued, 48.23% done" (#203).
+    const counters = {
+      percentage: 48.23528865758347,
+      bytes_to_process: 8608857874432,
+      bytes_processed: 12040813092864,
+      bytes_issued: 5804054650880,
+      total_secs_left: 10946,
+    };
+    const [result] = await read(pool({ scan: scan(counters) }));
+    expect(result).toMatchObject(counters);
+  });
+
+  it('says what each counter means as zpool status reports it', () => {
+    for (const tool of [poolResilverStatus, scrubHistory]) {
+      expect(tool.description).toContain(
+        '`bytes_processed` is the total and `bytes_to_process` the amount scanned so far',
+      );
+      expect(tool.resultGuidance).toContain('`bytes_processed` is the TOTAL the scan has to examine');
+      expect(tool.resultGuidance).toContain('`bytes_to_process` is the amount SCANNED SO FAR');
+      expect(tool.resultGuidance).toContain('`bytes_issued` and `percentage` are the progress');
+      expect(tool.resultGuidance).toContain('from 0 to 100');
+      expect(tool.resultGuidance).not.toContain('(unconfirmed) `percentage`');
+    }
+    expect(poolResilverStatus.resultGuidance).toContain('"resilvered") is in no field');
   });
 
   it('points to and from the scrub history and the resilver window', () => {
