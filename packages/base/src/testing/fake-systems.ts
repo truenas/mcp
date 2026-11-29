@@ -14,6 +14,11 @@ export function fakeSystem(responses: Partial<Record<string, unknown>>): {
   return { ctx: { system }, call, query };
 }
 
+/** A time as the middleware sends it: `{ $date: <epoch ms> }`. */
+export function wireDate(iso: string): { $date: number } {
+  return { $date: Date.parse(iso) };
+}
+
 /** Like {@link fakeSystem}, but a method named in `failures` fails with that error. */
 export function failingSystem(
   rows: Partial<Record<string, unknown>>,

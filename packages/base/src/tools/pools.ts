@@ -7,6 +7,8 @@ import {
   booleanOrNull,
   bytesText,
   errorText,
+  isoOrNull,
+  jobMillis,
   listText,
   numberOrNull,
   plural,
@@ -130,15 +132,16 @@ export const poolTopology: ReadOnlyTool = {
 /**
  * A pool's `scan`: the last scan of either kind. Restated with every field
  * optional, because an older middleware may omit a key the client declares
- * required.
+ * required. The times arrive as `{ $date: <epoch ms> }`, whatever the client
+ * declares, and are read through {@link scanTimes}.
  */
 interface ScanRecord {
   function?: string;
   state?: string;
-  start_time?: string | null;
-  end_time?: string | null;
+  start_time?: unknown;
+  end_time?: unknown;
   errors?: number | null;
-  pause?: string | null;
+  pause?: unknown;
 }
 
 /**
@@ -161,16 +164,27 @@ function scrubState(
   return orNull(scrub.state);
 }
 
-/** Seconds, or null for a running scan or a timestamp `Date.parse` rejects. */
-function scanDuration(
-  startTime: string | null | undefined,
-  endTime: string | null | undefined,
-): number | null {
-  if (!startTime || !endTime) return null;
-  const started = Date.parse(startTime);
-  const finished = Date.parse(endTime);
-  if (Number.isNaN(started) || Number.isNaN(finished)) return null;
-  return Math.round((finished - started) / 1000);
+interface ScanTimes {
+  started_at: string | null;
+  finished_at: string | null;
+  duration_seconds: number | null;
+}
+
+/**
+ * Only the `$date` envelope is read: a string is not parsed, and a bare number
+ * names no unit, so either is null like a malformed envelope. The duration is
+ * null for a running scan or a time that was not read.
+ */
+function scanTimes(startTime: unknown, endTime: unknown): ScanTimes {
+  const envelope = (value: unknown) => (recordOrNull(value) === null ? null : jobMillis(value));
+  const started = envelope(startTime);
+  const finished = envelope(endTime);
+  return {
+    started_at: isoOrNull(started),
+    finished_at: isoOrNull(finished),
+    duration_seconds:
+      started === null || finished === null ? null : Math.round((finished - started) / 1000),
+  };
 }
 
 interface ScanProgress {
@@ -192,11 +206,8 @@ function scanProgressOf(scan: Record<string, unknown> | null, state: string | nu
   };
 }
 
-interface ScrubReport extends ScanProgress {
+interface ScrubReport extends ScanTimes, ScanProgress {
   state: string | null;
-  started_at: string | null;
-  finished_at: string | null;
-  duration_seconds: number | null;
   errors: number | null;
 }
 
@@ -214,9 +225,7 @@ function scrubReportOf(topology: unknown, scanValue: unknown): ScrubReport {
   const state = scrubState(readable, scan, scrub);
   return {
     state,
-    started_at: orNull(scrub?.start_time),
-    finished_at: orNull(scrub?.end_time),
-    duration_seconds: scanDuration(scrub?.start_time, scrub?.end_time),
+    ...scanTimes(scrub?.start_time, scrub?.end_time),
     errors: scrub?.errors ?? null,
     ...scanProgressOf(recordOrNull(scrub), state),
   };
@@ -256,10 +265,10 @@ export const scrubHistory: ReadOnlyTool = {
     'reports no layout for — one it is not currently reading, so that no ' +
     'scan record is available to read. Neither is evidence that the pool has ' +
     'never been scrubbed, and neither is evidence that it is clean. ' +
-    '`started_at` and `finished_at` are timestamps as the system reports ' +
-    'them; `finished_at` is null for a scrub that has not ended. ' +
-    '`duration_seconds` is the difference between the two, and is null ' +
-    'whenever either is missing or is not a timestamp this tool can read. ' +
+    '`started_at` and `finished_at` are ISO 8601 times in UTC, each null ' +
+    'where the system sent no time this tool could read; `finished_at` is ' +
+    'also null for a scrub that has not ended. `duration_seconds` is the ' +
+    'difference between the two, null whenever either is. ' +
     '`errors` is the number of errors that scrub found, and is a running ' +
     'count while one is still going. All four are null whenever `state` is ' +
     '`NEVER_SCRUBBED` or `UNKNOWN`, because the record then describes a ' +
@@ -310,13 +319,9 @@ function resilverReading(topology: unknown, scanValue: unknown): ResilverReading
 
 function resilverReportOf(topology: unknown, scanValue: unknown) {
   const { state, resilver } = resilverReading(topology, scanValue);
-  const startedAt = textOrNull(resilver?.['start_time']);
-  const finishedAt = textOrNull(resilver?.['end_time']);
   return {
     state,
-    started_at: startedAt,
-    finished_at: finishedAt,
-    duration_seconds: scanDuration(startedAt, finishedAt),
+    ...scanTimes(resilver?.['start_time'], resilver?.['end_time']),
     errors: numberOrNull(resilver?.['errors']),
     ...scanProgressOf(resilver, state),
   };
@@ -332,10 +337,10 @@ const RESILVER_STATUS_GUIDANCE =
   'other field as null: the record then describes a scrub, nothing, or ' +
   'nothing this tool can read. A resilver before a later scrub is not ' +
   'recoverable from this record. ' +
-  '`started_at` and `finished_at` are timestamps as the system reports them; ' +
-  '`finished_at` is null for a resilver that has not ended. ' +
-  '`duration_seconds` is the difference between the two, null whenever ' +
-  'either is missing or not a timestamp this tool can read. `errors` is the ' +
+  '`started_at` and `finished_at` are ISO 8601 times in UTC, each null where ' +
+  'the system sent no time this tool could read; `finished_at` is also null ' +
+  'for a resilver that has not ended. `duration_seconds` is the difference ' +
+  'between the two, null whenever either is. `errors` is the ' +
   "scan record's error count for the resilver, a running count while it goes. " +
   '`percentage`, `bytes_to_process`, `bytes_processed` and `bytes_issued` are ' +
   "the system's progress counters, reported as sent and not recomputed; on a " +

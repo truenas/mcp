@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { Role } from '@/interfaces';
-import { failingSystem, fakeSystem } from '@/testing/fake-systems';
+import { failingSystem, fakeSystem, wireDate } from '@/testing/fake-systems';
 import {
   poolResilverConfig,
   poolScrubTaskCreate,
@@ -355,11 +355,12 @@ describe('storage_scrub_history', () => {
   // tool keeps. `bytes_to_process`, `bytes_processed`, `bytes_issued`,
   // `percentage` and `total_secs_left` are the progress counters, reported as
   // sent, except that `total_secs_left` is kept only for a running scrub.
+  // Times arrive as the middleware's `{ $date }` envelope.
   const scan = (over: Record<string, unknown>) => ({
     function: 'SCRUB',
     state: 'FINISHED',
-    start_time: '2026-08-20T01:00:00+00:00',
-    end_time: '2026-08-20T04:30:00+00:00',
+    start_time: wireDate('2026-08-20T01:00:00Z'),
+    end_time: wireDate('2026-08-20T04:30:00Z'),
     percentage: 100,
     bytes_to_process: 4000787030016,
     bytes_processed: 4000787030016,
@@ -403,8 +404,8 @@ describe('storage_scrub_history', () => {
       {
         pool: 'tank',
         state: 'FINISHED',
-        started_at: '2026-08-20T01:00:00+00:00',
-        finished_at: '2026-08-20T04:30:00+00:00',
+        started_at: '2026-08-20T01:00:00.000Z',
+        finished_at: '2026-08-20T04:30:00.000Z',
         duration_seconds: 12600,
         errors: 0,
         // Where the scrub got to, with no estimate: nothing is left to run.
@@ -456,7 +457,7 @@ describe('storage_scrub_history', () => {
       {
         pool: 'tank',
         state: 'SCANNING',
-        started_at: '2026-08-20T01:00:00+00:00',
+        started_at: '2026-08-20T01:00:00.000Z',
         finished_at: null,
         duration_seconds: null,
         errors: 0,
@@ -482,7 +483,7 @@ describe('storage_scrub_history', () => {
           scan: scan({
             state: 'SCANNING',
             end_time: null,
-            pause: '2026-08-20T02:00:00+00:00',
+            pause: wireDate('2026-08-20T02:00:00Z'),
           }),
         }),
       ],
@@ -503,7 +504,7 @@ describe('storage_scrub_history', () => {
           scan: scan({
             state: 'SCANNING',
             end_time: null,
-            pause: '2026-08-20T02:00:00+00:00',
+            pause: wireDate('2026-08-20T02:00:00Z'),
             percentage: 25,
             bytes_processed: 1000196757504,
             bytes_issued: 900000000000,
@@ -529,7 +530,7 @@ describe('storage_scrub_history', () => {
         pool({
           scan: scan({
             state: 'CANCELED',
-            end_time: '2026-08-20T01:30:00+00:00',
+            end_time: wireDate('2026-08-20T01:30:00Z'),
             percentage: 12,
             total_secs_left: 30000,
           }),
@@ -586,7 +587,7 @@ describe('storage_scrub_history', () => {
         pool({
           scan: scan({
             function: 'RESILVER',
-            end_time: '2026-08-27T09:00:00+00:00',
+            end_time: wireDate('2026-08-27T09:00:00Z'),
             errors: 5,
           }),
         }),
@@ -661,7 +662,7 @@ describe('storage_scrub_history', () => {
         pool: 'tank',
         state: null,
         started_at: null,
-        finished_at: '2026-08-20T04:30:00+00:00',
+        finished_at: '2026-08-20T04:30:00.000Z',
         duration_seconds: null,
         errors: null,
         percentage: null,
@@ -715,20 +716,24 @@ describe('storage_scrub_history', () => {
     expect(scrubHistory.description).not.toContain(guidance);
   });
 
-  it('gives no duration for a timestamp it cannot read', async () => {
-    // The middleware's own types call these strings, so a value that is not a
-    // timestamp is a shape this tool was not told about. It yields no duration
-    // rather than a NaN the caller would have to detect.
+  it('reads a time it cannot read as null, never passing the value through', async () => {
+    // Only the `$date` envelope is read. A string, a bare number with no unit
+    // and a malformed envelope each give no time and no duration, rather than
+    // a raw value or a NaN the caller would have to detect.
     const { ctx } = fakeSystem({
       ['pool.query']: [
-        pool({ name: 'bad-start', scan: scan({ start_time: 'not a timestamp' }) }),
-        pool({ name: 'bad-end', scan: scan({ end_time: 'not a timestamp' }) }),
+        pool({ name: 'string', scan: scan({ start_time: '2026-08-20T01:00:00+00:00' }) }),
+        pool({ name: 'number', scan: scan({ start_time: 1787187600 }) }),
+        pool({ name: 'text-date', scan: scan({ end_time: { $date: '2026-08-20' } }) }),
+        pool({ name: 'no-date', scan: scan({ end_time: {} }) }),
       ],
     });
     const result = (await scrubHistory.handler(ctx, {})) as Record<string, unknown>[];
-    expect(result.map((p) => [p['pool'], p['duration_seconds']])).toEqual([
-      ['bad-start', null],
-      ['bad-end', null],
+    expect(result.map((p) => [p['pool'], p['started_at'], p['finished_at'], p['duration_seconds']])).toEqual([
+      ['string', null, '2026-08-20T04:30:00.000Z', null],
+      ['number', null, '2026-08-20T04:30:00.000Z', null],
+      ['text-date', '2026-08-20T01:00:00.000Z', null, null],
+      ['no-date', '2026-08-20T01:00:00.000Z', null, null],
     ]);
   });
 

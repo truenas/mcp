@@ -15,13 +15,15 @@ import { revertBefore } from './reset';
 import { assertBuilt, childEnv, collect, distCli, SYSTEM, writeConfig } from './session';
 import { argumentsFor, checkResult, formatSummary, sweepOrder, type SweepOutcome } from './sweep';
 import { FILTER_CASES, filterArguments, filterCaseName } from './sweep-filters';
+import { checkValue } from './sweep-values';
 
 /**
  * Tier 4: every tool `tools/list` marks read-only, called once against the
  * real system over the built binary's stdio. Each tool is its own case, so a
  * failing one hides none of the rest, and the run ends by printing every tool
- * as passed, failed or skipped with the reason (sweep.ts decides which). Then
- * each optional filter in sweep-filters.ts is sent and checked for its effect.
+ * as passed, failed or skipped with the reason (sweep.ts decides which, and
+ * sweep-values.ts what a tool's value must hold). Then each optional filter
+ * in sweep-filters.ts is sent and checked for its effect.
  *
  * The cases are made from the server's own `tools/list`, so a first session
  * lists the tools while the file is collected and closes at once; the cases
@@ -147,6 +149,11 @@ describe.skipIf(swept === null)('every read-only tool against a real TrueNAS sys
         if ('failure' in checked) {
           outcomes.push({ tool: tool.name, status: 'FAIL', reason: checked.failure });
           expect.fail(`${tool.name}: ${checked.failure}`);
+        }
+        const wrong = checkValue(tool.name, checked.value);
+        if (wrong !== null) {
+          outcomes.push({ tool: tool.name, status: 'FAIL', reason: wrong });
+          expect.fail(`${tool.name}: ${wrong}`);
         }
         outcomes.push({ tool: tool.name, status: 'PASS' });
         passed.set(tool.name, checked.value);

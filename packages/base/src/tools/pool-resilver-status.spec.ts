@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { Role } from '@/interfaces';
-import { fakeSystem } from '@/testing/fake-systems';
+import { fakeSystem, wireDate } from '@/testing/fake-systems';
 import { poolResilverConfig, poolResilverStatus, scrubHistory } from '@/tools/index';
 
 describe('pool_resilver_status', () => {
@@ -8,7 +8,7 @@ describe('pool_resilver_status', () => {
   const scan = (over: Record<string, unknown> = {}) => ({
     function: 'RESILVER',
     state: 'SCANNING',
-    start_time: '2026-11-29T10:00:00+00:00',
+    start_time: wireDate('2026-11-29T10:00:00Z'),
     end_time: null,
     percentage: 42.5,
     bytes_to_process: 4000000000000,
@@ -68,7 +68,7 @@ describe('pool_resilver_status', () => {
       {
         pool: 'tank',
         state: 'SCANNING',
-        started_at: '2026-11-29T10:00:00+00:00',
+        started_at: '2026-11-29T10:00:00.000Z',
         finished_at: null,
         duration_seconds: null,
         errors: 0,
@@ -89,7 +89,7 @@ describe('pool_resilver_status', () => {
       pool({
         scan: scan({
           state: 'FINISHED',
-          end_time: '2026-11-29T13:30:00+00:00',
+          end_time: wireDate('2026-11-29T13:30:00Z'),
           percentage: 100,
           bytes_processed: 4000000000000,
           bytes_issued: 4000000000000,
@@ -101,8 +101,8 @@ describe('pool_resilver_status', () => {
     expect(result).toEqual({
       pool: 'tank',
       state: 'FINISHED',
-      started_at: '2026-11-29T10:00:00+00:00',
-      finished_at: '2026-11-29T13:30:00+00:00',
+      started_at: '2026-11-29T10:00:00.000Z',
+      finished_at: '2026-11-29T13:30:00.000Z',
       duration_seconds: 12600,
       errors: 2,
       percentage: 100,
@@ -116,7 +116,7 @@ describe('pool_resilver_status', () => {
   it('reports a canceled resilver as CANCELED, with where it got to', async () => {
     const [result] = await read(
       pool({
-        scan: scan({ state: 'CANCELED', end_time: '2026-11-29T10:30:00+00:00', percentage: 12 }),
+        scan: scan({ state: 'CANCELED', end_time: wireDate('2026-11-29T10:30:00Z'), percentage: 12 }),
       }),
     );
     expect(result['state']).toBe('CANCELED');
@@ -128,7 +128,7 @@ describe('pool_resilver_status', () => {
   it('reports a paused resilver as PAUSED, with no live estimate', async () => {
     // ZFS keeps a paused scan's state at SCANNING with the time it paused.
     const [result] = await read(
-      pool({ scan: scan({ pause: '2026-11-29T11:00:00+00:00' }) }),
+      pool({ scan: scan({ pause: wireDate('2026-11-29T11:00:00Z') }) }),
     );
     expect(result['state']).toBe('PAUSED');
     expect(result['percentage']).toBe(42.5);
@@ -199,7 +199,7 @@ describe('pool_resilver_status', () => {
     expect(result).toEqual({
       pool: 'tank',
       state: null,
-      started_at: '2026-11-29T10:00:00+00:00',
+      started_at: '2026-11-29T10:00:00.000Z',
       finished_at: null,
       duration_seconds: null,
       errors: null,
@@ -211,6 +211,30 @@ describe('pool_resilver_status', () => {
     });
     expect(Object.keys(result)).toContain('percentage');
     expect(Object.keys(result)).toContain('total_secs_left');
+  });
+
+  it('reads the times off the envelope the system sends on a real resilver', async () => {
+    // A running resilver's scan as `pool.query` answered it on a real system.
+    const [result] = await read(
+      pool({ scan: scan({ start_time: { $date: 1795976928000 }, end_time: null }) }),
+    );
+    expect(result).toMatchObject({
+      state: 'SCANNING',
+      started_at: new Date(1795976928000).toISOString(),
+      finished_at: null,
+      duration_seconds: null,
+    });
+  });
+
+  it('nulls a time it cannot read rather than passing it through', async () => {
+    const results = await read(
+      pool({ name: 'string', scan: scan({ start_time: '2026-11-29T10:00:00+00:00' }) }),
+      pool({ name: 'malformed', scan: scan({ end_time: { $date: 'later' }, state: 'FINISHED' }) }),
+    );
+    expect(results.map((p) => [p['pool'], p['started_at'], p['finished_at'], p['duration_seconds']])).toEqual([
+      ['string', null, null, null],
+      ['malformed', '2026-11-29T10:00:00.000Z', null, null],
+    ]);
   });
 
   it('nulls a counter or a time that is not the type it should be', async () => {

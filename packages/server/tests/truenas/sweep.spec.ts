@@ -11,6 +11,7 @@ import {
   sweepOrder,
 } from './sweep';
 import { FILTER_CASES, filterArguments, filterCaseName, type FilterCase } from './sweep-filters';
+import { checkValue } from './sweep-values';
 
 function tool(name: string, readOnly: boolean, required: string[] = []): Tool {
   return {
@@ -186,6 +187,27 @@ describe('checkResult', () => {
     expect(checkResult(other, 'tier4', false)).toMatchObject({
       failure: expect.stringContaining('not for tier4') as unknown,
     });
+  });
+});
+
+describe('checkValue', () => {
+  const finished = { pool: 'tank', started_at: '2026-11-29T10:00:00.000Z', finished_at: '2026-11-29T20:08:37.000Z' };
+
+  it.each(['storage_scrub_history', 'pool_resilver_status'])(
+    '%s passes a scan time that is a timestamp or null, and fails one that is not',
+    (tool) => {
+      expect(checkValue(tool, [finished, { pool: 'new', started_at: null, finished_at: null }])).toBeNull();
+      expect(checkValue(tool, [{ ...finished, started_at: { $date: 1795932003000 } }])).toBe(
+        'pool tank\'s started_at is {"$date":1795932003000}, not a timestamp or null',
+      );
+      expect(checkValue(tool, [{ ...finished, finished_at: 'soon' }])).toContain("finished_at is \"soon\"");
+      expect(checkValue(tool, [{ pool: 'tank', finished_at: null }])).toContain('started_at is undefined');
+      expect(checkValue(tool, {})).toBe('not a list: {}');
+    },
+  );
+
+  it('judges no value of a tool it has no check for', () => {
+    expect(checkValue('system_info', { started_at: { $date: 1 } })).toBeNull();
   });
 });
 

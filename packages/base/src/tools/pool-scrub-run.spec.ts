@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { concat, EMPTY, NEVER, Observable, of, throwError } from 'rxjs';
 import { Role } from '@/interfaces';
 import { PlanStep, SystemHandle, ToolContext } from '@/catalog/tool';
+import { wireDate } from '@/testing/fake-systems';
 import { poolScrubRun, scrubHistory } from '@/tools/index';
 
 describe('pool_scrub_run', () => {
@@ -9,8 +10,8 @@ describe('pool_scrub_run', () => {
   const scanOf = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
     function: 'SCRUB',
     state: 'FINISHED',
-    start_time: '2026-10-01T00:00:00Z',
-    end_time: '2026-10-01T02:00:00Z',
+    start_time: wireDate('2026-10-01T00:00:00Z'),
+    end_time: wireDate('2026-10-01T02:00:00Z'),
     errors: 0,
     pause: null,
     ...over,
@@ -191,7 +192,7 @@ describe('pool_scrub_run', () => {
     });
 
     it('reads a paused scrub as PAUSED, the way storage_scrub_history does', async () => {
-      const text = await planText([pool({ scan: scanOf({ state: 'SCANNING', pause: '2026-10-01T01:00:00Z' }) })]);
+      const text = await planText([pool({ scan: scanOf({ state: 'SCANNING', pause: wireDate('2026-10-01T01:00:00Z') }) })]);
       expect(text).toContain('read as `PAUSED`');
     });
 
@@ -253,7 +254,7 @@ describe('pool_scrub_run', () => {
         scrub_read_error: null,
         scrub: {
           state: 'CANCELED',
-          started_at: '2026-10-01T00:00:00Z',
+          started_at: '2026-10-01T00:00:00.000Z',
           finished_at: null,
           duration_seconds: null,
           errors: 0,
@@ -272,6 +273,15 @@ describe('pool_scrub_run', () => {
         error: null,
         finished_at: '2025-08-24T01:46:40.000Z',
         watch_error: null,
+      });
+    });
+
+    it("reports a scrub time it cannot read as null, not as the system's value", async () => {
+      const { ctx } = jobSystem({
+        reads: [{ rows: [pool({ scan: scanOf({ start_time: '2026-10-01T00:00:00Z', end_time: { $date: null } }) })] }],
+      });
+      expect(await poolScrubRun.execute(ctx, startArgs)).toMatchObject({
+        scrub: { started_at: null, finished_at: null, duration_seconds: null },
       });
     });
 
