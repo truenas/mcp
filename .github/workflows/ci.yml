@@ -38,3 +38,91 @@ jobs:
       - run: yarn test:coverage
       # The server's tier 2 runs against dist/, so it must come after build.
       - run: yarn test:dist
+
+  # semantic-release cuts the release from the Conventional Commit subjects
+  # merged since the last tag (squash-merge makes each one a PR title), with
+  # its config and `yarn release`. It runs only on a push to main, after
+  # every verify leg passes. The concurrency above never cancels a release in
+  # progress there; a queued one gives way to a newer push, which releases
+  # its commits too.
+  #
+  # Until a semantic-release config exists (.releaserc.json, or any other
+  # form semantic-release reads) it does nothing. Until the NPM_TOKEN secret
+  # does (an npm token with publish rights on the @truenas scope, issued by
+  # IT), it only runs `yarn release --dry-run`, and fails nothing. That logs
+  # the version it would release only if the config's verifyConditions pass
+  # without NPM_TOKEN (they run first, even in a dry run); otherwise the
+  # step's log shows the failure. A secret can't be read in a job-level
+  # `if:`, hence the HAS_NPM_TOKEN env.
+  release:
+    name: release
+    needs: verify
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      # The tag and the GitHub release.
+      contents: write
+      # semantic-release/github comments on released issues and PRs.
+      issues: write
+      pull-requests: write
+      # npm provenance.
+      id-token: write
+    env:
+      HAS_NPM_TOKEN: ${{ secrets.NPM_TOKEN != '' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Every tag and commit since the last release.
+          fetch-depth: 0
+          # Keep the write token out of .git/config, where install scripts
+          # could read it; semantic-release pushes with GITHUB_TOKEN itself.
+          persist-credentials: false
+      # Sets HAS_RELEASE_CONFIG for the steps below.
+      - name: Report what this run releases
+        run: |
+          HAS_RELEASE_CONFIG=false
+          for f in .releaserc .releaserc.json .releaserc.yaml .releaserc.yml \
+                   .releaserc.js .releaserc.cjs .releaserc.mjs \
+                   release.config.js release.config.cjs release.config.mjs release.config.ts; do
+            [ -f "$f" ] && HAS_RELEASE_CONFIG=true
+          done
+          jq -e 'has("release")' package.json >/dev/null && HAS_RELEASE_CONFIG=true
+          echo "HAS_RELEASE_CONFIG=${HAS_RELEASE_CONFIG}" >> "$GITHUB_ENV"
+          if [ "$HAS_RELEASE_CONFIG" != 'true' ]; then
+            echo "::notice::No semantic-release config on main yet, so nothing is released."
+          elif [ "$HAS_NPM_TOKEN" != 'true' ]; then
+            echo "::notice::Releases are off until the NPM_TOKEN secret exists; this run is a dry run that publishes nothing."
+          fi
+      - if: env.HAS_RELEASE_CONFIG == 'true'
+        run: corepack enable
+      - if: env.HAS_RELEASE_CONFIG == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: yarn
+      # No dependency build scripts, which would run with this job's OIDC
+      # token in reach; `yarn build` doesn't need them.
+      - if: env.HAS_RELEASE_CONFIG == 'true'
+        run: yarn install --immutable --mode=skip-build
+      - if: env.HAS_RELEASE_CONFIG == 'true'
+        run: yarn build
+      # Informational only: a dry run that can't finish without a token must
+      # not turn main red.
+      - name: Dry run
+        if: env.HAS_RELEASE_CONFIG == 'true' && env.HAS_NPM_TOKEN != 'true'
+        continue-on-error: true
+        run: yarn release --dry-run
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # Yarn reads the token as YARN_NPM_AUTH_TOKEN and prefers it to any other
+      # credential, so the job's OIDC token only signs provenance.
+      - name: Release
+        if: env.HAS_RELEASE_CONFIG == 'true' && env.HAS_NPM_TOKEN == 'true'
+        run: yarn release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+          YARN_NPM_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          # Yarn's npmPublishProvenance, and npm's own for a publish through npm.
+          YARN_NPM_PUBLISH_PROVENANCE: 'true'
+          NPM_CONFIG_PROVENANCE: 'true'

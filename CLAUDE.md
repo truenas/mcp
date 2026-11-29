@@ -35,7 +35,7 @@ every change.
 ```
 package.json              the root scripts; each runs across both workspaces
 .changeset/               pending changesets; config.json puts both packages in one fixed group
-.github/workflows/        ci.yml (the gate), pr-title.yml, claude.yml (review), nightly-hosts.yml, release.yml
+.github/workflows/        ci.yml (the gate and the release job), pr-title.yml, claude.yml (review), nightly-hosts.yml
 .claude/review-prompt.md  what the Claude Review check is told to look for, per package
 RELEASING.md              changesets and cutting a release
 packages/base/            the core; see its CLAUDE.md

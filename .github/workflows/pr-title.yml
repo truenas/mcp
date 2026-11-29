@@ -5,8 +5,9 @@ name: PR Title
 # repo already use (e.g. "TNC-2201 / v2.1 / test: ..."). The check itself
 # lives in iXsystems/ux-github-workflows as pr-title.yml.
 #
-# This repo has no semantic-release, so the gate is title hygiene only. If
-# one is ever added, its .releaserc.json parserOpts.headerPattern /
+# Squash-merge makes the title the commit subject on main, and semantic-release
+# (the release job in ci.yml) versions from those subjects, so the title's type
+# decides what ships. .releaserc.json's parserOpts.headerPattern /
 # breakingHeaderPattern must equal the pattern documented in the shared
 # workflow's header — a title this gate accepts has to parse there to the
 # same type, or a green merge quietly publishes nothing.
