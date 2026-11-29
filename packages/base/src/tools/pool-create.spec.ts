@@ -36,6 +36,9 @@ describe('pool_create', () => {
     };
   };
 
+  /** A topology node's error counters where its row carried no `stats`, as `createdRow`'s do not. */
+  const noCounts = { read_errors: null, write_errors: null, checksum_errors: null };
+
   /** A disk as `disk.details` lists it among the unused. */
   const unusedRow = (name: string, over: Record<string, unknown> = {}): Record<string, unknown> => ({
     name,
@@ -578,9 +581,10 @@ describe('pool_create', () => {
               type: 'MIRROR',
               status: 'ONLINE',
               disk: null,
+              ...noCounts,
               devices: [
-                { name: 'sdb1', type: 'DISK', status: 'ONLINE', disk: 'sdb', devices: [] },
-                { name: 'sdc1', type: 'DISK', status: 'ONLINE', disk: 'sdc', devices: [] },
+                { name: 'sdb1', type: 'DISK', status: 'ONLINE', disk: 'sdb', ...noCounts, devices: [] },
+                { name: 'sdc1', type: 'DISK', status: 'ONLINE', disk: 'sdc', ...noCounts, devices: [] },
               ],
             },
           ],

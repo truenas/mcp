@@ -27,7 +27,8 @@ import { describeSchedule } from '@/tools/schedule';
  *
  * Topology nodes go through an allowlist: a raw node carries I/O statistics,
  * a GUID and device paths on every node, so a 24-bay system's tree passed
- * through would dwarf every other response in the catalog.
+ * through would dwarf every other response in the catalog. Of the statistics
+ * only the three error counters are kept.
  */
 
 /**
@@ -43,6 +44,7 @@ interface TopologyNode {
   type?: string;
   status?: string;
   disk?: string | null;
+  stats?: unknown;
   children?: TopologyNode[];
 }
 
@@ -51,6 +53,9 @@ interface TopologyDevice {
   type: string | null;
   status: string | null;
   disk: string | null;
+  read_errors: number | null;
+  write_errors: number | null;
+  checksum_errors: number | null;
   devices: TopologyDevice[];
 }
 
@@ -62,6 +67,7 @@ interface TopologyDevice {
 const orNull = (value: string | null | undefined): string | null => value ?? null;
 
 function mapNode(node: TopologyNode): TopologyDevice {
+  const stats = recordOrNull(node.stats);
   return {
     name: orNull(node.name),
     // A stripe vdev and a mirror member are both type DISK; depth separates them.
@@ -71,6 +77,10 @@ function mapNode(node: TopologyNode): TopologyDevice {
     // `unavail_disk` instead; that block is dropped, so such a device is
     // located by its position in the tree.
     disk: orNull(node.disk),
+    // Null rather than 0 where unread: a zero would say the device is clean.
+    read_errors: numberOrNull(stats?.['read_errors']),
+    write_errors: numberOrNull(stats?.['write_errors']),
+    checksum_errors: numberOrNull(stats?.['checksum_errors']),
     // Nested: a `replacing` vdev holds the outgoing and incoming disks, and
     // flattening would present them as peers of the mirror they sit under.
     devices: (node.children ?? []).map(mapNode),
@@ -92,6 +102,21 @@ function vdevsOf(topology: unknown) {
     })),
   );
 }
+
+const TOPOLOGY_GUIDANCE =
+  '`read_errors`, `write_errors` and `checksum_errors` are the error counters ZFS keeps ' +
+  'for each vdev and device, the READ, WRITE and CKSUM columns of `zpool status`, ' +
+  'reported as sent and not recomputed. A group vdev (a mirror, a raidz) carries counts ' +
+  'of its own, as its line in `zpool status` does. A non-zero `checksum_errors` is a ' +
+  'device returning data that does not match its checksum, whatever its `status` says; ' +
+  'a non-zero `read_errors` or `write_errors` is I/O the device failed. The counts ' +
+  'accumulate from ordinary reads and from scrubs and are cleared by `zpool clear` or a ' +
+  'reboot, so they cover the time since then, not the life of the device. ALL ZEROS IS ' +
+  'NOT VERIFIED DATA: only blocks read since the counts were cleared can have been ' +
+  'counted, so a pool not scrubbed since then can show zeros over blocks never checked, ' +
+  'and `storage_scrub_history` says when its last scrub ran. Each count is null where ' +
+  'the system sent nothing this tool could read as a number, which is not zero: the ' +
+  'count is unknown, not clean.';
 
 export const poolTopology: ReadOnlyTool = {
   name: 'storage_pool_topology',
@@ -115,7 +140,13 @@ export const poolTopology: ReadOnlyTool = {
     'slot; there is simply no disk left to name, so it cannot be matched ' +
     'against `disks_list`. `devices` nests: a mirror lists its ' +
     'members, and a member being replaced lists the outgoing and incoming ' +
-    'disks beneath it.',
+    'disks beneath it. Each vdev and device also carries `read_errors`, ' +
+    '`write_errors` and `checksum_errors`, the READ, WRITE and CKSUM counts ' +
+    '`zpool status` shows: a device can stay ONLINE while returning bad data, ' +
+    'and a non-zero `checksum_errors` is what names it. Zero counts are not ' +
+    'verified data, because a pool not scrubbed recently can show them over ' +
+    'blocks never checked; read `storage_scrub_history` alongside them.',
+  resultGuidance: TOPOLOGY_GUIDANCE,
   inputSchema: { type: 'object', properties: {} },
   requiredRole: Role.ReadOnly,
   mutating: false,

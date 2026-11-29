@@ -16,6 +16,9 @@ interface MappedDevice {
   type: string | null;
   status: string | null;
   disk: string | null;
+  read_errors: number | null;
+  write_errors: number | null;
+  checksum_errors: number | null;
   devices: MappedDevice[];
 }
 interface MappedVdev extends MappedDevice {
@@ -55,6 +58,15 @@ describe('storage_pool_topology', () => {
     disk: 'sda',
     unavail_disk: null,
     ...over,
+  });
+
+  /** The error counters `node`'s `stats` carries, as the tool reports them. */
+  const clean = { read_errors: 0, write_errors: 0, checksum_errors: 0 };
+
+  /** `node`'s `stats` with the given counters in place of its zeros. */
+  const statsWith = (counters: Record<string, unknown>) => ({
+    ...(node({}).stats as Record<string, unknown>),
+    ...counters,
   });
 
   /** A vdev that groups devices: no disk of its own, members underneath. */
@@ -118,9 +130,10 @@ describe('storage_pool_topology', () => {
             type: 'MIRROR',
             status: 'ONLINE',
             disk: null,
+            ...clean,
             devices: [
-              { name: 'sda2', type: 'DISK', status: 'ONLINE', disk: 'sda', devices: [] },
-              { name: 'sdb2', type: 'DISK', status: 'ONLINE', disk: 'sdb', devices: [] },
+              { name: 'sda2', type: 'DISK', status: 'ONLINE', disk: 'sda', ...clean, devices: [] },
+              { name: 'sdb2', type: 'DISK', status: 'ONLINE', disk: 'sdb', ...clean, devices: [] },
             ],
           },
         ],
@@ -185,7 +198,7 @@ describe('storage_pool_topology', () => {
     expect(result.status).toBe('DEGRADED');
     const failed = result.vdevs.flatMap((v) => v.devices).filter((d) => d.status !== 'ONLINE');
     expect(failed).toEqual([
-      { name: 'sdf2', type: 'DISK', status: 'FAULTED', disk: 'sdf', devices: [] },
+      { name: 'sdf2', type: 'DISK', status: 'FAULTED', disk: 'sdf', ...clean, devices: [] },
     ]);
   });
 
@@ -222,8 +235,8 @@ describe('storage_pool_topology', () => {
     const [result] = (await poolTopology.handler(ctx, {})) as MappedPool[];
     const [mirror] = result.vdevs;
     expect(mirror.devices).toEqual([
-      { name: 'sdf2', type: 'DISK', status: 'REMOVED', disk: null, devices: [] },
-      { name: 'sdg2', type: 'DISK', status: 'UNAVAIL', disk: null, devices: [] },
+      { name: 'sdf2', type: 'DISK', status: 'REMOVED', disk: null, ...clean, devices: [] },
+      { name: 'sdg2', type: 'DISK', status: 'UNAVAIL', disk: null, ...clean, devices: [] },
     ]);
     // Expecting null above is what enforces the normalization: `toEqual` reads
     // an absent key and an undefined one alike, so a `disk` that stopped being
@@ -299,8 +312,9 @@ describe('storage_pool_topology', () => {
     // roles it names, not the payload's own keys.
     expect(vdevs.map((v) => v.category)).toEqual(['data']);
     const [vdev] = vdevs;
-    expect(Object.keys(vdev)).toEqual(['category', 'name', 'type', 'status', 'disk', 'devices']);
-    expect(Object.keys(vdev.devices[0])).toEqual(['name', 'type', 'status', 'disk', 'devices']);
+    const fields = ['name', 'type', 'status', 'disk', 'read_errors', 'write_errors', 'checksum_errors'];
+    expect(Object.keys(vdev)).toEqual(['category', ...fields, 'devices']);
+    expect(Object.keys(vdev.devices[0])).toEqual([...fields, 'devices']);
   });
 
   it('reports a pool with no topology, and one whose keys are absent', async () => {
@@ -332,6 +346,7 @@ describe('storage_pool_topology', () => {
             type: 'DISK',
             status: null,
             disk: 'sda',
+            ...clean,
             devices: [],
           },
         ],
@@ -342,6 +357,87 @@ describe('storage_pool_topology', () => {
     // an unnormalized field fails against that null. This restates it in the
     // terms the caller sees — the key is present in the response object.
     expect(Object.keys(results[1].vdevs[0])).toContain('status');
+  });
+
+  it('reports the error counters on the mirror and on each member, as sent', async () => {
+    // The device behind the bad data is ONLINE: only its counters name it.
+    const { ctx, query } = fakeSystem({
+      ['pool.query']: [
+        pool(
+          topologyOf({
+            data: [
+              group({
+                name: 'mirror-0',
+                stats: statsWith({ checksum_errors: 2 }),
+                children: [
+                  node({ name: 'sda2', disk: 'sda' }),
+                  node({
+                    name: 'sdb2',
+                    disk: 'sdb',
+                    stats: statsWith({ read_errors: 3, write_errors: 1, checksum_errors: 147 }),
+                  }),
+                ],
+              }),
+            ],
+          }),
+        ),
+      ],
+    });
+    const [result] = (await poolTopology.handler(ctx, {})) as MappedPool[];
+    const [mirror] = result.vdevs;
+    expect([mirror.read_errors, mirror.write_errors, mirror.checksum_errors]).toEqual([0, 0, 2]);
+    expect(mirror.devices).toEqual([
+      { name: 'sda2', type: 'DISK', status: 'ONLINE', disk: 'sda', ...clean, devices: [] },
+      {
+        name: 'sdb2',
+        type: 'DISK',
+        status: 'ONLINE',
+        disk: 'sdb',
+        read_errors: 3,
+        write_errors: 1,
+        checksum_errors: 147,
+        devices: [],
+      },
+    ]);
+    expect(query.mock.calls).toEqual([['pool.query']]);
+  });
+
+  it('reads a counter that is missing or not a number as null, never 0', async () => {
+    // A null is an unknown count; a 0 would say the device is clean.
+    const { ctx } = fakeSystem({
+      ['pool.query']: [
+        pool(
+          topologyOf({
+            data: [
+              group({
+                name: 'mirror-0',
+                stats: null,
+                children: [
+                  without('stats', node({ name: 'sda2', disk: 'sda' })),
+                  node({
+                    name: 'sdb2',
+                    disk: 'sdb',
+                    stats: statsWith({ read_errors: '3', write_errors: Number.NaN, checksum_errors: undefined }),
+                  }),
+                  node({ name: 'sdc2', disk: 'sdc', stats: [0, 0, 0] }),
+                ],
+              }),
+            ],
+          }),
+        ),
+      ],
+    });
+    const [result] = (await poolTopology.handler(ctx, {})) as MappedPool[];
+    const [mirror] = result.vdevs;
+    const unread = { read_errors: null, write_errors: null, checksum_errors: null };
+    expect(mirror).toMatchObject(unread);
+    expect(mirror.devices.map((d) => [d.read_errors, d.write_errors, d.checksum_errors])).toEqual([
+      [null, null, null],
+      [null, null, null],
+      [null, null, null],
+    ]);
+    // The keys are there, holding null, rather than absent.
+    expect(Object.keys(mirror.devices[0])).toContain('checksum_errors');
   });
 
   it('returns [] for a system with no pools', async () => {
