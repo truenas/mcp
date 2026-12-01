@@ -1,0 +1,418 @@
+/**
+ * Adding one system to the config: its name, hosts, certificate pin and
+ * credential. The credential is an API key pasted in, or one created on the
+ * user's behalf after logging in with their password, which is never stored.
+ * Every question goes through the {@link EnrollIo} callbacks, so a runtime
+ * tool that adds a system can share these steps with `init`.
+ */
+
+import { hostname } from 'node:os';
+import {
+  assertValidSystemName,
+  defaultClientFactory,
+  hostProblem,
+  type ClientFactory,
+  type SystemSpec,
+} from '@truenas/mcp-base';
+import { firstValueFrom } from 'rxjs';
+import { askPin, type CertificateReader, type PinStepIo } from '@/certificate';
+import { installPins } from '@/pinning';
+import { openPasswordSession, type PasswordSession, type SessionOpener } from '@/password-session';
+
+export interface AskOptions {
+  def?: string;
+  /** Default true; false lets an empty answer through as ''. */
+  required?: boolean;
+  /** Mask the echo while typing (passwords, API keys). */
+  secret?: boolean;
+  /** Returns a problem description to re-prompt with, or undefined if valid. */
+  validate?: (value: string) => string | undefined;
+}
+
+export interface EnrollIo extends PinStepIo {
+  ask(question: string, options?: AskOptions): Promise<string>;
+}
+
+/** The on-disk shape of a system (parseConfig's input), not the parsed SystemSpec. */
+export interface SystemEntry {
+  name: string;
+  host?: string;
+  hostnames?: string[];
+  username: string;
+  apiKey: string;
+  tlsFingerprint?: string;
+}
+
+/** A system as connected to, with its pin. */
+type PinnedSpec = SystemSpec & { tlsFingerprint?: string };
+
+/** A key created here, kept so a later failure can delete it. */
+export interface CreatedKey {
+  id: number;
+  name: string;
+  /** As the create answered it, when it did. */
+  keyhash?: string;
+  spec: PinnedSpec;
+}
+
+export interface Enrolled {
+  entry: SystemEntry;
+  /** Neither trusted by this machine nor pinned. */
+  unverified: boolean;
+  created?: CreatedKey;
+}
+
+export interface EnrollOptions {
+  /** A name another system already uses. */
+  taken(name: string): boolean;
+  /** The name offered when the answer is empty. */
+  defaultName?: string;
+  readCertificate?: CertificateReader;
+  /** Logs in with the new key to prove it; defaults to the core's factory. */
+  clientFactory?: ClientFactory;
+  openSession?: SessionOpener;
+  /** Named in the key's name; defaults to this machine's host name. */
+  localHostname?: string;
+  /**
+   * Keys created earlier in the same run, never replaced: two entries can be
+   * one system reached by two hosts.
+   */
+  keepKeys?: readonly KeptKey[];
+  /** Cap on each connection the password path opens, default 10s. */
+  timeoutMs?: number;
+}
+
+/** A network step of the password path failed; the user is offered the paste path. */
+class EnrollmentFailure extends Error {}
+
+/** Races `work` against a timer; a result arriving late is handed to `onLate`. */
+async function within<T>(
+  work: Promise<T>,
+  timeoutMs: number,
+  what: string,
+  onLate: (late: T) => void = () => undefined,
+): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          void work.then(onLate, () => undefined);
+          reject(new Error(`${what}: no answer within ${timeoutMs / 1000}s`));
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** Cuts every secret out of a message before it is shown. */
+function redact(text: string, secrets: readonly string[]): string {
+  return secrets.reduce((result, secret) => (secret ? result.replaceAll(secret, '[redacted]') : result), text);
+}
+
+/** Runs a network step, turning its failure into an {@link EnrollmentFailure}. */
+async function net<T>(work: () => Promise<T>): Promise<T> {
+  try {
+    return await work();
+  } catch (error) {
+    throw new EnrollmentFailure(messageOf(error));
+  }
+}
+
+function splitHosts(value: string): string[] {
+  return value
+    .split(',')
+    .map((host) => host.trim())
+    .filter((host) => host !== '');
+}
+
+async function askName(io: EnrollIo, options: EnrollOptions): Promise<string> {
+  return io.ask('  Name (how the LLM will refer to it)', {
+    ...(options.defaultName !== undefined ? { def: options.defaultName } : {}),
+    validate: (value) => {
+      try {
+        assertValidSystemName(value);
+      } catch (error) {
+        return messageOf(error);
+      }
+      return options.taken(value) ? `"${value}" is already used by another system in this config` : undefined;
+    },
+  });
+}
+
+/** Validated here so an answer like "," re-prompts rather than failing at the end. */
+async function askHosts(io: EnrollIo): Promise<string[]> {
+  return splitHosts(
+    await io.ask('  Host (comma-separate fallback hosts)', {
+      validate: (value) => {
+        const hosts = splitHosts(value);
+        if (hosts.length === 0) {
+          return 'At least one host is required';
+        }
+        return hosts.map(hostProblem).find((problem) => problem !== undefined);
+      },
+    }),
+  );
+}
+
+async function askPastedKey(io: EnrollIo): Promise<{ username: string; apiKey: string }> {
+  const username = await io.ask('  Username the API key belongs to', { def: 'truenas_admin' });
+  const apiKey = await io.ask('  API key (input masked)', { secret: true });
+  return { username, apiKey };
+}
+
+async function choosePasswordPath(io: EnrollIo, name: string): Promise<boolean> {
+  io.write(
+    `  How should truenas-mcp sign in to "${name}"?\n` +
+      '    1  Log in here with a username and password, and create an API key for that user\n' +
+      '    2  Paste an API key created in the TrueNAS web UI\n',
+  );
+  const choice = await io.ask('  Choice', {
+    def: '1',
+    validate: (value) => (value === '1' || value === '2' ? undefined : 'Answer 1 or 2'),
+  });
+  return choice === '1';
+}
+
+/**
+ * Logs in with a username and password, asking for a two-factor code when the
+ * system wants one. Answers the username, or undefined when the user gives up.
+ */
+async function logIn(
+  io: EnrollIo,
+  session: PasswordSession,
+  secrets: string[],
+): Promise<string | undefined> {
+  for (;;) {
+    const username = await io.ask('  Username to log in as', { def: 'truenas_admin' });
+    const password = await io.ask('  Password (input masked, not stored)', { secret: true });
+    secrets.push(password);
+    let answer = await net(() => session.login(username, password));
+    while (answer.kind === 'otp') {
+      const code = await io.ask('  Two-factor code', { secret: true });
+      answer = await net(() => session.loginWithOtp(code));
+      if (answer.kind === 'refused' && answer.retryOtp) {
+        io.write('  ✗ That code was refused.\n');
+        answer = { kind: 'otp' };
+      }
+    }
+    if (answer.kind === 'success') {
+      return username;
+    }
+    if (answer.kind === 'other') {
+      throw new EnrollmentFailure(`the login answered ${answer.responseType}`);
+    }
+    io.write('  ✗ The login was refused.\n');
+    if (!(await io.confirm('  Try again?', true))) {
+      return undefined;
+    }
+  }
+}
+
+export function keyName(localHostname: string): string {
+  return `truenas-mcp (${localHostname})`;
+}
+
+/** A key as `api_key.query` lists it; only these fields are read. */
+interface KeyRow {
+  id: number;
+  name: string;
+  username?: unknown;
+  keyhash?: unknown;
+}
+
+/** What identifies a created key in a later listing. */
+export type KeptKey = Pick<CreatedKey, 'id' | 'name' | 'keyhash'>;
+
+/**
+ * Whether a listed key is one in `keep`: by its hash, which no other key
+ * shares; by id and name where either side has no hash, which can also match
+ * another system's key and so only costs a suffix.
+ */
+function isKept(row: KeyRow, keep: readonly KeptKey[]): boolean {
+  return keep.some((kept) =>
+    kept.keyhash !== undefined && typeof row.keyhash === 'string'
+      ? kept.keyhash === row.keyhash
+      : kept.id === row.id && kept.name === row.name,
+  );
+}
+
+/**
+ * The name the new key takes, and the key it replaces: this user's key under
+ * the first name that is free or theirs. Middleware refuses a taken name. A
+ * key in `keep` is never replaced, only passed over.
+ */
+export function chooseKey(
+  rows: unknown,
+  base: string,
+  username: string,
+  keep: readonly KeptKey[] = [],
+): { name: string; replace?: number } {
+  if (!Array.isArray(rows)) {
+    throw new EnrollmentFailure('the list of API keys could not be read');
+  }
+  const keys = (rows as unknown[]).filter(
+    (row): row is KeyRow =>
+      typeof row === 'object' &&
+      row !== null &&
+      typeof (row as { id?: unknown }).id === 'number' &&
+      typeof (row as { name?: unknown }).name === 'string',
+  );
+  for (let n = 1; ; n++) {
+    const name = n === 1 ? base : `${base} #${n}`;
+    const row = keys.find((key) => key.name === name);
+    if (row === undefined) {
+      return { name };
+    }
+    if (row.username === username && !isKept(row, keep)) {
+      return { name, replace: row.id };
+    }
+  }
+}
+
+function keyOf(answer: unknown, name: string): { id: number; key: string; keyhash?: string } {
+  const { id, key, keyhash } = (answer ?? {}) as { id?: unknown; key?: unknown; keyhash?: unknown };
+  if (typeof id !== 'number' || typeof key !== 'string' || key === '') {
+    throw new EnrollmentFailure(`the system answered without the key for "${name}"`);
+  }
+  return { id, key, ...(typeof keyhash === 'string' ? { keyhash } : {}) };
+}
+
+function keyNotice(system: string, plan: { name: string; replace?: number }, username: string): string {
+  const what =
+    plan.replace === undefined
+      ? `An API key named "${plan.name}" will be created on "${system}" on your behalf`
+      : `The API key "${plan.name}" on "${system}" will be replaced on your behalf, and its\n` +
+        '  current value will stop working';
+  return (
+    `  ${what}. It belongs to "${username}" and carries every permission\n` +
+    `  "${username}" has: anyone holding it can do whatever that user can. It is written to\n` +
+    '  the config file; the password is not.\n'
+  );
+}
+
+/**
+ * The password path: log in, create (or replace) the user's key, and log in
+ * with it. Answers undefined when the user goes back to pasting a key. A key
+ * that fails its login is deleted before this returns.
+ */
+async function mintKey(
+  io: EnrollIo,
+  target: PinnedSpec,
+  options: EnrollOptions,
+): Promise<{ username: string; apiKey: string; created: CreatedKey } | undefined> {
+  const timeoutMs = options.timeoutMs ?? 10_000;
+  const secrets: string[] = [];
+  const pins = await installPins([target]);
+  let session: PasswordSession | undefined;
+  try {
+    const opening = (options.openSession ?? openPasswordSession)(target);
+    session = await net(() => within(opening, timeoutMs, `Connecting to "${target.name}"`, (late) => late.close()));
+    const username = await logIn(io, session, secrets);
+    if (username === undefined) {
+      return undefined;
+    }
+    const open = session;
+    const plan = chooseKey(
+      await net(() => open.keys()),
+      keyName(options.localHostname ?? hostname()),
+      username,
+      options.keepKeys,
+    );
+    io.write(keyNotice(target.name, plan, username));
+    if (!(await io.confirm('  Create the key?', true))) {
+      return undefined;
+    }
+    const answer = await net(() => (plan.replace === undefined ? open.create(plan.name, username) : open.reset(plan.replace)));
+    const { id, key, keyhash } = keyOf(answer, plan.name);
+    secrets.push(key);
+    const spec: PinnedSpec = { ...target, username, apiKey: key };
+    try {
+      const factory = pins.wrap(options.clientFactory ?? defaultClientFactory);
+      const client = await within(factory(spec), timeoutMs, 'Logging in with the new key', (late) => late.close());
+      client.close();
+    } catch (error) {
+      const removal = await open.remove(id).then(
+        () => 'it was deleted',
+        (failure: unknown) => `deleting it failed too (${messageOf(failure)}); delete key ${id} on the system's API Keys page`,
+      );
+      throw new EnrollmentFailure(`the new key "${plan.name}" did not log in (${messageOf(error)}), and ${removal}`);
+    }
+    io.write(`  ✓ Created API key "${plan.name}" for "${username}" and logged in with it.\n`);
+    return {
+      username,
+      apiKey: key,
+      created: { id, name: plan.name, ...(keyhash !== undefined ? { keyhash } : {}), spec },
+    };
+  } catch (error) {
+    if (!(error instanceof EnrollmentFailure)) {
+      throw error;
+    }
+    io.write(`  ✗ ${redact(error.message, secrets)}\n  Paste an API key instead.\n`);
+    return undefined;
+  } finally {
+    session?.close();
+    await pins.restore();
+  }
+}
+
+/** Asks for one system: its name, hosts, certificate pin and credential. */
+export async function enrollSystem(io: EnrollIo, options: EnrollOptions): Promise<Enrolled> {
+  const name = await askName(io, options);
+  const hostnames = await askHosts(io);
+  const pin = await askPin(name, hostnames, io, options.readCertificate);
+  const target: PinnedSpec = {
+    name,
+    hostnames,
+    username: '',
+    apiKey: '',
+    ...(pin.kind === 'pinned' ? { tlsFingerprint: pin.fingerprint } : {}),
+  };
+  let minted: Awaited<ReturnType<typeof mintKey>>;
+  if (pin.kind === 'unverified') {
+    io.write('  Logging in with a password needs a pinned or trusted certificate, so paste an API key.\n');
+  } else if (await choosePasswordPath(io, name)) {
+    minted = await mintKey(io, target, options);
+  }
+  const { username, apiKey } = minted ?? (await askPastedKey(io));
+  return {
+    entry: {
+      name,
+      ...(hostnames.length === 1 ? { host: hostnames[0] } : { hostnames }),
+      username,
+      apiKey,
+      ...(target.tlsFingerprint !== undefined ? { tlsFingerprint: target.tlsFingerprint } : {}),
+    },
+    unverified: pin.kind === 'unverified',
+    ...(minted ? { created: minted.created } : {}),
+  };
+}
+
+/** Deletes a key {@link enrollSystem} created, logging in with that key. */
+export async function deleteCreatedKey(
+  created: CreatedKey,
+  clientFactory: ClientFactory = defaultClientFactory,
+  timeoutMs = 10_000,
+): Promise<void> {
+  const pins = await installPins([created.spec]);
+  try {
+    const factory = pins.wrap(clientFactory);
+    const client = await within(factory(created.spec), timeoutMs, 'Logging in with the key', (late) => late.close());
+    try {
+      await within(firstValueFrom(client.api.call('api_key.delete', [created.id])), timeoutMs, 'Deleting the key');
+    } finally {
+      client.close();
+    }
+  } catch (error) {
+    throw new Error(redact(messageOf(error), [created.spec.apiKey]));
+  } finally {
+    await pins.restore();
+  }
+}

@@ -1,0 +1,389 @@
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
+import type { TrueNasApiClient } from '@truenas/api-client';
+import type { ClientFactory, SystemSpec } from '@truenas/mcp-base';
+import { of, throwError } from 'rxjs';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { CertificateReader, PresentedCertificate } from '@/certificate';
+import { chooseKey } from '@/enrollment';
+import { runInit, type InitOptions } from '@/init';
+import type { LoginAnswer, PasswordSession, SessionOpener } from '@/password-session';
+
+const PASSWORD = 'correct-horse-battery';
+const NEW_KEY = '7-NEWKEYNEWKEY';
+const RESET_KEY = '3-RESETRESET';
+const KEY_NAME = 'truenas-mcp (laptop)';
+
+let dir: string;
+let path: string;
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'tnmcp-enroll-'));
+  path = join(dir, 'config.json');
+});
+
+afterEach(() => {
+  rmSync(dir, { recursive: true, force: true });
+});
+
+const FINGERPRINT = Array.from({ length: 32 }, (_, i) => (i + 16).toString(16)).join(':').toUpperCase();
+const presented = (trusted: boolean): CertificateReader => () =>
+  Promise.resolve<PresentedCertificate>({
+    fingerprint: FINGERPRINT,
+    subject: 'truenas.local',
+    issuer: 'truenas.local',
+    validTo: 'Nov  7 00:00:00 2126 GMT',
+    trusted,
+  });
+
+/** A system's password session, answering logins from the lists given. */
+function fakeSession(script: { logins?: LoginAnswer[]; otps?: LoginAnswer[]; keys?: unknown } = {}) {
+  const logins = [...(script.logins ?? [])];
+  const otps = [...(script.otps ?? [])];
+  const session = {
+    login: vi.fn(() => Promise.resolve(logins.shift() ?? ({ kind: 'success' } as const))),
+    loginWithOtp: vi.fn(() => Promise.resolve(otps.shift() ?? ({ kind: 'success' } as const))),
+    keys: vi.fn(() => Promise.resolve('keys' in script ? script.keys : [])),
+    create: vi.fn((name: string) => Promise.resolve<unknown>({ id: 7, name, key: NEW_KEY, keyhash: 'hash-7' })),
+    reset: vi.fn((id: number) => Promise.resolve<unknown>({ id, key: RESET_KEY })),
+    remove: vi.fn(() => Promise.resolve<unknown>(true)),
+    close: vi.fn(),
+  } satisfies PasswordSession;
+  const open = vi.fn<SessionOpener>(() => Promise.resolve(session));
+  return { session, open };
+}
+
+/** A client factory that logs in with any key, and deletes as `deletes` answers. */
+function fakeFactory(deletes = () => of<unknown>(true)) {
+  const close = vi.fn();
+  const call = vi.fn(deletes);
+  const factory = vi.fn<ClientFactory>(() =>
+    Promise.resolve({ close, api: { call } } as unknown as TrueNasApiClient),
+  );
+  return { factory, close, call };
+}
+
+async function run(
+  answers: string[],
+  options: Partial<InitOptions> = {},
+): Promise<{ ok: boolean; transcript: string }> {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const chunks: Buffer[] = [];
+  output.on('data', (chunk: Buffer) => chunks.push(chunk));
+  input.end(answers.map((answer) => `${answer}\n`).join(''));
+  const ok = await runInit({
+    path,
+    input,
+    output,
+    readCertificate: presented(true),
+    localHostname: 'laptop',
+    ...options,
+  });
+  return { ok, transcript: Buffer.concat(chunks).toString() };
+}
+
+function written(): unknown {
+  return JSON.parse(readFileSync(path, 'utf8'));
+}
+
+// Trusted certificate: name, host, choose the password (default), username
+// (default), password, then the key's confirmation.
+const LOGIN = ['', 'nas.local', '', '', PASSWORD];
+// No more systems, not read-only, no audit log, skip verification.
+const REST = ['n', '', '', 'n'];
+
+describe('init with a password', () => {
+  it('creates a key for the user, logs in with it, and writes it', async () => {
+    const { session, open } = fakeSession();
+    const { factory, close } = fakeFactory();
+    const { ok, transcript } = await run([...LOGIN, '', ...REST], { openSession: open, clientFactory: factory });
+    expect(ok).toBe(true);
+    expect(written()).toEqual({
+      systems: [{ name: 'truenas', host: 'nas.local', username: 'truenas_admin', apiKey: NEW_KEY }],
+    });
+    expect(session.login).toHaveBeenCalledWith('truenas_admin', PASSWORD);
+    expect(session.create).toHaveBeenCalledWith(KEY_NAME, 'truenas_admin');
+    // The new key is proved by a login of its own.
+    expect(factory).toHaveBeenCalledWith(expect.objectContaining({ apiKey: NEW_KEY, username: 'truenas_admin' }));
+    expect(close).toHaveBeenCalled();
+    expect(session.close).toHaveBeenCalled();
+    expect(transcript).toContain(`An API key named "${KEY_NAME}" will be created on "truenas" on your behalf`);
+    expect(transcript).toContain('carries every permission');
+    expect(transcript).toContain(`✓ Created API key "${KEY_NAME}"`);
+    expect(transcript).not.toContain(PASSWORD);
+    expect(transcript).not.toContain(NEW_KEY);
+  });
+
+  it('logs in over the pinned certificate and keeps the pin', async () => {
+    const { open } = fakeSession();
+    const { factory } = fakeFactory();
+    // name, host, pin (default yes), then as LOGIN.
+    const { ok } = await run(['', 'nas.local', '', '', '', PASSWORD, '', ...REST], {
+      readCertificate: presented(false),
+      openSession: open,
+      clientFactory: factory,
+    });
+    expect(ok).toBe(true);
+    expect(open).toHaveBeenCalledWith(expect.objectContaining({ tlsFingerprint: FINGERPRINT }));
+    expect(written()).toMatchObject({ systems: [{ apiKey: NEW_KEY, tlsFingerprint: FINGERPRINT }] });
+  });
+
+  it('offers no password login without a pinned or trusted certificate', async () => {
+    const { open } = fakeSession();
+    // name, host, decline the pin, username, key, no more systems, not
+    // read-only, allow self-signed, no audit log, skip verification.
+    const { ok, transcript } = await run(['', 'nas.local', 'n', '', 'k', 'n', '', 'y', '', 'n'], {
+      readCertificate: presented(false),
+      openSession: open,
+    });
+    expect(ok).toBe(true);
+    expect(transcript).toContain('needs a pinned or trusted certificate');
+    expect(transcript).not.toContain('How should truenas-mcp sign in');
+    expect(open).not.toHaveBeenCalled();
+    expect(written()).toMatchObject({ systems: [{ apiKey: 'k' }], allowSelfSigned: true });
+  });
+
+  it('asks for a two-factor code, and again when one is refused', async () => {
+    const { session, open } = fakeSession({
+      logins: [{ kind: 'otp' }],
+      otps: [{ kind: 'refused', retryOtp: true }, { kind: 'success' }],
+    });
+    const { factory } = fakeFactory();
+    const { ok, transcript } = await run([...LOGIN, '111111', '222222', '', ...REST], {
+      openSession: open,
+      clientFactory: factory,
+    });
+    expect(ok).toBe(true);
+    expect(session.loginWithOtp.mock.calls).toEqual([['111111'], ['222222']]);
+    expect(transcript).toContain('That code was refused');
+    expect(written()).toMatchObject({ systems: [{ apiKey: NEW_KEY }] });
+  });
+
+  it('asks for the password again after a refused login', async () => {
+    const { session, open } = fakeSession({ logins: [{ kind: 'refused', retryOtp: false }] });
+    const { factory } = fakeFactory();
+    const { ok, transcript } = await run(
+      ['', 'nas.local', '', '', 'wrong', '', 'bob', PASSWORD, '', ...REST],
+      { openSession: open, clientFactory: factory },
+    );
+    expect(ok).toBe(true);
+    expect(transcript).toContain('The login was refused');
+    expect(session.login.mock.calls).toEqual([['truenas_admin', 'wrong'], ['bob', PASSWORD]]);
+    expect(session.create).toHaveBeenCalledWith(KEY_NAME, 'bob');
+  });
+
+  it('goes back to pasting a key when the user stops trying', async () => {
+    const { session, open } = fakeSession({ logins: [{ kind: 'refused', retryOtp: false }] });
+    const { ok } = await run([...LOGIN, 'n', '', 'pasted', ...REST], { openSession: open });
+    expect(ok).toBe(true);
+    expect(session.create).not.toHaveBeenCalled();
+    expect(written()).toMatchObject({ systems: [{ apiKey: 'pasted' }] });
+  });
+
+  it('creates nothing when the key is declined', async () => {
+    const { session, open } = fakeSession();
+    const { ok } = await run([...LOGIN, 'n', '', 'pasted', ...REST], { openSession: open });
+    expect(ok).toBe(true);
+    expect(session.create).not.toHaveBeenCalled();
+    expect(session.close).toHaveBeenCalled();
+    expect(written()).toMatchObject({ systems: [{ apiKey: 'pasted' }] });
+  });
+
+  it('replaces the key an earlier run created for the same user', async () => {
+    const { session, open } = fakeSession({
+      keys: [{ id: 3, name: KEY_NAME, username: 'truenas_admin' }],
+    });
+    const { factory } = fakeFactory();
+    const { ok, transcript } = await run([...LOGIN, '', ...REST], { openSession: open, clientFactory: factory });
+    expect(ok).toBe(true);
+    expect(session.reset).toHaveBeenCalledWith(3);
+    expect(session.create).not.toHaveBeenCalled();
+    expect(transcript).toContain(`The API key "${KEY_NAME}" on "truenas" will be replaced`);
+    expect(written()).toMatchObject({ systems: [{ apiKey: RESET_KEY }] });
+  });
+
+  const SECOND = ['nas2', '10.0.0.5', '', '', PASSWORD, ''];
+
+  it('never replaces a key created earlier in the same run, which may be the same system', async () => {
+    const { session, open } = fakeSession();
+    session.keys
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ id: 7, name: KEY_NAME, username: 'truenas_admin', keyhash: 'hash-7' }]);
+    const { factory } = fakeFactory();
+    const { ok } = await run([...LOGIN, '', 'y', ...SECOND, ...REST], { openSession: open, clientFactory: factory });
+    expect(ok).toBe(true);
+    expect(session.reset).not.toHaveBeenCalled();
+    expect(session.create.mock.calls).toEqual([
+      [KEY_NAME, 'truenas_admin'],
+      [`${KEY_NAME} #2`, 'truenas_admin'],
+    ]);
+  });
+
+  it("replaces another system's own earlier key under the name this run already used", async () => {
+    const { session, open } = fakeSession();
+    session.keys
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([{ id: 7, name: KEY_NAME, username: 'truenas_admin', keyhash: 'old-hash' }]);
+    const { factory } = fakeFactory();
+    const { ok } = await run([...LOGIN, '', 'y', ...SECOND, ...REST], { openSession: open, clientFactory: factory });
+    expect(ok).toBe(true);
+    expect(session.reset).toHaveBeenCalledWith(7);
+    expect(written()).toMatchObject({ systems: [{ apiKey: NEW_KEY }, { apiKey: RESET_KEY }] });
+  });
+
+  it.each([
+    ['the session answers something other than a list', { keys: null }, 'the list of API keys could not be read'],
+    ['the login answers EXPIRED', { logins: [{ kind: 'other', responseType: 'EXPIRED' }] }, 'the login answered EXPIRED'],
+  ] as const)('goes back to pasting a key when %s', async (_case, script, message) => {
+    const { session, open } = fakeSession(script as Parameters<typeof fakeSession>[0]);
+    const { ok, transcript } = await run([...LOGIN, '', 'pasted', ...REST], { openSession: open });
+    expect(ok).toBe(true);
+    expect(transcript).toContain(`✗ ${message}`);
+    expect(session.create).not.toHaveBeenCalled();
+    expect(written()).toMatchObject({ systems: [{ apiKey: 'pasted' }] });
+  });
+
+  it('goes back to pasting a key when the key arrives without its secret', async () => {
+    const { session, open } = fakeSession();
+    session.create.mockResolvedValue({ id: 7 });
+    const { ok, transcript } = await run([...LOGIN, '', '', 'pasted', ...REST], { openSession: open });
+    expect(ok).toBe(true);
+    expect(transcript).toContain(`the system answered without the key for "${KEY_NAME}"`);
+  });
+
+  it('gives up on a system that does not answer, naming it', async () => {
+    const open = vi.fn<SessionOpener>(() => new Promise(() => undefined));
+    const { ok, transcript } = await run(['', 'nas.local', '', '', 'pasted', ...REST], {
+      openSession: open,
+      verifyTimeoutMs: 50,
+    });
+    expect(ok).toBe(true);
+    expect(transcript).toContain('Connecting to "truenas": no answer within 0.05s');
+    expect(written()).toMatchObject({ systems: [{ apiKey: 'pasted' }] });
+  });
+
+  it('deletes a new key that cannot log in, and says so without the secrets', async () => {
+    const { session, open } = fakeSession();
+    const factory = vi.fn<ClientFactory>(() => Promise.reject(new Error(`refused ${NEW_KEY}`)));
+    const { ok, transcript } = await run([...LOGIN, '', '', 'pasted', ...REST], {
+      openSession: open,
+      clientFactory: factory,
+    });
+    expect(ok).toBe(true);
+    expect(session.remove).toHaveBeenCalledWith(7);
+    expect(transcript).toContain(`the new key "${KEY_NAME}" did not log in`);
+    expect(transcript).toContain('it was deleted');
+    expect(transcript).not.toContain(NEW_KEY);
+    expect(written()).toMatchObject({ systems: [{ apiKey: 'pasted' }] });
+  });
+
+  it('names the key to delete by hand when deleting a failed one fails too', async () => {
+    const { session, open } = fakeSession();
+    session.remove.mockRejectedValue(new Error('not allowed'));
+    const factory = vi.fn<ClientFactory>(() => Promise.reject(new Error('refused')));
+    const { transcript } = await run([...LOGIN, '', '', 'pasted', ...REST], {
+      openSession: open,
+      clientFactory: factory,
+    });
+    expect(transcript).toContain("deleting it failed too (not allowed); delete key 7 on the system's API Keys page");
+  });
+
+  it('deletes the key it created when input ends before the config is written', async () => {
+    const { open } = fakeSession();
+    const { factory, call, close } = fakeFactory();
+    const { ok, transcript } = await run([...LOGIN, ''], { openSession: open, clientFactory: factory });
+    expect(ok).toBe(false);
+    expect(call).toHaveBeenCalledWith('api_key.delete', [7]);
+    expect(close).toHaveBeenCalled();
+    expect(transcript).toContain(`Deleted the API key "${KEY_NAME}" created on "truenas"`);
+    expect(() => written()).toThrow();
+  });
+
+  it('names a key it could not delete after an aborted run, without the key', async () => {
+    const { open } = fakeSession();
+    const { factory } = fakeFactory(() => throwError(() => new Error(`denied for ${NEW_KEY}`)));
+    const { ok, transcript } = await run([...LOGIN, ''], { openSession: open, clientFactory: factory });
+    expect(ok).toBe(false);
+    expect(transcript).toContain(`✗ Could not delete the API key "${KEY_NAME}" (id 7) created on "truenas"`);
+    expect(transcript).toContain("Delete it on the system's API Keys page");
+    expect(transcript).not.toContain(NEW_KEY);
+  });
+
+  it('keeps the key when the config was written and a later step fails', async () => {
+    const { open } = fakeSession();
+    const { factory, call } = fakeFactory();
+    let logins = 0;
+    const failingLater: ClientFactory = (spec: SystemSpec) => (++logins === 1 ? factory(spec) : Promise.reject(new Error('down')));
+    const { ok } = await run([...LOGIN, '', 'n', '', '', 'y'], { openSession: open, clientFactory: failingLater });
+    expect(ok).toBe(false);
+    expect(call).not.toHaveBeenCalled();
+    expect(written()).toMatchObject({ systems: [{ apiKey: NEW_KEY }] });
+  });
+
+  it('masks the password on a TTY', async () => {
+    const input = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => input });
+    const output = new PassThrough();
+    const chunks: Buffer[] = [];
+    output.on('data', (chunk: Buffer) => chunks.push(chunk));
+    const transcript = (): string => Buffer.concat(chunks).toString();
+    const { open } = fakeSession();
+    const { factory } = fakeFactory();
+    const done = runInit({
+      path, input, output, readCertificate: presented(true), localHostname: 'laptop', openSession: open, clientFactory: factory,
+    });
+    const answer = async (prompt: string, reply: string): Promise<void> => {
+      await vi.waitFor(() => {
+        if (!transcript().includes(prompt)) {
+          throw new Error(`still waiting for prompt "${prompt}"`);
+        }
+      });
+      input.write(reply);
+    };
+    await answer('Name (how the LLM', '\n');
+    await answer('Host (comma-separate', 'nas.local\n');
+    await answer('Choice', '\n');
+    await answer('Username to log in as', '\n');
+    await answer('Password (input masked', `${PASSWORD}\n`);
+    await answer('Create the key?', '\n');
+    await answer('Add another system?', 'n\n');
+    await answer('Read-only mode?', '\n');
+    await answer('audit log path', '\n');
+    await answer('Verify connectivity', 'n\n');
+    expect(await done).toBe(true);
+    expect(transcript()).toContain('*'.repeat(PASSWORD.length));
+    expect(transcript()).not.toContain(PASSWORD);
+  });
+});
+
+describe('chooseKey', () => {
+  it('takes a free name, or the first suffix another user does not hold', () => {
+    expect(chooseKey([], KEY_NAME, 'bob')).toEqual({ name: KEY_NAME });
+    expect(
+      chooseKey(
+        [
+          { id: 1, name: KEY_NAME, username: 'alice' },
+          { id: 2, name: `${KEY_NAME} #2`, username: 'carol' },
+          { id: 3, name: `${KEY_NAME} #3`, username: 'bob' },
+          { name: `${KEY_NAME} #4` },
+        ],
+        KEY_NAME,
+        'bob',
+      ),
+    ).toEqual({ name: `${KEY_NAME} #3`, replace: 3 });
+    expect(chooseKey([{ id: 1, name: KEY_NAME, username: 'alice' }], KEY_NAME, 'bob')).toEqual({
+      name: `${KEY_NAME} #2`,
+    });
+    // Without a hash on both sides, a kept key is matched by id and name.
+    const kept = [{ id: 1, name: KEY_NAME }];
+    expect(chooseKey([{ id: 1, name: KEY_NAME, username: 'bob' }], KEY_NAME, 'bob', kept)).toEqual({
+      name: `${KEY_NAME} #2`,
+    });
+    expect(chooseKey([{ id: 2, name: KEY_NAME, username: 'bob' }], KEY_NAME, 'bob', kept)).toEqual({
+      name: KEY_NAME,
+      replace: 2,
+    });
+  });
+});

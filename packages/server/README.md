@@ -28,8 +28,8 @@ host(s) and API key(s). Fully functional air-gapped — no cloud account.
 Requires Node.js ≥ 22.
 
 The quickest way to create the config file is the interactive helper — it
-prompts for each system (the API key input is masked), writes the file with
-`chmod 600`, and offers to verify connectivity right away:
+prompts for each system, writes the file with `chmod 600`, and offers to
+verify connectivity right away:
 
 ```bash
 npx -y @truenas/mcp init
@@ -39,6 +39,23 @@ yarn workspace @truenas/mcp run init
 ```
 
 Until the first release is on npm, use the checkout.
+
+For each system, `init` offers two ways to get the API key it needs:
+
+1. **Log in with a username and password** (the default). `init` logs in as
+   that user, asking for a two-factor code if the system wants one, creates an
+   API key for the same user named `truenas-mcp (<this machine's host name>)`,
+   logs in with the new key to prove it works, and writes the key to the
+   config. The password is never stored. The key carries **every permission
+   that user has** on the system, so for a least-privilege setup, log in as a
+   less-privileged user or paste a key instead. Running `init` again replaces
+   that user's key of the same name, and its old value stops working. A key
+   created in a run that ends before the config is written is deleted again.
+   This path is offered only once the system's certificate is pinned or
+   trusted by this machine, so the password never crosses an unverified
+   connection.
+2. **Paste an API key** created in the TrueNAS web UI, with the username it
+   belongs to (the input is masked).
 
 Or write `~/.config/truenas-mcp/config.json` by hand (point at another path
 with `--config` / `TRUENAS_MCP_CONFIG`):
@@ -67,8 +84,9 @@ with `--config` / `TRUENAS_MCP_CONFIG`):
 - `host` (one) or `hostnames` (primary first, then fallbacks) — exactly one of
   the two. Each entry is a bare `host[:port]` (no URL scheme or path); write
   IPv6 literals bracketed, e.g. `"[2001:db8::1]"`.
-- API keys are user-scoped TrueNAS API keys (System → API Keys). The file
-  holds credentials: `chmod 600` it (the server warns otherwise).
+- API keys are user-scoped TrueNAS API keys (System → API Keys), whether
+  `init` created them or you wrote them in by hand. The file holds
+  credentials: `chmod 600` it (the server warns otherwise).
 - `auditLog` is optional; without it audit events go to stderr.
 - `requireElicitation` (optional, **defaults to `true`**): refuse mutating
   tools when the connected MCP client does not support elicitation. Set it to

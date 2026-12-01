@@ -307,9 +307,9 @@ describe('runInit certificate pinning', () => {
     });
 
   it('pins the certificate the system presents, and asks nothing about self-signed ones', async () => {
-    // name, host, pin (default yes), username, apiKey, no more systems, not
-    // read-only, no audit log, skip verification.
-    const { ok, transcript } = await run(['', 'nas.local', '', '', 'k', 'n', '', '', 'n'], {
+    // name, host, pin (default yes), paste a key, username, apiKey, no more
+    // systems, not read-only, no audit log, skip verification.
+    const { ok, transcript } = await run(['', 'nas.local', '', '2', '', 'k', 'n', '', '', 'n'], {
       readCertificate: presented(false),
     });
     expect(ok).toBe(true);
@@ -329,7 +329,7 @@ describe('runInit certificate pinning', () => {
   });
 
   it('pins nothing for a trusted certificate, and asks nothing about self-signed ones', async () => {
-    const { ok, transcript } = await run(['', 'nas.local', '', 'k', 'n', '', '', 'n'], {
+    const { ok, transcript } = await run(['', 'nas.local', '2', '', 'k', 'n', '', '', 'n'], {
       readCertificate: presented(true),
     });
     expect(ok).toBe(true);
@@ -366,7 +366,7 @@ describe('runInit certificate pinning', () => {
   it('reports a changed certificate at verification without the self-signed hint', async () => {
     const factory: ClientFactory = () =>
       Promise.reject(new CertificateChangedError('truenas', 'nas.local:443', FINGERPRINT, undefined));
-    const { ok, transcript } = await run(['', 'nas.local', '', '', 'k', 'n', '', '', 'y'], {
+    const { ok, transcript } = await run(['', 'nas.local', '', '2', '', 'k', 'n', '', '', 'y'], {
       readCertificate: presented(false),
       clientFactory: factory,
     });

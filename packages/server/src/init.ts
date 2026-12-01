@@ -1,6 +1,8 @@
 /**
  * `truenas-mcp init` — interactive creation of the config file, so the
- * "one file the user writes once" doesn't have to be written by hand.
+ * "one file the user writes once" doesn't have to be written by hand. Each
+ * system's questions are `enrollment.ts`; this file owns the terminal, the
+ * questions about the whole config, and writing it.
  */
 
 import {
@@ -16,16 +18,17 @@ import {
 import { dirname } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { Writable } from 'node:stream';
-import {
-  SystemRegistry,
-  assertValidSystemName,
-  connectSystems,
-  defaultClientFactory,
-  hostProblem,
-  type ClientFactory,
-} from '@truenas/mcp-base';
-import { askPin, type CertificateReader } from '@/certificate';
+import { SystemRegistry, connectSystems, defaultClientFactory, type ClientFactory } from '@truenas/mcp-base';
+import type { CertificateReader } from '@/certificate';
 import { applyTlsPolicy, expandTilde, parseConfig } from '@/config';
+import {
+  deleteCreatedKey,
+  enrollSystem,
+  type AskOptions,
+  type CreatedKey,
+  type SystemEntry,
+} from '@/enrollment';
+import type { SessionOpener } from '@/password-session';
 import { installPins } from '@/pinning';
 
 /** Interactive input (stdin) ended before the questions were answered. */
@@ -46,32 +49,17 @@ export interface InitOptions {
   /** Injectable for tests; defaults to the core's API-key factory. */
   clientFactory?: ClientFactory;
   /**
-   * Cap on the connectivity verification, default 10s. The client's connection
-   * layer retries indefinitely, so an unreachable host would otherwise hang.
+   * Cap on the connectivity verification, and on each connection the password
+   * path opens, default 10s. The client's connection layer retries
+   * indefinitely, so an unreachable host would otherwise hang.
    */
   verifyTimeoutMs?: number;
   /** Injectable for tests; defaults to a TLS connection to the host. */
   readCertificate?: CertificateReader;
-}
-
-interface AskOptions {
-  def?: string;
-  /** Default true; false lets an empty answer through as ''. */
-  required?: boolean;
-  /** Mask the echo with '*' while typing (API keys). */
-  secret?: boolean;
-  /** Returns a problem description to re-prompt with, or undefined if valid. */
-  validate?: (value: string) => string | undefined;
-}
-
-/** The on-disk shape (parseConfig's input), not the parsed SystemSpec. */
-interface FileSystemEntry {
-  name: string;
-  host?: string;
-  hostnames?: string[];
-  username: string;
-  apiKey: string;
-  tlsFingerprint?: string;
+  /** Injectable for tests; defaults to a password login over the api-client. */
+  openSession?: SessionOpener;
+  /** Injectable for tests; defaults to this machine's host name, which names created keys. */
+  localHostname?: string;
 }
 
 /** Returns false when aborted or when the post-write verification failed. */
@@ -176,6 +164,9 @@ export async function runInit(options: InitOptions): Promise<boolean> {
     }
   };
 
+  // Keys created for systems in this run, deleted unless the config is written.
+  const created: CreatedKey[] = [];
+  let written = false;
   try {
     if (existsSync(options.path) && options.force !== true) {
       if (!(await confirm(`${options.path} already exists — overwrite it?`, false))) {
@@ -197,61 +188,31 @@ export async function runInit(options: InitOptions): Promise<boolean> {
     }
     write(`Creating ${options.path}\n\n`);
 
-    const entries: FileSystemEntry[] = [];
+    const entries: SystemEntry[] = [];
     // Systems with neither a trusted certificate nor a pin.
     const unverified: string[] = [];
     do {
       write(entries.length === 0 ? 'First TrueNAS system:\n' : `System ${entries.length + 1}:\n`);
-      const name = await ask('  Name (how the LLM will refer to it)', {
-        ...(entries.length === 0 ? { def: 'truenas' } : {}),
-        validate: (value) => {
-          try {
-            assertValidSystemName(value);
-          } catch (error) {
-            return error instanceof Error ? error.message : String(error);
-          }
-          if (entries.some((entry) => entry.name === value)) {
-            return `"${value}" is already used by another system in this config`;
-          }
-          return undefined;
+      const enrolled = await enrollSystem(
+        { write, ask, confirm },
+        {
+          taken: (name) => entries.some((entry) => entry.name === name),
+          ...(entries.length === 0 ? { defaultName: 'truenas' } : {}),
+          readCertificate: options.readCertificate,
+          clientFactory: options.clientFactory,
+          openSession: options.openSession,
+          localHostname: options.localHostname,
+          keepKeys: created,
+          timeoutMs: options.verifyTimeoutMs,
         },
-      });
-      const splitHosts = (value: string): string[] =>
-        value
-          .split(',')
-          .map((host) => host.trim())
-          .filter((host) => host !== '');
-      // Validated here so an answer like "," re-prompts rather than failing at the end.
-      const hostnames = splitHosts(
-        await ask('  Host (comma-separate fallback hosts)', {
-          validate: (value) => {
-            const hosts = splitHosts(value);
-            if (hosts.length === 0) {
-              return 'At least one host is required';
-            }
-            for (const host of hosts) {
-              const problem = hostProblem(host);
-              if (problem !== undefined) {
-                return problem;
-              }
-            }
-            return undefined;
-          },
-        }),
       );
-      const pin = await askPin(name, hostnames, { write, confirm }, options.readCertificate);
-      if (pin.kind === 'unverified') {
-        unverified.push(name);
+      entries.push(enrolled.entry);
+      if (enrolled.unverified) {
+        unverified.push(enrolled.entry.name);
       }
-      const username = await ask('  Username the API key belongs to', { def: 'truenas_admin' });
-      const apiKey = await ask('  API key (input masked)', { secret: true });
-      entries.push({
-        name,
-        ...(hostnames.length === 1 ? { host: hostnames[0] } : { hostnames }),
-        username,
-        apiKey,
-        ...(pin.kind === 'pinned' ? { tlsFingerprint: pin.fingerprint } : {}),
-      });
+      if (enrolled.created) {
+        created.push(enrolled.created);
+      }
     } while (await confirm('Add another system?', false));
 
     write('\nRead-only mode offers only the tools that change nothing on any system.\n');
@@ -295,6 +256,7 @@ export async function runInit(options: InitOptions): Promise<boolean> {
 
     mkdirSync(dirname(options.path), { recursive: true });
     writeFileSync(options.path, text, { mode: 0o600 });
+    written = true;
     if (process.platform !== 'win32') {
       // writeFileSync's mode only applies on creation; enforce it on overwrite too.
       chmodSync(options.path, 0o600);
@@ -394,5 +356,28 @@ export async function runInit(options: InitOptions): Promise<boolean> {
     throw error;
   } finally {
     rl.close();
+    if (!written) {
+      await deleteCreated(created, write, options);
+    }
+  }
+}
+
+/** Deletes the keys created for a config that was never written; a key nobody holds only piles up. */
+async function deleteCreated(
+  created: readonly CreatedKey[],
+  write: (text: string) => void,
+  options: InitOptions,
+): Promise<void> {
+  for (const key of created) {
+    try {
+      await deleteCreatedKey(key, options.clientFactory, options.verifyTimeoutMs);
+      write(`Deleted the API key "${key.name}" created on "${key.spec.name}", since the config was not written.\n`);
+    } catch (error) {
+      write(
+        `✗ Could not delete the API key "${key.name}" (id ${key.id}) created on "${key.spec.name}": ` +
+          `${error instanceof Error ? error.message : String(error)}\n` +
+          "  Delete it on the system's API Keys page.\n",
+      );
+    }
   }
 }
