@@ -202,7 +202,8 @@ What it covers today, each described below:
 - the read-only sweep over every read-only tool (`read-only.spec.ts`).
 
 `tests/truenas/`, run by `yarn test:truenas` after `yarn build`
-(`vitest.truenas.config.ts`), in neither `verify` nor `ci.yml`. The specs
+(`vitest.truenas.config.ts`), not in `verify` (where it runs in CI is
+below). The specs
 there that need no system are listed in `tests/truenas/system-free.ts`:
 `yarn test` runs them and `yarn test:truenas` leaves them out, so its tally
 counts only specs that talk to a system. It is the one tier
@@ -899,10 +900,12 @@ so on your own VM each spec's own teardown is the only cleanup.
 #### Where it runs in CI
 
 `.github/workflows/truenas-appliance.yml`, on GitHub Actions: nightly at
-05:00 UTC, on demand, and on a pull request that changes `tests/truenas/`,
-`vitest.truenas.config.ts` or the workflow, never from a fork, since the
-runner has hypervisor access. It stays non-blocking until it has been
-reliably green.
+05:00 UTC and on demand. On a pull request that changes `tests/truenas/`,
+`tests/claude-truenas/`, `tests/hosts/`, either suite's vitest config or
+the workflows that run them, `ci.yml`'s `appliance` job calls it once both
+`verify` legs have passed, so a pull request that fails the gate boots no
+appliance. Never from a fork, since the runner has hypervisor access. It
+stays non-blocking until it has been reliably green.
 
 The job runs on `runs-on: truenas-appliance`, the label of the
 truenas-connect GARM scale set that truenas-connect/cui's `e2e.yml` already
@@ -1026,7 +1029,8 @@ of it the boot.
 
 **Where it runs in CI.** The `tier5` job of
 `.github/workflows/truenas-appliance.yml`, nightly with tier 4, on demand,
-and on the pull requests that change either suite, on an appliance of its
+and on the pull requests that change either suite once `verify` has passed
+(as tier 4), on an appliance of its
 own, so neither tier's failure or reverts affect the other. It boots and keys the
 appliance as tier 4 does, checks it reaches Anthropic, installs Claude
 Code, and runs with `TN_REQUIRE=appliance,virtualization`. Without any of

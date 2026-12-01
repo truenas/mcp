@@ -15,8 +15,10 @@ name: TrueNAS appliance (tiers 4 and 5)
 # no runner means this repository is not in that scale set's runner group,
 # which an org admin grants.
 #
-# Runs nightly, on demand, and on a pull request that changes the suite or
-# this file. Never on a fork's pull request: the runner has hypervisor access.
+# Runs nightly and on demand. On a pull request that changes the suites or
+# the workflows that run them, ci.yml's `appliance` job calls it once every
+# verify leg has passed, so a PR that fails the gate boots no appliance.
+# Never on a fork's pull request: the runner has hypervisor access.
 
 on:
   schedule:
@@ -24,21 +26,24 @@ on:
     # load on the scale set; before the tier-3 hosts nightly (06:17).
     - cron: '0 5 * * *'
   workflow_dispatch:
-  pull_request:
-    branches: [main]
-    paths:
-      - .github/workflows/truenas-appliance.yml
-      - packages/server/tests/truenas/**
-      - packages/server/tests/claude-truenas/**
-      - packages/server/tests/hosts/**
-      - packages/server/vitest.truenas.config.ts
-      - packages/server/vitest.claude-truenas.config.ts
+  # From ci.yml, on a pull request. Only the three secrets tier 5 reads are
+  # passed in; on a nightly or on-demand run it reads them directly.
+  workflow_call:
+    secrets:
+      TEST_HOSTS_CLAUDE_API_KEY:
+        required: false
+      TEST_HOSTS_CLAUDE_OAUTH_TOKEN:
+        required: false
+      UX_CLAUDE_CODE_OAUTH_TOKEN:
+        required: false
 
 permissions:
   contents: read
 
+# A name of its own, not github.workflow: called from ci.yml that is `CI`,
+# and a group equal to the caller's cancels the run as a deadlock.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: truenas-appliance-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

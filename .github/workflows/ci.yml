@@ -39,6 +39,49 @@ jobs:
       # The server's tier 2 runs against dist/, so it must come after build.
       - run: yarn test:dist
 
+  # Tiers 4 and 5 on a pull request, through truenas-appliance.yml. Each
+  # takes a runner-attached appliance for up to an hour or more, so they
+  # start only after every verify leg passes, and only when the PR changes
+  # what they run: `changes` decides that while verify runs.
+  changes:
+    name: changes
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    # paths-filter lists a pull request's files through the API, as in
+    # truenas-connect/cui's e2e.yml.
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      appliance: ${{ steps.filter.outputs.appliance }}
+    steps:
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            appliance:
+              - .github/workflows/ci.yml
+              - .github/workflows/truenas-appliance.yml
+              - packages/server/tests/truenas/**
+              - packages/server/tests/claude-truenas/**
+              - packages/server/tests/hosts/**
+              - packages/server/vitest.truenas.config.ts
+              - packages/server/vitest.claude-truenas.config.ts
+
+  # Never from a fork: the runner has hypervisor access. `needs` skips it
+  # when either verify leg fails.
+  appliance:
+    name: appliance
+    needs: [verify, changes]
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository
+      && needs.changes.outputs.appliance == 'true'
+    uses: ./.github/workflows/truenas-appliance.yml
+    secrets:
+      TEST_HOSTS_CLAUDE_API_KEY: ${{ secrets.TEST_HOSTS_CLAUDE_API_KEY }}
+      TEST_HOSTS_CLAUDE_OAUTH_TOKEN: ${{ secrets.TEST_HOSTS_CLAUDE_OAUTH_TOKEN }}
+      UX_CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.UX_CLAUDE_CODE_OAUTH_TOKEN }}
+
   # semantic-release cuts the release from the Conventional Commit subjects
   # merged since the last tag (squash-merge makes each one a PR title), with
   # its config and `yarn release`. It runs only on a push to main, after

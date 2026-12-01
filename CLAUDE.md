@@ -38,7 +38,7 @@ every change.
 package.json              the root scripts; each runs across both workspaces
 .releaserc.json           semantic-release: release rules, header patterns, the two-package publish
 scripts/release.mjs       `yarn release`: the starting tag and the npm token check, then semantic-release
-.github/workflows/        ci.yml (the gate, then the release job on main), pr-title.yml, claude.yml (review), nightly-hosts.yml
+.github/workflows/        ci.yml (the gate; after it, tiers 4–5 on a PR and the release job on main), truenas-appliance.yml (tiers 4–5), pr-title.yml, claude.yml (review), nightly-hosts.yml
 .claude/review-prompt.md  what the Claude Review check is told to look for, per package
 RELEASING.md              how a commit title becomes a release, and the NPM_TOKEN it waits for
 packages/base/            the core; see its CLAUDE.md
@@ -104,8 +104,9 @@ Inspector), `test:hosts` and `test:claude-truenas`.
   since only the revert undoes it (the app journeys' older app version is
   one: `older-app-version.ts` edits the catalog over ssh to `TN_SSH`, with
   `older-app-version.py` run on the system); `TN_REQUIRE` lists what a run requires, and a required
-  capability that is missing fails the run. It is in neither `verify` nor `ci.yml`;
-  `.github/workflows/truenas-appliance.yml` runs it nightly on an appliance runner. Given a password instead
+  capability that is missing fails the run. It is not in `verify`:
+  `.github/workflows/truenas-appliance.yml` runs it nightly on an appliance runner, and `ci.yml`
+  calls that on a PR that changes the suites, only once `verify` has passed. Given a password instead
   (`TN_PASSWORD`, as an appliance gives), `yarn workspace @truenas/mcp run
   truenas:key` mints the key first, and `--delete` removes it after
   (`docs/testing-plan.md`, tier 4).
