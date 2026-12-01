@@ -21,6 +21,7 @@ import {
   assertValidSystemName,
   connectSystems,
   defaultClientFactory,
+  hostProblem,
   type ClientFactory,
 } from '@truenas/mcp-base';
 import { askPin, type CertificateReader } from '@/certificate';
@@ -220,28 +221,6 @@ export async function runInit(options: InitOptions): Promise<boolean> {
           .split(',')
           .map((host) => host.trim())
           .filter((host) => host !== '');
-      // The client builds "wss://<host>/…", so only a bare host[:port] works.
-      const hostProblem = (host: string): string | undefined => {
-        if (/^[a-z][a-z0-9+.-]*:\/\//i.test(host)) {
-          return `"${host}" must be a bare host, without the URL scheme`;
-        }
-        let parsed: URL;
-        try {
-          parsed = new URL(`https://${host}`);
-        } catch {
-          return `"${host}" is not a valid hostname or IP address`;
-        }
-        if (
-          parsed.username !== '' ||
-          parsed.password !== '' ||
-          parsed.pathname !== '/' ||
-          parsed.search !== '' ||
-          parsed.hash !== ''
-        ) {
-          return `"${host}" must be a bare host[:port], without a path or credentials`;
-        }
-        return undefined;
-      };
       // Validated here so an answer like "," re-prompts rather than failing at the end.
       const hostnames = splitHosts(
         await ask('  Host (comma-separate fallback hosts)', {
@@ -368,7 +347,8 @@ export async function runInit(options: InitOptions): Promise<boolean> {
               () =>
                 reject(
                   new Error(
-                    `Timed out after ${timeoutMs / 1000}s — system unreachable or not responding`,
+                    `Timed out after ${timeoutMs / 1000}s — system unreachable or not responding; ` +
+                      'check the host and port, and the network between here and the system',
                   ),
                 ),
               timeoutMs,

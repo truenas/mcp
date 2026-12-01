@@ -517,7 +517,11 @@ confirmation UX, audit sinks) enters through injected interfaces.
   `connectSystems` fails if any system fails to connect;
   `connectAvailableSystems` registers each one that fails as unavailable
   instead, with the reason (API key cut out), and a call aimed at it answers
-  with that reason as its per-system error.
+  with that reason as its per-system error. The reason names the cause and
+  what to check: a host that does not resolve, a refused or unanswered
+  connection, a certificate that fails verification, a rejected API key, or a
+  host value that is not a bare host[:port] (`hostProblem`, which is checked
+  before connecting).
 - **Multi-system fan-out** — concurrent per-system execution with structured
   per-system results; partial failure is data, not an exception.
 - **Plan/confirm** — mutating tools are two-phase: phase one returns a plan

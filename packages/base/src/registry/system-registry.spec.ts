@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { NEVER, of } from 'rxjs';
-import { createTrueNasClient, TrueNasApiClient } from '@truenas/api-client';
+import { AuthError, AuthErrorCode, createTrueNasClient, TrueNasApiClient } from '@truenas/api-client';
 import { SystemHandle } from '@/catalog/tool';
 import { SystemSpec } from '@/interfaces';
 import {
@@ -10,7 +10,11 @@ import {
   SystemRegistry,
 } from '@/registry/system-registry';
 
-vi.mock('@truenas/api-client', () => ({ createTrueNasClient: vi.fn() }));
+// The error classes stay real: a failure's reason is classified by them.
+vi.mock('@truenas/api-client', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@truenas/api-client')>()),
+  createTrueNasClient: vi.fn(),
+}));
 
 const handle = (name: string): SystemHandle => ({
   name,
@@ -392,6 +396,35 @@ describe('connectAvailableSystems', () => {
       failOn({ a: new Error('bad key s3cret') }),
     );
     expect(unavailable).toEqual([{ name: 'a', reason: 'bad key [redacted]' }]);
+  });
+
+  it('names the cause of a failure it can classify', async () => {
+    const unavailable = await connectAvailableSystems(
+      new SystemRegistry(),
+      { getSystems: async () => [{ ...spec('a'), apiKey: 's3cret' }] },
+      failOn({
+        a: new AuthError(AuthErrorCode.ApiKeyAuthFailed, 'Has the TrueNAS Connect API key been removed?'),
+      }),
+    );
+    expect(unavailable[0].reason).toMatch(/^TrueNAS rejected the API key for user "admin"/);
+  });
+
+  it('refuses a host that is not a bare host[:port] without connecting it', async () => {
+    const factory = vi.fn(failOn({}));
+    const unavailable = await connectAvailableSystems(
+      new SystemRegistry(),
+      {
+        getSystems: async () => [
+          { ...spec('a'), hostnames: ['a.local', 'https://a.local'] },
+          spec('b'),
+        ],
+      },
+      factory,
+    );
+    expect(unavailable).toEqual([
+      { name: 'a', reason: '"https://a.local" must be a bare host, without the URL scheme' },
+    ]);
+    expect(factory.mock.calls.map(([s]) => s.name)).toEqual(['b']);
   });
 
   it('leaves a reason alone when the API key is empty', async () => {

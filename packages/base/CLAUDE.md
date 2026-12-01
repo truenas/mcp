@@ -32,7 +32,7 @@ coverage and never lowered.
 ```
 src/interfaces.ts     the injected interfaces — the whole environment boundary
 src/catalog/          Tool, PlanStep, SystemHandle, ToolContext; the catalog and its policy
-src/registry/         SystemRegistry, connectSystems, connectAvailableSystems, the client factory
+src/registry/         SystemRegistry, connectSystems, connectAvailableSystems, the client factory, connect-failure wording
 src/execution/        the executor, fan-out and its per-system deadline, job outcomes, plan/confirm
 src/content/          bounded file content over core.download
 src/tools/            one file per family; all registered by createDefaultCatalog() in index.ts
@@ -393,7 +393,11 @@ families.
   sits above the longest tool; a tool needing longer moves it deliberately.
 - `connectAvailableSystems` registers a system that failed to connect as an
   `UnavailableSystem` (reason with the API key cut out), which `fanOut` answers
-  for with an `ERROR`; `connectSystems` fails closed. `defaultClientFactory`
+  for with an `ERROR`; `connectSystems` fails closed. Both refuse a host that
+  is not a bare host[:port] before connecting, and word every reason through
+  `connectFailureReason` (`src/registry/connect-failure.ts`), which reads the
+  client's error classes and the Node error code under `fetch`'s "fetch
+  failed" to name the cause and what to check. `defaultClientFactory`
   logs in again while a connected client is unauthenticated, because the
   client swallows a rejected relogin.
 

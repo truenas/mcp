@@ -12,6 +12,7 @@ import {
 } from 'rxjs';
 import { ApiSurface, SystemHandle } from '@/catalog/tool';
 import { CredentialProvider, FileContentReader, SystemSpec } from '@/interfaces';
+import { connectFailureReason, hostProblem } from '@/registry/connect-failure';
 
 /** How a tool call addresses systems: one name, a list of names, or `all`. */
 export type SystemSelector = string | string[] | undefined;
@@ -257,7 +258,9 @@ export async function connectSystems(
     }
     const reasons = results
       .map((result, i) =>
-        result.status === 'rejected' ? `${specs[i].name}: ${failureReason(specs[i], result.reason)}` : undefined,
+        result.status === 'rejected'
+          ? `${specs[i].name}: ${connectFailureReason(specs[i], result.reason)}`
+          : undefined,
       )
       .filter(Boolean);
     throw new Error(`Failed to connect: ${reasons.join('; ')}`);
@@ -291,7 +294,7 @@ export async function connectAvailableSystems(
       const { spec, client, files } = result.value;
       registry.add({ name: spec.name, client, files });
     } else {
-      const system = { name: specs[i].name, reason: failureReason(specs[i], result.reason) };
+      const system = { name: specs[i].name, reason: connectFailureReason(specs[i], result.reason) };
       registry.addUnavailable(system);
       unavailable.push(system);
     }
@@ -311,15 +314,6 @@ function validateSpecs(registry: SystemRegistry, specs: SystemSpec[]): void {
   }
 }
 
-/**
- * A connect failure's message, with the system's API key cut out wherever it
- * appears: the reason reaches tool results, the audit trail and stderr.
- */
-function failureReason(spec: SystemSpec, error: unknown): string {
-  const message = error instanceof Error ? error.message : String(error);
-  return spec.apiKey === '' ? message : message.split(spec.apiKey).join('[redacted]');
-}
-
 async function connectEach(
   specs: SystemSpec[],
   clientFactory: ClientFactory,
@@ -327,6 +321,10 @@ async function connectEach(
 ) {
   return Promise.allSettled(
     specs.map(async (spec) => {
+      const problem = spec.hostnames.map(hostProblem).find((found) => found !== undefined);
+      if (problem !== undefined) {
+        throw new Error(problem);
+      }
       const client = await clientFactory(spec);
       try {
         // Built here so a throwing factory is a connect failure, not a throw

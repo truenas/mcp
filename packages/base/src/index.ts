@@ -45,6 +45,7 @@ export {
   connectAvailableSystems,
   defaultClientFactory,
 } from '@/registry/system-registry';
+export { hostProblem } from '@/registry/connect-failure';
 export type {
   SystemSelector,
   ClientFactory,

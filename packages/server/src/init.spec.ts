@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CertificateReader, PresentedCertificate } from '@/certificate';
 import { runInit } from '@/init';
 import { CertificateChangedError } from '@/pinning';
+import { startTlsServer } from '../tests/helpers/tls-server';
 
 let dir: string;
 let path: string;
@@ -346,6 +347,20 @@ describe('runInit certificate pinning', () => {
     expect(transcript).toContain('No certificate is pinned for nas1');
     expect(written()).toMatchObject({ allowSelfSigned: true });
     expect(written()).not.toHaveProperty('systems.0.tlsFingerprint');
+  });
+
+  it('names an unpinned self-signed certificate at verification, with the pinning hint', async () => {
+    const tls = await startTlsServer('a');
+    try {
+      // name, host, username, apiKey, no more systems, not read-only, no
+      // self-signed, no audit log, verify.
+      const { ok, transcript } = await run(['', tls.host, '', 'k', 'n', '', '', '', 'y']);
+      expect(ok).toBe(false);
+      expect(transcript).toContain(`the TLS certificate ${tls.host} presented failed verification`);
+      expect(transcript).toContain('Self-signed certificate? Re-run "init"');
+    } finally {
+      await tls.close();
+    }
   });
 
   it('reports a changed certificate at verification without the self-signed hint', async () => {
