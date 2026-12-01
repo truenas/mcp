@@ -53,7 +53,7 @@ confirmation UX, audit sinks) enters through injected interfaces.
   `nfs_share_update`, `iscsi_target_create`, `iscsi_target_update`,
   `nvmeof_subsystem_create`, `nvmeof_subsystem_update`, `user_create`,
   `user_set_locked`, `group_create`, `user_update`, `dataset_set_quota`, `pool_device_set_online`,
-  `dataset_set_property`, `dataset_create`, `dataset_rename`, `disk_identify`,
+  `dataset_set_property`, `dataset_create`, `dataset_rename`, `dataset_set_permissions`, `disk_identify`,
   `certificate_csr_create`, `alert_class_set`, `app_upgrade`, `app_rollback`,
   `app_start`, `app_stop`, `apps_pool_set`, `app_install`, `vm_create`, `vm_disk_image_import`, `vm_update`,
   `system_update_apply`, `boot_environment_activate`, `system_reboot`,
@@ -66,7 +66,8 @@ confirmation UX, audit sinks) enters through injected interfaces.
   `service_control`, `container_stop`, `container_restart`,
   `certificate_csr_create`, `app_upgrade`, `app_rollback`, `app_start`,
   `app_stop`, `apps_pool_set`, `app_install`, `vm_disk_image_import`, `system_update_apply`, `pool_scrub_run`,
-  `system_reboot` and `pool_create` the twenty that start a background job,
+  `system_reboot`, `dataset_set_permissions` and `pool_create` the twenty-one that start a background job
+  (and `dataset_create` too, when given an owner or mode),
   which each watches for a bounded time and then reports on rather than waiting
   out — and `container_start` the one whose answer depends on the version it is
   talking to, a job on TrueNAS 25.10 and a synchronous call on 27 and later,
@@ -379,9 +380,23 @@ confirmation UX, audit sinks) enters through injected interfaces.
   `comments`, `compression`, `atime`, `recordsize`, a quota and a refquota, and
   a `share_type` of GENERIC, SMB, NFS or APPS, and the plan names each one sent.
   The description says who each share type lets reach the dataset, and when to
-  choose APPS; the plan reads the parent's ACL and says who will. The
-  result reports the new dataset through `storage_list_datasets`' fields. No
-  tool here deletes a dataset, so undoing a create is a person's job.
+  choose APPS; the plan reads the parent's ACL and says who will. A `user`,
+  `group` or `mode` is set on the new mountpoint after the create, as
+  `dataset_set_permissions` sets it; a mode is refused where the new dataset
+  will carry an ACL beyond it, and a failure of that second call is reported
+  with `complete: false`, the dataset left made. The result reports the new
+  dataset through `storage_list_datasets`' fields. No tool here deletes a
+  dataset, so undoing a create is a person's job.
+  `dataset_set_permissions` sets the owner, group or mode of one dataset's
+  mountpoint, the mutating half of `dataset_permissions`, and never
+  recursively. It refuses the system's own datasets, a volume and a dataset not
+  mounted at its path, and checks the last two again just before the call. A
+  mode on a path whose ACL says more than its mode is refused unless
+  `strip_acl` is set, which removes the ACL. The plan cautions that nothing
+  here puts it back, and the plan and the result list every entry removed, read
+  again just before the call, so a person can restore them; an ACL that cannot
+  be read whole refuses the strip. The plan states the current owner, group and
+  mode; the result reads them back when the job's watch ends.
   `dataset_rename` renames one dataset within its pool, children included,
   and refuses a pool's root dataset, the system dataset, another pool, a name
   that exists and a parent that does not. Its plan lists what
@@ -497,7 +512,7 @@ confirmation UX, audit sinks) enters through injected interfaces.
   target by something meaning a different object on each system (a record id,
   a job id, a disk, a VM, a container, an app) and every disruptive one
   (`system_reboot`, `system_update_apply`, `boot_environment_activate`,
-  `service_control`, `dataset_rename`, the app power and version tools,
+  `service_control`, `dataset_rename`, `dataset_set_permissions`, the app power and version tools,
   `pool_create`). A plan over more than one system says how many it changes.
   `connectSystems` fails if any system fails to connect;
   `connectAvailableSystems` registers each one that fails as unavailable
@@ -510,7 +525,7 @@ confirmation UX, audit sinks) enters through injected interfaces.
   expiring confirmation token bound to the plan's tool + arguments + targets.
   Exercised end to end by `snapshots_create`, `alerts_dismiss` and
   `alerts_restore`. Each step carries the full `description` of its call, and
-  on `pool_create`, `dataset_create`, `apps_pool_set`, `user_create`,
+  on `pool_create`, `dataset_create`, `dataset_set_permissions`, `apps_pool_set`, `user_create`,
   `smb_share_create`, `service_control` and `service_set_start_on_boot` also a
   one-line `summary`, a `caution` where there is one, and a `kind` of `check`
   or `change`, for an approval card to show first. A host falls back to the

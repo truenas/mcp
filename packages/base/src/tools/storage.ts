@@ -1,4 +1,4 @@
-import type { CallParams } from '@truenas/api-client';
+import type { CallParams, JobParams } from '@truenas/api-client';
 import { firstValueFrom } from 'rxjs';
 import { Role } from '@/interfaces';
 import { ApiSurface, MutatingTool, PlanStep, ReadOnlyTool, SystemHandle, ToolContext } from '@/catalog/tool';
@@ -8,6 +8,7 @@ import {
   bytesText,
   checkNewDatasetName,
   errorText,
+  listText,
   numberOrNull,
   optionalCaution,
   plural,
@@ -17,6 +18,9 @@ import {
   RESERVED_DATASET_NAMES,
   textList,
   textOrNull,
+  WATCH_ERROR_GUIDANCE,
+  WatchedJob,
+  watchJob,
 } from '@/tools/common';
 
 /** The client types a ZFS property's `parsed` as `unknown`, and `referenced` is
@@ -675,10 +679,10 @@ export const datasetPermissions: ReadOnlyTool = {
     'FALSE because each dataset reported costs two further reads on the system ' +
     'being asked. When it is given, at most a fixed number of descendants are ' +
     'reported and the result says which number and whether it was reached. ' +
-    'THIS TOOL ONLY READS. It does not change ownership, permissions or ACLs, ' +
-    'and NO TOOL IN THIS CATALOG DOES — `filesystem.chown`, `filesystem.setperm` ' +
-    'and `filesystem.setacl` are not tools here, and a change belongs to a ' +
-    'person in the UI or a shell. ' +
+    'THIS TOOL ONLY READS. `dataset_set_permissions` changes the owner, group ' +
+    'and mode it reports, and can strip an ACL. Beyond the one entry ' +
+    "`app_install`'s `grant_access` adds, NO TOOL IN THIS CATALOG WRITES ACL " +
+    'ENTRIES; that belongs to a person in the UI or a shell. ' +
     'IT ALSO STATES NO VERDICT. Whether a mode or an owner is CORRECT for a ' +
     'given application is the caller\'s judgement; this tool reports what is ' +
     'there. In particular it does NOT say whether a `chmod` would be accepted: ' +
@@ -770,7 +774,10 @@ const BOOT_POOLS: readonly string[] = ['boot-pool', 'freenas-boot'];
  * boot pool, and a reserved name directly under a pool with everything under
  * it. Made in the parse, so the refusal comes before any read or call.
  */
-function refuseSystemOwned(dataset: string): void {
+function refuseSystemOwned(
+  dataset: string,
+  managed = 'its properties are managed by TrueNAS, so this tool does not change them',
+): void {
   const [pool = '', child] = dataset.split('/');
   let owner: string | null = null;
   if (BOOT_POOLS.includes(pool)) owner = pool;
@@ -778,7 +785,7 @@ function refuseSystemOwned(dataset: string): void {
   if (owner === null) return;
   throw new Error(
     `"${dataset}" ${owner === dataset ? 'is' : `is inside "${owner}", which is`} a dataset TrueNAS keeps for ` +
-      'its own use, not one of yours: its properties are managed by TrueNAS, so this tool does not change them',
+      `its own use, not one of yours: ${managed}`,
   );
 }
 
@@ -1562,6 +1569,515 @@ export const datasetSetProperty: MutatingTool = {
   },
 };
 
+/*
+ * `dataset_set_permissions`, and the same change at the end of `dataset_create`:
+ * one `filesystem.setperm` on the dataset's own mountpoint, never recursive,
+ * watched as a job and read back with `filesystem.stat`.
+ */
+
+const SETPERM_WATCH_MS = 30_000;
+const SETPERM_WATCH_SECONDS = SETPERM_WATCH_MS / 1000;
+
+/** This family's success vocabulary for the setperm job, passed to `watchJob`. */
+const SETPERM_SUCCESS_STATES: ReadonlySet<string> = new Set(['SUCCESS']);
+
+/**
+ * Three octal digits, a leading `0` allowed. The middleware's `UnixPerm` takes
+ * 000 to 777 only (read from its source, unconfirmed), so setuid, setgid and
+ * the sticky bit are refused here rather than sent.
+ */
+const MODE_PATTERN = /^0?[0-7]{3}$/;
+
+/** The owner arguments passed; one not passed is null and is not sent. `mode` is three digits. */
+interface OwnerRequest {
+  user: string | null;
+  group: string | null;
+  mode: string | null;
+}
+
+function ownerName(args: Record<string, unknown>, key: 'user' | 'group'): string | null {
+  const value = args[key];
+  if (value === undefined) return null;
+  if (typeof value !== 'string' || value === '') {
+    throw new Error(`"${key}" must be the name of a ${key === 'user' ? 'user account' : 'group'} on the system`);
+  }
+  return value;
+}
+
+function parseOwnerRequest(args: Record<string, unknown>): OwnerRequest {
+  refuseArgs(args, ['uid', 'gid'], 'the owner is named by `user` and `group`, so an approver reads names');
+  const mode = args['mode'];
+  if (mode !== undefined && (typeof mode !== 'string' || !MODE_PATTERN.test(mode))) {
+    throw new Error(
+      '"mode" must be three octal digits, such as "750"; setuid, setgid and the sticky bit are not set by this tool',
+    );
+  }
+  return { user: ownerName(args, 'user'), group: ownerName(args, 'group'), mode: mode === undefined ? null : mode.slice(-3) };
+}
+
+function ownerRequested(owner: OwnerRequest): boolean {
+  return owner.user !== null || owner.group !== null || owner.mode !== null;
+}
+
+/** The owner arguments as passed, normalized, for `requested` and the token. */
+function ownerArgs(owner: OwnerRequest): Record<string, string> {
+  return Object.fromEntries(Object.entries(owner).filter((entry): entry is [string, string] => entry[1] !== null));
+}
+
+/** One builder, so a plan step names exactly the call `execute` makes. The flags are sent as their safe values. */
+function setpermParams(path: string, owner: OwnerRequest, stripAcl: boolean): JobParams<ApiSurface, 'filesystem.setperm'> {
+  return [{ path, ...ownerArgs(owner), options: { recursive: false, traverse: false, stripacl: stripAcl } }];
+}
+
+/** What the setperm sends, in words, for a plan. */
+function ownerChangeText(owner: OwnerRequest): string {
+  const parts = [
+    ...(owner.user === null ? [] : [`user "${owner.user}"`]),
+    ...(owner.group === null ? [] : [`group "${owner.group}"`]),
+    ...(owner.mode === null ? [] : [`mode ${owner.mode}`]),
+  ];
+  return listText(parts);
+}
+
+/** An ownership reading in words; an unread one says why. */
+function ownershipText(section: OwnershipSection): string {
+  if (section.unavailable !== null) return `in a state that could not be read (${section.unavailable})`;
+  return (
+    `owned by ${principalText('user', section.user, 'uid', section.uid)} and ` +
+    `${principalText('group', section.group, 'gid', section.gid)}, with mode ` +
+    `${section.mode_octal ?? 'that could not be read'}`
+  );
+}
+
+/** `user "bob" (uid 1000)`; a number with no name says so, and an unread number is stated. */
+function principalText(noun: string, name: string | null, idKind: string, id: number | null): string {
+  if (id === null) return `a ${noun} that could not be read`;
+  return `${noun} ${name === null ? 'with no name reported' : `"${name}"`} (${idKind} ${id})`;
+}
+
+/** What a setperm sent, keyed as `filesystem.stat` reads it back. */
+function sentOwnership(owner: OwnerRequest): Record<string, string> {
+  return {
+    ...(owner.user === null ? {} : { user: owner.user }),
+    ...(owner.group === null ? {} : { group: owner.group }),
+    ...(owner.mode === null ? {} : { mode_octal: `0${owner.mode}` }),
+  };
+}
+
+interface SetpermOutcome extends WatchedJob {
+  watched_seconds: number;
+  resulting: OwnershipSection;
+  confirmed: boolean | null;
+}
+
+/**
+ * Starts the setperm job, watches it, then reads the path back. The read is a
+ * section of its own, so it never fails a change that has landed; a call that
+ * fails before a job is named throws.
+ */
+async function applyOwnership(
+  system: SystemHandle,
+  path: string,
+  owner: OwnerRequest,
+  stripAcl: boolean,
+): Promise<SetpermOutcome> {
+  const api = system.client.api;
+  const job = await watchJob(api, api.callAndGetJobId('filesystem.setperm', setpermParams(path, owner, stripAcl)), {
+    watchMs: SETPERM_WATCH_MS,
+    successStates: SETPERM_SUCCESS_STATES,
+  });
+  const resulting = await ownershipOf(system, path);
+  return {
+    watched_seconds: SETPERM_WATCH_SECONDS,
+    ...job,
+    resulting,
+    confirmed: agreement(sentOwnership(owner), {
+      user: resulting.user,
+      group: resulting.group,
+      mode_octal: resulting.mode_octal,
+    }),
+  };
+}
+
+function setpermWatchSentence(): string {
+  return (
+    "This starts a background job, which is then followed through the client's own tracking for at most " +
+    `${SETPERM_WATCH_SECONDS} seconds; it continues after that whether or not it has finished. ONLY THE ` +
+    'MOUNTPOINT DIRECTORY ITSELF CHANGES: nothing is recursive, so the files in it and every dataset beneath ' +
+    'it keep their owner and mode. A user or group the system does not know is rejected by the call.'
+  );
+}
+
+const SETPERM_RESULT_GUIDANCE =
+  '`job_id`, `ended`, `succeeded`, `job_state`, `error` and `finished_at` are the `filesystem.setperm` job, ' +
+  'watched for at most `watched_seconds`. `ended` false establishes nothing — the job may still be running — ' +
+  'and `succeeded` is null wherever `ended` is false. ' +
+  WATCH_ERROR_GUIDANCE +
+  ' `resulting` is the mountpoint read with `filesystem.stat` when the watch ended, in `dataset_permissions`\' ' +
+  'ownership fields with their meanings and its own `unavailable`; beside `ended` false it is a reading taken ' +
+  'part-way through. `confirmed` is whether every one of `user`, `group` and `mode` that was sent reads back ' +
+  'as sent there, the mode as `mode_octal`: FALSE IS NOT A SUCCESS, and null is a reading that could not be ' +
+  'compared. The ACL is not read back; `dataset_permissions` reports whether one remains.';
+
+interface PermissionsRequest {
+  dataset: string;
+  owner: OwnerRequest;
+  stripAcl: boolean;
+}
+
+function parsePermissionsRequest(args: Record<string, unknown>): PermissionsRequest {
+  refuseArgs(args, ['recursive', 'traverse'], 'it changes the mountpoint directory alone, never what is beneath it');
+  const dataset = args['dataset'];
+  if (typeof dataset !== 'string' || dataset === '') {
+    throw new Error('"dataset" is required and must be a dataset name, such as "tank/apps/postgres"');
+  }
+  refuseSystemOwned(dataset, 'its permissions are managed by TrueNAS, so this tool does not change them');
+  const owner = parseOwnerRequest(args);
+  if (!ownerRequested(owner)) {
+    throw new Error('Nothing to change: pass at least one of user, group, mode');
+  }
+  const strip = args['strip_acl'];
+  if (strip !== undefined && typeof strip !== 'boolean') throw new Error('"strip_acl" must be a boolean');
+  if (strip === true && owner.mode === null) {
+    throw new Error('"strip_acl" is accepted only beside a "mode": stripping the ACL leaves the mode as the whole of the permissions');
+  }
+  return { dataset, owner, stripAcl: strip === true };
+}
+
+function permissionsArgs(request: PermissionsRequest): Record<string, string | boolean> {
+  return { dataset: request.dataset, ...ownerArgs(request.owner), ...(request.stripAcl ? { strip_acl: true } : {}) };
+}
+
+/** The dataset's mountpoint and its ownership, as found where `execute` will send the change. */
+interface PermissionsTarget {
+  path: string;
+  ownership: OwnershipSection;
+}
+
+/**
+ * Reads the dataset and its mountpoint, refusing a dataset that is gone, a
+ * volume, not mounted at a path, or whose path is not its mount: setting the
+ * directory beneath an unmounted dataset would change the wrong thing. Made by
+ * the plan and again by `execute`, before anything is sent.
+ */
+async function readPermissionsTarget(ctx: ToolContext, dataset: string): Promise<PermissionsTarget> {
+  let row: Record<string, unknown> | null;
+  try {
+    row = await datasetRow(ctx, dataset, []);
+  } catch (reason) {
+    throw new Error(`Dataset "${dataset}" could not be read (pool.dataset.query failed: ${errorText(reason)}), so nothing is changed`);
+  }
+  if (row === null) {
+    throw new Error(
+      `Dataset "${dataset}" does not exist on this system — \`storage_list_datasets\` reports each dataset's \`id\``,
+    );
+  }
+  if (textOrNull(row['type']) === 'VOLUME') {
+    throw new Error(`Dataset "${dataset}" is a volume, which has no mountpoint to own`);
+  }
+  const mountpoint = textOrNull(row['mountpoint']);
+  if (mountpoint === null || !mountpoint.startsWith('/')) {
+    throw new Error(`Dataset "${dataset}" is not mounted at a path, so there is no directory to change`);
+  }
+  const ownership = await ownershipOf(ctx.system, mountpoint);
+  if (ownership.unavailable !== null) {
+    throw new Error(`"${mountpoint}" could not be read (${ownership.unavailable}), so nothing is changed`);
+  }
+  if (ownership.is_mountpoint !== true) {
+    throw new Error(
+      `"${mountpoint}" ${ownership.is_mountpoint === false ? 'is not' : 'could not be read as'} the mount point of ` +
+        `dataset "${dataset}", so a change there would reach the directory beneath it rather than the dataset; ` +
+        'nothing is changed',
+    );
+  }
+  return { path: mountpoint, ownership };
+}
+
+/**
+ * The plan's sentence about the ACL, and a caution where `strip_acl` may remove
+ * one. A mode on a path with an ACL beyond it fails the plan without
+ * `strip_acl`, because the middleware refuses it (read from its source).
+ */
+function aclPlanSentence(
+  request: PermissionsRequest,
+  path: string,
+  acl: AclSection,
+  record: AclRecord | null,
+): { text: string; caution?: string } {
+  const beyond = acl.unavailable === null ? acl.acl_beyond_mode : null;
+  const kind = acl.acl_type === null ? 'ACL' : `${acl.acl_type} ACL`;
+  if (request.owner.mode !== null && !request.stripAcl && beyond === true) {
+    throw new Error(
+      `"${path}" carries an ${kind} beyond its mode, and TrueNAS refuses a mode there unless "strip_acl" is set, ` +
+        'which removes every entry of the ACL. Pass user or group alone to keep the ACL, or strip_acl true to ' +
+        'replace it with the mode',
+    );
+  }
+  const unread = acl.unavailable === null ? 'could not be read' : `could not be read (${acl.unavailable})`;
+  if (record !== null) {
+    if (beyond === false) {
+      return {
+        text:
+          ' It carries no ACL beyond its mode, so `strip_acl` removes nothing the mode does not already say; ' +
+          'the entries it has are still listed in the result.',
+      };
+    }
+    const listed = record.entries.map((entry) => aclEntryText(entry, record.acl_type === 'NFS4')).join('; ');
+    return {
+      text:
+        ` \`stripacl\` is sent as true, removing ${record.entries.length} ` +
+        `${record.entries.length === 1 ? 'entry' : 'entries'} ` +
+        `of its ${kind}${beyond === null ? ', which may or may not say more than the mode, since that could not be read' : ''}` +
+        `${listed === '' ? '' : `: ${listed}`}. They are read again immediately before the call and listed in the ` +
+        'result, so a person can put them back in the TrueNAS web UI.',
+      caution:
+        `strip_acl REMOVES EVERY ENTRY OF ${beyond === null ? 'ANY ACL' : `THE ${kind.toUpperCase()}`} on ` +
+        `"${path}", leaving only the mode: an account or group it admits beyond the owner and group loses that ` +
+        'access. No tool here puts the ACL back; the result lists each entry removed.',
+    };
+  }
+  if (request.owner.mode === null) return { text: ' The ACL is left as it is.' };
+  if (beyond === null) {
+    return {
+      text:
+        ` Whether it carries an ACL beyond its mode ${unread}; TrueNAS refuses a mode on one unless ` +
+        '`strip_acl` is set, so the call may be rejected.',
+    };
+  }
+  return { text: ' It carries no ACL beyond its mode, so the mode is the whole of its permissions.' };
+}
+
+/** One ACL entry by named field, as the system spelled it; `type` is NFSv4's, `default` POSIX's. */
+interface AclEntry {
+  tag: string | null;
+  id: number | null;
+  who: string | null;
+  type: string | null;
+  default: boolean | null;
+  perms: string | null;
+  flags: string | null;
+}
+
+/** What `strip_acl` removes: the ACL read immediately before the call. */
+interface AclRecord {
+  acl_type: string | null;
+  acl_beyond_mode: boolean | null;
+  entries: AclEntry[];
+}
+
+/**
+ * A perms or flags record as its basic word, or the names set true joined by
+ * commas: `''` where the record sets none, which is a reading, and null only
+ * where there was no record to read.
+ */
+function aclBitsText(value: unknown): string | null {
+  const bits = recordOrNull(value);
+  if (bits === null) return null;
+  const basic = textOrNull(bits['BASIC']);
+  if (basic !== null) return basic;
+  return Object.keys(bits).filter((key) => bits[key] === true).sort().join(',');
+}
+
+/** One entry of either arm; the arm decides which of `type` and `default` it carries. */
+function aclEntry(raw: Record<string, unknown>, nfs4: boolean): AclEntry {
+  return {
+    tag: textOrNull(raw['tag']),
+    id: numberOrNull(raw['id']),
+    who: textOrNull(raw['who']),
+    type: nfs4 ? textOrNull(raw['type']) : null,
+    default: nfs4 ? null : booleanOrNull(raw['default']),
+    perms: aclBitsText(raw['perms']),
+    flags: nfs4 ? aclBitsText(raw['flags']) : null,
+  };
+}
+
+/**
+ * The ACL as a record of every entry, throwing where it cannot be read whole:
+ * a list one entry short would understate what `strip_acl` removes. A kind
+ * other than NFS4 or POSIX1E is read only where it has no entries.
+ */
+async function aclRecordOf(system: SystemHandle, path: string): Promise<AclRecord> {
+  let answer: unknown;
+  try {
+    answer = await firstValueFrom(system.client.api.call('filesystem.getacl', [path]));
+  } catch (reason) {
+    throw new Error(`The ACL of "${path}" could not be read (${errorText(reason)}), so what strip_acl removes cannot be recorded`);
+  }
+  const acl = recordOrNull(answer);
+  const raw = acl?.['acl'];
+  const entries = Array.isArray(raw) ? raw.map(recordOrNull) : null;
+  const kind = textOrNull(acl?.['acltype']);
+  if (acl === null || entries === null || entries.includes(null) || (kind !== 'NFS4' && kind !== 'POSIX1E' && entries.length > 0)) {
+    throw new Error(`The ACL of "${path}" did not answer as a list of entries this tool reads, so what strip_acl removes cannot be recorded`);
+  }
+  const trivial = booleanOrNull(acl['trivial']);
+  return {
+    acl_type: kind,
+    acl_beyond_mode: trivial === null ? null : !trivial,
+    entries: (entries as Record<string, unknown>[]).map((entry) => aclEntry(entry, kind === 'NFS4')),
+  };
+}
+
+/** One entry in words, for a plan: `ALLOW group "staff" (gid 1001): MODIFY, flags INHERIT`. */
+function aclEntryText(entry: AclEntry, nfs4: boolean): string {
+  const principal =
+    entry.tag === 'USER' || entry.tag === 'GROUP'
+      ? `${principalText(entry.tag.toLowerCase(), entry.who, entry.tag === 'USER' ? 'uid' : 'gid', entry.id)}`
+      : (entry.tag ?? 'an entry whose tag could not be read');
+  const perms = entry.perms === null ? 'permissions that could not be read' : entry.perms || 'no permissions';
+  if (!nfs4) return `${entry.default === true ? 'default ' : ''}${principal}: ${perms}`;
+  const flags = entry.flags === null ? ', flags that could not be read' : entry.flags === '' ? '' : `, flags ${entry.flags}`;
+  return `${entry.type ?? 'a type that could not be read'} ${principal}: ${perms}${flags}`;
+}
+
+/** Matched across the two readings by the fields the result reports; null where either is unread. */
+function ownershipChanged(before: OwnershipSection, after: OwnershipSection): boolean | null {
+  const keys = ['uid', 'gid', 'mode_octal'] as const;
+  if (after.unavailable !== null || keys.some((key) => before[key] === null || after[key] === null)) return null;
+  return keys.some((key) => before[key] !== after[key]);
+}
+
+const DATASET_SET_PERMISSIONS_GUIDANCE =
+  '`dataset` is the dataset named, `requested` exactly what was passed, and `path` the mountpoint the change ' +
+  'was sent to, as found immediately before the call. `previously` is that path read then, in ' +
+  "`dataset_permissions`' ownership fields. " +
+  '`removed_acl` is null where `strip_acl` was not passed. Otherwise it is the ACL read immediately before ' +
+  'the call, which `strip_acl` removes: `acl_type` and EVERY entry, each with `tag`, `id`, `who`, `perms` ' +
+  'and, on NFS4, `type` and `flags`, or on POSIX1E, `default`, as the system spelled them, with `perms` and ' +
+  '`flags` its basic word or the names set joined by commas, `""` where none is set, and null where unread. ' +
+  'It is what a person ' +
+  'needs to put the ACL back in the TrueNAS web UI; no tool here does. ' +
+  SETPERM_RESULT_GUIDANCE +
+  ' `changed` is whether the uid, gid or mode differs between `previously` and `resulting`, null where either ' +
+  'has one unread.';
+
+export const datasetSetPermissions: MutatingTool = {
+  name: 'dataset_set_permissions',
+  description:
+    "Changes who owns one ZFS dataset's mountpoint and its permission bits — the owner, group and mode " +
+    '`dataset_permissions` reports — on this TrueNAS system. Two-phase: called without a confirmation_token it ' +
+    'returns a plan for user approval; called with one it starts the change. `dataset` is the full name as ' +
+    "`storage_list_datasets` reports it in `id`; a name the system does not list, a volume, and a dataset not " +
+    'mounted at its path each fail the plan. ' +
+    SYSTEM_OWNED_SENTENCE +
+    '`user` and `group` name an account and a group on the system, and `mode` is three octal digits such as ' +
+    '"750"; at least one is required, and only those passed are sent. NEVER RECURSIVE: only the mountpoint ' +
+    'directory itself changes, not the files in it or any dataset beneath it. TrueNAS refuses a mode on a path ' +
+    'carrying an ACL beyond its mode, so the plan fails there unless `strip_acl` is true, which REMOVES EVERY ' +
+    'ENTRY OF THAT ACL and leaves the mode alone in force; it is accepted only beside a mode, and THE PLAN ' +
+    'AND THE RESULT LIST EVERY ENTRY REMOVED, read again just before the call, which an unreadable ACL ' +
+    'refuses. THE PLAN STATES THE CURRENT OWNER, GROUP AND MODE, so the call that undoes it is in the plan. ' +
+    'The dataset and its mount are read again immediately before the call, which is refused if it is gone or ' +
+    'no longer mounted. The job is watched for a bounded time and the path read back. `destructiveness` is ' +
+    '`reversible`: sending the old values back restores them, BUT NO TOOL HERE PUTS BACK AN ACL `strip_acl` ' +
+    'REMOVED; a person restores it in the web UI from the entries listed.',
+  resultGuidance: DATASET_SET_PERMISSIONS_GUIDANCE,
+  inputSchema: {
+    type: 'object',
+    properties: {
+      dataset: {
+        type: 'string',
+        description: 'The dataset\'s full name, e.g. "tank/apps/postgres", as `storage_list_datasets` reports it in `id`.',
+      },
+      user: { type: 'string', description: 'The account to own the mountpoint, by name.' },
+      group: { type: 'string', description: 'The group to own the mountpoint, by name.' },
+      mode: {
+        type: 'string',
+        pattern: MODE_PATTERN.source,
+        description: 'The permission bits, three octal digits such as "750".',
+      },
+      strip_acl: {
+        type: 'boolean',
+        description: 'Remove the ACL so the mode is the whole of the permissions. Only beside `mode`. Default false.',
+      },
+    },
+    // "At least one of user, group and mode" is enforced by the parse: some
+    // hosts refuse a combinator at the root of an input schema.
+    required: ['dataset'],
+  },
+  requiredRole: Role.Full,
+  mutating: true,
+  destructiveness: 'reversible',
+  singleSystem: true,
+  normalizeArgs(rawArgs) {
+    return permissionsArgs(parsePermissionsRequest(rawArgs));
+  },
+  async plan(ctx, rawArgs): Promise<PlanStep[]> {
+    const request = parsePermissionsRequest(rawArgs);
+    const { dataset, owner, stripAcl } = request;
+    const { path, ownership } = await readPermissionsTarget(ctx, dataset);
+    const record = stripAcl ? await aclRecordOf(ctx.system, path) : null;
+    const section: AclSection =
+      record === null
+        ? await aclOf(ctx.system, path)
+        : { unavailable: null, acl_type: record.acl_type, acl_beyond_mode: record.acl_beyond_mode };
+    const acl = aclPlanSentence(request, path, section, record);
+    const recordStep: PlanStep[] = stripAcl
+      ? [
+          {
+            method: 'filesystem.getacl',
+            params: [path],
+            description:
+              `Read the ACL of "${path}" immediately before the call, to list in the result every entry ` +
+              '`strip_acl` removes. If it cannot be read whole, the call is refused and nothing is sent. ' +
+              'Changes nothing.',
+            summary: 'Record the ACL strip_acl removes',
+            kind: 'check',
+          },
+        ]
+      : [];
+    return [
+      {
+        method: 'pool.dataset.query',
+        params: [[['id', '=', dataset]], datasetReadOptions([])],
+        description:
+          `Read dataset "${dataset}" again immediately before the call, to find its mountpoint. If it is gone, ` +
+          'a volume or not mounted at a path, the call is refused and nothing is sent. Changes nothing.',
+        summary: `Check ${dataset} is still there`,
+        kind: 'check',
+      },
+      {
+        method: 'filesystem.stat',
+        params: [path],
+        description:
+          `Read the owner, group and mode of "${path}" immediately before the call, refusing it if that path is ` +
+          'no longer the mount point of the dataset, and again when the watch ends, to report what resulted. ' +
+          `It is now ${ownershipText(ownership)}. Changes nothing.`,
+        summary: `Check who owns ${dataset} now`,
+        kind: 'check',
+      },
+      ...recordStep,
+      {
+        method: 'filesystem.setperm',
+        params: setpermParams(path, owner, stripAcl),
+        description:
+          `Set ${ownerChangeText(owner)} on "${path}", the mountpoint of dataset "${dataset}". It is now ` +
+          `${ownershipText(ownership)}.${acl.text} ${setpermWatchSentence()}` +
+          `${stripAcl ? '' : ' The ACL was read when this plan was made and is not read again.'}`,
+        summary: `Set ${ownerChangeText(owner).replace(/"/g, '')} on ${dataset}`,
+        ...optionalCaution(acl.caution),
+        kind: 'change',
+      },
+    ];
+  },
+  async execute(ctx, rawArgs) {
+    const request = parsePermissionsRequest(rawArgs);
+    const { path, ownership } = await readPermissionsTarget(ctx, request.dataset);
+    // Read whole or the call is refused, so nothing is stripped unrecorded.
+    const removed = request.stripAcl ? await aclRecordOf(ctx.system, path) : null;
+    const outcome = await applyOwnership(ctx.system, path, request.owner, request.stripAcl);
+    return {
+      dataset: request.dataset,
+      requested: permissionsArgs(request),
+      path,
+      previously: ownership,
+      removed_acl: removed === null ? null : { acl_type: removed.acl_type, entries: removed.entries },
+      ...outcome,
+      changed: ownershipChanged(ownership, outcome.resulting),
+    };
+  },
+};
+
 /** The create's argument, narrowed to the filesystem arm. */
 type FilesystemCreate = Exclude<CallParams<ApiSurface, 'pool.dataset.create'>[0], { volsize: number }>;
 
@@ -1589,6 +2105,9 @@ type ShareType = (typeof SHARE_TYPES)[number];
 /** Their presets set `atime` off and drop a requested one, so it is refused beside them. */
 const ATIME_PRESET_TYPES: readonly ShareType[] = ['NFS', 'APPS'];
 
+/** Each leaves the new dataset an ACL beyond its mode, inherited or from a template, so a `mode` is refused beside them. */
+const TEMPLATE_TYPES: readonly ShareType[] = ['SMB', 'APPS'];
+
 const CREATE_SETTINGS = {
   comments: 'comments',
   compression: 'compression',
@@ -1606,10 +2125,13 @@ interface CreateRequest {
   /** Only the settings passed; one not passed is absent and is not sent. */
   settings: Partial<Record<CreateSetting, string | number>>;
   shareType: ShareType | null;
+  /** Set on the new mountpoint after the create, by a second call. */
+  owner: OwnerRequest;
 }
 
 function parseCreateRequest(args: Record<string, unknown>): CreateRequest {
   refuseArgs(args, ['type', 'volsize'], 'this tool creates a filesystem dataset only');
+  refuseArgs(args, ['strip_acl'], 'a new dataset\'s ACL comes from `share_type`; `dataset_set_permissions` takes it');
   refuseArgs(
     args,
     ['encryption', 'encryption_options', 'inherit_encryption'],
@@ -1664,11 +2186,20 @@ function parseCreateRequest(args: Record<string, unknown>): CreateRequest {
       `"atime" cannot be set with share_type ${String(shareType)}, which sets it off and drops a requested value`,
     );
   }
+  const owner = parseOwnerRequest(args);
+  if (owner.mode !== null && TEMPLATE_TYPES.includes(shareType as ShareType)) {
+    throw new Error(
+      `"mode" cannot be set with share_type ${String(shareType)}, which gives the new dataset an ACL beyond its ` +
+        'mode, inherited or from a template, and TrueNAS refuses a mode on such a path. Pass user or group ' +
+        'alone, or a share_type of GENERIC',
+    );
+  }
   return {
     name,
     parent: name.split('/').slice(0, -1).join('/'),
     settings,
     shareType: (shareType as ShareType | undefined) ?? null,
+    owner,
   };
 }
 
@@ -1678,7 +2209,7 @@ function createArgs(request: CreateRequest): Record<string, string | number> {
     args[CREATE_SETTINGS[setting]] = request.settings[setting] as string | number;
   }
   if (request.shareType !== null) args['share_type'] = request.shareType;
-  return args;
+  return { ...args, ...ownerArgs(request.owner) };
 }
 
 /**
@@ -1732,8 +2263,8 @@ function encryptionSentence(parent: string, row: Record<string, unknown>): strin
 
 const NO_ACL_ACCESS =
   "no ACL is applied, so the new dataset's folder keeps ZFS's defaults, understood to be owned by root and " +
-  'writable by root alone (unconfirmed): no other account can reach it until its permissions are set in the ' +
-  'TrueNAS web UI.';
+  'writable by root alone (unconfirmed): no other account can reach it until its permissions are set, by ' +
+  '`user`, `group` and `mode` here or later by `dataset_set_permissions`.';
 
 const APPS_ACCESS =
   'the built-in `apps` user, which apps installed from the TrueNAS catalog are understood to run as ' +
@@ -1812,6 +2343,99 @@ function settingsSentence(settings: CreateRequest['settings']): string {
 }
 
 /**
+ * A mode beside NFS: refused where the parent passes an NFSv4 ACL down, since
+ * the middleware refuses a mode on the result, and stated where that is unread.
+ * SMB and APPS refuse a mode in the parse.
+ */
+function createModeSentence(request: CreateRequest, parent: string, acl: AclSection | null): string {
+  if (request.owner.mode === null || request.shareType !== 'NFS' || acl === null) return '';
+  if (acl.unavailable !== null || acl.acl_type === null || acl.acl_beyond_mode === null) {
+    return (
+      ` Whether "${parent}" passes an NFSv4 ACL down could not be read; if it does, TrueNAS refuses the mode ` +
+      'on the new dataset and the second call fails.'
+    );
+  }
+  if (acl.acl_type === 'NFS4' && acl.acl_beyond_mode) {
+    throw new Error(
+      `"mode" cannot be set here: "${parent}" passes its NFSv4 ACL down to the new dataset, and TrueNAS refuses ` +
+        'a mode on a path with an ACL beyond its mode. Pass user or group alone',
+    );
+  }
+  return '';
+}
+
+/** Where the create's answer names the path, the plan cannot: it is named, not guessed. */
+const CREATED_MOUNTPOINT = '<the mountpoint the create answers with>';
+
+/** The second and third steps, where `user`, `group` or `mode` was passed. */
+function createOwnerSteps(request: CreateRequest, modeSentence: string): PlanStep[] {
+  const what = ownerChangeText(request.owner);
+  return [
+    {
+      method: 'filesystem.setperm',
+      params: setpermParams(CREATED_MOUNTPOINT, request.owner, false),
+      description:
+        `Then set ${what} on the new dataset's mountpoint, the path the create answers with; where it answers ` +
+        `with none, this is not sent. \`stripacl\` is sent as false.${modeSentence} ${setpermWatchSentence()} ` +
+        'THIS IS THE SECOND CALL AND NOTHING IS ROLLED BACK: if it fails, the dataset stays as created and the ' +
+        'result says so.',
+      summary: `Set ${what.replace(/"/g, '')} on it`,
+      kind: 'change',
+    },
+    {
+      method: 'filesystem.stat',
+      params: [CREATED_MOUNTPOINT],
+      description:
+        "Read the owner, group and mode of the new dataset's mountpoint when the watch ends, to report what " +
+        'resulted. Changes nothing.',
+      summary: 'Check who owns it',
+      kind: 'check',
+    },
+  ];
+}
+
+/** The setperm after the create. Every failure is data: the dataset exists by then. */
+async function ownershipAfterCreate(
+  system: SystemHandle,
+  created: Record<string, unknown> | null,
+  owner: OwnerRequest,
+): Promise<{ permissions: Record<string, unknown>; complete: boolean }> {
+  const mountpoint = created === null ? null : textOrNull(created['mountpoint']);
+  if (mountpoint === null || !mountpoint.startsWith('/')) {
+    return ownershipNotSent(null, 'the create answered with no mountpoint that is a path, so nothing was sent');
+  }
+  try {
+    const outcome = await applyOwnership(system, mountpoint, owner, false);
+    return {
+      permissions: { path: mountpoint, setperm_error: null, ...outcome },
+      complete: outcome.ended && outcome.succeeded === true,
+    };
+  } catch (reason) {
+    return ownershipNotSent(mountpoint, errorText(reason));
+  }
+}
+
+function ownershipNotSent(path: string | null, reason: string): { permissions: Record<string, unknown>; complete: boolean } {
+  return {
+    permissions: {
+      path,
+      setperm_error: reason,
+      watched_seconds: SETPERM_WATCH_SECONDS,
+      job_id: null,
+      ended: false,
+      succeeded: null,
+      job_state: null,
+      error: null,
+      finished_at: null,
+      watch_error: null,
+      resulting: unreadOwnership('the permissions were not set'),
+      confirmed: null,
+    },
+    complete: false,
+  };
+}
+
+/**
  * The created dataset in `storage_list_datasets`' six fields, never the entry
  * forwarded (it carries every property and `user_properties`). Absent is null.
  */
@@ -1832,43 +2456,43 @@ const DATASET_CREATE_GUIDANCE =
   'copied from the request — through the fields `storage_list_datasets` reports: `id`, `pool`, `type`, ' +
   '`mountpoint`, `used` and `available`, each as the system sent it and null where the response carried ' +
   'none. `created` is null where the response was not a dataset at all, which is NOT evidence that ' +
-  'nothing was created: `storage_list_datasets` is how to check.';
+  'nothing was created: `storage_list_datasets` is how to check. `permissions` is null where no `user`, ' +
+  '`group` or `mode` was passed. Otherwise it is the second call: `path` is the mountpoint the create ' +
+  'answered with, null where it named none, and `setperm_error` is why the change was not sent or was ' +
+  'rejected, null where its job started — THE DATASET EXISTS EITHER WAY. ' +
+  SETPERM_RESULT_GUIDANCE +
+  ' `complete` is true where nothing more was asked or that job ended in success, and false otherwise, ' +
+  'including a job still running when the watch ended.';
 
 export const datasetCreate: MutatingTool = {
   name: 'dataset_create',
   description:
     'Creates one ZFS filesystem dataset under an existing parent on this TrueNAS system. Two-phase: called ' +
     'without a confirmation_token it returns a plan for user approval; called with one it sends the create. ' +
-    '`name` is the new dataset\'s full name — the parent\'s full name as `storage_list_datasets` reports it in ' +
-    '`id`, a slash, and the new name. THE PARENT MUST EXIST: one the system does not list fails the plan, ' +
-    'naming it, and no intermediate dataset is ever created. A name that already exists fails the plan. The ' +
-    'new name may hold only letters, digits, `_`, `-`, `.`, `:` and space, and `ix-applications` and ' +
-    '`.system`, which TrueNAS reserves, are refused. ONLY FILESYSTEMS: volumes (zvols) are not created here. ' +
-    'ENCRYPTION IS INHERITED FROM THE PARENT and is not chosen here — no encryption setting, passphrase or ' +
-    'key is taken — and THE PLAN STATES WHETHER THE NEW DATASET WILL BE ENCRYPTED, and under which ' +
-    'encryption root, as read from the parent. Optional settings: `comments`; `compression` and `atime`, ' +
-    'each one of the values the API declares; `recordsize`, a size from the system\'s own record size ' +
-    'choices, checked when the plan is made; `quota_bytes` and `refquota_bytes`, limits in bytes, `0` being ' +
-    'no limit; and `share_type`, one of GENERIC, SMB, NFS and APPS. MULTIPROTOCOL is refused: no tool here ' +
-    'serves an SMB-and-NFS share. WHO CAN REACH THE NEW DATASET DEPENDS ON `share_type` AND ON THE PARENT. ' +
-    'GENERIC, the default, applies no ACL and does not take the parent\'s, so the folder keeps ZFS\'s ' +
-    'defaults, understood to be owned by root and writable by root alone (unconfirmed): no other account ' +
-    'reaches it until its permissions are set in the TrueNAS web UI. SMB, NFS and APPS each take the ' +
-    'entries the parent\'s ACL passes down when the parent carries an NFSv4 ACL beyond its mode, so whoever ' +
-    'the parent admits that way reaches the new dataset. Otherwise SMB and APPS apply the NFS4_RESTRICTED ' +
-    'template, which admits the folder\'s owner, the group `builtin_users` with modify rights and the group ' +
-    '`builtin_administrators` with full control; accounts with SMB access are understood to be in ' +
-    '`builtin_users` (unconfirmed), and a group made for one person is not admitted. NFS applies no ACL ' +
-    'then, as GENERIC does. APPS also gives the built-in `apps` user modify rights, which apps installed from ' +
-    'the TrueNAS catalog are understood to run as (unconfirmed). CHOOSE APPS FOR A FOLDER AN INSTALLED APP ' +
-    'MUST READ OR WRITE, including one that is also shared over SMB, such as a media folder Jellyfin serves; ' +
-    'choose SMB for a folder only shared over SMB. NFS and APPS set `atime` off, so `atime` is refused beside ' +
-    'them. THE PLAN STATES WHO WILL BE ABLE TO REACH THE DATASET, reading the parent\'s ACL for every ' +
-    '`share_type` but GENERIC. What each type does was read from the TrueNAS implementation, not this ' +
-    'surface. Every setting not passed is inherited from the parent or is ZFS\'s default. The plan states ' +
-    'the `share_type` and every setting it sends. The parent, the name and, where it is read, the parent\'s ' +
-    'ACL are read when the plan is made and not again. `destructiveness` is `reversible`: nothing is deleted or changed. ' +
-    'BUT NO TOOL IN THIS CATALOG DELETES A DATASET, so undoing this is a deletion a person makes elsewhere.',
+    '`name` is the new dataset\'s full name: the parent\'s `id` as `storage_list_datasets` reports it, a ' +
+    'slash, and the new name. THE PARENT MUST EXIST: one the system does not list fails the plan, and no ' +
+    'intermediate dataset is created. A name that exists fails the plan. The new name may hold only letters, ' +
+    'digits, `_`, `-`, `.`, `:` and space; `ix-applications` and `.system` are reserved. ONLY FILESYSTEMS, ' +
+    'no zvols. ENCRYPTION IS INHERITED FROM THE PARENT — no encryption setting, passphrase or key is taken — ' +
+    'and THE PLAN STATES WHETHER THE NEW DATASET WILL BE ENCRYPTED, and under which root. Optional: ' +
+    '`comments`; `compression` and `atime`, values the API declares; `recordsize`, from the system\'s own ' +
+    'choices; `quota_bytes` and `refquota_bytes`, `0` being no limit; `share_type`, one of GENERIC, SMB, NFS ' +
+    'and APPS (MULTIPROTOCOL is refused); and `user`, `group` and `mode`, set on the new mountpoint after the ' +
+    'create as `dataset_set_permissions` sets them, where a failure leaves the dataset made and is reported. ' +
+    'WHO CAN REACH IT DEPENDS ON `share_type` AND THE PARENT. GENERIC, the default, applies no ACL and does ' +
+    'not take the parent\'s, so the folder is understood to be owned by root and writable by root alone ' +
+    '(unconfirmed) unless `user`, `group` or `mode` change that. SMB, NFS and APPS take the entries the ' +
+    'parent\'s ACL passes down when the parent carries an NFSv4 ACL beyond its mode. Otherwise SMB and APPS ' +
+    'apply the NFS4_RESTRICTED template, admitting the owner, the group `builtin_users` with modify rights and ' +
+    '`builtin_administrators` with full control; SMB users are understood to be in `builtin_users` ' +
+    '(unconfirmed), and a group made for one person is not admitted. NFS then applies no ACL. APPS also gives ' +
+    'the built-in `apps` user modify rights (unconfirmed). SMB and APPS refuse a `mode`, as does NFS under a ' +
+    'parent passing an ACL down: TrueNAS will not set a mode under such an ACL. CHOOSE APPS FOR A FOLDER AN ' +
+    'INSTALLED APP MUST READ OR WRITE, even one also shared over SMB; SMB for one only shared over SMB. NFS ' +
+    'and APPS set `atime` off, so `atime` is refused beside them. THE PLAN STATES WHO WILL BE ABLE TO REACH ' +
+    'THE DATASET, reading the parent\'s ACL for every `share_type` but GENERIC (read from the TrueNAS ' +
+    'implementation). Every setting not passed is inherited or ZFS\'s default. `destructiveness` is ' +
+    '`reversible`: nothing is deleted. BUT NO TOOL IN THIS CATALOG DELETES A DATASET.',
   resultGuidance: DATASET_CREATE_GUIDANCE,
   inputSchema: {
     type: 'object',
@@ -1913,6 +2537,13 @@ export const datasetCreate: MutatingTool = {
         description:
           'What the dataset is prepared for, which decides who can reach it. Omitted, the system\'s default, ' +
           'GENERIC, is used. APPS for a folder an installed app uses, SMB for one only shared over SMB.',
+      },
+      user: { type: 'string', description: 'The account to own the new mountpoint, by name.' },
+      group: { type: 'string', description: 'The group to own the new mountpoint, by name.' },
+      mode: {
+        type: 'string',
+        pattern: MODE_PATTERN.source,
+        description: 'The new mountpoint\'s permission bits, three octal digits such as "750".',
       },
     },
     required: ['name'],
@@ -1968,6 +2599,7 @@ export const datasetCreate: MutatingTool = {
     if (typeof recordsize === 'string') await checkRecordsize(ctx, parentRow, { dataset: name, value: recordsize });
     const sendsPreset = request.shareType !== null && request.shareType !== 'GENERIC';
     const acl = sendsPreset ? await parentAcl(ctx.system, parentRow) : null;
+    const modeSentence = createModeSentence(request, parent, acl);
     return [
       {
         method: 'pool.dataset.create',
@@ -1980,6 +2612,7 @@ export const datasetCreate: MutatingTool = {
         summary: `Create dataset ${name}${SHARE_TYPE_PURPOSE[request.shareType ?? 'GENERIC']}`,
         kind: 'change',
       },
+      ...(ownerRequested(request.owner) ? createOwnerSteps(request, modeSentence) : []),
     ];
   },
   async execute(ctx, rawArgs) {
@@ -1989,11 +2622,13 @@ export const datasetCreate: MutatingTool = {
     );
     // Read off the new dataset the call answers with, never the request.
     const held = recordOrNull(created);
-    return {
+    const outcome = {
       name: request.name,
       requested: createArgs(request),
       created: held === null ? null : createdDataset(held),
     };
+    if (!ownerRequested(request.owner)) return { ...outcome, permissions: null, complete: true };
+    return { ...outcome, ...(await ownershipAfterCreate(ctx.system, held, request.owner)) };
   },
 };
 

@@ -35,7 +35,7 @@ export const OVER_BUDGET: Readonly<Record<string, number>> = {
   cloudsync_tasks_list: 2_908,
   container_restart: 3_253,
   container_stop: 2_598,
-  dataset_create: 3_229,
+  dataset_create: 2_611,
   dataset_rename: 2_046,
   dataset_set_property: 3_815,
   dataset_set_quota: 2_721,
@@ -97,7 +97,7 @@ export const OVER_BUDGET: Readonly<Record<string, number>> = {
  * A change that grows the list raises this number in the same diff, so growth
  * shows in review.
  */
-export const TOOLS_LIST_CHARS = 458_943;
+export const TOOLS_LIST_CHARS = 461_683;
 
 /**
  * How far the list may fall below {@link TOOLS_LIST_CHARS} before the number

@@ -100,6 +100,7 @@ export {
   datasetCreate,
   datasetRename,
   datasetPermissions,
+  datasetSetPermissions,
   systemDatasetConfig,
   diskIdentify,
   disksList,

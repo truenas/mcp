@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { of, throwError } from 'rxjs';
+import { describe, expect, it, vi } from 'vitest';
+import { Observable, of, throwError } from 'rxjs';
 import { failingSystem, fakeSystem } from '@/testing/fake-systems';
 import { datasetCreate, listDatasets } from '@/tools/storage';
 
@@ -57,9 +57,22 @@ describe('dataset_create', () => {
         'quota_bytes',
         'refquota_bytes',
         'share_type',
+        'user',
+        'group',
+        'mode',
       ]);
       expect(datasetCreate.inputSchema['required']).toEqual(['name']);
-      for (const key of ['type', 'volsize', 'encryption', 'encryption_options', 'inherit_encryption', 'create_ancestors']) {
+      for (const key of [
+        'type',
+        'volsize',
+        'encryption',
+        'encryption_options',
+        'inherit_encryption',
+        'create_ancestors',
+        'strip_acl',
+        'uid',
+        'gid',
+      ]) {
         expect(() => normalize({ [key]: true })).toThrow(`"${key}" is not accepted by this tool`);
       }
       expect(() => normalize({ encryption_options: { passphrase: 'x' } })).toThrow('a secret argument');
@@ -424,6 +437,8 @@ describe('dataset_create', () => {
           used: 98304,
           available: 1000000,
         },
+        permissions: null,
+        complete: true,
       });
     });
 
@@ -464,6 +479,123 @@ describe('dataset_create', () => {
     it('lets a rejected create fail the call', async () => {
       const failing = failingSystem({}, { 'pool.dataset.create': new Error('[EEXIST] exists') });
       await expect(datasetCreate.execute(failing.ctx, { name: 'tank/projects/new' })).rejects.toThrow('[EEXIST] exists');
+    });
+  });
+
+  describe('user, group and mode', () => {
+    const OWNER = { user: 'postgres', group: 'postgres', mode: '750' };
+    const owned = { uid: 999, gid: 998, user: 'postgres', group: 'postgres', mode: 0o40750, is_mountpoint: true };
+    /** {@link system} with the setperm job: started as job 7, tracked to `tracked`. */
+    const withJob = (
+      over: Record<string, unknown> = {},
+      tracked: Observable<unknown> = of({ id: 7, state: 'SUCCESS', time_finished: { $date: 1_756_000_000_000 } }),
+      started: Observable<number> = of(7),
+    ) => {
+      const fake = system({ 'filesystem.stat': owned, ...over });
+      const api = fake.ctx.system.client.api as unknown as Record<string, unknown>;
+      const start = vi.fn(() => started);
+      api['callAndGetJobId'] = start;
+      api['trackJob'] = vi.fn(() => tracked);
+      return { ...fake, start };
+    };
+    const execute = (args: Record<string, unknown>, fake = withJob()) =>
+      datasetCreate.execute(fake.ctx, { name: 'tank/projects/new', ...args }) as Promise<Record<string, unknown>>;
+
+    it('takes them as dataset_set_permissions does, and refuses a mode beside SMB or APPS', () => {
+      expect(normalize({ ...OWNER, mode: '0750' })).toEqual({ name: 'tank/projects/new', ...OWNER });
+      expect(() => normalize({ mode: '2770' })).toThrow('"mode" must be three octal digits');
+      for (const shareType of ['SMB', 'APPS']) {
+        expect(() => normalize({ mode: '770', share_type: shareType })).toThrow(
+          `"mode" cannot be set with share_type ${shareType}, which gives the new dataset an ACL beyond its mode`,
+        );
+        expect(normalize({ user: 'postgres', share_type: shareType })).toEqual({
+          name: 'tank/projects/new',
+          share_type: shareType,
+          user: 'postgres',
+        });
+      }
+    });
+
+    it('plans the setperm on the mountpoint the create answers with, then a read of it', async () => {
+      const steps = await plan(OWNER);
+      expect(steps.map((step) => step.method)).toEqual(['pool.dataset.create', 'filesystem.setperm', 'filesystem.stat']);
+      expect(steps[0]?.params).toEqual([{ name: 'tank/projects/new', type: 'FILESYSTEM' }]);
+      expect(steps[1]?.params).toEqual([
+        {
+          path: '<the mountpoint the create answers with>',
+          ...OWNER,
+          options: { recursive: false, traverse: false, stripacl: false },
+        },
+      ]);
+      expect(steps[1]?.description).toContain('THIS IS THE SECOND CALL AND NOTHING IS ROLLED BACK');
+      expect(steps.map(({ summary, kind }) => ({ summary, kind }))).toEqual([
+        { summary: 'Create dataset tank/projects/new', kind: 'change' },
+        { summary: 'Set user postgres, group postgres and mode 750 on it', kind: 'change' },
+        { summary: 'Check who owns it', kind: 'check' },
+      ]);
+    });
+
+    it('refuses a mode beside NFS where the parent passes its NFSv4 ACL down, and states it where unread', async () => {
+      const parent = { 'pool.dataset.query': [projects({ mountpoint: '/mnt/tank/projects' })] };
+      await expect(
+        plan({ mode: '750', share_type: 'NFS' }, { ...parent, 'filesystem.getacl': { acltype: 'NFS4', trivial: false } }),
+      ).rejects.toThrow('"mode" cannot be set here: "tank/projects" passes its NFSv4 ACL down');
+      const unread = await plan({ mode: '750', share_type: 'NFS' }, { ...parent, 'filesystem.getacl': {} });
+      expect(unread[1]?.description).toContain(
+        'Whether "tank/projects" passes an NFSv4 ACL down could not be read; if it does, TrueNAS refuses the mode',
+      );
+      const trivial = await plan({ mode: '750', share_type: 'NFS' }, { ...parent, 'filesystem.getacl': { acltype: 'NFS4', trivial: true } });
+      expect(trivial[1]?.description).not.toContain('passes an NFSv4 ACL down');
+    });
+
+    it('sets them on the mountpoint the create answered with and reads it back', async () => {
+      const fake = withJob();
+      const result = await execute(OWNER, fake);
+      expect(fake.start).toHaveBeenCalledWith('filesystem.setperm', [
+        {
+          path: '/mnt/tank/projects/new',
+          ...OWNER,
+          options: { recursive: false, traverse: false, stripacl: false },
+        },
+      ]);
+      expect(result).toMatchObject({
+        requested: { name: 'tank/projects/new', ...OWNER },
+        permissions: {
+          path: '/mnt/tank/projects/new',
+          setperm_error: null,
+          job_id: 7,
+          ended: true,
+          succeeded: true,
+          resulting: { user: 'postgres', group: 'postgres', mode_octal: '0750' },
+          confirmed: true,
+        },
+        complete: true,
+      });
+    });
+
+    it('reports a setperm not sent, rejected or failed as data, with the dataset made', async () => {
+      const noPath = withJob({ 'pool.dataset.create': { id: 'tank/projects/new' } });
+      expect(await execute(OWNER, noPath)).toMatchObject({
+        created: { id: 'tank/projects/new' },
+        permissions: { path: null, setperm_error: expect.stringContaining('no mountpoint'), confirmed: null },
+        complete: false,
+      });
+      expect(noPath.start).not.toHaveBeenCalled();
+      const rejected = withJob({}, undefined, throwError(() => new Error('[EINVAL] user: no such user')));
+      expect(await execute(OWNER, rejected)).toMatchObject({
+        permissions: {
+          path: '/mnt/tank/projects/new',
+          setperm_error: '[EINVAL] user: no such user',
+          ended: false,
+          resulting: { unavailable: 'the permissions were not set' },
+        },
+        complete: false,
+      });
+      const failed = withJob({}, of({ id: 7, state: 'FAILED', error: 'chown failed' }));
+      expect(await execute(OWNER, failed)).toMatchObject({
+        permissions: { setperm_error: null, ended: true, succeeded: false, error: 'chown failed' },
+        complete: false,
+      });
     });
   });
 });

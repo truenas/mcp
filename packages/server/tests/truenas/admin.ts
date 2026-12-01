@@ -77,6 +77,13 @@ export interface PropertyRow {
   parsed: unknown;
 }
 
+/** A path's owner and group by name, null where unresolved, and its permission bits as three octal digits. */
+export interface OwnershipRow {
+  user: string | null;
+  group: string | null;
+  mode: string;
+}
+
 /** The five cron fields, as a task stores them. */
 export interface CronSchedule {
   minute: string;
@@ -274,6 +281,8 @@ export interface Admin extends CapabilityReads {
   datasetProperty(name: string, property: string): Promise<PropertyRow | null>;
   /** The dataset's `comments`, or null where it does not exist or stores none. */
   datasetComments(name: string): Promise<string | null>;
+  /** Who owns the dataset's mountpoint and its permission bits, or null where it does not exist or names no path. */
+  datasetOwnership(name: string): Promise<OwnershipRow | null>;
   /** The full names (`dataset@snap`) of the dataset's own snapshots. */
   snapshotsOf(dataset: string): Promise<string[]>;
   /** Takes a snapshot `dataset@name`. */
@@ -631,7 +640,13 @@ function text(value: unknown): string | null {
 
 function datasets(client: Client): Pick<
   Admin,
-  'createDataset' | 'destroyDataset' | 'datasetExists' | 'datasetType' | 'datasetProperty' | 'datasetComments'
+  | 'createDataset'
+  | 'destroyDataset'
+  | 'datasetExists'
+  | 'datasetType'
+  | 'datasetProperty'
+  | 'datasetComments'
+  | 'datasetOwnership'
 > {
   const datasetRow = async (name: string): Promise<Record<string, unknown> | null> => {
     const rows = await firstValueFrom(
@@ -679,6 +694,14 @@ function datasets(client: Client): Pick<
       return typeof comments === 'object' && comments !== null
         ? text((comments as Record<string, unknown>)['value'])
         : text(comments);
+    },
+    async datasetOwnership(name) {
+      const mountpoint = (await datasetRow(name))?.['mountpoint'];
+      if (typeof mountpoint !== 'string' || !mountpoint.startsWith('/')) {
+        return null;
+      }
+      const stat = await firstValueFrom(client.api.call('filesystem.stat', [mountpoint]));
+      return { user: text(stat.user), group: text(stat.group), mode: (stat.mode & 0o777).toString(8).padStart(3, '0') };
     },
   };
 }

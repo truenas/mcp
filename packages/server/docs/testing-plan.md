@@ -156,9 +156,10 @@ What it covers today, each described below:
   suite's client (`dataset-create.spec.ts`, `smb-share-create.spec.ts`,
   `nfs-share-create.spec.ts`, `user-create.spec.ts`, `group-create.spec.ts`);
 - the storage journeys: `dataset_set_property`, `dataset_set_quota`,
-  `dataset_rename`, `snapshot_set_hold` and `snapshot_clone`, the same way,
-  each on a dataset the spec makes (`dataset-set-property.spec.ts`,
-  `dataset-set-quota.spec.ts`, `dataset-rename.spec.ts`,
+  `dataset_rename`, `dataset_set_permissions`, `snapshot_set_hold` and
+  `snapshot_clone`, the same way, each on a dataset the spec makes
+  (`dataset-set-property.spec.ts`, `dataset-set-quota.spec.ts`,
+  `dataset-rename.spec.ts`, `dataset-set-permissions.spec.ts`,
   `snapshot-set-hold.spec.ts`, `snapshot-clone.spec.ts`);
 - the sharing and account journeys: `smb_share_update`, `nfs_share_update`,
   `share_set_enabled`, `user_update` and `user_set_locked`, the same way,
@@ -459,6 +460,11 @@ suite's client, a dataset and, for the snapshot tools, a snapshot of it:
   ignoring letter case) and source `LOCAL`.
 - `dataset_set_quota` sets a 1 GiB `quota`, read back through
   `datasets_quota_report`.
+- `dataset_set_permissions` gives the dataset to an account the spec makes,
+  in that account's primary group, with mode 750, read back through
+  `dataset_permissions` and the suite's client. The same spec has
+  `dataset_create` make a second dataset with that owner, group and mode,
+  read back the same way. Teardown destroys both datasets before the account.
 - `dataset_rename` renames the dataset; `storage_list_datasets` lists the new
   name and not the old one (`gone` in `actThenRead`).
 - `snapshot_set_hold` places TrueNAS's hold and then releases it, each read

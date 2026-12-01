@@ -87,6 +87,7 @@ import {
   datasetCreate,
   datasetPermissions,
   datasetRename,
+  datasetSetPermissions,
   datasetSetProperty,
   datasetSetQuota,
   listDatasets,
@@ -241,6 +242,7 @@ export function createDefaultCatalog(): ToolCatalog {
   catalog.register(datasetSetProperty);
   catalog.register(datasetCreate);
   catalog.register(datasetRename);
+  catalog.register(datasetSetPermissions);
   catalog.register(diskIdentify);
   catalog.register(certificateCsrCreate);
   catalog.register(alertClassSet);
@@ -297,6 +299,7 @@ export {
   datasetCreate,
   datasetPermissions,
   datasetRename,
+  datasetSetPermissions,
   datasetSetProperty,
   datasetSetQuota,
   directoryServicesStatus,

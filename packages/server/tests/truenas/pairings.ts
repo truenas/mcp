@@ -148,6 +148,12 @@ export const PAIRINGS: Record<string, Pairing> = {
     note: 'read with properties naming the property',
   },
   dataset_set_quota: { read: 'datasets_quota_report', field: '[].quota_bytes', key: 'id', needs: POOL },
+  dataset_set_permissions: {
+    read: 'dataset_permissions',
+    field: 'dataset',
+    needs: POOL,
+    note: 'its ownership user, group and mode_octal; whether an ACL remains is its acl section',
+  },
   share_set_enabled: { read: 'shares_list', field: 'shares[].enabled', key: 'id', needs: POOL },
   smb_share_create: {
     read: 'shares_list',

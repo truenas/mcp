@@ -94,6 +94,7 @@ describe('tools that run on one system per call (truenas-mcp#73)', () => {
     'container_start',
     'container_stop',
     'dataset_rename',
+    'dataset_set_permissions',
     'disk_identify',
     'iscsi_target_update',
     'job_abort',
@@ -145,7 +146,7 @@ describe('tools that run on one system per call (truenas-mcp#73)', () => {
 });
 
 describe('createDefaultCatalog', () => {
-  it('registers the one hundred and twenty-three sketch tools', () => {
+  it('registers the one hundred and twenty-four sketch tools', () => {
     expect(createDefaultCatalog().list(Role.Full).map((t) => t.name)).toEqual([
       'system_info',
       'system_update_status',
@@ -253,6 +254,7 @@ describe('createDefaultCatalog', () => {
       'dataset_set_property',
       'dataset_create',
       'dataset_rename',
+      'dataset_set_permissions',
       'disk_identify',
       'certificate_csr_create',
       'alert_class_set',
@@ -319,8 +321,14 @@ describe('createDefaultCatalog', () => {
     }
   });
 
-  it('advertises dataset_set_quota, dataset_set_property, dataset_create and dataset_rename to a full-access credential only', () => {
-    for (const name of ['dataset_set_quota', 'dataset_set_property', 'dataset_create', 'dataset_rename']) {
+  it('advertises dataset_set_quota, dataset_set_property, dataset_create, dataset_rename and dataset_set_permissions to a full-access credential only', () => {
+    for (const name of [
+      'dataset_set_quota',
+      'dataset_set_property',
+      'dataset_create',
+      'dataset_rename',
+      'dataset_set_permissions',
+    ]) {
       expect(createDefaultCatalog().list(Role.Full).map((t) => t.name)).toContain(name);
       expect(createDefaultCatalog().list(Role.Sharing).map((t) => t.name)).not.toContain(name);
       expect(createDefaultCatalog().list(Role.ReadOnly).map((t) => t.name)).not.toContain(name);
