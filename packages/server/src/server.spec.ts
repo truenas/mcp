@@ -17,6 +17,7 @@ import {
   type AuditEvent,
   type MutatingTool,
   type ReadOnlyTool,
+  type RoleMapper,
   type SystemHandle,
   type SystemResult,
 } from '@truenas/mcp-base';
@@ -37,6 +38,9 @@ interface SetupOptions {
   readFailsOn?: string[];
   elicitationTimeoutMs?: number;
   requireElicitation?: boolean;
+  listRole?: Role;
+  toolAllowlist?: string[];
+  roleMapper?: RoleMapper;
 }
 
 // Guidance text deliberately contains brackets and braces: the JSON block
@@ -118,6 +122,7 @@ async function setup(options: SetupOptions = {}) {
         auditEvents.push(event);
       },
     },
+    ...(options.roleMapper !== undefined ? { roleMapper: options.roleMapper } : {}),
   });
   const server = createServer({
     catalog,
@@ -129,6 +134,8 @@ async function setup(options: SetupOptions = {}) {
     ...(options.requireElicitation !== undefined
       ? { requireElicitation: options.requireElicitation }
       : {}),
+    ...(options.listRole !== undefined ? { listRole: options.listRole } : {}),
+    ...(options.toolAllowlist !== undefined ? { toolAllowlist: options.toolAllowlist } : {}),
   });
 
   const elicitations: string[] = [];
@@ -301,6 +308,117 @@ describe('tools/call — read-only', () => {
     const result = await client.callTool({ name: 'pool_status' });
     expect((result as CallToolResult).isError).toBe(true);
     expect(text(result)).toMatch(/Multiple systems are registered/);
+  });
+});
+
+describe('read-only mode and the tool allowlist', () => {
+  const listed = async (client: Client): Promise<string[]> =>
+    (await client.listTools()).tools.map((tool) => tool.name).sort();
+
+  it('lists no mutating tool and refuses one called anyway, when listing for ReadOnly', async () => {
+    const { client, executeSpy, mintSpy, elicitations } = await setup({
+      listRole: Role.ReadOnly,
+      onElicit: () => ({ action: 'accept' }),
+    });
+    expect(await listed(client)).toEqual(['pool_status']);
+
+    const result = await client.callTool({
+      name: 'snap_create',
+      arguments: { dataset: 'tank/x', systems: 'all' },
+    });
+    expect((result as CallToolResult).isError).toBe(true);
+    expect(text(result)).toBe(
+      'Tool "snap_create" changes a system, and this server is read-only ("readOnly" in its ' +
+        'config) — nothing was executed.',
+    );
+    expect(elicitations).toEqual([]);
+    expect(mintSpy).not.toHaveBeenCalled();
+    expect(executeSpy).not.toHaveBeenCalled();
+
+    const read = await client.callTool({ name: 'pool_status', arguments: { systems: 'all' } });
+    expect(parseResults(text(read))).toHaveLength(2);
+  });
+
+  it('refuses a mutating call aimed at a read-only system through the role mapper', async () => {
+    const { client, executeSpy, elicitations } = await setup({
+      roleMapper: { roleFor: (name) => Promise.resolve(name === 'b' ? Role.ReadOnly : Role.Full) },
+      onElicit: () => ({ action: 'accept' }),
+    });
+    expect(await listed(client)).toEqual(['pool_status', 'snap_create']);
+
+    const refused = await client.callTool({
+      name: 'snap_create',
+      arguments: { dataset: 'tank/x', systems: ['b'] },
+    });
+    expect((refused as CallToolResult).isError).toBe(true);
+    expect(text(refused)).toMatch(/requires role "full" .* "b" has "read_only"/);
+    expect(elicitations).toEqual([]);
+    expect(executeSpy).not.toHaveBeenCalled();
+
+    const allowed = await client.callTool({
+      name: 'snap_create',
+      arguments: { dataset: 'tank/x', systems: ['a'] },
+    });
+    expect(parseResults(text(allowed))).toEqual([
+      { system: 'a', status: 'SUCCESS', value: { created: 'a-snap' } },
+    ]);
+  });
+
+  it('lists only the allowlisted tools and refuses the rest', async () => {
+    const { client, executeSpy } = await setup({
+      toolAllowlist: ['pool_status'],
+      onElicit: () => ({ action: 'accept' }),
+    });
+    expect(await listed(client)).toEqual(['pool_status']);
+
+    const result = await client.callTool({
+      name: 'snap_create',
+      arguments: { dataset: 'tank/x', systems: 'all' },
+    });
+    expect((result as CallToolResult).isError).toBe(true);
+    expect(text(result)).toBe(
+      'Tool "snap_create" is not in this server\'s "tools" allowlist — nothing was executed.',
+    );
+    expect(executeSpy).not.toHaveBeenCalled();
+
+    const read = await client.callTool({ name: 'pool_status', arguments: { systems: 'all' } });
+    expect(parseResults(text(read))).toHaveLength(2);
+  });
+
+  it('offers an allowlisted mutating tool only where the role lists it', async () => {
+    const { client } = await setup({ listRole: Role.ReadOnly, toolAllowlist: ['snap_create'] });
+    expect(await listed(client)).toEqual([]);
+    const result = await client.callTool({
+      name: 'snap_create',
+      arguments: { dataset: 'tank/x', systems: 'all' },
+    });
+    expect(text(result)).toMatch(/this server is read-only/);
+  });
+
+  it('still answers a name the catalog lacks as an unknown tool', async () => {
+    const { client } = await setup({ toolAllowlist: ['pool_status'] });
+    const result = await client.callTool({ name: 'no_such_tool', arguments: {} });
+    expect((result as CallToolResult).isError).toBe(true);
+    expect(text(result)).toMatch(/Unknown tool "no_such_tool"/);
+  });
+
+  it('lists every read-only default-catalog tool, and only those, for ReadOnly', async () => {
+    const catalog = createDefaultCatalog();
+    const server = createServer({
+      catalog,
+      executor: { execute: vi.fn() } as unknown as ToolExecutor,
+      confirmations: new ConfirmationService(),
+      listRole: Role.ReadOnly,
+    });
+    const client = new Client({ name: 'test-client', version: '0.0.0' }, {});
+    await connectPair(server, client);
+    const readOnly = catalog
+      .list(Role.Full)
+      .filter((tool) => !tool.mutating)
+      .map((tool) => tool.name)
+      .sort();
+    expect(readOnly.length).toBeGreaterThan(0);
+    expect(await listed(client)).toEqual(readOnly);
   });
 });
 

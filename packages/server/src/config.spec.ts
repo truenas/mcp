@@ -1,13 +1,17 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Role } from '@truenas/mcp-base';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   applyTlsPolicy,
+  configRoleMapper,
   defaultConfigPath,
+  listingRole,
   loadConfig,
   parseConfig,
   resolveConfigPath,
+  type ServerConfig,
 } from '@/config';
 
 const system = { name: 'a', host: 'a.local', username: 'admin', apiKey: 'k' };
@@ -44,6 +48,21 @@ describe('parseConfig', () => {
     expect(() =>
       parseConfig(JSON.stringify({ systems: [system], requireElicitation: 'yes' })),
     ).toThrow(/requireElicitation must be a boolean/);
+  });
+
+  it('accepts readOnly for the server and for one system', () => {
+    const config = parseConfig(
+      JSON.stringify({ systems: [{ ...system, readOnly: true }, { ...system, name: 'b' }], readOnly: false }),
+    );
+    expect(config.readOnly).toBe(false);
+    expect(config.systems.map((entry) => entry.readOnly)).toEqual([true, undefined]);
+  });
+
+  it('accepts a tools allowlist of catalog tool names', () => {
+    const config = parseConfig(
+      JSON.stringify({ systems: [system], tools: ['system_info', 'dataset_create'] }),
+    );
+    expect(config.tools).toEqual(['system_info', 'dataset_create']);
   });
 
   it('expands ~ in auditLog', () => {
@@ -86,12 +105,79 @@ describe('parseConfig', () => {
       JSON.stringify({ systems: [system], allowSelfSigned: 'yes' }),
       /allowSelfSigned must be a boolean/,
     ],
+    [
+      'a non-boolean readOnly',
+      JSON.stringify({ systems: [system], readOnly: 'yes' }),
+      /: readOnly must be a boolean/,
+    ],
+    [
+      "a non-boolean system's readOnly",
+      JSON.stringify({ systems: [{ ...system, readOnly: 1 }] }),
+      /systems\[0\]\.readOnly must be a boolean/,
+    ],
+    [
+      'an empty tools allowlist',
+      JSON.stringify({ systems: [system], tools: [] }),
+      /tools must be a non-empty array of tool names/,
+    ],
+    [
+      'a tools allowlist that is not an array',
+      JSON.stringify({ systems: [system], tools: 'pool_list' }),
+      /tools must be a non-empty array of tool names/,
+    ],
+    [
+      'a non-string tool name',
+      JSON.stringify({ systems: [system], tools: [3] }),
+      /tools\[0\] must be a non-empty string/,
+    ],
+    [
+      'unknown tool names',
+      JSON.stringify({ systems: [system], tools: ['system_info', 'pool_lsit', 'nope'] }),
+      /tools names unknown tool\(s\): pool_lsit, nope/,
+    ],
   ])('rejects %s', (_label, text, message) => {
     expect(() => parseConfig(text)).toThrow(message);
   });
 
   it('prefixes errors with the source label', () => {
     expect(() => parseConfig('{}', '/etc/tn.json')).toThrow(/^\/etc\/tn\.json/);
+  });
+});
+
+describe('configRoleMapper and listingRole', () => {
+  const two = (overrides: Partial<ServerConfig> = {}, bReadOnly?: boolean): ServerConfig => ({
+    systems: [
+      { name: 'a', hostnames: ['a'], username: 'u', apiKey: 'k' },
+      { name: 'b', hostnames: ['b'], username: 'u', apiKey: 'k', ...(bReadOnly ? { readOnly: true } : {}) },
+    ],
+    ...overrides,
+  });
+
+  it('gives every system Full and lists for Full by default', async () => {
+    const mapper = configRoleMapper(two());
+    expect(await mapper.roleFor('a')).toBe(Role.Full);
+    expect(await mapper.roleFor('b')).toBe(Role.Full);
+    expect(listingRole(two())).toBe(Role.Full);
+  });
+
+  it('makes every system read-only under the server-wide setting', async () => {
+    const mapper = configRoleMapper(two({ readOnly: true }));
+    expect(await mapper.roleFor('a')).toBe(Role.ReadOnly);
+    expect(await mapper.roleFor('b')).toBe(Role.ReadOnly);
+    expect(listingRole(two({ readOnly: true }))).toBe(Role.ReadOnly);
+  });
+
+  it('makes one system read-only and still lists for Full while another is not', async () => {
+    const mapper = configRoleMapper(two({}, true));
+    expect(await mapper.roleFor('a')).toBe(Role.Full);
+    expect(await mapper.roleFor('b')).toBe(Role.ReadOnly);
+    expect(listingRole(two({}, true))).toBe(Role.Full);
+  });
+
+  it('lists for ReadOnly when every system is read-only on its own', () => {
+    const config = two({}, true);
+    config.systems[0].readOnly = true;
+    expect(listingRole(config)).toBe(Role.ReadOnly);
   });
 });
 

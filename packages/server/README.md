@@ -79,6 +79,16 @@ with `--config` / `TRUENAS_MCP_CONFIG`):
   certificate (`init` asks about this). Node has no per-connection TLS hook,
   so this disables certificate verification **for the whole server process**
   — prefer installing a trusted certificate.
+- `readOnly` (optional, top level or on a system; `init` asks about the top
+  level): offer no tool that changes anything. At the top level, or on every
+  system, mutating tools are left out of the tool list and refused if called.
+  On some systems only, mutating tools stay listed for the others, and a call
+  aimed at a read-only system is refused before anything is planned.
+- `tools` (optional): the only tools to offer, by name, e.g.
+  `["system_info", "system_health_report"]`. Any other tool is left out of the
+  tool list and refused if called. A name that is not a tool fails the config
+  when it is loaded. Combined with `readOnly`, a mutating tool on the list is
+  still not offered.
 
 ### Claude Desktop
 
@@ -184,8 +194,8 @@ package reads its `dist/`.
 
 ## Known limitations (prototype)
 
-- Role mapping is the core's stub: every credential is treated as Full access,
-  so the full catalog is advertised. Real role introspection (and role-filtered
-  tool lists per system) is a core follow-up.
+- A system's role comes only from the config's `readOnly`: otherwise every
+  credential is treated as Full access, whatever its TrueNAS role. Real role
+  introspection is a core follow-up.
 - Rate limiting is not implemented in the core yet.
 - Credential revocation requires a server restart (config is read at startup).

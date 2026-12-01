@@ -25,6 +25,10 @@ export interface ServerDeps {
   elicitationTimeoutMs?: number;
   /** Refuse mutating calls from clients without elicitation; only an explicit false allows the plan+token fallback. */
   requireElicitation?: boolean;
+  /** The role tools are listed for; default Full. A tool it does not list is refused. */
+  listRole?: Role;
+  /** The only tools offered, by name; unset offers every tool `listRole` lists. */
+  toolAllowlist?: readonly string[];
 }
 
 type PlanOutcome = Extract<ExecutionOutcome, { type: 'PLAN' }>;
@@ -89,21 +93,47 @@ export function createServer({
   confirmations,
   elicitationTimeoutMs,
   requireElicitation,
+  listRole = Role.Full,
+  toolAllowlist,
 }: ServerDeps): Server {
   const server = new Server(
     { name: 'truenas-mcp', version: VERSION },
     { capabilities: { tools: {} } },
   );
   const gate = new ElicitationGate(server, confirmations, elicitationTimeoutMs);
+  const allowlist = toolAllowlist === undefined ? undefined : new Set(toolAllowlist);
+  const offered = (): AdvertisedTool[] =>
+    catalog.list(listRole).filter((tool) => allowlist?.has(tool.name) ?? true);
+
+  /**
+   * Why a catalog tool is not offered. Undefined where it is offered, and for
+   * a name the catalog lacks, which the executor refuses as unknown.
+   */
+  function notOffered(name: string): string | undefined {
+    const listed = (tools: AdvertisedTool[]): boolean => tools.some((tool) => tool.name === name);
+    if (!listed(catalog.list(Role.Full)) || listed(offered())) {
+      return undefined;
+    }
+    if (allowlist !== undefined && !allowlist.has(name)) {
+      return `Tool "${name}" is not in this server's "tools" allowlist — nothing was executed.`;
+    }
+    return (
+      `Tool "${name}" changes a system, and this server is read-only ("readOnly" in its ` +
+      'config) — nothing was executed.'
+    );
+  }
 
   server.setRequestHandler(ListToolsRequestSchema, () => ({
-    // Every credential is treated as Full until a real role mapper exists.
-    tools: catalog.list(Role.Full).map(toMcpTool),
+    tools: offered().map(toMcpTool),
   }));
 
   server.setRequestHandler(CallToolRequestSchema, async (request): Promise<CallToolResult> => {
     const name = request.params.name;
     const args = (request.params.arguments ?? {}) as Record<string, unknown>;
+    const refusal = notOffered(name);
+    if (refusal !== undefined) {
+      return textResult(refusal, true);
+    }
     try {
       const outcome = await executor.execute(name, args);
       if (outcome.type === 'RESULTS') {

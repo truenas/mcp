@@ -15,7 +15,13 @@ import {
   type ClientFactory,
 } from '@truenas/mcp-base';
 import { createAuditSink } from '@/audit';
-import { applyTlsPolicy, fileCredentialProvider, type ServerConfig } from '@/config';
+import {
+  applyTlsPolicy,
+  configRoleMapper,
+  fileCredentialProvider,
+  listingRole,
+  type ServerConfig,
+} from '@/config';
 import { downloadReaderFactory } from '@/content';
 import { createServer } from '@/server';
 import { createShutdown } from '@/shutdown';
@@ -88,6 +94,7 @@ async function serve(
     registry,
     confirmations,
     audit,
+    roleMapper: configRoleMapper(config),
     // Explicitly stderr: stdout is the MCP channel.
     onAuditError: (error, event) => {
       console.error(`Audit sink failed for ${event.tool}/${event.phase}:`, error);
@@ -100,6 +107,8 @@ async function serve(
     ...(config.requireElicitation !== undefined
       ? { requireElicitation: config.requireElicitation }
       : {}),
+    listRole: listingRole(config),
+    ...(config.tools !== undefined ? { toolAllowlist: config.tools } : {}),
   });
 
   const shutdown = createShutdown({

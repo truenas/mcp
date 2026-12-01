@@ -186,6 +186,13 @@ Inspector), `test:hosts` and `test:claude-truenas`.
   `fetch`, which `allowSelfSigned` covers, from the scheme and host the
   client is connected over at the time of each read. The download URL carries
   a single-use token and appears in no message.
+- **What the server offers comes from the config.** `readOnly` (top level or
+  per system) becomes each system's role through `configRoleMapper`, which the
+  executor enforces, and `listingRole` lists for `ReadOnly` only when every
+  system is read-only. `tools` is an allowlist checked against the default
+  catalog when the config is parsed. `createServer` lists only what the role
+  and the allowlist both offer, and refuses a call to anything else before the
+  executor sees it.
 - **A system that fails to connect is not a startup failure.** The server
   serves the rest and answers calls aimed at it with the reason.
 - **The config file holds API keys.** No key may reach a log, a tool result,

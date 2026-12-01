@@ -13,10 +13,28 @@
 import { readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import type { CredentialProvider, SystemSpec } from '@truenas/mcp-base';
+import {
+  Role,
+  createDefaultCatalog,
+  type CredentialProvider,
+  type RoleMapper,
+  type SystemSpec,
+} from '@truenas/mcp-base';
+
+export interface ConfiguredSystem extends SystemSpec {
+  /** Offer this system no tool that changes it; see {@link ServerConfig.readOnly}. */
+  readOnly?: boolean;
+}
 
 export interface ServerConfig {
-  systems: SystemSpec[];
+  systems: ConfiguredSystem[];
+  /**
+   * Treat every system as read-only: a mutating tool is neither listed nor
+   * run. A system's own `readOnly` does the same for that system alone.
+   */
+  readOnly?: boolean;
+  /** The only tools offered, by name; every name must be a catalog tool. */
+  tools?: string[];
   /** Optional JSONL audit log path. When unset, audit events go to stderr. */
   auditLog?: string;
   /**
@@ -76,11 +94,40 @@ function rejectUnknownKeys(value: Record<string, unknown>, known: string[], labe
   }
 }
 
-function parseSystem(value: unknown, label: string): SystemSpec {
+function optionalBoolean(value: unknown, label: string): boolean | undefined {
+  if (value !== undefined && typeof value !== 'boolean') {
+    throw new Error(`${label} must be a boolean`);
+  }
+  return value as boolean | undefined;
+}
+
+/** Rejects a name the catalog does not have, so a typo does not silently offer nothing. */
+function parseToolAllowlist(value: unknown, label: string): string[] {
+  if (!Array.isArray(value) || value.length === 0) {
+    throw new Error(`${label} must be a non-empty array of tool names`);
+  }
+  const names = value.map((entry, i) => requireString(entry, `${label}[${i}]`));
+  const known = new Set(
+    createDefaultCatalog()
+      .list(Role.Full)
+      .map((tool) => tool.name),
+  );
+  const unknown = names.filter((name) => !known.has(name));
+  if (unknown.length > 0) {
+    throw new Error(`${label} names unknown tool(s): ${unknown.join(', ')}`);
+  }
+  return names;
+}
+
+function parseSystem(value: unknown, label: string): ConfiguredSystem {
   if (!isPlainObject(value)) {
     throw new Error(`${label} must be an object`);
   }
-  rejectUnknownKeys(value, ['name', 'host', 'hostnames', 'username', 'apiKey', 'uuid'], label);
+  rejectUnknownKeys(
+    value,
+    ['name', 'host', 'hostnames', 'username', 'apiKey', 'uuid', 'readOnly'],
+    label,
+  );
   const name = requireString(value['name'], `${label}.name`);
   const host = value['host'];
   const hostnames = value['hostnames'];
@@ -98,7 +145,7 @@ function parseSystem(value: unknown, label: string): SystemSpec {
       requireString(entry, `${label}.hostnames[${i}]`),
     );
   }
-  const spec: SystemSpec = {
+  const spec: ConfiguredSystem = {
     name,
     hostnames: resolvedHostnames,
     username: requireString(value['username'], `${label}.username`),
@@ -106,6 +153,10 @@ function parseSystem(value: unknown, label: string): SystemSpec {
   };
   if (value['uuid'] !== undefined) {
     spec.uuid = requireString(value['uuid'], `${label}.uuid`);
+  }
+  const readOnly = optionalBoolean(value['readOnly'], `${label}.readOnly`);
+  if (readOnly !== undefined) {
+    spec.readOnly = readOnly;
   }
   return spec;
 }
@@ -122,7 +173,11 @@ export function parseConfig(text: string, source = 'config'): ServerConfig {
   if (!isPlainObject(raw)) {
     throw new Error(`${source} must be a JSON object`);
   }
-  rejectUnknownKeys(raw, ['systems', 'auditLog', 'allowSelfSigned', 'requireElicitation'], source);
+  rejectUnknownKeys(
+    raw,
+    ['systems', 'auditLog', 'allowSelfSigned', 'requireElicitation', 'readOnly', 'tools'],
+    source,
+  );
   const systems = raw['systems'];
   if (!Array.isArray(systems) || systems.length === 0) {
     throw new Error(`${source}: "systems" must be a non-empty array`);
@@ -130,20 +185,26 @@ export function parseConfig(text: string, source = 'config'): ServerConfig {
   const config: ServerConfig = {
     systems: systems.map((entry, i) => parseSystem(entry, `${source}: systems[${i}]`)),
   };
+  const readOnly = optionalBoolean(raw['readOnly'], `${source}: readOnly`);
+  if (readOnly !== undefined) {
+    config.readOnly = readOnly;
+  }
+  if (raw['tools'] !== undefined) {
+    config.tools = parseToolAllowlist(raw['tools'], `${source}: tools`);
+  }
   if (raw['auditLog'] !== undefined) {
     config.auditLog = expandTilde(requireString(raw['auditLog'], `${source}: auditLog`));
   }
-  if (raw['requireElicitation'] !== undefined) {
-    if (typeof raw['requireElicitation'] !== 'boolean') {
-      throw new Error(`${source}: requireElicitation must be a boolean`);
-    }
-    config.requireElicitation = raw['requireElicitation'];
+  const requireElicitation = optionalBoolean(
+    raw['requireElicitation'],
+    `${source}: requireElicitation`,
+  );
+  if (requireElicitation !== undefined) {
+    config.requireElicitation = requireElicitation;
   }
-  if (raw['allowSelfSigned'] !== undefined) {
-    if (typeof raw['allowSelfSigned'] !== 'boolean') {
-      throw new Error(`${source}: allowSelfSigned must be a boolean`);
-    }
-    config.allowSelfSigned = raw['allowSelfSigned'];
+  const allowSelfSigned = optionalBoolean(raw['allowSelfSigned'], `${source}: allowSelfSigned`);
+  if (allowSelfSigned !== undefined) {
+    config.allowSelfSigned = allowSelfSigned;
   }
   return config;
 }
@@ -200,6 +261,25 @@ export function applyTlsPolicy(config: ServerConfig): () => void {
       process.env['NODE_TLS_REJECT_UNAUTHORIZED'] = previous;
     }
   };
+}
+
+/** Read-only where the config or the system's own entry says so; Full otherwise. */
+export function configRoleMapper(config: ServerConfig): RoleMapper {
+  const readOnly = new Set(
+    config.systems
+      .filter((system) => config.readOnly === true || system.readOnly === true)
+      .map((system) => system.name),
+  );
+  return {
+    roleFor: (name) => Promise.resolve(readOnly.has(name) ? Role.ReadOnly : Role.Full),
+  };
+}
+
+/** The role tools are listed for: Full while any system can be changed. */
+export function listingRole(config: ServerConfig): Role {
+  const everyReadOnly =
+    config.readOnly === true || config.systems.every((system) => system.readOnly === true);
+  return everyReadOnly ? Role.ReadOnly : Role.Full;
 }
 
 export function fileCredentialProvider(config: ServerConfig): CredentialProvider {

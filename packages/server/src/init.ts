@@ -263,6 +263,9 @@ export async function runInit(options: InitOptions): Promise<boolean> {
       });
     } while (await confirm('Add another system?', false));
 
+    write('\nRead-only mode offers only the tools that change nothing on any system.\n');
+    const readOnly = await confirm('Read-only mode?', false);
+
     write('\nTrueNAS ships a self-signed TLS certificate by default. Allowing it\n');
     write('disables certificate verification for ALL configured systems.\n');
     const allowSelfSigned = await confirm('Allow self-signed certificates?', false);
@@ -284,6 +287,7 @@ export async function runInit(options: InitOptions): Promise<boolean> {
     const text = `${JSON.stringify(
       {
         systems: entries,
+        ...(readOnly ? { readOnly: true } : {}),
         ...(allowSelfSigned ? { allowSelfSigned: true } : {}),
         ...(auditLog ? { auditLog } : {}),
       },

@@ -1,6 +1,6 @@
 import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import type { TrueNasApiClient } from '@truenas/api-client';
-import type { ClientFactory } from '@truenas/mcp-base';
+import { Role, type ClientFactory } from '@truenas/mcp-base';
 import { describe, expect, it, vi } from 'vitest';
 import type { ServerConfig } from '@/config';
 import { runServer } from '@/run';
@@ -82,6 +82,27 @@ describe('runServer — config to createServer wire', () => {
     // Absent, not `undefined`: createServer must see no key at all so its own
     // default (refuse) governs.
     expect('requireElicitation' in deps).toBe(false);
+  });
+
+  it('lists for Full and passes no allowlist when the config sets neither', async () => {
+    const deps = await run(config());
+    expect(deps.listRole).toBe(Role.Full);
+    expect('toolAllowlist' in deps).toBe(false);
+  });
+
+  it('passes readOnly and the tools allowlist through', async () => {
+    const deps = await run({ ...config(), readOnly: true, tools: ['system_info'] });
+    expect(deps.listRole).toBe(Role.ReadOnly);
+    expect(deps.toolAllowlist).toEqual(['system_info']);
+  });
+
+  it("gives the executor a role mapper that refuses a read-only system's mutating call", async () => {
+    const deps = await run({
+      systems: [{ name: 'a', hostnames: ['192.0.2.1'], username: 'u', apiKey: 'k', readOnly: true }],
+    });
+    await expect(
+      deps.executor.execute('dataset_create', { systems: ['a'], name: 'tank/x' }),
+    ).rejects.toThrow(/requires role "full" .* "a" has "read_only"/);
   });
 });
 
