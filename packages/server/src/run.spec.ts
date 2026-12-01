@@ -1,10 +1,12 @@
 import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import type { TrueNasApiClient } from '@truenas/api-client';
 import { Role, type ClientFactory } from '@truenas/mcp-base';
+import { getGlobalDispatcher, setGlobalDispatcher } from 'undici';
 import { describe, expect, it, vi } from 'vitest';
 import type { ServerConfig } from '@/config';
 import { runServer } from '@/run';
 import type { ServerDeps } from '@/server';
+import { fixtureFingerprint, startTlsServer } from '../tests/helpers/tls-server';
 
 /**
  * runServer is process wiring and is exercised for real by subprocess tests
@@ -137,6 +139,41 @@ describe('runServer — a system that cannot connect', () => {
     expect(message).not.toMatch(/k-bad/);
     expect(stderr.join('\n')).not.toMatch(/k-bad/);
     expect(stderr.join('\n')).toMatch(/bad.*ECONNREFUSED/);
+  });
+
+  it("gives a system its pin's refusal as the reason, not the client's network error", async () => {
+    const server = await startTlsServer('a');
+    const before = getGlobalDispatcher();
+    try {
+      const pinned: ServerConfig = {
+        systems: [
+          {
+            name: 'nas',
+            hostnames: [server.host],
+            username: 'u',
+            apiKey: 'k',
+            tlsFingerprint: fixtureFingerprint('b'),
+          },
+        ],
+      };
+      // What the client does: a request it reports as a bare network error.
+      const factory: ClientFactory = async () => {
+        await fetch(`https://${server.host}/api/versions`).catch(() => undefined);
+        throw new TypeError('Cannot reach host');
+      };
+      const stderr: string[] = [];
+      const deps = await run(pinned, factory, stderr);
+      const outcome = await deps.executor.execute('systems_connection_status', { systems: 'all' });
+      const [result] = outcome.type === 'RESULTS' ? outcome.results : [];
+      expect(result?.status === 'ERROR' && result.error.message).toMatch(
+        /The TLS certificate of "nas" at 127\.0\.0\.1:\d+ has changed/,
+      );
+      expect(stderr.join('\n')).toMatch(/"nas" is not connected: The TLS certificate/);
+    } finally {
+      // runServer never restores the dispatcher it installs.
+      setGlobalDispatcher(before);
+      await server.close();
+    }
   });
 
   it('still starts when no system connects', async () => {

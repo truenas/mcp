@@ -75,10 +75,22 @@ with `--config` / `TRUENAS_MCP_CONFIG`):
   `false` to opt into the weaker in-chat plan+token fallback instead (see
   [Confirmation flow](#confirmation-flow)). Read-only tools keep working
   either way.
-- `allowSelfSigned` (optional): accept TrueNAS's default self-signed
-  certificate (`init` asks about this). Node has no per-connection TLS hook,
-  so this disables certificate verification **for the whole server process**
-  — prefer installing a trusted certificate.
+- `tlsFingerprint` (optional, per system): the SHA-256 fingerprint
+  (`AB:CD:…`, colons optional) of the one TLS certificate accepted from that
+  system's hosts, whoever issued it — the way to trust TrueNAS's default
+  self-signed certificate. `init` reads the certificate each system presents,
+  shows its fingerprint and offers to pin it, much as SSH does a host key; a
+  certificate a public or local CA vouches for needs no pin. Every connection
+  to a pinned host is checked, downloads included, and a different
+  certificate is refused with an error saying it changed. After renewing or
+  replacing the certificate on purpose, re-pin it by re-running `init` or
+  editing this field. A pinned host is connected to directly, never through
+  a proxy Node is configured to use.
+- `allowSelfSigned` (optional, kept for older configs): accept any
+  certificate. Node has no per-connection switch for this, so it disables
+  certificate verification **for the whole server process**, pinned systems
+  excepted. `init` asks about it only for a system left without a pin or a
+  trusted certificate; prefer pinning.
 - `readOnly` (optional, top level or on a system; `init` asks about the top
   level): offer no tool that changes anything. At the top level, or on every
   system, mutating tools are left out of the tool list and refused if called.

@@ -42,6 +42,33 @@ describe('parseConfig', () => {
     expect(config.allowSelfSigned).toBe(true);
   });
 
+  it('accepts a pinned certificate fingerprint and normalizes it', () => {
+    const hex = 'ab'.repeat(32);
+    const config = parseConfig(JSON.stringify({ systems: [{ ...system, tlsFingerprint: hex }] }));
+    expect(config.systems[0].tlsFingerprint).toBe(Array(32).fill('AB').join(':'));
+  });
+
+  it('refuses a fingerprint that is not SHA-256, or a host it cannot be pinned for', () => {
+    expect(() =>
+      parseConfig(JSON.stringify({ systems: [{ ...system, tlsFingerprint: 'AB:CD' }] })),
+    ).toThrow('config: systems[0].tlsFingerprint must be a SHA-256 fingerprint');
+    expect(() =>
+      parseConfig(
+        JSON.stringify({ systems: [{ ...system, host: 'a b', tlsFingerprint: 'ab'.repeat(32) }] }),
+      ),
+    ).toThrow('config: systems[0]: "a b" is not a host[:port] a certificate can be pinned for');
+  });
+
+  it('refuses two systems pinning one host to different certificates', () => {
+    const systems = [
+      { ...system, tlsFingerprint: 'ab'.repeat(32) },
+      { ...system, name: 'b', tlsFingerprint: 'cd'.repeat(32) },
+    ];
+    expect(() => parseConfig(JSON.stringify({ systems }))).toThrow(
+      'config: "a" and "b" pin different certificates for a.local:443',
+    );
+  });
+
   it('accepts requireElicitation and rejects non-boolean values', () => {
     const config = parseConfig(JSON.stringify({ systems: [system], requireElicitation: true }));
     expect(config.requireElicitation).toBe(true);

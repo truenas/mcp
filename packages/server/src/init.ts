@@ -23,7 +23,9 @@ import {
   defaultClientFactory,
   type ClientFactory,
 } from '@truenas/mcp-base';
+import { askPin, type CertificateReader } from '@/certificate';
 import { applyTlsPolicy, expandTilde, parseConfig } from '@/config';
+import { installPins } from '@/pinning';
 
 /** Interactive input (stdin) ended before the questions were answered. */
 export class InputEndedError extends Error {
@@ -47,6 +49,8 @@ export interface InitOptions {
    * layer retries indefinitely, so an unreachable host would otherwise hang.
    */
   verifyTimeoutMs?: number;
+  /** Injectable for tests; defaults to a TLS connection to the host. */
+  readCertificate?: CertificateReader;
 }
 
 interface AskOptions {
@@ -66,6 +70,7 @@ interface FileSystemEntry {
   hostnames?: string[];
   username: string;
   apiKey: string;
+  tlsFingerprint?: string;
 }
 
 /** Returns false when aborted or when the post-write verification failed. */
@@ -192,6 +197,8 @@ export async function runInit(options: InitOptions): Promise<boolean> {
     write(`Creating ${options.path}\n\n`);
 
     const entries: FileSystemEntry[] = [];
+    // Systems with neither a trusted certificate nor a pin.
+    const unverified: string[] = [];
     do {
       write(entries.length === 0 ? 'First TrueNAS system:\n' : `System ${entries.length + 1}:\n`);
       const name = await ask('  Name (how the LLM will refer to it)', {
@@ -253,6 +260,10 @@ export async function runInit(options: InitOptions): Promise<boolean> {
           },
         }),
       );
+      const pin = await askPin(name, hostnames, { write, confirm }, options.readCertificate);
+      if (pin.kind === 'unverified') {
+        unverified.push(name);
+      }
       const username = await ask('  Username the API key belongs to', { def: 'truenas_admin' });
       const apiKey = await ask('  API key (input masked)', { secret: true });
       entries.push({
@@ -260,15 +271,21 @@ export async function runInit(options: InitOptions): Promise<boolean> {
         ...(hostnames.length === 1 ? { host: hostnames[0] } : { hostnames }),
         username,
         apiKey,
+        ...(pin.kind === 'pinned' ? { tlsFingerprint: pin.fingerprint } : {}),
       });
     } while (await confirm('Add another system?', false));
 
     write('\nRead-only mode offers only the tools that change nothing on any system.\n');
     const readOnly = await confirm('Read-only mode?', false);
 
-    write('\nTrueNAS ships a self-signed TLS certificate by default. Allowing it\n');
-    write('disables certificate verification for ALL configured systems.\n');
-    const allowSelfSigned = await confirm('Allow self-signed certificates?', false);
+    let allowSelfSigned = false;
+    if (unverified.length > 0) {
+      write(`\nNo certificate is pinned for ${unverified.join(', ')}, and this machine may not\n`);
+      write('trust the one presented. Allowing self-signed certificates turns verification\n');
+      write('off for every system without a pin, and for anything else the server connects\n');
+      write('to. Pinning is safer: re-run "init" while each system is reachable, and pin it.\n');
+      allowSelfSigned = await confirm('Allow self-signed certificates?', false);
+    }
 
     const auditLog = await ask(
       'JSONL audit log path (a file, e.g. ~/.local/state/truenas-mcp/audit.jsonl; empty = audit to stderr)',
@@ -328,10 +345,11 @@ export async function runInit(options: InitOptions): Promise<boolean> {
       const timeoutMs = options.verifyTimeoutMs ?? 10_000;
       const registry = new SystemRegistry();
       const restoreTls = applyTlsPolicy(config);
+      const pins = await installPins(config.systems);
       // Tracked so a timeout can close clients not yet in the registry, whose
       // retrying sockets would keep the event loop alive.
       const created: Awaited<ReturnType<ClientFactory>>[] = [];
-      const factory = options.clientFactory ?? defaultClientFactory;
+      const factory = pins.wrap(options.clientFactory ?? defaultClientFactory);
       const trackingFactory: ClientFactory = async (spec) => {
         const client = await factory(spec);
         created.push(client);
@@ -361,8 +379,12 @@ export async function runInit(options: InitOptions): Promise<boolean> {
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         write(`✗ ${message}\n`);
-        if (config.allowSelfSigned !== true && /self[ -]?signed|certificate/i.test(message)) {
-          write('  Self-signed certificate? Re-run "init" and allow self-signed certificates.\n');
+        const unpinnedCertificate =
+          config.allowSelfSigned !== true &&
+          unverified.length > 0 &&
+          /self[ -]?signed|certificate/i.test(message);
+        if (unpinnedCertificate) {
+          write('  Self-signed certificate? Re-run "init" while the system is reachable, and pin it.\n');
         }
         write('  The config file was written anyway — fix the values and re-run "init".\n');
         return false;
@@ -378,6 +400,7 @@ export async function runInit(options: InitOptions): Promise<boolean> {
             // Best-effort; connectSystems may have closed it already.
           }
         }
+        await pins.restore();
       }
     }
 

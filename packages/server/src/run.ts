@@ -23,6 +23,7 @@ import {
   type ServerConfig,
 } from '@/config';
 import { downloadReaderFactory } from '@/content';
+import { installPins } from '@/pinning';
 import { createServer } from '@/server';
 import { createShutdown } from '@/shutdown';
 import { enableTracing, prepareTraceFile } from '@/trace';
@@ -50,7 +51,7 @@ export async function runServer(config: ServerConfig, options: RunServerOptions)
     applyTlsPolicy(config);
     console.error(
       'Warning: "allowSelfSigned" is enabled — TLS certificate verification is ' +
-        'disabled for all systems.',
+        'disabled for every system without a pinned certificate.',
     );
   }
 
@@ -59,13 +60,25 @@ export async function runServer(config: ServerConfig, options: RunServerOptions)
     prepareTraceFile(options.tracePath);
   }
 
+  // Also never restored. A refusal at startup is the system's reason for
+  // being unavailable; one after it, when a socket reconnects, is reported
+  // here, once for each certificate, since the client keeps retrying.
+  let started = false;
+  const reported = new Set<string>();
+  const pins = await installPins(config.systems, (refusal) => {
+    if (started && !reported.has(refusal.message)) {
+      reported.add(refusal.message);
+      console.error(`Warning: ${refusal.message}`);
+    }
+  });
   const registry = new SystemRegistry();
   const unavailable = await connectAvailableSystems(
     registry,
     fileCredentialProvider(config),
-    options.clientFactory ?? defaultClientFactory,
+    pins.wrap(options.clientFactory ?? defaultClientFactory),
     downloadReaderFactory(),
   );
+  started = true;
   for (const system of unavailable) {
     console.error(`Warning: "${system.name}" is not connected: ${system.reason}`);
   }

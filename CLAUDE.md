@@ -28,7 +28,9 @@ every change.
   dependency pinned to a commit. Shorten a long comment rather than raising
   the limit, and never move its prose into a tool description.
 - `@truenas/api-client` ^14 and `rxjs` 7.8: a peer dependency of the base, a
-  direct one of the server. The server adds `@modelcontextprotocol/sdk`.
+  direct one of the server. The server adds `@modelcontextprotocol/sdk`, and
+  `undici` ^7 for certificate pins; 7 is the major whose dispatcher both
+  Node 22's and Node 24's built-in fetch accept.
 
 ## Layout
 
@@ -40,7 +42,7 @@ scripts/release.mjs       `yarn release`: the starting tag and the npm token che
 .claude/review-prompt.md  what the Claude Review check is told to look for, per package
 RELEASING.md              how a commit title becomes a release, and the NPM_TOKEN it waits for
 packages/base/            the core; see its CLAUDE.md
-packages/server/src/      cli, config, init, run (connect and serve), server (MCP wiring), gate (elicitation), content (file downloads), audit, trace, shutdown
+packages/server/src/      cli, config, init, run (connect and serve), server (MCP wiring), gate (elicitation), content (file downloads), pinning and certificate (TLS pins), audit, trace, shutdown
 packages/server/tests/    tier 2 (dist.spec.ts, stdio.spec.ts, fixtures/), tier 3 (hosts/), tier 4 (truenas/), tier 5 (claude-truenas/), helpers/, release/ (.releaserc.json)
 packages/server/docs/testing-plan.md  the test tiers and the coverage policy
 ```
@@ -179,13 +181,28 @@ Inspector), `test:hosts` and `test:claude-truenas`.
   environment variable to swap it. Keep two orderings: the trace file is
   prepared before anything serves, and `enableTracing` follows
   `server.connect` with no `await` between them.
-- **`allowSelfSigned` turns off TLS verification for the whole process**, and
-  `runServer` never restores it, so a test that sets it runs in a subprocess.
+- **A system's `tlsFingerprint` pins its certificate** (`pinning.ts`). Node's
+  fetch and WebSocket take no per-connection TLS options, so the pins go in
+  front of undici's global dispatcher, which every connection the process
+  makes passes through: an HTTPS request to a pinned `host:port` goes to an
+  `Agent` that checks the pin on each connection, directly and never through
+  a proxy, and every other request to the dispatcher that was global before.
+  undici is a dependency of the server alone, imported only when something
+  is pinned.
+  The client reports a refused connection as a bare network error, so
+  `PinGuard.wrap` puts the pin's own message back as the connect failure.
+  `init` reads each system's certificate (`certificate.ts`) and offers the
+  pin; `tests/fixtures/tls/` holds two self-signed test certificates and
+  `tests/helpers/tls-server.ts` serves them.
+- **`allowSelfSigned` turns off TLS verification for the whole process**,
+  pinned systems excepted, and `runServer` restores neither it nor the pins,
+  so a test that sets `allowSelfSigned` runs in a subprocess and one that
+  pins puts the previous dispatcher back.
 - **Every connected system gets a file content reader** (`content.ts`), so a
   tool that reads a file (`vm_logs`) works. It downloads with the global
-  `fetch`, which `allowSelfSigned` covers, from the scheme and host the
-  client is connected over at the time of each read. The download URL carries
-  a single-use token and appears in no message.
+  `fetch`, which the pins and `allowSelfSigned` cover, from the scheme and
+  host the client is connected over at the time of each read. The download
+  URL carries a single-use token and appears in no message.
 - **What the server offers comes from the config.** `readOnly` (top level or
   per system) becomes each system's role through `configRoleMapper`, which the
   executor enforces, and `listingRole` lists for `ReadOnly` only when every

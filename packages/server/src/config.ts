@@ -20,10 +20,16 @@ import {
   type RoleMapper,
   type SystemSpec,
 } from '@truenas/mcp-base';
+import { normalizeFingerprint, pinsByHost } from '@/pinning';
 
 export interface ConfiguredSystem extends SystemSpec {
   /** Offer this system no tool that changes it; see {@link ServerConfig.readOnly}. */
   readOnly?: boolean;
+  /**
+   * The SHA-256 fingerprint of the one TLS certificate accepted from this
+   * system's hosts, whoever issued it (`pinning.ts`). `init` sets it.
+   */
+  tlsFingerprint?: string;
 }
 
 export interface ServerConfig {
@@ -44,9 +50,10 @@ export interface ServerConfig {
    */
   requireElicitation?: boolean;
   /**
-   * Accept self-signed TLS certificates. Node's fetch/WebSocket have no
-   * per-connection TLS hook, so this sets NODE_TLS_REJECT_UNAUTHORIZED=0 and
-   * disables verification for every configured system.
+   * Accept any TLS certificate. Kept for configs that predate pinning: it sets
+   * NODE_TLS_REJECT_UNAUTHORIZED=0, which turns verification off for every
+   * unpinned system and anything else the process connects to. A pinned
+   * system's pin is still checked.
    */
   allowSelfSigned?: boolean;
 }
@@ -125,7 +132,7 @@ function parseSystem(value: unknown, label: string): ConfiguredSystem {
   }
   rejectUnknownKeys(
     value,
-    ['name', 'host', 'hostnames', 'username', 'apiKey', 'uuid', 'readOnly'],
+    ['name', 'host', 'hostnames', 'username', 'apiKey', 'uuid', 'readOnly', 'tlsFingerprint'],
     label,
   );
   const name = requireString(value['name'], `${label}.name`);
@@ -158,7 +165,25 @@ function parseSystem(value: unknown, label: string): ConfiguredSystem {
   if (readOnly !== undefined) {
     spec.readOnly = readOnly;
   }
+  if (value['tlsFingerprint'] !== undefined) {
+    spec.tlsFingerprint = parseFingerprint(value['tlsFingerprint'], spec, label);
+  }
   return spec;
+}
+
+function parseFingerprint(value: unknown, spec: ConfiguredSystem, label: string): string {
+  const fingerprint = normalizeFingerprint(requireString(value, `${label}.tlsFingerprint`));
+  if (fingerprint === undefined) {
+    throw new Error(
+      `${label}.tlsFingerprint must be a SHA-256 fingerprint: 64 hex digits, colons optional`,
+    );
+  }
+  for (const host of spec.hostnames) {
+    if (!URL.canParse(`https://${host}`)) {
+      throw new Error(`${label}: "${host}" is not a host[:port] a certificate can be pinned for`);
+    }
+  }
+  return fingerprint;
 }
 
 export function parseConfig(text: string, source = 'config'): ServerConfig {
@@ -185,6 +210,11 @@ export function parseConfig(text: string, source = 'config'): ServerConfig {
   const config: ServerConfig = {
     systems: systems.map((entry, i) => parseSystem(entry, `${source}: systems[${i}]`)),
   };
+  try {
+    pinsByHost(config.systems);
+  } catch (error) {
+    throw new Error(`${source}: ${(error as Error).message}`);
+  }
   const readOnly = optionalBoolean(raw['readOnly'], `${source}: readOnly`);
   if (readOnly !== undefined) {
     config.readOnly = readOnly;

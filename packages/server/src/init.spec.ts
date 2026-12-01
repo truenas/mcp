@@ -5,7 +5,9 @@ import { PassThrough } from 'node:stream';
 import type { TrueNasApiClient } from '@truenas/api-client';
 import type { ClientFactory } from '@truenas/mcp-base';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { CertificateReader, PresentedCertificate } from '@/certificate';
 import { runInit } from '@/init';
+import { CertificateChangedError } from '@/pinning';
 
 let dir: string;
 let path: string;
@@ -19,16 +21,27 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
+/**
+ * A host whose certificate cannot be read: nothing to pin, so `init` asks no
+ * pin question and still asks the self-signed one.
+ */
+const unreachable: CertificateReader = () => Promise.reject(new Error('connect ECONNREFUSED'));
+
 async function run(
   answers: string[],
-  options: { force?: boolean; clientFactory?: ClientFactory; verifyTimeoutMs?: number } = {},
+  options: {
+    force?: boolean;
+    clientFactory?: ClientFactory;
+    verifyTimeoutMs?: number;
+    readCertificate?: CertificateReader;
+  } = {},
 ): Promise<{ ok: boolean; transcript: string }> {
   const input = new PassThrough();
   const output = new PassThrough();
   const chunks: Buffer[] = [];
   output.on('data', (chunk: Buffer) => chunks.push(chunk));
   input.end(answers.map((answer) => `${answer}\n`).join(''));
-  const ok = await runInit({ path, input, output, ...options });
+  const ok = await runInit({ path, input, output, readCertificate: unreachable, ...options });
   return { ok, transcript: Buffer.concat(chunks).toString() };
 }
 
@@ -189,7 +202,7 @@ describe('runInit', () => {
     });
     expect(ok).toBe(false);
     expect(transcript).toContain('✗ Failed to connect: truenas: self-signed certificate');
-    expect(transcript).toContain('allow self-signed certificates');
+    expect(transcript).toContain('Re-run "init" while the system is reachable, and pin it.');
     expect(transcript).toContain('written anyway');
     expect(written()).toHaveProperty('systems');
   });
@@ -234,7 +247,7 @@ describe('runInit', () => {
     output.on('data', (chunk: Buffer) => chunks.push(chunk));
     const transcript = (): string => Buffer.concat(chunks).toString();
 
-    const done = runInit({ path, input, output });
+    const done = runInit({ path, input, output, readCertificate: unreachable });
     // Answers are driven prompt-by-prompt, like real typing: masking is
     // per-question state, so type-ahead would echo under the previous prompt.
     const answer = async (prompt: string, reply: string): Promise<void> => {
@@ -278,5 +291,72 @@ describe('runInit', () => {
     expect(ok).toBe(false);
     expect(transcript).toContain('Timed out after 0.05s');
     expect(transcript).toContain('written anyway');
+  });
+});
+
+describe('runInit certificate pinning', () => {
+  const FINGERPRINT = Array.from({ length: 32 }, (_, i) => (i + 16).toString(16)).join(':').toUpperCase();
+  const presented = (trusted: boolean): CertificateReader => () =>
+    Promise.resolve<PresentedCertificate>({
+      fingerprint: FINGERPRINT,
+      subject: 'truenas.local',
+      issuer: 'truenas.local',
+      validTo: 'Nov  7 00:00:00 2126 GMT',
+      trusted,
+    });
+
+  it('pins the certificate the system presents, and asks nothing about self-signed ones', async () => {
+    // name, host, pin (default yes), username, apiKey, no more systems, not
+    // read-only, no audit log, skip verification.
+    const { ok, transcript } = await run(['', 'nas.local', '', '', 'k', 'n', '', '', 'n'], {
+      readCertificate: presented(false),
+    });
+    expect(ok).toBe(true);
+    expect(transcript).toContain(`SHA-256  ${FINGERPRINT}`);
+    expect(transcript).not.toContain('Allow self-signed certificates?');
+    expect(written()).toEqual({
+      systems: [
+        {
+          name: 'truenas',
+          host: 'nas.local',
+          username: 'truenas_admin',
+          apiKey: 'k',
+          tlsFingerprint: FINGERPRINT,
+        },
+      ],
+    });
+  });
+
+  it('pins nothing for a trusted certificate, and asks nothing about self-signed ones', async () => {
+    const { ok, transcript } = await run(['', 'nas.local', '', 'k', 'n', '', '', 'n'], {
+      readCertificate: presented(true),
+    });
+    expect(ok).toBe(true);
+    expect(transcript).not.toContain('Allow self-signed certificates?');
+    expect(written()).toEqual({
+      systems: [{ name: 'truenas', host: 'nas.local', username: 'truenas_admin', apiKey: 'k' }],
+    });
+  });
+
+  it('asks about self-signed certificates when the pin is declined, naming the system', async () => {
+    const { ok, transcript } = await run(['nas1', 'nas.local', 'n', '', 'k', 'n', '', 'y', '', 'n'], {
+      readCertificate: presented(false),
+    });
+    expect(ok).toBe(true);
+    expect(transcript).toContain('No certificate is pinned for nas1');
+    expect(written()).toMatchObject({ allowSelfSigned: true });
+    expect(written()).not.toHaveProperty('systems.0.tlsFingerprint');
+  });
+
+  it('reports a changed certificate at verification without the self-signed hint', async () => {
+    const factory: ClientFactory = () =>
+      Promise.reject(new CertificateChangedError('truenas', 'nas.local:443', FINGERPRINT, undefined));
+    const { ok, transcript } = await run(['', 'nas.local', '', '', 'k', 'n', '', '', 'y'], {
+      readCertificate: presented(false),
+      clientFactory: factory,
+    });
+    expect(ok).toBe(false);
+    expect(transcript).toContain('has changed: it presented none');
+    expect(transcript).not.toContain('Self-signed certificate?');
   });
 });

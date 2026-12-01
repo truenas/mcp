@@ -1,0 +1,211 @@
+import type { TrueNasApiClient } from '@truenas/api-client';
+import type { ClientFactory, SystemSpec } from '@truenas/mcp-base';
+import { Agent, getGlobalDispatcher, setGlobalDispatcher, type Dispatcher } from 'undici';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  CertificateChangedError,
+  hostKey,
+  installPins,
+  normalizeFingerprint,
+  pinsByHost,
+  type PinGuard,
+} from '@/pinning';
+import {
+  fixtureFingerprint,
+  openWebSocket,
+  startTlsServer,
+  type TlsServer,
+} from '../tests/helpers/tls-server';
+
+const A = fixtureFingerprint('a');
+const B = fixtureFingerprint('b');
+
+describe('normalizeFingerprint', () => {
+  it('accepts any case, with or without colons, and prints it as Node does', () => {
+    expect(normalizeFingerprint(A.toLowerCase())).toBe(A);
+    expect(normalizeFingerprint(` ${A.replace(/:/g, '')} `)).toBe(A);
+  });
+
+  it('refuses anything but 32 bytes of hex', () => {
+    expect(normalizeFingerprint(A.slice(3))).toBeUndefined();
+    expect(normalizeFingerprint(`${A}:00`)).toBeUndefined();
+    expect(normalizeFingerprint(A.replace(/^../, 'ZZ'))).toBeUndefined();
+  });
+});
+
+describe('hostKey', () => {
+  it('adds the default port and takes the brackets off an IPv6 address', () => {
+    expect(hostKey('NAS.local')).toBe('nas.local:443');
+    expect(hostKey('10.0.0.5:8443')).toBe('10.0.0.5:8443');
+    expect(hostKey('[::1]:8443')).toBe('::1:8443');
+  });
+});
+
+describe('pinsByHost', () => {
+  const system = (name: string, hostnames: string[], tlsFingerprint?: string) => ({
+    name,
+    hostnames,
+    ...(tlsFingerprint !== undefined ? { tlsFingerprint } : {}),
+  });
+
+  it('pins every host of a pinned system, and nothing for an unpinned one', () => {
+    const pins = pinsByHost([system('a', ['a.local', 'a2.local:8443'], A), system('b', ['b.local'])]);
+    expect([...pins.keys()]).toEqual(['a.local:443', 'a2.local:8443']);
+    expect(pins.get('a2.local:8443')).toEqual({ system: 'a', fingerprint: A });
+  });
+
+  it('lets two systems pin one host to the same certificate, and refuses two', () => {
+    expect(pinsByHost([system('a', ['nas'], A), system('b', ['nas:443'], A)]).size).toBe(1);
+    expect(() => pinsByHost([system('a', ['nas'], A), system('b', ['nas:443'], B)])).toThrow(
+      '"a" and "b" pin different certificates for nas:443',
+    );
+  });
+});
+
+describe('installPins', () => {
+  let server: TlsServer;
+  let guard: PinGuard | undefined;
+
+  beforeEach(async () => {
+    server = await startTlsServer('a');
+  });
+
+  afterEach(async () => {
+    await guard?.restore();
+    guard = undefined;
+    await server.close();
+  });
+
+  const pinned = (fingerprint: string) => [
+    { name: 'nas', hostnames: [server.host], tlsFingerprint: fingerprint },
+  ];
+
+  it('changes nothing when no system is pinned', async () => {
+    const before = getGlobalDispatcher();
+    guard = await installPins([{ name: 'nas', hostnames: [server.host] }]);
+    expect(getGlobalDispatcher()).toBe(before);
+    const factory: ClientFactory = vi.fn();
+    expect(guard.wrap(factory)).toBe(factory);
+  });
+
+  it('accepts the pinned certificate over fetch and WebSocket, whoever issued it', async () => {
+    guard = await installPins(pinned(A));
+    const response = await fetch(`https://${server.host}/`);
+    expect(await response.text()).toBe('ok');
+    expect(await openWebSocket(`wss://${server.host}/websocket`)).toBe('open');
+  });
+
+  it('refuses any other certificate over fetch and WebSocket, and says so', async () => {
+    const onRefused = vi.fn();
+    guard = await installPins(pinned(B), onRefused);
+    const failure = await fetch(`https://${server.host}/`).catch((error: unknown) => error);
+    const cause = (failure as Error).cause;
+    expect(cause).toBeInstanceOf(CertificateChangedError);
+    expect((cause as Error).message).toBe(
+      `The TLS certificate of "nas" at ${server.host} has changed: it presents SHA-256 ${A}, ` +
+        `but the config pins ${B}. The connection was refused in case something is ` +
+        'intercepting it. If the certificate was renewed or replaced on purpose, re-pin it: ' +
+        're-run "truenas-mcp init", or set this system\'s "tlsFingerprint" to the new fingerprint',
+    );
+    expect(await openWebSocket(`wss://${server.host}/websocket`)).toBe('error');
+    expect(onRefused).toHaveBeenCalledTimes(2);
+  });
+
+  it('passes a pinned host failure to connect through as it is', async () => {
+    const onRefused = vi.fn();
+    guard = await installPins(pinned(A), onRefused);
+    await server.close();
+    const failure = await fetch(`https://${server.host}/`).catch((error: unknown) => error);
+    expect(String((failure as Error).cause)).toMatch(/ECONNREFUSED/);
+    expect(onRefused).not.toHaveBeenCalled();
+  });
+
+  it('refuses a renewed certificate until it is pinned again', async () => {
+    guard = await installPins(pinned(A));
+    server.present('b');
+    await expect(fetch(`https://${server.host}/`)).rejects.toThrow('fetch failed');
+    await guard.restore();
+    guard = await installPins(pinned(B));
+    expect((await fetch(`https://${server.host}/`)).status).toBe(200);
+  });
+
+  it('leaves an unpinned host to normal checking, which refuses a self-signed certificate', async () => {
+    guard = await installPins([{ name: 'other', hostnames: ['elsewhere.invalid'], tlsFingerprint: A }]);
+    const failure = await fetch(`https://${server.host}/`).catch((error: unknown) => error);
+    expect(String((failure as Error).cause)).toMatch(/self[- ]signed/);
+  });
+
+  it('sends every unpinned request on to the dispatcher that was there, a proxy say', async () => {
+    const before = getGlobalDispatcher();
+    const seen: string[] = [];
+    const inner = new Agent();
+    const proxy: Dispatcher = Object.assign(Object.create(inner) as Dispatcher, {
+      dispatch: (options: Dispatcher.DispatchOptions, handler: Dispatcher.DispatchHandler) => {
+        seen.push(String(options.origin));
+        return inner.dispatch(options, handler);
+      },
+    });
+    setGlobalDispatcher(proxy);
+    try {
+      guard = await installPins(pinned(A));
+      await fetch(`https://${server.host}/`);
+      await fetch(`http://${server.host}/`).catch(() => undefined);
+      await fetch(`https://localhost:${server.host.split(':')[1]}/`).catch(() => undefined);
+      expect(seen).toEqual([
+        `http://${server.host}`,
+        `https://localhost:${server.host.split(':')[1]}`,
+      ]);
+    } finally {
+      await guard?.restore();
+      guard = undefined;
+      setGlobalDispatcher(before);
+      await inner.destroy();
+    }
+  });
+
+  it('puts the previous dispatcher back', async () => {
+    const before = getGlobalDispatcher();
+    guard = await installPins(pinned(A));
+    expect(getGlobalDispatcher()).not.toBe(before);
+    await guard.restore();
+    guard = undefined;
+    expect(getGlobalDispatcher()).toBe(before);
+  });
+
+  describe('wrap', () => {
+    const spec = (hostnames: string[]): SystemSpec => ({
+      name: 'nas',
+      hostnames,
+      username: 'u',
+      apiKey: 'k',
+    });
+
+    it('fails a connect a pin refused with the pin message, not the client one', async () => {
+      guard = await installPins(pinned(B));
+      const factory: ClientFactory = async () => {
+        await fetch(`https://${server.host}/`).catch(() => undefined);
+        throw new TypeError('Cannot reach host');
+      };
+      await expect(guard.wrap(factory)(spec([server.host]))).rejects.toBeInstanceOf(
+        CertificateChangedError,
+      );
+    });
+
+    it('passes any other outcome through', async () => {
+      guard = await installPins(pinned(A));
+      const client = {} as TrueNasApiClient;
+      await expect(guard.wrap(() => Promise.resolve(client))(spec([server.host]))).resolves.toBe(
+        client,
+      );
+      const failing = guard.wrap(() => Promise.reject(new Error('Authentication failed')));
+      await expect(failing(spec(['a b', server.host]))).rejects.toThrow('Authentication failed');
+    });
+
+    it('forgets a refusal from an earlier attempt', async () => {
+      guard = await installPins(pinned(B));
+      await fetch(`https://${server.host}/`).catch(() => undefined);
+      const failing = guard.wrap(() => Promise.reject(new Error('Authentication failed')));
+      await expect(failing(spec([server.host]))).rejects.toThrow('Authentication failed');
+    });
+  });
+});
