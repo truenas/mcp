@@ -842,13 +842,18 @@ missing passes. Tools needing no argument run first. A required argument is
 read from an earlier tool's result through `ARGUMENT_SOURCES` in
 `tests/truenas/sweep.ts`, keyed by argument name, not by tool: a new
 read-only tool is swept with no change, and one needing an argument with no
-source is skipped, naming that file. Where the system has none of the thing
+source is skipped, naming that file. A tool that takes only some of what a
+source lists reads that argument from a source of its own instead
+(`TOOL_ARGUMENT_SOURCES`): `vm_console_read` only a running VM, since a
+stopped one is an error. Where the system has none of the thing
 (no app, no share), the tool is skipped and says so, naming the journey
 that calls it against one it makes (the source's `readBy`): `app_logs` in
-`apps.spec.ts`, `vm_logs` in `vm-power.spec.ts` while its machine runs, and
+`apps.spec.ts`, `vm_logs` and `vm_console_read` in `vm-power.spec.ts` while
+its machine runs, and
 `share_access` in `smb-share-create.spec.ts` and `nfs-share-create.spec.ts`
 for the share each made. Those calls check a value only a working call
-returns: log lines, and a report naming the share. Where the system names no
+returns: log lines, a console attach that stayed up for its wait (what the
+firmware prints is not asserted), and a report naming the share. Where the system names no
 log file for the running machine (`NO_LOG_PATH`, as a TrueNAS 28 nightly
 does), the `vm_logs` test checks the machine it matched and skips, saying so.
 After the bare calls, each optional filter a read-only tool builds into its

@@ -26,7 +26,7 @@ confirmation UX, audit sinks) enters through injected interfaces.
   `system_dataset_config`,
   `disks_list`, `disks_temperature`, `apps_list`,
   `app_engine_status`, `apps_update_summary`, `app_logs`, `app_catalog_details`,
-  `vms_list`, `vm_logs`, `vm_devices`, `container_list`,
+  `vms_list`, `vm_logs`, `vm_console_read`, `vm_devices`, `container_list`,
   `alerts_list`, `snapshots_list`,
   `replication_status`, `replication_topology`,
   `snapshot_tasks_list`, `cloudsync_tasks_list`, `automated_tasks_list`,
@@ -541,6 +541,13 @@ confirmation UX, audit sinks) enters through injected interfaces.
   `connectSystems` is given a `ContentReaderFactory`, and `vm_logs` — the one
   tool that reads through it — reports that rather than an empty log; see
   `CLAUDE.md`.
+- **VM serial consoles** — an optional `SystemHandle.consoles` seam that
+  attaches to a libvirt VM's serial console over the middleware's
+  `/websocket/shell/` endpoint, with a one-shot `auth.generate_token` token
+  sent in the first frame and an adapter-supplied `ConsoleSocketOpener`. The
+  byte bound is enforced on this side, and the token never reaches a tool.
+  Absent unless `connectSystems` is given a `ConsoleFactory`, and
+  `vm_console_read` reports that.
 - **Stubs** — role mapping (always Full), audit sinks (console/noop).
 
 ## Usage sketch

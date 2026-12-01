@@ -130,6 +130,64 @@ export interface FileContentReader {
   readTail(path: string, maxLines: number): Promise<FileTail>;
 }
 
+/** What a {@link ConsoleSocket} reports. None is called before the opener returns. */
+export interface ConsoleSocketHandlers {
+  onOpen(): void;
+  /** One frame: a text frame as a string, a binary frame as bytes the caller may keep. */
+  onMessage(data: string | Uint8Array): void;
+  /** The socket closed, from either end. */
+  onClose(): void;
+  onError(error: unknown): void;
+}
+
+/** One open WebSocket. */
+export interface ConsoleSocket {
+  /** Sends a text frame. Only called after `onOpen`. */
+  send(text: string): void;
+  /** Closes the socket; safe to call more than once. */
+  close(): void;
+}
+
+/**
+ * Opens one WebSocket to `url`. Injected like {@link ContentFetcher}, because
+ * TLS trust is the adapter's policy. The URL carries no credential: the auth
+ * token travels in the first frame sent, which an implementation must not log.
+ */
+export type ConsoleSocketOpener = (url: string, handlers: ConsoleSocketHandlers) => ConsoleSocket;
+
+/** What one wait on a console collected. */
+export interface ConsoleCapture {
+  /** The bytes the console sent, as sent, at most the session's `maxBytes`. */
+  bytes: Uint8Array;
+  /** True when the byte bound ended the wait: output after it was not read. */
+  truncated: boolean;
+  /** True when the console closed, from either end, before the wait ended. */
+  ended: boolean;
+}
+
+/** One attached console. */
+export interface ConsoleSession {
+  /**
+   * Waits up to `waitMs` and answers what the console sent since attaching or
+   * the previous collect. Ends early at the byte bound or when the console ends.
+   */
+  collect(waitMs: number): Promise<ConsoleCapture>;
+  /** Detaches; safe to call more than once. */
+  close(): void;
+}
+
+/**
+ * Attaches to the serial console of a libvirt VM on one system. A tool sees
+ * only this, never a hostname, socket URL or token.
+ */
+export interface VmConsoleAttacher {
+  /**
+   * A fresh attach to VM `vmId`'s serial console, keeping at most `maxBytes`
+   * per collect. Rejects with a `SerialConsoleError` when it cannot attach.
+   */
+  attach(vmId: number, maxBytes: number): Promise<ConsoleSession>;
+}
+
 /** One tool execution, as reported to the {@link AuditSink}. */
 export interface AuditEvent {
   /** Milliseconds since epoch. */

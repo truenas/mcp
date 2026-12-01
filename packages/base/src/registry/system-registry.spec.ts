@@ -302,6 +302,45 @@ describe('connectSystems', () => {
     expect(registry.get('b').files).toBeUndefined();
   });
 
+  it('attaches the console seam the factory builds, per system, beside the content reader', async () => {
+    const registry = new SystemRegistry();
+    const seen: { name: string; hostnames: string[] }[] = [];
+    const consoles = { attach: vi.fn() };
+    await connectSystems(
+      registry,
+      { getSystems: async () => [spec('a'), spec('b')] },
+      async () => ({ close: vi.fn() }) as unknown as TrueNasApiClient,
+      undefined,
+      (target) => {
+        seen.push(target);
+        return target.name === 'b' ? consoles : undefined;
+      },
+    );
+    expect(seen).toEqual([
+      { name: 'a', hostnames: ['a.local'] },
+      { name: 'b', hostnames: ['b.local'] },
+    ]);
+    expect(registry.get('a').consoles).toBeUndefined();
+    expect(registry.get('b').consoles).toBe(consoles);
+    expect(registry.get('b').files).toBeUndefined();
+  });
+
+  it('treats a throwing console factory as a connect failure, closing the client', async () => {
+    const registry = new SystemRegistry();
+    const connected = { close: vi.fn() } as unknown as TrueNasApiClient;
+    const unavailable = await connectAvailableSystems(
+      registry,
+      { getSystems: async () => [spec('a')] },
+      async () => connected,
+      undefined,
+      () => {
+        throw new Error('no console here');
+      },
+    );
+    expect(unavailable).toEqual([{ name: 'a', reason: expect.stringContaining('no console here') as unknown }]);
+    expect(connected.close).toHaveBeenCalled();
+  });
+
   it('treats a throwing content-reader factory as a connect failure, closing the client', async () => {
     const registry = new SystemRegistry();
     const connected = { close: vi.fn() } as unknown as TrueNasApiClient;

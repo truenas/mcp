@@ -10,8 +10,9 @@ import { resultsBlock } from '../helpers/results';
  * is swept with no change here. What is kept by hand is keyed by ARGUMENT, not
  * by tool: where a required argument's value comes from. A tool needing an
  * argument with no source is skipped, and the reason names this file. The
- * exception is CHOICE_ARGUMENTS, for a tool whose schema cannot say what it
- * needs.
+ * exceptions are keyed by tool: CHOICE_ARGUMENTS, for a tool whose schema
+ * cannot say what it needs, and TOOL_ARGUMENT_SOURCES, for one that takes
+ * only some of what the argument's source lists.
  */
 
 export type Row = Record<string, unknown>;
@@ -87,6 +88,28 @@ export const ARGUMENT_SOURCES: Record<string, ArgumentSource> = {
 };
 
 /**
+ * Where one tool reads an argument from a source of its own instead of
+ * ARGUMENT_SOURCES', because what it can be called with is narrower. Keyed by
+ * tool, then argument.
+ */
+export const TOOL_ARGUMENT_SOURCES: Record<string, Record<string, ArgumentSource>> = {
+  vm_console_read: {
+    // A VM that is not running has no console, and the tool says so as an error.
+    vm: {
+      tool: 'vms_list',
+      noun: 'running libvirt VM',
+      readBy: 'vm-power.spec.ts',
+      pick: (value) => {
+        const row = rows(value, 'vms').find(
+          (vm) => vm['source'] === 'vm' && typeof vm['id'] === 'number' && vm['state'] === 'RUNNING',
+        );
+        return row ? { vm: row['id'] } : null;
+      },
+    },
+  },
+};
+
+/**
  * Arguments for a tool that takes exactly one of several, which its schema
  * cannot mark required, so it lists none and a bare call is refused. Keyed by
  * tool; each value is the one choice the sweep makes.
@@ -125,7 +148,7 @@ export function argumentsFor(
 ): { args: Row } | { skip: string } {
   let args: Row = { ...CHOICE_ARGUMENTS[tool.name] };
   for (const name of requiredArguments(tool)) {
-    const source = ARGUMENT_SOURCES[name];
+    const source = TOOL_ARGUMENT_SOURCES[tool.name]?.[name] ?? ARGUMENT_SOURCES[name];
     if (source === undefined) {
       return {
         skip:

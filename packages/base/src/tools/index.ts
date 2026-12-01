@@ -120,6 +120,7 @@ import {
   snapshotTasksList,
   tasksRecentRuns,
 } from '@/tools/tasks';
+import { vmConsoleRead } from '@/tools/vm-console';
 import {
   vmClone,
   vmCreate,
@@ -165,6 +166,7 @@ export function createDefaultCatalog(): ToolCatalog {
   catalog.register(appCatalogDetails);
   catalog.register(vmsList);
   catalog.register(vmLogs);
+  catalog.register(vmConsoleRead);
   catalog.register(vmDevices);
   catalog.register(containerList);
   catalog.register(alertsList);
@@ -379,6 +381,7 @@ export {
   usersList,
   userUpdate,
   vmClone,
+  vmConsoleRead,
   vmCreate,
   vmDevices,
   vmDiskImageImport,

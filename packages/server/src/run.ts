@@ -22,6 +22,7 @@ import {
   listingRole,
   type ServerConfig,
 } from '@/config';
+import { shellConsoleFactory } from '@/console';
 import { downloadReaderFactory } from '@/content';
 import { installPins } from '@/pinning';
 import { createServer } from '@/server';
@@ -77,6 +78,7 @@ export async function runServer(config: ServerConfig, options: RunServerOptions)
     fileCredentialProvider(config),
     pins.wrap(options.clientFactory ?? defaultClientFactory),
     downloadReaderFactory(),
+    shellConsoleFactory(),
   );
   started = true;
   for (const system of unavailable) {

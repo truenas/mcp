@@ -9,7 +9,8 @@ import { useMachine } from './vm-fixture';
  * in that order, each planned, confirmed and read back off a real TrueNAS
  * through vms_list and the suite's own client, on one machine the spec makes
  * (vm-fixture.ts); while it runs, vm_logs reads the log libvirt keeps for it,
- * through the server's file content reader. A guest needs no operating
+ * through the server's file content reader, and vm_console_read attaches to
+ * its serial console through the server's console seam. A guest needs no operating
  * system to start and stop: the machine has a blank disk and sits in its
  * firmware. Nothing in it answers an ACPI shutdown, so the restart's stop
  * half forces it after the machine's 10-second `shutdown_timeout`, inside
@@ -75,6 +76,26 @@ needs('virtualization', 'pool').describe('vm_start, vm_restart and vm_stop on a 
     expect(log).toMatchObject({ id, name: machine.name, log_status: 'READ', log_path: expect.any(String) });
     expect(log.lines.length).toBeGreaterThan(0);
     expect(log.lines.length).toBeLessThanOrEqual(20);
+  });
+
+  it('vm_console_read attaches to the running machine\'s serial console and detaches', async () => {
+    const id = machine.id();
+    // The guest sits in its firmware, so what the console prints, if anything,
+    // is not asserted; that the attach works and stays up for the wait is.
+    const read = (await journey.read('vm_console_read', { vm: machine.name, wait_seconds: 2 })) as Record<
+      string,
+      unknown
+    >;
+    expect(read).toMatchObject({
+      source: 'vm',
+      id,
+      name: machine.name,
+      wait_seconds: 2,
+      max_bytes: 16384,
+      output: expect.any(String) as unknown,
+      truncated: false,
+      console_ended: false,
+    });
   });
 
   it('vm_restart plans without restarting, then brings the machine back up in a new process', async () => {

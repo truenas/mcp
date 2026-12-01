@@ -22,6 +22,12 @@ export type {
   ContentFetcher,
   FileContentReader,
   FileTail,
+  ConsoleSocketHandlers,
+  ConsoleSocket,
+  ConsoleSocketOpener,
+  ConsoleCapture,
+  ConsoleSession,
+  VmConsoleAttacher,
 } from '@/interfaces';
 
 // ── Catalog ──────────────────────────────────────────────────────────────────
@@ -50,6 +56,7 @@ export type {
   SystemSelector,
   ClientFactory,
   ContentReaderFactory,
+  ConsoleFactory,
   SystemTarget,
   UnavailableSystem,
   ResolvedSystem,
@@ -61,6 +68,10 @@ export type {
   DownloadContentReaderOptions,
   FileContentFailure,
 } from '@/content/file-content';
+
+// ── VM serial consoles ───────────────────────────────────────────────────────
+export { createShellConsole, SerialConsoleError } from '@/console/serial-console';
+export type { ShellConsoleOptions, SerialConsoleFailure } from '@/console/serial-console';
 
 // ── Execution ────────────────────────────────────────────────────────────────
 export { ToolExecutor } from '@/execution/executor';
@@ -119,6 +130,7 @@ export {
   appInstall,
   vmsList,
   vmLogs,
+  vmConsoleRead,
   vmDevices,
   containerList,
   alertsList,

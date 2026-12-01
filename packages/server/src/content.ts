@@ -41,7 +41,14 @@ export const fetchContent: ContentFetcher = async (url) => {
 export function downloadReaderFactory(fetcher: ContentFetcher = fetchContent): ContentReaderFactory {
   return (_target, client) => ({
     async readTail(path, maxLines) {
-      const baseUrl = await connectedOrigin(client, path);
+      const baseUrl = await connectedOrigin(client);
+      if (baseUrl === null) {
+        throw new FileContentError(
+          'TRANSPORT',
+          path,
+          `The system is not connected, so "${path}" could not be downloaded`,
+        );
+      }
       return createDownloadContentReader({ client, baseUrl, fetch: fetcher }).readTail(
         path,
         maxLines,
@@ -50,8 +57,11 @@ export function downloadReaderFactory(fetcher: ContentFetcher = fetchContent): C
   });
 }
 
-/** The scheme and host the client is connected over, e.g. `https://nas.local:8443`. */
-async function connectedOrigin(client: SystemClient, path: string): Promise<string> {
+/**
+ * The scheme and host the client is connected over, e.g.
+ * `https://nas.local:8443`, or null while it is not connected.
+ */
+export async function connectedOrigin(client: SystemClient): Promise<string | null> {
   let host: string | null;
   try {
     host = await firstValueFrom(client.connection.hostname$);
@@ -59,12 +69,6 @@ async function connectedOrigin(client: SystemClient, path: string): Promise<stri
     // A closed client completes `hostname$` without a value.
     host = null;
   }
-  if (host === null || host === '') {
-    throw new FileContentError(
-      'TRANSPORT',
-      path,
-      `The system is not connected, so "${path}" could not be downloaded`,
-    );
-  }
+  if (host === null || host === '') return null;
   return `${client.connection.protocol}//${host}`;
 }

@@ -177,6 +177,7 @@ describe('createDefaultCatalog', () => {
       'app_catalog_details',
       'vms_list',
       'vm_logs',
+      'vm_console_read',
       'vm_devices',
       'container_list',
       'alerts_list',
@@ -575,6 +576,10 @@ describe('createDefaultCatalog', () => {
 
   it('advertises vm_logs to a read-only credential', () => {
     expect(createDefaultCatalog().list(Role.ReadOnly).map((t) => t.name)).toContain('vm_logs');
+  });
+
+  it('advertises vm_console_read to a read-only credential', () => {
+    expect(createDefaultCatalog().list(Role.ReadOnly).map((t) => t.name)).toContain('vm_console_read');
   });
 
   it('advertises app_logs to a read-only credential', () => {

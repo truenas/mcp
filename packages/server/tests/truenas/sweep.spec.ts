@@ -9,6 +9,8 @@ import {
   formatSummary,
   requiredArguments,
   sweepOrder,
+  TOOL_ARGUMENT_SOURCES,
+  type ArgumentSource,
 } from './sweep';
 import { FILTER_CASES, filterArguments, filterCaseName, type FilterCase } from './sweep-filters';
 import { checkValue } from './sweep-values';
@@ -72,15 +74,35 @@ describe('argumentsFor', () => {
   });
 
   it('names specs that exist and call the tool each source feeds', () => {
-    const reads: Record<string, string> = { app_name: 'app_logs', vm: 'vm_logs', share: 'share_access' };
-    for (const [argument, toolName] of Object.entries(reads)) {
-      const specs = ARGUMENT_SOURCES[argument]?.readBy?.split(' and ') ?? [];
-      expect(specs.length, argument).toBeGreaterThan(0);
+    const reads: [ArgumentSource | undefined, string][] = [
+      [ARGUMENT_SOURCES['app_name'], 'app_logs'],
+      [ARGUMENT_SOURCES['vm'], 'vm_logs'],
+      [ARGUMENT_SOURCES['share'], 'share_access'],
+      [TOOL_ARGUMENT_SOURCES['vm_console_read']?.['vm'], 'vm_console_read'],
+    ];
+    for (const [argument, toolName] of reads) {
+      const specs = argument?.readBy?.split(' and ') ?? [];
+      expect(specs.length, toolName).toBeGreaterThan(0);
       for (const spec of specs) {
         const source = readFileSync(new URL(spec, import.meta.url), 'utf8');
         expect(source, spec).toContain(`'${toolName}'`);
       }
     }
+  });
+
+  it('reads an argument from the tool\'s own source where it has one', () => {
+    const vms = { vms: [{ source: 'vm', id: 3, state: 'STOPPED' }, { source: 'vm', id: 4, state: 'RUNNING' }] };
+    const passed = new Map<string, unknown>([['vms_list', vms]]);
+    expect(argumentsFor(tool('vm_console_read', true, ['vm']), passed)).toEqual({ args: { vm: 4 } });
+    // Every other tool taking `vm` still reads the shared source.
+    expect(argumentsFor(tool('vm_logs', true, ['vm']), passed)).toEqual({ args: { vm: 3 } });
+  });
+
+  it('skips the console read, naming its spec, where no libvirt VM is running', () => {
+    const passed = new Map<string, unknown>([['vms_list', { vms: [{ source: 'vm', id: 3, state: 'STOPPED' }] }]]);
+    expect(argumentsFor(tool('vm_console_read', true, ['vm']), passed)).toEqual({
+      skip: 'read by vm-power.spec.ts against one made there; vms_list reported no running libvirt VM here',
+    });
   });
 
   it('skips, saying the system has none, when no spec reads it', () => {

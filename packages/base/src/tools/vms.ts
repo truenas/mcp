@@ -36,7 +36,7 @@ import {
  * `vm.query` row every device.
  */
 
-type VmSource = 'vm' | 'virt_instance';
+export type VmSource = 'vm' | 'virt_instance';
 
 interface VmFailure {
   source: VmSource;
@@ -68,7 +68,7 @@ const BYTES_PER_MIB = 1024 * 1024;
 type VmEntry = ApiSurface['call']['vm.query']['entity'];
 type VirtInstanceEntry = ApiSurface['call']['virt.instance.query']['entity'];
 
-interface VmRow {
+export interface VmRow {
   source: VmSource;
   id: string | number | null;
   name: string | null;
@@ -257,7 +257,7 @@ function requestedLines(raw: unknown): number {
 }
 
 /** A name or numeric id, as text; matched against both name and id. */
-function requestedVm(raw: unknown): string {
+export function requestedVm(raw: unknown): string {
   if (typeof raw === 'number' && Number.isInteger(raw)) return String(raw);
   if (typeof raw !== 'string' || raw.length === 0) {
     throw new Error('"vm" must be the name of a virtual machine, or its numeric id');
@@ -303,6 +303,54 @@ async function incusMatch(
     value: (read.value ?? []).map(fromVirtStack).find((row) => matchesVm(row, selector)),
     failure: read.failure,
   };
+}
+
+/** What a tool over one libvirt VM says where the machine it matched cannot be used. */
+export interface LibvirtVmWords {
+  /** Why a legacy incus VM is refused, after `"<name>" is a legacy incus-backed VM, and `. */
+  incus: string;
+  /** Why a VM with no id is refused, after `… matching "<name>", and `. */
+  noId: string;
+}
+
+/**
+ * The one libvirt VM `selector` names, by name or id. A selector matching
+ * nothing, several machines, an incus VM, or a machine with no id is an error;
+ * an unread list is not evidence the VM does not exist.
+ */
+export async function oneLibvirtVm(
+  system: SystemHandle,
+  selector: string,
+  words: LibvirtVmWords,
+): Promise<{ id: number; row: VmRow }> {
+  const matches = (await libvirtVms(system, selector)).filter((row) => matchesVm(row, selector));
+  if (matches.length === 0) {
+    const other = await incusMatch(system, selector);
+    if (other.value !== undefined) {
+      throw new Error(`"${selector}" is a legacy incus-backed VM, and ${words.incus}`);
+    }
+    throw new Error(
+      `No libvirt-backed virtual machine matching "${selector}" exists on this system` +
+        (other.failure === null
+          ? ''
+          : `, and the incus stack could not be read to say whether it holds one: ${other.failure.error}`),
+    );
+  }
+  if (matches.length > 1) {
+    throw new Error(
+      `"${selector}" matches ${matches.length} virtual machines on this system — ` +
+        `${matches.map(describeMatch).join(', ')}. Ask again with the id of the one ` +
+        'you mean.',
+    );
+  }
+  const row = matches[0];
+  // A name-only match with no id: every per-VM method takes the id.
+  if (typeof row.id !== 'number') {
+    throw new Error(
+      `The system reported no id for the virtual machine matching "${selector}", and ${words.noId}`,
+    );
+  }
+  return { id: row.id, row };
 }
 
 async function logFilePath(
@@ -369,8 +417,8 @@ export const vmLogs: ReadOnlyTool = {
     'rather than any of these states: no match, several matches, a stack that ' +
     'could not be listed, or a system that could not be asked where the log ' +
     'lives. This tool reads recorded log output ' +
-    'and nothing else. It is NOT console access — a console is a live socket ' +
-    'and is not in this catalog — it does not report an application\'s ' +
+    'and nothing else. It is NOT the serial console, which is ' +
+    '`vm_console_read`; it does not report an application\'s ' +
     'container logs, which are `app_logs`, and it does not start, stop ' +
     'or change a VM. NO field beyond those named here is returned.',
   inputSchema: {
@@ -407,39 +455,12 @@ export const vmLogs: ReadOnlyTool = {
       );
     }
 
-    const matches = (await libvirtVms(system, selector)).filter((row) => matchesVm(row, selector));
-    if (matches.length === 0) {
-      const other = await incusMatch(system, selector);
-      if (other.value !== undefined) {
-        throw new Error(
-          `"${selector}" is a legacy incus-backed VM, and TrueNAS keeps no log this API can ` +
-            'retrieve for that stack. Only the libvirt-backed virtual machines `vms_list` ' +
-            'reports with `source` `vm` have one.',
-        );
-      }
-      throw new Error(
-        `No libvirt-backed virtual machine matching "${selector}" exists on this system` +
-          (other.failure === null
-            ? ''
-            : `, and the incus stack could not be read to say whether it holds one: ${other.failure.error}`),
-      );
-    }
-    if (matches.length > 1) {
-      throw new Error(
-        `"${selector}" matches ${matches.length} virtual machines on this system — ` +
-          `${matches.map(describeMatch).join(', ')}. Ask again with the id of the one ` +
-          'you mean.',
-      );
-    }
-    const target = matches[0];
-    // A name-only match with no id: the log can only be asked for by id.
-    const id = target.id;
-    if (typeof id !== 'number') {
-      throw new Error(
-        `The system reported no id for the virtual machine matching "${selector}", and its log ` +
-          'file can only be located by id.',
-      );
-    }
+    const { id, row: target } = await oneLibvirtVm(system, selector, {
+      incus:
+        'TrueNAS keeps no log this API can retrieve for that stack. Only the libvirt-backed ' +
+        'virtual machines `vms_list` reports with `source` `vm` have one.',
+      noId: 'its log file can only be located by id.',
+    });
     const answer = (
       log_path: string | null,
       log_status: VmLogStatus,

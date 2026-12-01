@@ -35,6 +35,7 @@ src/catalog/          Tool, PlanStep, SystemHandle, ToolContext; the catalog and
 src/registry/         SystemRegistry, connectSystems, connectAvailableSystems, the client factory, connect-failure wording
 src/execution/        the executor, fan-out and its per-system deadline, job outcomes, plan/confirm
 src/content/          bounded file content over core.download
+src/console/          VM serial consoles over /websocket/shell/
 src/tools/            one file per family; all registered by createDefaultCatalog() in index.ts
 src/tools/common.ts   the shared guards, watchJob and the switching helpers; not a family, not exported
 src/tools/share-account-access.ts  per-account weighing for share_access, smb_share_create and app_install
@@ -423,7 +424,8 @@ families.
   page through `src/tools/web-ui.ts` (`WebUiStep`, `webUiSentence`); paths carry
   the `/ui/` prefix.
 - The content reader's minted URL carries a single-use token and never leaves
-  `src/content/file-content.ts`.
+  `src/content/file-content.ts`; the console's token never leaves
+  `src/console/serial-console.ts`, which scrubs it from any text it quotes.
 
 ## Accounts, shares, datasets and apps
 
@@ -456,7 +458,7 @@ families.
   `app_catalog_details`. A folder ACL entry is an argument, never chosen in
   `execute`, and never sent with `force`.
 
-## The content reader and event sources
+## The content reader, the console seam and event sources
 
 - `SystemHandle.files` is an optional `FileContentReader`;
   `createDownloadContentReader` implements it over `core.download` (a one-shot
@@ -466,6 +468,15 @@ families.
   tool that needs content (`vm_logs`) says so. The factory never gets the API
   key. `filesystem.get` takes no range, so `readWindow` enforces the bound,
   keeping at most `maxBytes`.
+- `SystemHandle.consoles` is an optional `VmConsoleAttacher`;
+  `createShellConsole` implements it over `/websocket/shell/` (a token from
+  `auth.generate_token` in the first frame, then binary output) and an
+  injected `ConsoleSocketOpener`, built per system by a `ConsoleFactory`. An
+  attach is a `ConsoleSession` whose `collect` waits a bounded time and keeps
+  at most `maxBytes`, and can be called again; a tool that types into a
+  console adds sending to the session rather than a second transport.
+  `vm_console_read` attaches fresh on every call and closes before it returns;
+  nothing holds a console open between calls.
 - Event sources are reachable through `api.events(name, params)` (`app_logs`).
   A follow never ends, so the tool reads until quiet or a ceiling and releases
   it; nothing arriving is `NOTHING_ARRIVED`, not an empty read.

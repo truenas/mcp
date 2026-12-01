@@ -1,6 +1,6 @@
 import type { DefaultApiDirectory, TrueNasApiClient } from '@truenas/api-client';
 import { Role } from '@/interfaces';
-import type { FileContentReader } from '@/interfaces';
+import type { FileContentReader, VmConsoleAttacher } from '@/interfaces';
 
 /**
  * The API surface the tools are written against: the client's default, the
@@ -20,6 +20,11 @@ export interface SystemHandle {
    * content must say so when this is absent.
    */
   files?: FileContentReader;
+  /**
+   * VM serial consoles, present only where the adapter's `ConsoleFactory`
+   * built one for this system. A tool that needs it must say so when absent.
+   */
+  consoles?: VmConsoleAttacher;
 }
 
 /**

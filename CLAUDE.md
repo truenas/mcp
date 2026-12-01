@@ -42,7 +42,7 @@ scripts/release.mjs       `yarn release`: the starting tag and the npm token che
 .claude/review-prompt.md  what the Claude Review check is told to look for, per package
 RELEASING.md              how a commit title becomes a release, and the NPM_TOKEN it waits for
 packages/base/            the core; see its CLAUDE.md
-packages/server/src/      cli, config, init, enrollment and password-session (init's per-system questions and its password path), run (connect and serve), server (MCP wiring), gate (elicitation), content (file downloads), pinning and certificate (TLS pins), audit, trace, shutdown
+packages/server/src/      cli, config, init, enrollment and password-session (init's per-system questions and its password path), run (connect and serve), server (MCP wiring), gate (elicitation), content (file downloads), console (VM serial consoles), pinning and certificate (TLS pins), audit, trace, shutdown
 packages/server/tests/    tier 2 (dist.spec.ts, stdio.spec.ts, fixtures/), tier 3 (hosts/), tier 4 (truenas/), tier 5 (claude-truenas/), helpers/, release/ (.releaserc.json)
 packages/server/docs/testing-plan.md  the test tiers and the coverage policy
 ```
@@ -204,6 +204,12 @@ Inspector), `test:hosts` and `test:claude-truenas`.
   `fetch`, which the pins and `allowSelfSigned` cover, from the scheme and
   host the client is connected over at the time of each read. The download
   URL carries a single-use token and appears in no message.
+- **Every connected system gets a VM console seam** (`console.ts`), so
+  `vm_console_read` works. It opens Node's global `WebSocket`, which the pins
+  and `allowSelfSigned` cover as they cover `fetch`, to the host the client
+  is connected over at each attach. The token goes in the first frame, never
+  the URL. `tests/helpers/websocket-server.ts` is a minimal WebSocket server
+  for its specs, since Node ships no server.
 - **What the server offers comes from the config.** `readOnly` (top level or
   per system) becomes each system's role through `configRoleMapper`, which the
   executor enforces, and `listingRole` lists for `ReadOnly` only when every

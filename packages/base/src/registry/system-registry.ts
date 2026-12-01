@@ -11,7 +11,7 @@ import {
   timer,
 } from 'rxjs';
 import { ApiSurface, SystemHandle } from '@/catalog/tool';
-import { CredentialProvider, FileContentReader, SystemSpec } from '@/interfaces';
+import { CredentialProvider, FileContentReader, SystemSpec, VmConsoleAttacher } from '@/interfaces';
 import { connectFailureReason, hostProblem } from '@/registry/connect-failure';
 
 /** How a tool call addresses systems: one name, a list of names, or `all`. */
@@ -231,6 +231,15 @@ export type ContentReaderFactory = (
 ) => FileContentReader | undefined;
 
 /**
+ * Builds the VM console seam for one connected system, or `undefined` to leave
+ * it without one. Like {@link ContentReaderFactory}, it never sees the API key.
+ */
+export type ConsoleFactory = (
+  target: SystemTarget,
+  client: TrueNasApiClient<ApiSurface>,
+) => VmConsoleAttacher | undefined;
+
+/**
  * Populates a registry from a {@link CredentialProvider}. Systems connect
  * concurrently; one failure aborts the whole call and closes the clients that
  * did connect.
@@ -240,10 +249,11 @@ export async function connectSystems(
   provider: CredentialProvider,
   clientFactory: ClientFactory = defaultClientFactory,
   contentReaderFactory?: ContentReaderFactory,
+  consoleFactory?: ConsoleFactory,
 ): Promise<void> {
   const specs = await provider.getSystems();
   validateSpecs(registry, specs);
-  const results = await connectEach(specs, clientFactory, contentReaderFactory);
+  const results = await connectEach(specs, clientFactory, { contentReaderFactory, consoleFactory });
 
   const failures = results.filter((r) => r.status === 'rejected');
   if (failures.length > 0) {
@@ -268,8 +278,7 @@ export async function connectSystems(
 
   for (const result of results) {
     if (result.status === 'fulfilled') {
-      const { spec, client, files } = result.value;
-      registry.add({ name: spec.name, client, files });
+      registry.add(result.value.handle);
     }
   }
 }
@@ -284,15 +293,15 @@ export async function connectAvailableSystems(
   provider: CredentialProvider,
   clientFactory: ClientFactory = defaultClientFactory,
   contentReaderFactory?: ContentReaderFactory,
+  consoleFactory?: ConsoleFactory,
 ): Promise<UnavailableSystem[]> {
   const specs = await provider.getSystems();
   validateSpecs(registry, specs);
-  const results = await connectEach(specs, clientFactory, contentReaderFactory);
+  const results = await connectEach(specs, clientFactory, { contentReaderFactory, consoleFactory });
   const unavailable: UnavailableSystem[] = [];
   results.forEach((result, i) => {
     if (result.status === 'fulfilled') {
-      const { spec, client, files } = result.value;
-      registry.add({ name: spec.name, client, files });
+      registry.add(result.value.handle);
     } else {
       const system = { name: specs[i].name, reason: connectFailureReason(specs[i], result.reason) };
       registry.addUnavailable(system);
@@ -314,11 +323,13 @@ function validateSpecs(registry: SystemRegistry, specs: SystemSpec[]): void {
   }
 }
 
-async function connectEach(
-  specs: SystemSpec[],
-  clientFactory: ClientFactory,
-  contentReaderFactory: ContentReaderFactory | undefined,
-) {
+/** The side-channel factories each connected system is offered to. */
+interface SeamFactories {
+  contentReaderFactory: ContentReaderFactory | undefined;
+  consoleFactory: ConsoleFactory | undefined;
+}
+
+async function connectEach(specs: SystemSpec[], clientFactory: ClientFactory, seams: SeamFactories) {
   return Promise.allSettled(
     specs.map(async (spec) => {
       const problem = spec.hostnames.map(hostProblem).find((found) => found !== undefined);
@@ -329,8 +340,13 @@ async function connectEach(
       try {
         // Built here so a throwing factory is a connect failure, not a throw
         // part-way through the add loop.
-        const files = contentReaderFactory?.({ name: spec.name, hostnames: spec.hostnames }, client);
-        return { spec, client, files };
+        const target = { name: spec.name, hostnames: spec.hostnames };
+        const handle: SystemHandle = { name: spec.name, client };
+        const files = seams.contentReaderFactory?.(target, client);
+        if (files !== undefined) handle.files = files;
+        const consoles = seams.consoleFactory?.(target, client);
+        if (consoles !== undefined) handle.consoles = consoles;
+        return { spec, client, handle };
       } catch (error) {
         try {
           client.close();
