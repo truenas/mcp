@@ -211,10 +211,12 @@ export function containers(client: Client): Pick<
   'createContainer' | 'container' | 'startContainer' | 'stopContainer' | 'deleteContainer'
 > {
   const api = looseApi(client);
+  const query = async (name: string): Promise<Record<string, unknown>[]> =>
+    records(await firstValueFrom(api.call('container.query', [[['name', '=', name]]])));
+  const named = (rows: Record<string, unknown>[], name: string): Record<string, unknown> | undefined =>
+    rows.find((candidate) => candidate['name'] === name && typeof candidate['id'] === 'number');
   const container = async (name: string): Promise<ContainerRow | null> => {
-    const row = records(await firstValueFrom(api.call('container.query', [[['name', '=', name]]]))).find(
-      (candidate) => candidate['name'] === name && typeof candidate['id'] === 'number',
-    );
+    const row = named(await query(name), name);
     if (row === undefined) {
       return null;
     }
@@ -237,10 +239,25 @@ export function containers(client: Client): Pick<
         await lastValueFrom(api.job('container.create', [{ name, pool, autostart: false, image }])),
       );
       const id = record(job?.['result'])?.['id'];
-      if (typeof id !== 'number') {
-        throw new Error(`container.create answered no id: ${JSON.stringify(job?.['result'])}`);
+      if (typeof id === 'number') {
+        return id;
       }
-      return id;
+      // The client completes a failed job's stream without raising, with the job's last state.
+      if (job?.['state'] !== 'SUCCESS') {
+        throw new Error(
+          `container.create ended ${JSON.stringify(job?.['state'])}, not SUCCESS: ${JSON.stringify(job?.['error'] ?? null)}`,
+        );
+      }
+      // The job sometimes finishes with a null result though the container exists (#232).
+      const rows = await query(name);
+      const row = named(rows, name);
+      if (row === undefined) {
+        throw new Error(
+          `container.create answered no id: ${JSON.stringify(job?.['result'])}, ` +
+            `and container.query lists no "${name}": ${JSON.stringify(rows)}`,
+        );
+      }
+      return row['id'] as number;
     },
     container,
     async startContainer(id) {
