@@ -283,6 +283,8 @@ export interface Admin extends CapabilityReads {
   datasetComments(name: string): Promise<string | null>;
   /** Who owns the dataset's mountpoint and its permission bits, or null where it does not exist or names no path. */
   datasetOwnership(name: string): Promise<OwnershipRow | null>;
+  /** The size `filesystem.stat` reports for a path, or null where nothing is there. */
+  fileSize(path: string): Promise<number | null>;
   /** The full names (`dataset@snap`) of the dataset's own snapshots. */
   snapshotsOf(dataset: string): Promise<string[]>;
   /** Takes a snapshot `dataset@name`. */
@@ -647,6 +649,7 @@ function datasets(client: Client): Pick<
   | 'datasetProperty'
   | 'datasetComments'
   | 'datasetOwnership'
+  | 'fileSize'
 > {
   const datasetRow = async (name: string): Promise<Record<string, unknown> | null> => {
     const rows = await firstValueFrom(
@@ -702,6 +705,16 @@ function datasets(client: Client): Pick<
       }
       const stat = await firstValueFrom(client.api.call('filesystem.stat', [mountpoint]));
       return { user: text(stat.user), group: text(stat.group), mode: (stat.mode & 0o777).toString(8).padStart(3, '0') };
+    },
+    async fileSize(path) {
+      try {
+        return (await firstValueFrom(client.api.call('filesystem.stat', [path]))).size;
+      } catch (error) {
+        if ((error as { errname?: unknown }).errname === 'ENOENT') {
+          return null;
+        }
+        throw error;
+      }
     },
   };
 }

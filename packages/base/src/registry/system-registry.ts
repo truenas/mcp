@@ -11,7 +11,13 @@ import {
   timer,
 } from 'rxjs';
 import { ApiSurface, SystemHandle } from '@/catalog/tool';
-import { CredentialProvider, FileContentReader, SystemSpec, VmConsoleAttacher } from '@/interfaces';
+import {
+  CredentialProvider,
+  FileContentReader,
+  FileTransferer,
+  SystemSpec,
+  VmConsoleAttacher,
+} from '@/interfaces';
 import { connectFailureReason, hostProblem } from '@/registry/connect-failure';
 
 /** How a tool call addresses systems: one name, a list of names, or `all`. */
@@ -240,6 +246,15 @@ export type ConsoleFactory = (
 ) => VmConsoleAttacher | undefined;
 
 /**
+ * Builds the file transfer seam for one connected system, or `undefined` to
+ * leave it without one. Like {@link ContentReaderFactory}, it never sees the API key.
+ */
+export type FileTransfererFactory = (
+  target: SystemTarget,
+  client: TrueNasApiClient<ApiSurface>,
+) => FileTransferer | undefined;
+
+/**
  * Populates a registry from a {@link CredentialProvider}. Systems connect
  * concurrently; one failure aborts the whole call and closes the clients that
  * did connect.
@@ -250,10 +265,15 @@ export async function connectSystems(
   clientFactory: ClientFactory = defaultClientFactory,
   contentReaderFactory?: ContentReaderFactory,
   consoleFactory?: ConsoleFactory,
+  fileTransfererFactory?: FileTransfererFactory,
 ): Promise<void> {
   const specs = await provider.getSystems();
   validateSpecs(registry, specs);
-  const results = await connectEach(specs, clientFactory, { contentReaderFactory, consoleFactory });
+  const results = await connectEach(specs, clientFactory, {
+    contentReaderFactory,
+    consoleFactory,
+    fileTransfererFactory,
+  });
 
   const failures = results.filter((r) => r.status === 'rejected');
   if (failures.length > 0) {
@@ -294,10 +314,15 @@ export async function connectAvailableSystems(
   clientFactory: ClientFactory = defaultClientFactory,
   contentReaderFactory?: ContentReaderFactory,
   consoleFactory?: ConsoleFactory,
+  fileTransfererFactory?: FileTransfererFactory,
 ): Promise<UnavailableSystem[]> {
   const specs = await provider.getSystems();
   validateSpecs(registry, specs);
-  const results = await connectEach(specs, clientFactory, { contentReaderFactory, consoleFactory });
+  const results = await connectEach(specs, clientFactory, {
+    contentReaderFactory,
+    consoleFactory,
+    fileTransfererFactory,
+  });
   const unavailable: UnavailableSystem[] = [];
   results.forEach((result, i) => {
     if (result.status === 'fulfilled') {
@@ -327,6 +352,7 @@ function validateSpecs(registry: SystemRegistry, specs: SystemSpec[]): void {
 interface SeamFactories {
   contentReaderFactory: ContentReaderFactory | undefined;
   consoleFactory: ConsoleFactory | undefined;
+  fileTransfererFactory: FileTransfererFactory | undefined;
 }
 
 async function connectEach(specs: SystemSpec[], clientFactory: ClientFactory, seams: SeamFactories) {
@@ -346,6 +372,8 @@ async function connectEach(specs: SystemSpec[], clientFactory: ClientFactory, se
         if (files !== undefined) handle.files = files;
         const consoles = seams.consoleFactory?.(target, client);
         if (consoles !== undefined) handle.consoles = consoles;
+        const transfers = seams.fileTransfererFactory?.(target, client);
+        if (transfers !== undefined) handle.transfers = transfers;
         return { spec, client, handle };
       } catch (error) {
         try {

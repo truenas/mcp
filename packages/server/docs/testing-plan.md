@@ -178,9 +178,9 @@ What it covers today, each described below:
   (`iscsi-target-create.spec.ts`, `iscsi-target-update.spec.ts`,
   `nvmeof-subsystem-create.spec.ts`, `nvmeof-subsystem-update.spec.ts`);
 - the VM journeys: `vm_create`, `vm_update`, `vm_clone`, `vm_start`,
-  `vm_restart`, `vm_stop` and `vm_disk_image_import`, the same way
-  (`vm-create.spec.ts`, `vm-update.spec.ts`, `vm-clone.spec.ts`,
-  `vm-power.spec.ts`, `vm-disk-image-import.spec.ts`);
+  `vm_restart`, `vm_stop`, `vm_disk_image_import` and `iso_download`, the
+  same way (`vm-create.spec.ts`, `vm-update.spec.ts`, `vm-clone.spec.ts`,
+  `vm-power.spec.ts`, `vm-disk-image-import.spec.ts`, `iso-download.spec.ts`);
 - the app and container journeys: `apps_pool_set`, `app_install`,
   `app_stop`, `app_start`, `app_upgrade`, `app_rollback`, `container_start`,
   `container_restart` and `container_stop`, the same way (`apps.spec.ts`,
@@ -643,12 +643,17 @@ stopping it first, then the dataset.
 - `vm_disk_image_import` imports a raw image into a new zvol. The suite's
   client cannot upload a file, so the spec makes the image on the system:
   a zvol exported with `vm.device.convert`.
+- `iso_download` writes a small `.iso` into a dataset the spec makes. The
+  server under test downloads where it runs, so the spec serves the file on
+  loopback from its own process and the system needs no egress; the upload
+  to the system is the leg under test, read back through
+  `iso_download_status` in the same session and `filesystem.stat`.
 
-All but the import need `virtualization`, which is what
+All but the import and `iso_download` need `virtualization`, which is what
 `vm.virtualization_details` reports. Whether the middleware defines a VM on a
 system without it is not established, so `vm_create`, `vm_update` and
 `vm_clone` need it as well as the power tools. The import runs `qemu-img`,
-not a guest, and needs only `pool`. On the appliance runner,
+not a guest, and it and `iso_download` need only `pool`. On the appliance runner,
 `truenas-appliance-runner` boots the appliance under KVM with `-cpu host`, so
 it sees the runner's virtualization extensions where the runner's own KVM
 passes them on to a nested guest; whether it does was not established

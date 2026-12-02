@@ -118,6 +118,12 @@ export const PAIRINGS: Record<string, Pairing> = {
     needs: POOL,
     note: "the zvol; whether the conversion succeeded is only its job's state in tasks_recent_runs",
   },
+  iso_download: {
+    read: 'iso_download_status',
+    field: 'transfers[].path',
+    needs: POOL,
+    note: "in the session that started it, the server's own record; file_size_bytes is the system's stat of the path",
+  },
   container_start: { read: 'container_list', field: 'containers[].status', key: 'id', needs: CONTAINER },
   container_stop: { read: 'container_list', field: 'containers[].status', key: 'id', needs: CONTAINER },
   container_restart: {

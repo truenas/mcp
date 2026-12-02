@@ -124,6 +124,11 @@ export function errorText(reason: unknown): string {
   return textOrNull(reason) ?? NO_REASON;
 }
 
+/** Whether a call failed because the path is absent: an `errname` of ENOENT, never guessed from a message. */
+export function isNotFound(reason: unknown): boolean {
+  return recordOrNull(reason)?.['errname'] === 'ENOENT';
+}
+
 /** JSON-RPC's code for an absent method. */
 const METHOD_NOT_FOUND = -32601;
 

@@ -43,6 +43,7 @@ import { systemsConnectionStatus } from '@/tools/connection';
 import { cloudCredentialsList } from '@/tools/credentials';
 import { diskIdentify, disksList, disksTemperature } from '@/tools/disks';
 import { fleetComplianceReport, fleetHealthRollup, haStatus } from '@/tools/fleet';
+import { isoDownload, isoDownloadStatus } from '@/tools/iso';
 import { networkConfig, networkInterfaces } from '@/tools/network';
 import { nfsClients } from '@/tools/nfs';
 import {
@@ -168,6 +169,7 @@ export function createDefaultCatalog(): ToolCatalog {
   catalog.register(vmLogs);
   catalog.register(vmConsoleRead);
   catalog.register(vmDevices);
+  catalog.register(isoDownloadStatus);
   catalog.register(containerList);
   catalog.register(alertsList);
   catalog.register(snapshotsList);
@@ -257,6 +259,7 @@ export function createDefaultCatalog(): ToolCatalog {
   catalog.register(vmCreate);
   catalog.register(vmDiskImageImport);
   catalog.register(vmUpdate);
+  catalog.register(isoDownload);
   catalog.register(systemUpdateApply);
   catalog.register(bootEnvironmentActivate);
   catalog.register(systemReboot);
@@ -316,6 +319,8 @@ export {
   iscsiList,
   iscsiTargetCreate,
   iscsiTargetUpdate,
+  isoDownload,
+  isoDownloadStatus,
   jobAbort,
   listDatasets,
   networkConfig,

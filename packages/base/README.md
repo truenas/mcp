@@ -26,7 +26,8 @@ confirmation UX, audit sinks) enters through injected interfaces.
   `system_dataset_config`,
   `disks_list`, `disks_temperature`, `apps_list`,
   `app_engine_status`, `apps_update_summary`, `app_logs`, `app_catalog_details`,
-  `vms_list`, `vm_logs`, `vm_console_read`, `vm_devices`, `container_list`,
+  `vms_list`, `vm_logs`, `vm_console_read`, `vm_devices`, `iso_download_status`,
+  `container_list`,
   `alerts_list`, `snapshots_list`,
   `replication_status`, `replication_topology`,
   `snapshot_tasks_list`, `cloudsync_tasks_list`, `automated_tasks_list`,
@@ -56,7 +57,7 @@ confirmation UX, audit sinks) enters through injected interfaces.
   `dataset_set_property`, `dataset_create`, `dataset_rename`, `dataset_set_permissions`, `disk_identify`,
   `certificate_csr_create`, `alert_class_set`, `app_upgrade`, `app_rollback`,
   `app_start`, `app_stop`, `apps_pool_set`, `app_install`, `vm_create`, `vm_disk_image_import`, `vm_update`,
-  `system_update_apply`, `boot_environment_activate`, `system_reboot`,
+  `iso_download`, `system_update_apply`, `boot_environment_activate`, `system_reboot`,
   `job_abort` — and `pool_create`, the one mutating tool registered
   `destructiveness: 'irreversible'`: it creates a data pool from disks that
   belong to no pool and ERASES them, refusing any disk the system lists in a
@@ -125,6 +126,22 @@ confirmation UX, audit sinks) enters through injected interfaces.
   plan where the image's size was read, since there the file size is the
   virtual size. A conversion that fails after the zvol is made is reported with
   the zvol named, and the zvol is not deleted.
+  `iso_download` puts an installer ISO onto a system from a URL, so
+  `vm_create` can take it as `iso_path`. No method on this API surface fetches
+  a URL onto the system, so the adapter's `FileTransferer` downloads it where
+  the server runs, checks any SHA-256 asked for, and only then uploads it with
+  `filesystem.put`; a mismatch writes nothing to the system. The path must be a
+  new `.iso` file under a pool's mountpoint in a directory that exists: the
+  plan fails on anything already there, and the transferer checks again
+  just before the upload; `filesystem.put` has no create-only mode, so the
+  plan says a file made between that check and the write would still be
+  overwritten. The plan states the space `filesystem.statfs` reports
+  available and contacts nothing but the system; the download is bounded by
+  that space, read again at execute, and stops with nothing written when the
+  URL declares or sends more. The transfer runs in the background of the server, is watched for a bounded
+  time, and `iso_download_status` follows it by `transfer_id`, with what
+  `filesystem.stat` reads at its path; it is kept only by the server process
+  that started it.
   `system_update_apply` installs the update `system_update_status` reports as
   available, into a new boot environment, and never reboots: `update.run` is
   always sent `reboot: false`, and it takes no train, version or file. Its plan
@@ -541,6 +558,11 @@ confirmation UX, audit sinks) enters through injected interfaces.
   `connectSystems` is given a `ContentReaderFactory`, and `vm_logs` — the one
   tool that reads through it — reports that rather than an empty log; see
   `CLAUDE.md`.
+- **File transfers** — an optional `SystemHandle.transfers` giving a tool a
+  way to put a file onto one system from a URL, in the background, with a
+  bounded watch. Absent unless `connectSystems` is given a
+  `FileTransfererFactory`; `iso_download` and `iso_download_status` say so
+  rather than plan. The factory never gets the API key.
 - **VM serial consoles** — an optional `SystemHandle.consoles` seam that
   attaches to a libvirt VM's serial console over the middleware's
   `/websocket/shell/` endpoint, with a one-shot `auth.generate_token` token

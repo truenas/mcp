@@ -26,6 +26,7 @@ import { shellConsoleFactory } from '@/console';
 import { downloadReaderFactory } from '@/content';
 import { installPins } from '@/pinning';
 import { createServer } from '@/server';
+import { fileTransfererFactory } from '@/transfers';
 import { createShutdown } from '@/shutdown';
 import { enableTracing, prepareTraceFile } from '@/trace';
 import { VERSION } from '@/version';
@@ -79,6 +80,7 @@ export async function runServer(config: ServerConfig, options: RunServerOptions)
     pins.wrap(options.clientFactory ?? defaultClientFactory),
     downloadReaderFactory(),
     shellConsoleFactory(),
+    fileTransfererFactory(),
   );
   started = true;
   for (const system of unavailable) {

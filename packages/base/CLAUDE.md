@@ -458,7 +458,7 @@ families.
   `app_catalog_details`. A folder ACL entry is an argument, never chosen in
   `execute`, and never sent with `force`.
 
-## The content reader, the console seam and event sources
+## The content reader, file transfers, the console seam and event sources
 
 - `SystemHandle.files` is an optional `FileContentReader`;
   `createDownloadContentReader` implements it over `core.download` (a one-shot
@@ -468,6 +468,15 @@ families.
   tool that needs content (`vm_logs`) says so. The factory never gets the API
   key. `filesystem.get` takes no range, so `readWindow` enforces the bound,
   keeping at most `maxBytes`.
+- `SystemHandle.transfers` is an optional `FileTransferer`, built per system by
+  an injected `FileTransfererFactory`, which never gets the API key. It puts a
+  file onto the system from a URL in the background and keeps each transfer's
+  status for the life of the adapter; the tools (`iso_download`,
+  `iso_download_status`) report a bounded watch of it and see no host, upload
+  URL or token. A transfer refuses a path that holds anything, checked again
+  just before the upload; `filesystem.put` cannot refuse to overwrite, so the
+  plan states the window between that check and the write. Without a
+  factory, both tools refuse, saying so.
 - `SystemHandle.consoles` is an optional `VmConsoleAttacher`;
   `createShellConsole` implements it over `/websocket/shell/` (a token from
   `auth.generate_token` in the first frame, then binary output) and an

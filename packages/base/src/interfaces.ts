@@ -130,6 +130,72 @@ export interface FileContentReader {
   readTail(path: string, maxLines: number): Promise<FileTail>;
 }
 
+/** Where one {@link FileTransferer} transfer stands. */
+export type FileTransferPhase = 'DOWNLOADING' | 'UPLOADING' | 'SUCCEEDED' | 'FAILED';
+
+/** The stage that failed a transfer. */
+export type FileTransferFailure =
+  /** The download failed, did not complete, ran out of time or was too large. Nothing was written to the system. */
+  | 'DOWNLOAD'
+  /** The download's SHA-256 is not the one asked for. Nothing was written to the system. */
+  | 'CHECKSUM_MISMATCH'
+  /** Something existed at the destination just before the upload. Nothing was written. */
+  | 'DESTINATION_EXISTS'
+  /** Writing to the system failed, or how it ended could not be read. */
+  | 'UPLOAD';
+
+/**
+ * One file to put onto a system from a URL. A path that holds anything is
+ * refused just before the upload; the write itself cannot refuse to overwrite.
+ */
+export interface FileTransferRequest {
+  url: string;
+  /** The absolute path the file is written to on the system; it must not exist. */
+  path: string;
+  /** The SHA-256 the download must have, lower-case hex, or null to check none. */
+  sha256: string | null;
+  /** The most bytes the download may declare or bring, or null to bound it by none. */
+  maxBytes: number | null;
+}
+
+/** One transfer as it stands. A copy: later progress does not change it. */
+export interface FileTransferStatus {
+  id: string;
+  url: string;
+  path: string;
+  phase: FileTransferPhase;
+  /** Set exactly when `phase` is `FAILED`. */
+  failure: FileTransferFailure | null;
+  error: string | null;
+  /** The length the URL's response declared, or null where it declared none. */
+  totalBytes: number | null;
+  downloadedBytes: number;
+  /** The SHA-256 of every byte downloaded, lower-case hex; null until the download completed. */
+  sha256: string | null;
+  expectedSha256: string | null;
+  /** The system's job writing the file, once the upload named it. */
+  uploadJobId: number | null;
+  /** Milliseconds since epoch. */
+  startedAt: number;
+  /** Milliseconds since epoch; null while the transfer is under way. */
+  endedAt: number | null;
+}
+
+/**
+ * Puts files onto one system from URLs: the adapter downloads each one where
+ * it runs, checks it, and only then writes it to the system. Transfers run in
+ * the background and are kept for the life of the adapter, so a tool reports a
+ * bounded watch. A tool sees no hostname, upload URL or credential.
+ */
+export interface FileTransferer {
+  /** Starts a transfer and returns its first status. Throws where a transfer to the same path has not ended. */
+  start(request: FileTransferRequest): FileTransferStatus;
+  /** Every transfer started here, oldest first. */
+  list(): FileTransferStatus[];
+  /** Transfer `id` once it ends or `waitMs` has passed, whichever is first; null for an id never started here. */
+  watch(id: string, waitMs: number): Promise<FileTransferStatus | null>;
+}
+
 /** What a {@link ConsoleSocket} reports. None is called before the opener returns. */
 export interface ConsoleSocketHandlers {
   onOpen(): void;

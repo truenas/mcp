@@ -302,6 +302,32 @@ describe('connectSystems', () => {
     expect(registry.get('b').files).toBeUndefined();
   });
 
+  it('attaches the file transferer the factory builds, per system, beside no content reader', async () => {
+    const registry = new SystemRegistry();
+    const seen: { name: string; hostnames: string[] }[] = [];
+    const transfers = { start: vi.fn(), list: vi.fn(), watch: vi.fn() };
+    await connectAvailableSystems(
+      registry,
+      { getSystems: async () => [spec('a'), spec('b')] },
+      async () => ({ close: vi.fn() }) as unknown as TrueNasApiClient,
+      undefined,
+      undefined,
+      (target) => {
+        seen.push(target);
+        return target.name === 'b' ? transfers : undefined;
+      },
+    );
+    expect(seen).toEqual([
+      { name: 'a', hostnames: ['a.local'] },
+      { name: 'b', hostnames: ['b.local'] },
+    ]);
+    expect(registry.get('b').transfers).toBe(transfers);
+    expect(registry.get('b').files).toBeUndefined();
+    expect(registry.get('b').consoles).toBeUndefined();
+    // Absent, not a key holding undefined.
+    expect('transfers' in registry.get('a')).toBe(false);
+  });
+
   it('attaches the console seam the factory builds, per system, beside the content reader', async () => {
     const registry = new SystemRegistry();
     const seen: { name: string; hostnames: string[] }[] = [];

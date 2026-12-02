@@ -42,7 +42,7 @@ scripts/release.mjs       `yarn release`: the starting tag and the npm token che
 .claude/review-prompt.md  what the Claude Review check is told to look for, per package
 RELEASING.md              how a commit title becomes a release, and the NPM_TOKEN it waits for
 packages/base/            the core; see its CLAUDE.md
-packages/server/src/      cli, config, init, enrollment and password-session (init's per-system questions and its password path), run (connect and serve), server (MCP wiring), gate (elicitation), content (file downloads), console (VM serial consoles), pinning and certificate (TLS pins), audit, trace, shutdown
+packages/server/src/      cli, config, init, enrollment and password-session (init's per-system questions and its password path), run (connect and serve), server (MCP wiring), gate (elicitation), content (file downloads), transfers (files put onto a system from a URL), console (VM serial consoles), pinning and certificate (TLS pins), audit, trace, shutdown
 packages/server/tests/    tier 2 (dist.spec.ts, stdio.spec.ts, fixtures/), tier 3 (hosts/), tier 4 (truenas/), tier 5 (claude-truenas/), helpers/, release/ (.releaserc.json)
 packages/server/docs/testing-plan.md  the test tiers and the coverage policy
 ```
@@ -204,6 +204,16 @@ Inspector), `test:hosts` and `test:claude-truenas`.
   `fetch`, which the pins and `allowSelfSigned` cover, from the scheme and
   host the client is connected over at the time of each read. The download
   URL carries a single-use token and appears in no message.
+- **Every connected system gets a file transferer** (`transfers.ts`), so
+  `iso_download` works. It downloads the URL here into a private temporary
+  directory (removed when the transfer ends, and at exit), hashes it as it
+  arrives, and only once it is whole and any SHA-256 matches uploads it with
+  `filesystem.put` through `/_upload`, authorised by a single-use
+  `auth.generate_token` token that no message quotes. Both legs use the global
+  `fetch`, so `allowSelfSigned` leaves the download unverified too. A download
+  fails on a stall, an overall deadline or more bytes than the request's
+  `maxBytes`, and the upload on a deadline; nothing contacts the URL before
+  approval. Transfers live in the process: a restart loses them.
 - **Every connected system gets a VM console seam** (`console.ts`), so
   `vm_console_read` works. It opens Node's global `WebSocket`, which the pins
   and `allowSelfSigned` cover as they cover `fetch`, to the host the client
