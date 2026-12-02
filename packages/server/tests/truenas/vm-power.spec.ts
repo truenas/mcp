@@ -59,7 +59,7 @@ needs('virtualization', 'pool').describe('vm_start, vm_restart and vm_stop on a 
     expect(await admin.vm(machine.name)).toMatchObject({ state: 'RUNNING', pid: expect.any(Number) });
   });
 
-  it('vm_logs reads the log libvirt wrote for the running machine', async (context) => {
+  it('vm_logs reads the log libvirt wrote for the running machine', async () => {
     const id = machine.id();
     const log = (await journey.read('vm_logs', { vm: machine.name, lines: 20 })) as {
       id: unknown;
@@ -68,12 +68,8 @@ needs('virtualization', 'pool').describe('vm_start, vm_restart and vm_stop on a 
       log_path: unknown;
       lines: unknown[];
     };
-    // vm.log_file_path answers null where /var/log/libvirt/qemu/<id>_<name>.log
-    // is absent, which a TrueNAS 28 nightly does for a running machine.
-    if (log.log_status === 'NO_LOG_PATH') {
-      expect(log).toMatchObject({ id, name: machine.name, log_path: null, lines: [], truncated: false });
-      context.skip('the system names no log file for the running machine (vm.log_file_path answered null)');
-    }
+    // From 26, vm.log_file_path names no file and the tool reads libvirt's
+    // <uuid>.log instead, so every supported version reads a log here.
     expect(log).toMatchObject({ id, name: machine.name, log_status: 'READ', log_path: expect.any(String) });
     expect(log.lines.length).toBeGreaterThan(0);
     expect(log.lines.length).toBeLessThanOrEqual(20);

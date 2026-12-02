@@ -866,9 +866,10 @@ its machine runs, and
 `share_access` in `smb-share-create.spec.ts` and `nfs-share-create.spec.ts`
 for the share each made. Those calls check a value only a working call
 returns: log lines, a console attach that stayed up for its wait (what the
-firmware prints is not asserted), and a report naming the share. Where the system names no
-log file for the running machine (`NO_LOG_PATH`, as a TrueNAS 28 nightly
-does), the `vm_logs` test checks the machine it matched and skips, saying so.
+firmware prints is not asserted), and a report naming the share. The
+`vm_logs` test asserts `READ` on every version: from 26, where the system
+names no log file, the tool reads the one libvirt writes under the machine's
+uuid.
 After the bare calls, each optional filter a read-only tool builds into its
 query is sent once more and judged by its effect (`FILTER_CASES` in
 `tests/truenas/sweep-filters.ts`, keyed by tool and argument set): a case

@@ -499,6 +499,84 @@ describe('vm_logs', () => {
     }
   });
 
+  describe('where the system names no log file, as 26 and later do for every VM', () => {
+    const UUID = '6300b585-c9c8-488a-a50d-f5b606eec245';
+    const UUID_PATH = `/var/log/libvirt/qemu/${UUID}.log`;
+    const absent = Object.assign(new Error(`[ENOENT] ${UUID_PATH} not found`), { errname: 'ENOENT' });
+
+    /** `vm.log_file_path` answering null, and `filesystem.stat` failing with `stat` where given. */
+    const unnamed = (uuid: unknown, stat?: unknown) => {
+      const rows = { ['vm.query']: [vm({ uuid })], ['vm.log_file_path']: null, ['filesystem.stat']: {} };
+      const { ctx, call } = failingSystem(rows, stat === undefined ? {} : { ['filesystem.stat']: stat });
+      const reader = vi.fn(() => Promise.resolve(tail({ path: UUID_PATH })));
+      ctx.system.files = { readTail: reader };
+      return { ctx, call, reader };
+    };
+
+    it("reads libvirt's own log, named by the machine's uuid, and reports that path", async () => {
+      const { ctx, call, reader } = unnamed(UUID);
+      expect(await vmLogs.handler(ctx, { vm: 'buildbox' })).toMatchObject({
+        log_path: UUID_PATH,
+        log_status: 'READ',
+        log_error: null,
+        lines: ['starting up', 'ready'],
+      });
+      expect(call).toHaveBeenCalledWith('filesystem.stat', [UUID_PATH]);
+      expect(reader).toHaveBeenCalledWith(UUID_PATH, 100);
+    });
+
+    it('reports no log path where the uuid log is absent too', async () => {
+      const { ctx, reader } = unnamed(UUID, absent);
+      expect(await vmLogs.handler(ctx, { vm: 'buildbox' })).toMatchObject({
+        log_path: null,
+        log_status: 'NO_LOG_PATH',
+        log_error: null,
+        lines: [],
+        truncated: false,
+      });
+      expect(reader).not.toHaveBeenCalled();
+    });
+
+    it('reports a uuid path it could not check as unreadable, not as absent', async () => {
+      // Only ENOENT says the file is not there; a refused stat may hide one that is.
+      const { ctx, reader } = unnamed(UUID, new Error('Permission denied'));
+      expect(await vmLogs.handler(ctx, { vm: 'buildbox' })).toMatchObject({
+        log_path: UUID_PATH,
+        log_status: 'UNREADABLE',
+        log_error: 'Permission denied',
+        lines: [],
+      });
+      expect(reader).not.toHaveBeenCalled();
+    });
+
+    it('builds no path from a uuid it cannot read', async () => {
+      for (const uuid of [undefined, null, '', 7, { id: UUID }, '../../../etc/shadow', `${UUID}/x`, 'a\0b']) {
+        const { ctx, call, reader } = unnamed(uuid);
+        expect(await vmLogs.handler(ctx, { vm: 'buildbox' })).toMatchObject({
+          log_path: null,
+          log_status: 'NO_LOG_PATH',
+        });
+        expect(call).not.toHaveBeenCalledWith('filesystem.stat', expect.anything());
+        expect(reader).not.toHaveBeenCalled();
+      }
+    });
+
+    it('never looks for the uuid log where the system names one', async () => {
+      const { ctx, call, reader } = wired({ ['vm.query']: [vm({ uuid: UUID })], ['vm.log_file_path']: LOG_PATH });
+      expect(await vmLogs.handler(ctx, { vm: 'buildbox' })).toMatchObject({
+        log_path: LOG_PATH,
+        log_status: 'READ',
+      });
+      expect(call).not.toHaveBeenCalledWith('filesystem.stat', expect.anything());
+      expect(reader).toHaveBeenCalledWith(LOG_PATH, 100);
+    });
+  });
+
+  it('carries guidance that says what an absent log does not establish', () => {
+    expect(vmLogs.resultGuidance).toContain('IT DOES NOT SAY WHY');
+    expect(vmLogs.description).not.toContain('never been started');
+  });
+
   it('reports a log it could not read as unreadable, never as an empty one', async () => {
     // Including the absent file this cannot tell from an unreadable one: the
     // error name that separates them is not carried through to the tool, so

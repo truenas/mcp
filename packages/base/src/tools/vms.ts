@@ -17,6 +17,7 @@ import {
   checkNewDatasetName,
   errorText,
   incusVms,
+  isNotFound,
   numberOrNull,
   plainPathArg,
   plural,
@@ -226,9 +227,13 @@ export const vmsList: ReadOnlyTool = {
 const DEFAULT_LOG_LINES = 100;
 const MAX_LOG_LINES = 1000;
 
+/** Where libvirt's QEMU driver writes each domain's log, named after the domain. */
+const LIBVIRT_LOG_DIR = '/var/log/libvirt/qemu';
+
 /**
- * There is no "file not there yet" state: an absent file and an unreadable
- * one are both `UNREADABLE`. Splitting them on message text would be a guess.
+ * There is no "file not there yet" state for a path the system named: absent
+ * and unreadable are both `UNREADABLE`, as the reader does not say which. The
+ * uuid path is stat'ed first, so its absence is `NO_LOG_PATH`.
  */
 type VmLogStatus = 'READ' | 'NO_LOG_PATH' | 'UNREADABLE';
 
@@ -273,14 +278,26 @@ function describeMatch(row: VmRow): string {
   return `${row.name ?? 'an unnamed VM'} (id ${row.id === null ? 'unknown' : String(row.id)})`;
 }
 
+/** A libvirt VM's row, and the uuid its domain is named by where it can go in a file name. */
+interface LibvirtVm {
+  row: VmRow;
+  uuid: string | null;
+}
+
+/** Null for anything but a non-empty string with no `/` or NUL, so it cannot leave a directory. */
+function fileNameUuid(raw: unknown): string | null {
+  const uuid = textOrNull(raw);
+  return uuid === null || /[/\0]/.test(uuid) ? null : uuid;
+}
+
 /**
  * Fatal on failure, unlike `vms_list`: an unread list is not evidence the VM
  * does not exist.
  */
-async function libvirtVms(system: SystemHandle, selector: string): Promise<VmRow[]> {
+async function libvirtVms(system: SystemHandle, selector: string): Promise<LibvirtVm[]> {
   try {
     const rows = await firstValueFrom(system.client.api.query('vm.query'));
-    return rows.map(fromVmStack);
+    return rows.map((entry) => ({ row: fromVmStack(entry), uuid: fileNameUuid(entry.uuid) }));
   } catch (reason) {
     throw new Error(
       `The virtual machines on this system could not be listed, so "${selector}" could not be ` +
@@ -322,8 +339,8 @@ export async function oneLibvirtVm(
   system: SystemHandle,
   selector: string,
   words: LibvirtVmWords,
-): Promise<{ id: number; row: VmRow }> {
-  const matches = (await libvirtVms(system, selector)).filter((row) => matchesVm(row, selector));
+): Promise<{ id: number; row: VmRow; uuid: string | null }> {
+  const matches = (await libvirtVms(system, selector)).filter((vm) => matchesVm(vm.row, selector));
   if (matches.length === 0) {
     const other = await incusMatch(system, selector);
     if (other.value !== undefined) {
@@ -339,18 +356,18 @@ export async function oneLibvirtVm(
   if (matches.length > 1) {
     throw new Error(
       `"${selector}" matches ${matches.length} virtual machines on this system — ` +
-        `${matches.map(describeMatch).join(', ')}. Ask again with the id of the one ` +
+        `${matches.map((vm) => describeMatch(vm.row)).join(', ')}. Ask again with the id of the one ` +
         'you mean.',
     );
   }
-  const row = matches[0];
+  const { row, uuid } = matches[0];
   // A name-only match with no id: every per-VM method takes the id.
   if (typeof row.id !== 'number') {
     throw new Error(
       `The system reported no id for the virtual machine matching "${selector}", and ${words.noId}`,
     );
   }
-  return { id: row.id, row };
+  return { id: row.id, row, uuid };
 }
 
 /**
@@ -358,11 +375,11 @@ export async function oneLibvirtVm(
  * only named like the id is never it. An unread list is fatal.
  */
 export async function libvirtVmById(system: SystemHandle, id: number): Promise<{ id: number; row: VmRow }> {
-  const row = (await libvirtVms(system, String(id))).find((candidate) => candidate.id === id);
-  if (row === undefined) {
+  const found = (await libvirtVms(system, String(id))).find((candidate) => candidate.row.id === id);
+  if (found === undefined) {
     throw new Error(`No libvirt-backed virtual machine has id ${id} on this system`);
   }
-  return { id, row };
+  return { id, row: found.row };
 }
 
 async function logFilePath(
@@ -380,59 +397,80 @@ async function logFilePath(
   }
 }
 
+/** A log file to read, and why it cannot be where that is already known. */
+interface LogFile {
+  path: string;
+  error: string | null;
+}
+
+/**
+ * The log libvirt writes for a domain named by `uuid`, as TrueNAS 26 and
+ * later name them, where `vm.log_file_path` checks a path named by id and name
+ * that is never written (unconfirmed on a live system). Null where there is no
+ * uuid or `filesystem.stat` says the file is absent; any other stat failure is
+ * the path with its error.
+ */
+async function uuidLogFile(system: SystemHandle, uuid: string | null): Promise<LogFile | null> {
+  if (uuid === null) return null;
+  const path = `${LIBVIRT_LOG_DIR}/${uuid}.log`;
+  try {
+    await firstValueFrom(system.client.api.call('filesystem.stat', [path]));
+    return { path, error: null };
+  } catch (reason) {
+    return isNotFound(reason) ? null : { path, error: errorText(reason) };
+  }
+}
+
+const VM_LOGS_GUIDANCE =
+  '`log_status` says how far the read got, and ONLY `READ` MEANS AN EMPTY `lines` IS SOMETHING THE VM DID. ' +
+  '`log_path` is the file read or tried, and is null exactly when `log_status` is `NO_LOG_PATH`. It is the ' +
+  'path the system named (`vm.log_file_path`, which TrueNAS 25.10 answers) or, where it named none, ' +
+  "`/var/log/libvirt/qemu/<uuid>.log`: libvirt's own log for the domain, which TrueNAS 26 and later name by " +
+  "the machine's uuid (unconfirmed on a live system). `READ` is that file read, with `lines` holding what it " +
+  'had, OLDEST FIRST, so the newest line is the last element. An empty `lines` there means no whole line was ' +
+  'in what was read, which is an empty log where `truncated` is false and, where it is true, a window that ' +
+  "held no line end — a line longer than the reader's byte ceiling, or a file that changed size while it was " +
+  'being read, among others. THEY ARE THE LAST LINES OF THE FILE ON A BEST EFFORT: reaching the end depends ' +
+  'on the size the system reports for the file, and a log written to while it is read can yield lines from ' +
+  'further forward instead. `truncated` is true whenever what came back is not the whole log — more lines ' +
+  'than the bound, or content skipped to reach the end — and does not say WHICH end was missed. ' +
+  '`requested_lines` is the bound applied. `NO_LOG_PATH` is a system naming no log file for this VM and no ' +
+  'file at the uuid path either, or a machine with no uuid usable in a path. IT DOES NOT SAY WHY: a machine ' +
+  'never started, a log libvirt keeps somewhere else and a log removed since are not told apart. ' +
+  '`UNREADABLE` is a file named or found that could not be read, or a uuid path whose existence could not be ' +
+  'checked, with `log_error` carrying what the system said. A FILE THE SYSTEM NAMED THAT IS NOT THERE IS ' +
+  '`UNREADABLE` TOO: the error name that would separate the two is not carried through, so `log_error` is ' +
+  'the only way to tell. `lines` is empty and `truncated` false under both of those states, and `log_error` ' +
+  "is null under every state but `UNREADABLE`. `id` is the machine's numeric id on this stack and `name` " +
+  'the name it is configured under, or null where the system reported none — both the machine this matched, ' +
+  'as `vms_list` reports them. `source` is always `vm`. NO field beyond those named here is returned.';
+
 export const vmLogs: ReadOnlyTool = {
   name: 'vm_logs',
   description:
-    'The recent log output of one virtual machine — the last lines of the log ' +
-    'file TrueNAS keeps for it. `vm` names the machine: its name, or its ' +
-    'numeric id. ONLY THE LIBVIRT-BACKED VMs HAVE A LOG HERE, the ones ' +
-    '`vms_list` reports with `source` `vm`, and `source` is always `vm` in ' +
-    'this result for that reason. A legacy incus-backed VM on v25.10 — ' +
-    '`source` `virt_instance` — HAS NO LOG THIS API CAN RETRIEVE, so naming ' +
-    'one is an error saying so rather than ' +
-    'an empty log. A name matching no virtual machine at all is an error ' +
-    'naming it, and one matching more than one machine is an error rather ' +
-    'than a guess at which was meant. `lines` is the most lines to return: 100 ' +
-    'by default, 1000 at most, and a value outside that range is an error ' +
-    'rather than a quietly smaller answer. `requested_lines` is the bound ' +
-    'actually applied. The `lines` list is OLDEST FIRST, so the newest line of ' +
-    'the log is the last element. THEY ARE THE LAST LINES OF THE FILE ON A ' +
-    'BEST EFFORT: reaching the end depends on the size the system reports for ' +
-    'the file, and a log being written to while it is read can yield lines ' +
-    'from further forward instead. `truncated` is true whenever what came back ' +
-    'is not the whole log — more lines than the bound, or content skipped to ' +
-    'reach the end — and it does not say WHICH end was missed, so a caller ' +
-    'watching a live problem should read again rather than treat one answer ' +
-    'as final. `log_status` says how far the read got, and ONLY `READ` MEANS ' +
-    'AN EMPTY `lines` IS SOMETHING THE VM DID. `READ` is the log file read, ' +
-    'with `lines` holding what it had; an empty `lines` there means no whole ' +
-    'line was in what was read, which is an empty log where `truncated` is ' +
-    'false and, where it is true, a window that held no line end — a line ' +
-    "longer than the reader's byte ceiling, or a file that changed size while " +
-    'it was being read, among others. ' +
-    '`NO_LOG_PATH` is a system that names no log file for this VM at all, ' +
-    'which is usually a machine that has never been started. `UNREADABLE` is a ' +
-    'log file this tool was told about and could not read, with `log_error` ' +
-    'carrying what the system said about it. THAT COVERS A FILE THAT IS NOT ' +
-    'THERE YET AS WELL AS ONE THAT COULD NOT BE OPENED, and this API does not ' +
-    'separate the two: the error name that would is not carried through to ' +
-    'this tool, so reading `log_error` is the only way to tell, and a VM that ' +
-    'has simply never logged anything cannot be asserted from this state ' +
-    'alone. `lines` is empty and `truncated` false under both of those states. ' +
-    '`log_error` is null under every state but `UNREADABLE`. `log_path` is ' +
-    'where the log file lives on the system, and is null exactly when ' +
-    '`log_status` is `NO_LOG_PATH`. `id` is the machine\'s numeric id on this ' +
-    'stack and `name` is the name it is configured under, or null where the ' +
-    'system reported none — both are the machine this matched, as `vms_list` ' +
-    'reports them, so a name given here can be checked against what it ' +
-    'resolved to. A machine that could not be identified at all IS an error ' +
-    'rather than any of these states: no match, several matches, a stack that ' +
-    'could not be listed, or a system that could not be asked where the log ' +
-    'lives. This tool reads recorded log output ' +
+    'The recent log output of one virtual machine — the last lines of its log ' +
+    'file. `vm` names the machine: its name, or its numeric id. ONLY THE ' +
+    'LIBVIRT-BACKED VMs HAVE A LOG HERE, the ones `vms_list` reports with ' +
+    '`source` `vm`. A legacy incus-backed VM on v25.10 — `source` ' +
+    '`virt_instance` — HAS NO LOG THIS API CAN RETRIEVE, so naming one is an ' +
+    'error saying so rather than an empty log. A name matching no virtual ' +
+    'machine, or more than one, is an error rather than a guess, as is a ' +
+    'stack that could not be listed or a system that could not be asked where ' +
+    'the log lives. `lines` is the most lines to return: 100 by default, 1000 ' +
+    'at most, and a value outside that range is an error rather than a quietly ' +
+    'smaller answer. The lines are the end of the file on a best effort, so a ' +
+    'caller watching a live problem should read again rather than treat one ' +
+    'answer as final. Where the system names no log file — every VM on ' +
+    'TrueNAS 26 and later — this looks for the one libvirt writes under the ' +
+    "machine's uuid (unconfirmed on a live system). `log_status` says how far " +
+    'the read got: `READ`, `NO_LOG_PATH` (no log file named or found, which ' +
+    'does not say why) or `UNREADABLE`, and only `READ` means an empty ' +
+    '`lines` is something the VM did. This tool reads recorded log output ' +
     'and nothing else. It is NOT the serial console, which is ' +
     '`vm_console_read`; it does not report an application\'s ' +
     'container logs, which are `app_logs`, and it does not start, stop ' +
-    'or change a VM. NO field beyond those named here is returned.',
+    'or change a VM.',
+  resultGuidance: VM_LOGS_GUIDANCE,
   inputSchema: {
     type: 'object',
     properties: {
@@ -467,7 +505,7 @@ export const vmLogs: ReadOnlyTool = {
       );
     }
 
-    const { id, row: target } = await oneLibvirtVm(system, selector, {
+    const { id, row: target, uuid } = await oneLibvirtVm(system, selector, {
       incus:
         'TrueNAS keeps no log this API can retrieve for that stack. Only the libvirt-backed ' +
         'virtual machines `vms_list` reports with `source` `vm` have one.',
@@ -491,15 +529,19 @@ export const vmLogs: ReadOnlyTool = {
       truncated,
     });
 
-    const path = await logFilePath(system, id, selector);
-    if (path === null) return answer(null, 'NO_LOG_PATH', [], false);
+    // The uuid path is looked for only where the system named none, so 25.10's
+    // answer is read as before.
+    const named = await logFilePath(system, id, selector);
+    const log = named === null ? await uuidLogFile(system, uuid) : { path: named, error: null };
+    if (log === null) return answer(null, 'NO_LOG_PATH', [], false);
+    if (log.error !== null) return answer(log.path, 'UNREADABLE', [], false, log.error);
     try {
-      const tail = await files.readTail(path, wanted);
-      return answer(path, 'READ', tail.lines, tail.truncated);
+      const tail = await files.readTail(log.path, wanted);
+      return answer(log.path, 'READ', tail.lines, tail.truncated);
     } catch (reason) {
-      // Reported, not raised: the commonest cause is a VM that has not logged
-      // yet, which is an answer about the machine.
-      return answer(path, 'UNREADABLE', [], false, errorText(reason));
+      // Reported, not raised: for a named path the commonest cause is a VM
+      // that has not logged yet, which is an answer about the machine.
+      return answer(log.path, 'UNREADABLE', [], false, errorText(reason));
     }
   },
 };
