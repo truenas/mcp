@@ -33,6 +33,9 @@ export type {
   ConsoleCapture,
   ConsoleSession,
   VmConsoleAttacher,
+  KeptConsoles,
+  KeptOutput,
+  KeptState,
 } from '@/interfaces';
 
 // ── Catalog ──────────────────────────────────────────────────────────────────
@@ -77,6 +80,7 @@ export type {
 
 // ── VM serial consoles ───────────────────────────────────────────────────────
 export { createShellConsole, SerialConsoleError } from '@/console/serial-console';
+export { keepConsoles } from '@/console/console-keeper';
 export type { ShellConsoleOptions, SerialConsoleFailure } from '@/console/serial-console';
 
 // ── Execution ────────────────────────────────────────────────────────────────

@@ -11,9 +11,9 @@ import { useMachine } from './vm-fixture';
  * (vm-fixture.ts); while it runs, vm_logs reads the log libvirt keeps for it,
  * through the server's file content reader, vm_console_read attaches to its
  * serial console through the server's console seam, and vm_console_write
- * presses Enter there. A guest needs no operating
- * system to start and stop: the machine has a blank disk and sits in its
- * firmware. Nothing in it answers an ACPI shutdown, so the restart's stop
+ * presses Enter there, once fresh and once while vm_console_read keeps the
+ * console attached. A guest needs no operating system to start and stop: the
+ * machine has a blank disk and sits in its firmware. Nothing in it answers an ACPI shutdown, so the restart's stop
  * half forces it after the machine's 10-second `shutdown_timeout`, inside
  * the tool's 30-second watch; the suite's client sees a new process. vm_stop
  * is planned graceful with no fallback and not confirmed: TrueNAS fails that
@@ -124,6 +124,39 @@ needs('virtualization', 'pool').describe('vm_start, vm_restart and vm_stop on a 
       output: expect.any(String) as unknown,
       console_ended: false,
     });
+  });
+
+  it('vm_console_read keeps the console between reads and through a write, then releases it', async () => {
+    const id = machine.id();
+    const first = (await journey.read('vm_console_read', { vm: machine.name, keep: true, wait_seconds: 1 })) as Record<
+      string,
+      unknown
+    >;
+    expect(first).toMatchObject({ id, from_kept_output: true, keeping: true, console_ended: false, output_from: 0 });
+    const since = first['next_since'] as number;
+    // The write steps the keeping aside and hands its attach back, so the
+    // console is still kept for the read that follows it.
+    await journey.actThenRead({
+      tool: 'vm_console_write',
+      args: { vm: id, keys: ['Enter'], wait_seconds: 2 },
+      planned: async (plan) => {
+        expect(plan).toContain('the keeping detaches first and keeps the attach afterwards');
+      },
+      readArgs: { vm: machine.name, since, wait_seconds: 1 },
+      reads: { source: 'vm', id, from_kept_output: true, keeping: true, console_ended: false },
+    });
+    const last = (await journey.read('vm_console_read', {
+      vm: machine.name,
+      since,
+      keep: false,
+      wait_seconds: 1,
+    })) as Record<string, unknown>;
+    expect(last).toMatchObject({ output_from: since, dropped_bytes: 0, keeping: false, console_ended: false });
+    const fresh = (await journey.read('vm_console_read', { vm: machine.name, wait_seconds: 1 })) as Record<
+      string,
+      unknown
+    >;
+    expect(fresh).toMatchObject({ from_kept_output: false, console_ended: false });
   });
 
   it('vm_restart plans without restarting, then brings the machine back up in a new process', async () => {

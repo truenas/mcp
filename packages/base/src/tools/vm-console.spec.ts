@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { SerialConsoleError } from '@/console/serial-console';
-import type { ConsoleCapture, ConsoleSession } from '@/interfaces';
+import type { ConsoleCapture, ConsoleSession, KeptConsoles, KeptOutput, KeptState } from '@/interfaces';
 import { fakeSystem, failingSystem } from '@/testing/fake-systems';
 import { vmConsoleRead } from '@/tools/index';
 import { consoleText } from '@/tools/vm-console';
@@ -52,6 +52,13 @@ describe('vm_console_read', () => {
       truncated: false,
       console_ended: false,
       control_sequences_removed: 0,
+      from_kept_output: false,
+      keeping: false,
+      output_from: null,
+      next_since: null,
+      dropped_bytes: null,
+      more_kept_bytes: null,
+      possible_gaps: null,
     });
     expect(attach).toHaveBeenCalledWith(1, 16384);
     expect(session.collect).toHaveBeenCalledWith(3000);
@@ -183,9 +190,26 @@ describe('vm_console_read', () => {
       'truncated',
       'console_ended',
       'control_sequences_removed',
+      'from_kept_output',
+      'keeping',
+      'output_from',
+      'next_since',
+      'dropped_bytes',
+      'more_kept_bytes',
+      'possible_gaps',
     ]);
     expect(JSON.stringify(answer)).not.toContain('SECRET');
     expect(JSON.stringify(answer)).not.toContain('/dev/pts');
+  });
+
+  it('says a deployment that cannot keep a console cannot take keep or since', async () => {
+    const { ctx, attach } = wired();
+    for (const args of [{ keep: true }, { since: 0 }]) {
+      await expect(vmConsoleRead.handler(ctx, { vm: 1, ...args })).rejects.toThrow(
+        /cannot keep a VM console attached, so `keep` and `since` cannot be used/,
+      );
+    }
+    expect(attach).not.toHaveBeenCalled();
   });
 
   it('advertises the bounds its description states', () => {
@@ -195,6 +219,154 @@ describe('vm_console_read', () => {
     });
     expect(vmConsoleRead.description).toContain('`wait_seconds` (default 3, at most 20)');
     expect(vmConsoleRead.description).toContain('`max_bytes` (default 16384, at most 65536)');
+  });
+});
+
+const kept = (over: Partial<KeptOutput> = {}): KeptOutput => ({
+  bytes: new TextEncoder().encode('Installation Succeeded'),
+  start: 10,
+  end: 32,
+  dropped: 0,
+  remaining: 0,
+  gaps: 0,
+  ended: false,
+  ...over,
+});
+
+/** A system whose console seam keeps consoles: `state` starts as given, `start` makes it `KEEPING`. */
+function keptWired(
+  initial: KeptState,
+  responses: Partial<Record<string, unknown>> = { ['vm.query']: [vm()], ['vm.get_console']: '/dev/pts/3' },
+  answer: KeptOutput = kept(),
+) {
+  const wiring = wired(responses);
+  let state: KeptState = initial;
+  const keeper: KeptConsoles = {
+    state: vi.fn(() => state),
+    start: vi.fn(() => {
+      state = 'KEEPING';
+      return Promise.resolve();
+    }),
+    read: vi.fn(() => Promise.resolve(answer)),
+    stop: vi.fn(() => {
+      state = null;
+    }),
+    stopAll: vi.fn(),
+  };
+  wiring.ctx.system.consoles = { attach: wiring.attach, kept: keeper };
+  return { ...wiring, keeper };
+}
+
+describe('vm_console_read of kept output', () => {
+  it('starts keeping the console and reads what is kept, attaching nothing itself', async () => {
+    const { ctx, keeper, attach } = keptWired(null);
+    expect(await vmConsoleRead.handler(ctx, { vm: 'installer', keep: true })).toEqual({
+      source: 'vm',
+      id: 1,
+      name: 'installer',
+      wait_seconds: 3,
+      max_bytes: 16384,
+      output: 'Installation Succeeded',
+      bytes_read: 22,
+      truncated: false,
+      console_ended: false,
+      control_sequences_removed: 0,
+      from_kept_output: true,
+      keeping: true,
+      output_from: 10,
+      next_since: 32,
+      dropped_bytes: 0,
+      more_kept_bytes: 0,
+      possible_gaps: 0,
+    });
+    expect(keeper.start).toHaveBeenCalledWith(1);
+    expect(keeper.read).toHaveBeenCalledWith(1, null, 16384, 3000);
+    expect(attach).not.toHaveBeenCalled();
+  });
+
+  it('reads from the cursor it was given, without starting anything', async () => {
+    const { ctx, keeper } = keptWired('KEEPING');
+    await vmConsoleRead.handler(ctx, { vm: 1, since: 10, wait_seconds: 20, max_bytes: 100 });
+    expect(keeper.start).not.toHaveBeenCalled();
+    expect(keeper.read).toHaveBeenCalledWith(1, 10, 100, 20_000);
+  });
+
+  it('reads kept output wherever some is kept, even with keep omitted', async () => {
+    const { ctx, keeper, attach } = keptWired('KEEPING');
+    expect(await vmConsoleRead.handler(ctx, { vm: 1 })).toMatchObject({ from_kept_output: true, keeping: true });
+    expect(keeper.read).toHaveBeenCalled();
+    expect(attach).not.toHaveBeenCalled();
+  });
+
+  it('reports output left out by the bound, dropped, or across a gap', async () => {
+    const { ctx } = keptWired('KEEPING', undefined, kept({ dropped: 5, remaining: 7, gaps: 2 }));
+    expect(await vmConsoleRead.handler(ctx, { vm: 1, since: 5 })).toMatchObject({
+      truncated: true,
+      dropped_bytes: 5,
+      more_kept_bytes: 7,
+      possible_gaps: 2,
+    });
+  });
+
+  it('stops keeping after the read where keep is false', async () => {
+    const { ctx, keeper } = keptWired('KEEPING');
+    expect(await vmConsoleRead.handler(ctx, { vm: 1, keep: false })).toMatchObject({
+      from_kept_output: true,
+      keeping: false,
+    });
+    expect(keeper.stop).toHaveBeenCalledWith(1);
+  });
+
+  it('reads an ended console\'s kept output while the VM is stopped', async () => {
+    const { ctx, keeper, call } = keptWired(
+      'ENDED',
+      { ['vm.query']: [vm({ status: { state: 'STOPPED' } })] },
+      kept({ ended: true }),
+    );
+    expect(await vmConsoleRead.handler(ctx, { vm: 1 })).toMatchObject({ console_ended: true, keeping: false });
+    expect(keeper.start).not.toHaveBeenCalled();
+    expect(call).not.toHaveBeenCalledWith('vm.get_console', [1]);
+  });
+
+  it('attaches an ended console again where keep is true, checking the VM first', async () => {
+    const { ctx, keeper, call } = keptWired('ENDED');
+    await vmConsoleRead.handler(ctx, { vm: 1, keep: true });
+    expect(call).toHaveBeenCalledWith('vm.get_console', [1]);
+    expect(keeper.start).toHaveBeenCalledWith(1);
+  });
+
+  it('refuses to start keeping a VM that is not running', async () => {
+    const { ctx, keeper } = keptWired(null, { ['vm.query']: [vm({ status: { state: 'STOPPED' } })] });
+    await expect(vmConsoleRead.handler(ctx, { vm: 1, keep: true })).rejects.toThrow(/is not running/);
+    expect(keeper.start).not.toHaveBeenCalled();
+  });
+
+  it('attaches fresh where nothing is kept and keep is not true', async () => {
+    for (const keep of [undefined, false]) {
+      const { ctx, keeper, attach } = keptWired(null);
+      expect(await vmConsoleRead.handler(ctx, { vm: 1, keep })).toMatchObject({ from_kept_output: false });
+      expect(attach).toHaveBeenCalledWith(1, 16384);
+      expect(keeper.read).not.toHaveBeenCalled();
+      expect(keeper.stop).not.toHaveBeenCalled();
+    }
+  });
+
+  it('refuses a cursor where nothing is kept, saying how to start keeping', async () => {
+    const { ctx, attach } = keptWired(null);
+    await expect(vmConsoleRead.handler(ctx, { vm: 'installer', since: 0 })).rejects.toThrow(
+      'No output is kept for "installer", so there is nothing to read from "since"; `keep: true` starts keeping it.',
+    );
+    expect(attach).not.toHaveBeenCalled();
+  });
+
+  it('refuses keep and since values it cannot read', async () => {
+    const { ctx } = keptWired('KEEPING');
+    for (const keep of ['yes', 1]) {
+      await expect(vmConsoleRead.handler(ctx, { vm: 1, keep })).rejects.toThrow('"keep" must be true or false');
+    }
+    for (const since of [-1, 1.5, '3']) {
+      await expect(vmConsoleRead.handler(ctx, { vm: 1, since })).rejects.toThrow(/"since" must be a whole number/);
+    }
   });
 });
 

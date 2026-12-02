@@ -115,6 +115,25 @@ describe('SystemRegistry', () => {
     expect(registry.names()).toEqual([]);
   });
 
+  it('stops every kept console on closeAll, before closing the client', () => {
+    const registry = new SystemRegistry();
+    const a = handle('a');
+    const b = handle('b');
+    const stopAll = vi.fn();
+    a.consoles = {
+      attach: vi.fn(),
+      kept: { state: vi.fn(), start: vi.fn(), read: vi.fn(), stop: vi.fn(), stopAll },
+    };
+    b.consoles = { attach: vi.fn() };
+    registry.add(a);
+    registry.add(b);
+    registry.closeAll();
+    expect(stopAll.mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(a.client.close).mock.invocationCallOrder[0] as number,
+    );
+    expect(b.client.close).toHaveBeenCalled();
+  });
+
   it('keeps an unavailable system addressable, and resolves it like any other', () => {
     const registry = new SystemRegistry();
     registry.add(handle('a'));

@@ -263,6 +263,58 @@ export interface VmConsoleAttacher {
    * with a `SerialConsoleError` when it cannot attach, or every attach ends.
    */
   attach(vmId: number, maxBytes: number): Promise<ConsoleSession>;
+  /** Where present, keeps consoles attached in the background and their recent output. */
+  kept?: KeptConsoles;
+}
+
+/**
+ * What a kept console holds from a cursor on. Positions count the bytes kept
+ * since keeping began, including those since dropped.
+ */
+export interface KeptOutput {
+  /** The bytes kept from `start`, at most the read's `maxBytes`. */
+  bytes: Uint8Array;
+  /** The position of the first byte: the cursor asked for, or the oldest kept where it was dropped. */
+  start: number;
+  /** The position after the last byte: the cursor for the next read. */
+  end: number;
+  /** Bytes between the cursor asked for and `start` that were dropped as the buffer filled. */
+  dropped: number;
+  /** Bytes kept past `end` that `maxBytes` left out. */
+  remaining: number;
+  /** Points within the bytes where output may be missing: a re-attach, or a read that hit its bound. */
+  gaps: number;
+  /** True once the console has ended and nothing is attached to keep more. */
+  ended: boolean;
+}
+
+/** How a console is kept, if at all. */
+export type KeptState = 'KEEPING' | 'ENDED' | null;
+
+/** Consoles kept attached in the background, one per VM, each keeping a bounded history. */
+export interface KeptConsoles {
+  /** `KEEPING` while attached, `ENDED` once the console ended with output still kept, null where nothing is kept. */
+  state(vmId: number): KeptState;
+  /**
+   * Starts keeping VM `vmId`'s console, resolved once attached; an ended one is
+   * attached again, its output kept. Rejects as `attach` does.
+   */
+  start(vmId: number): Promise<void>;
+  /**
+   * What is kept from `from` on, or from the oldest kept byte where it is null.
+   * Answers at once where anything is kept past it; otherwise waits up to
+   * `waitMs`, ending early at `maxBytes` or the console ending. Throws where
+   * nothing is kept for the VM or `from` is past what was.
+   */
+  read(vmId: number, from: number | null, maxBytes: number, waitMs: number): Promise<KeptOutput>;
+  /**
+   * Detaches and forgets what was kept. Positions go on from where it stopped,
+   * so a cursor from before reads as dropped output, never as the new output,
+   * and the next keeping starts with a gap.
+   */
+  stop(vmId: number): void;
+  /** Stops every kept console, as the system is closed. */
+  stopAll(): void;
 }
 
 /** One tool execution, as reported to the {@link AuditSink}. */

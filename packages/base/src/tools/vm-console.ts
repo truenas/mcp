@@ -1,6 +1,6 @@
 import { firstValueFrom } from 'rxjs';
 import { Role } from '@/interfaces';
-import type { ConsoleCapture, VmConsoleAttacher } from '@/interfaces';
+import type { ConsoleCapture, KeptConsoles, KeptOutput, VmConsoleAttacher } from '@/interfaces';
 import type { MutatingTool, PlanStep, ReadOnlyTool, SystemHandle } from '@/catalog/tool';
 import { SHELL_TOKEN_PARAMS } from '@/console/shell-token';
 import { errorText } from '@/tools/common';
@@ -8,7 +8,8 @@ import { libvirtVmById, oneLibvirtVm, requestedVm, type VmRow } from '@/tools/vm
 
 /*
  * vm_console_read: a libvirt VM's serial console through `SystemHandle.consoles`,
- * attached fresh on every call and detached before it returns. It sends the
+ * attached fresh on every call and detached before it returns, or, with `keep`,
+ * read from what the seam keeps attached in the background. It sends the
  * console nothing but the attach.
  */
 
@@ -126,14 +127,11 @@ function consoleSeam(system: SystemHandle, verb: string, tool: string): VmConsol
   return system.consoles;
 }
 
-/** The one libvirt VM `selector` names, refused where it is not running or has no serial console. */
-async function consoleVm(system: SystemHandle, selector: string): Promise<{ id: number; row: VmRow }> {
-  const found = await oneLibvirtVm(system, selector, {
-    incus: 'this tool attaches only to the serial console of a libvirt-backed VM.',
-    noId: 'its console can only be attached by id.',
-  });
-  return usableConsoleVm(system, found, selector);
-}
+/** How `oneLibvirtVm` words a VM the console tools cannot attach to. */
+const CONSOLE_VM_WORDS = {
+  incus: 'this tool attaches only to the serial console of a libvirt-backed VM.',
+  noId: 'its console can only be attached by id.',
+};
 
 /** `found`, refused where it is not running or has no serial console. */
 async function usableConsoleVm(
@@ -165,39 +163,116 @@ function captureFields(capture: ConsoleCapture): Record<string, unknown> {
   };
 }
 
+/** The fields only a read of kept output fills, null on a fresh attach. */
+function keptFields(kept: KeptOutput | null, keeping: boolean): Record<string, unknown> {
+  return {
+    from_kept_output: kept !== null,
+    keeping,
+    output_from: kept?.start ?? null,
+    next_since: kept?.end ?? null,
+    dropped_bytes: kept?.dropped ?? null,
+    more_kept_bytes: kept?.remaining ?? null,
+    possible_gaps: kept?.gaps ?? null,
+  };
+}
+
+/** `keep` as given: true, false, or null where omitted. */
+function keepArg(raw: unknown): boolean | null {
+  if (raw == null) return null;
+  if (typeof raw !== 'boolean') throw new Error('"keep" must be true or false');
+  return raw;
+}
+
+function sinceArg(raw: unknown): number | null {
+  if (raw == null) return null;
+  if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 0) {
+    throw new Error('"since" must be a whole number of at least 0, the `next_since` a previous read returned');
+  }
+  return raw;
+}
+
+interface ReadArgs {
+  waitSeconds: number;
+  maxBytes: number;
+  keep: boolean | null;
+  since: number | null;
+}
+
+/** Reads the kept output of VM `id`, starting to keep it first where `keep` asks; null where none is kept. */
+async function readKept(
+  system: SystemHandle,
+  kept: KeptConsoles,
+  found: { id: number; row: VmRow },
+  selector: string,
+  args: ReadArgs,
+): Promise<KeptOutput | null> {
+  const { id } = found;
+  if (args.keep === true && kept.state(id) !== 'KEEPING') {
+    await usableConsoleVm(system, found, selector);
+    await kept.start(id);
+  }
+  if (kept.state(id) === null) {
+    if (args.since !== null) {
+      throw new Error(
+        `No output is kept for "${selector}", so there is nothing to read from "since"; \`keep: true\` starts keeping it.`,
+      );
+    }
+    return null;
+  }
+  const output = await kept.read(id, args.since, args.maxBytes, args.waitSeconds * 1000);
+  if (args.keep === false) kept.stop(id);
+  return output;
+}
+
 const VM_CONSOLE_READ_GUIDANCE =
   '`output` is what the console sent while attached, as text: `\\r\\n` is read as a newline, and escape ' +
   'sequences (colour, cursor movement, screen clears) and other control characters are removed, ' +
   '`control_sequences_removed` counting them — a screen an installer redraws in place can read as ' +
   'repeated or jumbled lines for that reason. An empty `output` means the console sent nothing printable ' +
   'during the wait; it does not mean the VM is idle or hung. `bytes_read` is the bytes received before ' +
-  'cleaning. `truncated` is true where `max_bytes` was reached and the read stopped there: output after it ' +
-  'was not read and is not kept anywhere by this tool. `console_ended` is true where the console closed ' +
+  'cleaning. `truncated` is true where `max_bytes` was reached and the read stopped there: on a fresh ' +
+  'attach, output after it was not read, and is kept only where the console is being kept (`keep`). `console_ended` is true where the console closed ' +
   'during the wait — the VM stopping, or the system ending the session; any `error:` line in `output` is ' +
   "the system's own account of why. A fresh attach may begin with a line the system's console client " +
   'prints itself, such as `Connected to domain` (unconfirmed). `wait_seconds` and `max_bytes` are the ' +
   'bounds applied; the wait ends early at the byte bound or when the console ends.';
 
+const KEPT_OUTPUT_GUIDANCE =
+  '`from_kept_output` is true where `output` came from what the server keeps attached in the background ' +
+  '(`keep`) rather than a fresh attach; every field after it is null otherwise, except `keeping`, which ' +
+  'says whether the console is still kept after this call. Kept output is addressed by byte position ' +
+  'since keeping began: `output_from` is where `output` starts and `next_since` is the `since` to pass ' +
+  'next. A read of kept output answers at once where any is kept past `since`, and listens for ' +
+  '`wait_seconds` only where none is. `dropped_bytes` counts output between `since` and `output_from` ' +
+  'that was dropped as the kept buffer filled: where it is above 0, the start of what was asked for is ' +
+  'lost and `output` is not the whole history. `more_kept_bytes` is output already kept past ' +
+  '`next_since` that `max_bytes` left out, and `truncated` is true where it is above 0; read on from ' +
+  '`next_since`. `possible_gaps` counts points within `output` where output may be missing, because the ' +
+  'keeping stepped aside for `vm_console_write` or re-attached, or one collect reached its bound. ' +
+  '`console_ended` on kept output means the console ended and nothing is attached any longer; the ' +
+  'output stays readable until `keep: false`, and `keep: true` attaches again where the VM runs. ' +
+  'Positions split bytes where they fall, so a character or escape sequence can be cut at either end.';
+
 export const vmConsoleRead: ReadOnlyTool = {
   name: 'vm_console_read',
   description:
     'What one virtual machine prints on its serial console. `vm` names a libvirt VM (`source` `vm` in ' +
-    '`vms_list`) by name or numeric id; a legacy incus VM is an error. Each call ATTACHES FRESH, listens ' +
-    'for up to `wait_seconds` (default 3, at most 20) or until `max_bytes` (default 16384, at most 65536) ' +
-    'have arrived, then detaches. NOTHING PRINTED WHILE NO CALL IS ATTACHED IS KEPT BY THIS TOOL: output ' +
-    'between two calls is lost unless the system replays it on the next attach, which is not established. ' +
-    'So call it while the thing to watch happens, or again until the output shows what you need. It ' +
-    'sends the console nothing but the attach itself — no key, not even Enter — so a prompt already on ' +
-    'screen is not printed again; `vm_console_write` types into it. A VM not running is ' +
-    'an error saying so, as is one for which the system names no serial console. It reads only the ' +
-    'serial console: a VM made by `vm_create` has no display device, and a boot menu or installer that ' +
-    'draws on a graphical display only shows nothing here until the guest writes to its serial port, ' +
-    'which many installers do only when told to on the kernel command line. An attach must stay up for a ' +
-    'few seconds; one that ends sooner (a session still releasing the console, or another holding it) is tried ' +
-    'again a few times, then reported as an error quoting what the system printed. Whether attaching while ' +
-    'another session (the web UI) holds the console displaces it or is refused is not established. Recorded ' +
-    'log output is `vm_logs`.',
-  resultGuidance: VM_CONSOLE_READ_GUIDANCE,
+    '`vms_list`) by name or numeric id; a legacy incus VM is an error. By default each call ATTACHES FRESH, ' +
+    'listens for up to `wait_seconds` (default 3, at most 20) or until `max_bytes` (default 16384, at most ' +
+    '65536) have arrived, then detaches, and output printed between calls is lost. `keep: true` instead ' +
+    'leaves the console attached in the background, keeping its last 65536 bytes until the console ends, ' +
+    'a call with `keep: false`, or the server exits; each read then returns kept output from `since` (the ' +
+    '`next_since` a previous read returned; omitted, the oldest kept), so a long step can be waited through ' +
+    'and a screen already drawn read again. Whether a kept attach blocks or displaces the web UI\'s console ' +
+    'or another attach is not established: release it with `keep: false` when a person needs the console. ' +
+    'It sends nothing but the attach — no key, not even Enter — so a prompt already on screen shows only ' +
+    'where it was kept; `vm_console_write` types into it. A VM not running is an error, unless output is ' +
+    'kept for it, as is one for which the system names no serial console. Only the serial console is read: ' +
+    'a VM made by `vm_create` has no display device, and an installer drawing on a graphical display shows ' +
+    'nothing here until the guest writes to its serial port. An attach must stay up a few seconds; one that ' +
+    'ends sooner is tried again a few times, then reported as an error quoting what the system printed. ' +
+    'Recorded log output is `vm_logs`.',
+  resultGuidance: VM_CONSOLE_READ_GUIDANCE + ' ' + KEPT_OUTPUT_GUIDANCE,
   inputSchema: {
     type: 'object',
     properties: {
@@ -218,29 +293,54 @@ export const vmConsoleRead: ReadOnlyTool = {
         maximum: MAX_MAX_BYTES,
         description: `The most console bytes to keep; reading stops there. Omitted, ${DEFAULT_MAX_BYTES}.`,
       },
+      keep: {
+        type: 'boolean',
+        description:
+          'true: keep the console attached in the background after this call, and read what is kept. ' +
+          'false: stop keeping it after this read. Omitted: leave it as it is.',
+      },
+      since: {
+        type: 'integer',
+        minimum: 0,
+        description: 'Where to read kept output from: the `next_since` a previous read returned. Omitted, the oldest kept.',
+      },
     },
     required: ['vm'],
   },
   requiredRole: Role.ReadOnly,
   mutating: false,
-  async handler({ system }, args) {
-    const waitSeconds = boundedInteger(args['wait_seconds'], 'wait_seconds', DEFAULT_WAIT_SECONDS, MAX_WAIT_SECONDS);
-    const maxBytes = boundedInteger(args['max_bytes'], 'max_bytes', DEFAULT_MAX_BYTES, MAX_MAX_BYTES);
-    const selector = requestedVm(args['vm']);
+  async handler({ system }, rawArgs) {
+    const args: ReadArgs = {
+      waitSeconds: boundedInteger(rawArgs['wait_seconds'], 'wait_seconds', DEFAULT_WAIT_SECONDS, MAX_WAIT_SECONDS),
+      maxBytes: boundedInteger(rawArgs['max_bytes'], 'max_bytes', DEFAULT_MAX_BYTES, MAX_MAX_BYTES),
+      keep: keepArg(rawArgs['keep']),
+      since: sinceArg(rawArgs['since']),
+    };
+    const selector = requestedVm(rawArgs['vm']);
     const consoles = consoleSeam(system, 'read', 'vm_console_read');
-    const { id, row } = await consoleVm(system, selector);
+    const kept = consoles.kept;
+    if (kept === undefined && (args.keep === true || args.since !== null)) {
+      throw new Error('This deployment cannot keep a VM console attached, so `keep` and `since` cannot be used.');
+    }
+    const found = await oneLibvirtVm(system, selector, CONSOLE_VM_WORDS);
+    const header = {
+      source: 'vm',
+      id: found.id,
+      name: found.row.name,
+      wait_seconds: args.waitSeconds,
+      max_bytes: args.maxBytes,
+    };
+    const output = kept === undefined ? null : await readKept(system, kept, found, selector, args);
+    if (output !== null) {
+      const capture = { bytes: output.bytes, truncated: output.remaining > 0, ended: output.ended };
+      return { ...header, ...captureFields(capture), ...keptFields(output, kept?.state(found.id) === 'KEEPING') };
+    }
 
-    const session = await consoles.attach(id, maxBytes);
+    await usableConsoleVm(system, found, selector);
+    const session = await consoles.attach(found.id, args.maxBytes);
     try {
-      const capture = await session.collect(waitSeconds * 1000);
-      return {
-        source: 'vm',
-        id,
-        name: row.name,
-        wait_seconds: waitSeconds,
-        max_bytes: maxBytes,
-        ...captureFields(capture),
-      };
+      const capture = await session.collect(args.waitSeconds * 1000);
+      return { ...header, ...captureFields(capture), ...keptFields(null, false) };
     } finally {
       session.close();
     }
@@ -447,7 +547,8 @@ function writeSteps(args: VmConsoleWriteArgs, id: number, row: VmRow): PlanStep[
         'a few times and sending nothing where it keeps ending; then ' +
         `${phrase} — sent as one frame of ${bytes} ` +
         `${bytes === 1 ? 'byte' : 'bytes'}, exactly ${JSON.stringify(input)} as UTF-8 — then listen for up to ${args.waitSeconds} ` +
-        `seconds or ${args.maxBytes} bytes, and detach.`,
+        `seconds or ${args.maxBytes} bytes, and detach. Where \`vm_console_read\` keeps this console, ` +
+        'the keeping detaches first and keeps the attach afterwards, sending nothing through it.',
       summary: `On the console of ${vm}, ${phrase}`,
       caution:
         'The guest acts on this input as if a person typed it at its console, and it cannot be taken back: ' +
@@ -484,7 +585,8 @@ export const vmConsoleWrite: MutatingTool = {
     'nothing is masked, so never type a password that must stay secret — have the person type it at the ' +
     'web UI\'s console, or set a temporary one they change. Escape followed by other keys in one call may ' +
     'reach the guest as one sequence; send it alone. Each call needs its own approval and attaches fresh; ' +
-    'nothing printed between calls is kept.',
+    'where `vm_console_read` keeps the console, the keeping steps aside for the call and resumes on its ' +
+    'attach, keeping what it printed.',
   resultGuidance: VM_CONSOLE_WRITE_GUIDANCE + ' ' + VM_CONSOLE_READ_GUIDANCE,
   inputSchema: {
     type: 'object',

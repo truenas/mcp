@@ -12,6 +12,7 @@
 import {
   SerialConsoleError,
   createShellConsole,
+  keepConsoles,
   type ConsoleFactory,
   type ConsoleSocketOpener,
 } from '@truenas/mcp-base';
@@ -39,9 +40,12 @@ export const openWebSocket: ConsoleSocketOpener = (url, handlers) => {
   };
 };
 
-/** A {@link ConsoleFactory} that attaches over the system's own connection. */
+/**
+ * A {@link ConsoleFactory} that attaches over the system's own connection,
+ * and can keep a console attached for the life of the process.
+ */
 export function shellConsoleFactory(open: ConsoleSocketOpener = openWebSocket): ConsoleFactory {
-  return (_target, client) => ({
+  return (_target, client) => keepConsoles({
     async attach(vmId, maxBytes) {
       const baseUrl = await connectedOrigin(client);
       if (baseUrl === null) {

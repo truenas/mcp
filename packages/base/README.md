@@ -586,7 +586,10 @@ confirmation UX, audit sinks) enters through injected interfaces.
   sends printable text and named keys as one binary frame over the same attach;
   its plan states the exact bytes, and since a tool's arguments are recorded
   verbatim in the audit trail, its description says never to type a password
-  that must stay secret through it.
+  that must stay secret through it. `keepConsoles` wraps a seam so
+  `vm_console_read` can keep a console attached in the background (`keep`)
+  and read its last 64 KiB from a cursor (`since`), reporting what the bound
+  dropped; nothing is sent through a kept attach.
 - **Stubs** — role mapping (always Full), audit sinks (console/noop).
 
 ## Usage sketch

@@ -137,6 +137,27 @@ describe('shellConsoleFactory', () => {
     expect((await session.collect(5000)).ended).toBe(true);
   });
 
+  it('keeps a console attached between reads, and detaches it on stop', async () => {
+    const { client } = fakeClient(of(host));
+    const consoles = consolesFor(client);
+    const kept = consoles.kept;
+    if (kept === undefined) throw new Error('the factory built no keeper');
+    const starting = kept.start(4);
+    const peer = await server.nextPeer();
+    await peer.nextText();
+    peer.sendText(JSON.stringify({ msg: 'connected' }));
+    peer.sendBinary(new TextEncoder().encode('Extracting'));
+    await starting;
+    const first = await kept.read(4, null, 1024, 500);
+    expect(new TextDecoder().decode(first.bytes)).toBe('Extracting');
+    peer.sendBinary(new TextEncoder().encode(' done'));
+    const output = await kept.read(4, first.end, 1024, 500);
+    expect(new TextDecoder().decode(output.bytes)).toBe(' done');
+    expect(new TextDecoder().decode((await kept.read(4, null, 1024, 0)).bytes)).toBe('Extracting done');
+    kept.stop(4);
+    await peer.closed;
+  }, 10_000);
+
   it.each([
     ['reports no host', of(null)],
     ['reports an empty host', of('')],

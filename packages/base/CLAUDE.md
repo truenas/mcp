@@ -500,7 +500,22 @@ families.
   fresh token, up to `ATTACH_ATTEMPTS`, then refused as `ENDED`, quoting the
   system's last output.
   `vm_console_read` and `vm_console_write` attach fresh on every call and
-  close before they return; nothing holds a console open between calls.
+  close before they return, except where a console is kept.
+- `VmConsoleAttacher.kept` is optional; `keepConsoles` (`console-keeper.ts`)
+  adds it over any attacher. `vm_console_read` with `keep: true` starts
+  keeping a VM's console: one attach held in the background and collected
+  into the last `KEPT_BYTES` (64 KiB), addressed by absolute byte position so
+  a read from a cursor reports what was `dropped` rather than presenting the
+  rest as complete. Nothing is ever sent through a kept attach. A console
+  takes one attach at a time, so a fresh `attach` to a kept VM (the write
+  tool's) detaches the keeper first, marking a gap, attaches with the
+  keeper's bound (handing the caller at most its own), and on `close` hands
+  its session to the keeper instead of closing it; `vm_console_write` still
+  attaches fresh per call. Keeping stops when the console ends (its output
+  stays readable, even with the VM stopped), on `keep: false`, or when
+  `closeAll` stops every kept console. Positions go on across a stop, so an
+  old cursor reads as dropped output. Whether a kept attach blocks the web
+  UI's console is not established.
 - `vm_console_write` takes printable `text` and named `keys`
   (`CONSOLE_KEYS` in `vm-console.ts`, xterm's encodings; no Ctrl-], the
   console client's detach key), so every control byte is named in the plan,

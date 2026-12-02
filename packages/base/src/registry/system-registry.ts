@@ -149,6 +149,7 @@ export class SystemRegistry {
         continue;
       }
       try {
+        entry.consoles?.kept?.stopAll();
         entry.client.close();
       } catch (error) {
         errors.push(error);

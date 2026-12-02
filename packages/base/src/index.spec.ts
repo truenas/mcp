@@ -112,6 +112,7 @@ describe('the public barrel', () => {
         'fanOut',
         'fullAccessRoleMapper',
         'hostProblem',
+        'keepConsoles',
         'noopAuditSink',
         'planKey',
         'roleSatisfies',

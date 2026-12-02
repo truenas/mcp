@@ -218,7 +218,9 @@ Inspector), `test:hosts` and `test:claude-truenas`.
   `vm_console_read` and `vm_console_write` work. It opens Node's global `WebSocket`, which the pins
   and `allowSelfSigned` cover as they cover `fetch`, to the host the client
   is connected over at each attach. The token goes in the first frame, never
-  the URL. `tests/helpers/websocket-server.ts` is a minimal WebSocket server
+  the URL. The seam is wrapped in the base's `keepConsoles`, so a console
+  `vm_console_read` keeps stays attached for the life of the process, like a
+  transfer. `tests/helpers/websocket-server.ts` is a minimal WebSocket server
   for its specs, since Node ships no server.
 - **What the server offers comes from the config.** `readOnly` (top level or
   per system) becomes each system's role through `configRoleMapper`, which the
