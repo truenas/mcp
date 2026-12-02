@@ -457,7 +457,7 @@ export interface Admin extends CapabilityReads {
   sshAccess(username: string): Promise<SshAccess>;
   /** Sets the local account's ssh public key and password-less sudo commands. */
   setSshAccess(username: string, access: SshAccess): Promise<void>;
-  /** Creates a container from the image registry's alpine image in the pool, and returns its id. */
+  /** Creates a container from the image registry's first image in the pool, and returns its id. */
   createContainer(name: string, pool: string): Promise<number>;
   container(name: string): Promise<ContainerRow | null>;
   /** Starts the stopped container. */

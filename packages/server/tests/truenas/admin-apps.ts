@@ -191,6 +191,21 @@ export function sshAccess(client: Client): Pick<Admin, 'sshAccess' | 'setSshAcce
   };
 }
 
+/**
+ * The image and build createContainer asks for: the first image the registry
+ * lists, at its newest build. The registry lists builds oldest first, and its
+ * oldest can be one upstream has already pruned (#234). The first image is
+ * almalinux today; Alpine would not do, since its busybox init ignores the
+ * graceful stop and restart container-power runs.
+ */
+export function containerImage(images: Record<string, unknown>[]): { name: string; version: string } | null {
+  const image = images[0];
+  const name = text(image?.['name']);
+  const builds = records(image?.['versions'] ?? []).flatMap((entry) => text(entry['version']) ?? []);
+  const version = newestFirst(builds)[0];
+  return name === null || version === undefined ? null : { name, version };
+}
+
 export function containers(client: Client): Pick<
   Admin,
   'createContainer' | 'container' | 'startContainer' | 'stopContainer' | 'deleteContainer'
@@ -213,17 +228,13 @@ export function containers(client: Client): Pick<
   };
   return {
     async createContainer(name, pool) {
-      // Alpine where the registry has it, the smallest image it is likely to offer.
       const images = records(await firstValueFrom(api.call('container.image.query_registry', [])));
-      const image = images.find((candidate) => candidate['name'] === 'alpine') ?? images[0];
-      const version = text(records(image?.['versions'] ?? [])[0]?.['version']);
-      if (image === undefined || version === null) {
-        throw new Error(`the container image registry lists no image with a version: ${JSON.stringify(images)}`);
+      const image = containerImage(images);
+      if (image === null) {
+        throw new Error(`the container image registry lists no image, or its first has no version:${JSON.stringify(images)}`);
       }
       const job = record(
-        await lastValueFrom(
-          api.job('container.create', [{ name, pool, autostart: false, image: { name: image['name'], version } }]),
-        ),
+        await lastValueFrom(api.job('container.create', [{ name, pool, autostart: false, image }])),
       );
       const id = record(job?.['result'])?.['id'];
       if (typeof id !== 'number') {

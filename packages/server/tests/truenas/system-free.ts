@@ -10,11 +10,13 @@
  * and a tier-4 spec or a reason, when the appliance reset reverts, what the
  * read-only sweep calls, skips and counts as passing, that the suite refuses
  * to write to a boot pool and when it may create a pool, what the run did to
- * each mutating tool, and how an uptime is read.
+ * each mutating tool, how an uptime is read, and which container image the
+ * suite asks for.
  */
 export const SYSTEM_FREE_SPECS = [
   'tests/truenas/api-key.spec.ts',
   'tests/truenas/capabilities.spec.ts',
+  'tests/truenas/container-image.spec.ts',
   'tests/truenas/list-reporter.spec.ts',
   'tests/truenas/older-app-version.spec.ts',
   'tests/truenas/pairings.spec.ts',

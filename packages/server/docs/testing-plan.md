@@ -727,9 +727,10 @@ both tests.
 
 The container journeys (`container-power.spec.ts`) act on the container
 stack (`container.*`, TrueNAS 27 and later), not on an app's containers. The
-spec makes one container in the test pool through the suite's client, from the alpine image of the
-system's container image registry, which the system downloads, and stops it
-where it came up running. `container_start`, `container_restart` and
+spec makes one container in the test pool through the suite's client, from
+the first image the system's container image registry lists, at its newest
+build, which the system downloads, and stops it where it came up running. Not
+Alpine, whose busybox init ignores a graceful stop or restart. `container_start`, `container_restart` and
 `container_stop` run in that order, each read back through
 `container_list`. The restart runs forced and then graceful (`force: false`),
 and the suite's client sees the restarted container in a new process each

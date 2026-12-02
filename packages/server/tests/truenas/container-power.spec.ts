@@ -8,7 +8,7 @@ import { needs } from './needs';
  * confirmed and read back off a real TrueNAS through container_list and the
  * suite's client. They act on the container stack, not an app's containers,
  * so the spec makes one container in the test pool through the suite's client
- * from the image registry's alpine image, which the system downloads
+ * from the first image the registry lists, which the system downloads
  * (admin-apps.ts), and stops it where it came up running. That client calls
  * `container.*`, which TrueNAS 27 added, so the spec needs `containers` and
  * skips before then. The restart runs forced and then
