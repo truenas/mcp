@@ -27,18 +27,21 @@ host(s) and API key(s). Fully functional air-gapped — no cloud account.
 
 Requires Node.js ≥ 22.
 
+Nothing is published to npm yet, so install from a checkout of this
+repository first, as the [root README](../../README.md#installation) shows:
+clone, `corepack enable`, `yarn install` and `yarn build`.
+
 The quickest way to create the config file is the interactive helper — it
 prompts for each system, writes the file with `chmod 600`, and offers to
-verify connectivity right away:
+verify connectivity right away. From the checkout's root, after `yarn build`
+(it runs from source, against the base's `dist/`):
 
 ```bash
-npx -y @truenas/mcp init
-# or from a checkout (runs from source; build the base first with `yarn build`
-# at the repository root):
 yarn workspace @truenas/mcp run init
 ```
 
-Until the first release is on npm, use the checkout.
+Once the first release is on npm, `npx -y @truenas/mcp init` will do the same
+without a checkout.
 
 For each system, `init` offers two ways to get the API key it needs:
 
@@ -145,19 +148,22 @@ own.
 
 ### Claude Desktop
 
+From a local checkout, after `yarn build` at its root, run the built server
+with `node`, using the full path to the checkout:
+
 ```json
 {
   "mcpServers": {
     "truenas": {
-      "command": "npx",
-      "args": ["-y", "@truenas/mcp"]
+      "command": "node",
+      "args": ["/path/to/truenas-mcp/packages/server/dist/cli.js"]
     }
   }
 }
 ```
 
-Or, from a local checkout after `yarn build` at its root: `"command": "node"`,
-`"args": ["/path/to/truenas-mcp/packages/server/dist/cli.js"]`.
+Once the first release is on npm, `"command": "npx"` with
+`"args": ["-y", "@truenas/mcp"]` will run it without a checkout.
 
 ### MCP Inspector (quick test)
 
