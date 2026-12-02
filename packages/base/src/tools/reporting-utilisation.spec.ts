@@ -30,22 +30,27 @@ describe('reporting_utilisation', () => {
     { name: 'graph', identifier: null, data, aggregations: {}, start: 0, end: 0, legend },
   ];
 
-  /** Three CPU samples: 10%, 20% and 30% busy, the last exactly at the range end. */
+  /**
+   * Three CPU samples, 10%, 20% and 30% busy, the last exactly at the range end,
+   * in the legend of 25.10 and later: the aggregate, then one per core.
+   */
   const cpuGraph = graph(
-    ['time', 'user', 'system', 'idle'],
+    ['time', 'cpu', 'cpu0', 'cpu1'],
     [
-      [at(60_000), 5, 5, 90],
-      [at(360_000), 10, 10, 80],
-      [at(3_600_000), 20, 10, 70],
+      [at(60_000), 10, 5, 15],
+      [at(360_000), 20, 35, 5],
+      [at(3_600_000), 30, 60, 0],
     ],
   );
 
-  /** Two memory samples, 50% and 60% of a thousand accounted-for units. */
+  const GIB = 1024 ** 3;
+
+  /** Two memory samples, 6 GiB and 4 GiB available, in the legend of 25.10 and later. */
   const memoryGraph = graph(
-    ['time', 'free', 'used', 'cached', 'buffers'],
+    ['time', 'available'],
     [
-      [at(60_000), 250, 500, 200, 50],
-      [at(3_600_000), 200, 600, 150, 50],
+      [at(60_000), 6 * GIB],
+      [at(3_600_000), 4 * GIB],
     ],
   );
 
@@ -141,13 +146,18 @@ describe('reporting_utilisation', () => {
     });
   });
 
-  it('reports memory in use as a percentage of the memory the graph accounts for', async () => {
-    expect(metric(await reported(healthy()), 'memory_used_percent')).toMatchObject({
-      unit: 'percent',
-      min: 50,
-      max: 60,
-      mean: 55,
-      latest: 60,
+  it('reads the aggregate CPU series, not a core', async () => {
+    // cpu0 alone averages 33.3 and cpu1 6.7; the aggregate is 20.
+    expect(metric(await reported(healthy()), 'cpu_percent').mean).toBe(20);
+  });
+
+  it('reports available memory in bytes, not a percentage', async () => {
+    expect(metric(await reported(healthy()), 'memory_available')).toMatchObject({
+      unit: 'bytes',
+      min: 4 * GIB,
+      max: 6 * GIB,
+      mean: 5 * GIB,
+      latest: 4 * GIB,
       unavailable: null,
     });
   });
@@ -239,23 +249,36 @@ describe('reporting_utilisation', () => {
   });
 
   it('marks a graph carrying no series the metric can be derived from', async () => {
-    // Rows were returned, and none of them names the idle time CPU utilisation
-    // is the complement of — which is a different fact from collecting nothing.
-    expect(await cpuOnly(['time', 'user', 'system'], [[at(60_000), 5, 5]])).toMatchObject({
+    // Rows were returned, and none of them names the aggregate — which is a
+    // different fact from collecting nothing. A core alone is not the system.
+    expect(await cpuOnly(['time', 'cpu0', 'cpu1'], [[at(60_000), 5, 5]])).toMatchObject({
       buckets: [],
       unavailable: 'the system reported no series this metric can be derived from',
     });
   });
 
+  it('reads the legends of 24.10 and earlier as carrying no CPU or memory series', async () => {
+    // `system.cpu` and `system.ram`'s dimensions: no `cpu` or `available`, and
+    // never read as an idle system.
+    const fake = reportingSystem({
+      cpu: graph(['time', 'user', 'system', 'idle'], [[at(60_000), 5, 5, 90]]),
+      memory: graph(['time', 'free', 'used', 'cached', 'buffers'], [[at(60_000), 250, 500, 200, 50]]),
+    });
+    const report = await reported(fake);
+    const noSeries = 'the system reported no series this metric can be derived from';
+    expect(metric(report, 'cpu_percent')).toMatchObject({ mean: null, buckets: [], unavailable: noSeries });
+    expect(metric(report, 'memory_available')).toMatchObject({ mean: null, buckets: [], unavailable: noSeries });
+  });
+
   it('marks a gap in collection as no data, not as a graph carrying no such series', async () => {
     // Netdata stamps a second it collected nothing in with a row of nulls, so
-    // these rows are inside the range and the legend does name `idle`. Deciding
+    // these rows are inside the range and the legend does name `cpu`. Deciding
     // this from the rows rather than from the legend would answer "this system
     // reports no series CPU utilisation can be derived from" — that it does not
     // record CPU at all — for what is a gap at 3am.
     expect(
       await cpuOnly(
-        ['time', 'user', 'system', 'idle'],
+        ['time', 'cpu', 'cpu0', 'cpu1'],
         [
           [at(60_000), null, null, null],
           [at(360_000), null, null, null],
@@ -278,7 +301,7 @@ describe('reporting_utilisation', () => {
       buckets: [],
       unavailable: 'netdata is not running',
     });
-    expect(metric(report, 'memory_used_percent').unavailable).toBeNull();
+    expect(metric(report, 'memory_available').unavailable).toBeNull();
     expect(metric(report, 'network_received', 'eno1').unavailable).toBeNull();
   });
 
@@ -362,33 +385,33 @@ describe('reporting_utilisation', () => {
   });
 
   it('reads a legend that does not name the timestamp column', async () => {
-    expect(await cpuOnly(['user', 'system', 'idle'], [[at(60_000), 5, 5, 90]])).toMatchObject({
+    expect(await cpuOnly(['cpu', 'cpu0'], [[at(60_000), 10, 50]])).toMatchObject({
       mean: 10,
     });
   });
 
   it('keeps the first column of a duplicated legend name', async () => {
     // Taking the later column would read this graph as 90% busy.
-    expect(await cpuOnly(['time', 'idle', 'idle'], [[at(60_000), 90, 10]])).toMatchObject({
+    expect(await cpuOnly(['time', 'cpu', 'cpu'], [[at(60_000), 10, 90]])).toMatchObject({
       mean: 10,
     });
   });
 
   it('keeps every column in place through a legend entry that is not a name', async () => {
-    expect(await cpuOnly(['time', 42, 'idle'], [[at(60_000), 5, 90]])).toMatchObject({ mean: 10 });
+    expect(await cpuOnly(['time', 42, 'cpu'], [[at(60_000), 50, 10]])).toMatchObject({ mean: 10 });
   });
 
   it('reads a row timestamp sent as milliseconds', async () => {
     expect(
-      await cpuOnly(['time', 'idle'], [[RANGE_START + 60_000, 90]]),
+      await cpuOnly(['time', 'cpu'], [[RANGE_START + 60_000, 10]]),
     ).toMatchObject({ mean: 10, buckets: [10, ...new Array<null>(11).fill(null)] });
   });
 
   it('drops a row it cannot read a time or a value from', async () => {
     expect(
       await cpuOnly(
-        ['time', 'idle'],
-        ['not a row', [null, 90], [at(60_000), 'unreadable'], [at(360_000), 90]],
+        ['time', 'cpu'],
+        ['not a row', [null, 90], [at(60_000), 'unreadable'], [at(360_000), 10]],
       ),
     ).toMatchObject({ min: 10, max: 10, mean: 10, latest: 10 });
   });
@@ -396,10 +419,10 @@ describe('reporting_utilisation', () => {
   it('takes the latest value from the newest sample, not the last one sent', async () => {
     expect(
       await cpuOnly(
-        ['time', 'idle'],
+        ['time', 'cpu'],
         [
-          [at(3_600_000), 70],
-          [at(60_000), 90],
+          [at(3_600_000), 30],
+          [at(60_000), 10],
         ],
       ),
     ).toMatchObject({ latest: 30 });
@@ -408,7 +431,7 @@ describe('reporting_utilisation', () => {
   it('clamps CPU utilisation into nought to a hundred', async () => {
     expect(
       await cpuOnly(
-        ['time', 'idle'],
+        ['time', 'cpu'],
         [
           [at(60_000), 110],
           [at(360_000), -20],
@@ -417,29 +440,18 @@ describe('reporting_utilisation', () => {
     ).toMatchObject({ min: 0, max: 100 });
   });
 
-  it('reports no memory percentage where nothing accounts for the total', async () => {
+  it('tells a memory graph without the available series from one that collected nothing', async () => {
     const noSeries = 'the system reported no series this metric can be derived from';
     const noData = 'the system collected no data for this metric in this range';
     const cases: [unknown[], unknown[], string][] = [
-      // No `used` to report: the graph carries no series this is derived from.
-      [['time', 'free', 'cached'], [[at(60_000), 100, 20]], noSeries],
-      // `used` alone is its own total, and dividing it by itself would report
-      // every system as fully out of memory.
-      [['time', 'used'], [[at(60_000), 500]], noSeries],
-      // The graph carries both series and this sample has nothing to take a
-      // share of — a property of the sample rather than of the graph, so it
-      // reads as a range that yielded no measurement.
-      [['time', 'free', 'used'], [[at(60_000), 0, 0]], noData],
+      // The total is not available memory, and nothing is derived from it.
+      [['time', 'total'], [[at(60_000), 16 * GIB]], noSeries],
+      [['time', 'available'], [[at(60_000), null]], noData],
     ];
     for (const [legend, data, expected] of cases) {
       const fake = reportingSystem({ memory: graph(legend, data) });
-      expect(metric(await reported(fake), 'memory_used_percent').unavailable).toBe(expected);
+      expect(metric(await reported(fake), 'memory_available').unavailable).toBe(expected);
     }
-  });
-
-  it('clamps a memory percentage the parts do not support', async () => {
-    const fake = reportingSystem({ memory: graph(['time', 'free', 'used'], [[at(60_000), 100, -50]]) });
-    expect(metric(await reported(fake), 'memory_used_percent').mean).toBe(0);
   });
 
   it('reports nothing, with a stated reason, for a graph in a shape it cannot use', async () => {

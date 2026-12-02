@@ -27,9 +27,10 @@ import { updateStatus } from '@/tools/system';
  *
  * (unconfirmed) against a live middleware: which dimensions each graph carries,
  * that a row is `[timestamp, ...values]` aligned to `legend`, that the query
- * bounds are unix seconds, and the units of the interface and disk graphs. All
- * but the units fail to a stated `unavailable`; the units would be wrong rather
- * than absent (`NETWORK_UNIT`, `DISK_THROUGHPUT_UNIT`).
+ * bounds are unix seconds, and the units of the memory, interface and disk
+ * graphs. All but the units fail to a stated `unavailable`; the units would be
+ * wrong rather than absent (`MEMORY_UNIT`, `NETWORK_UNIT`,
+ * `DISK_THROUGHPUT_UNIT`).
  *
  * `reporting_space_trends` shares only the range grammar; the system records no
  * space graph (see {@link reportingSpaceTrends}).
@@ -211,7 +212,7 @@ function round1(value: number): number {
   return Math.round(value * 10) / 10;
 }
 
-type MetricName = 'cpu_percent' | 'memory_used_percent' | 'network_received' | 'network_sent';
+type MetricName = 'cpu_percent' | 'memory_available' | 'network_received' | 'network_sent';
 
 type DiskMetricName =
   | 'read_throughput'
@@ -309,39 +310,30 @@ const PERCENT = 'percent';
 const NETWORK_UNIT = 'kilobits_per_second';
 
 /**
- * `100 - idle` rather than a sum of the other scheduler states, whose set
- * differs by release and kernel. Clamped to 0..100.
+ * (unconfirmed) the `cpu` graph is `truenas_cpu_usage.cpu`: an aggregate `cpu`
+ * dimension, already the percentage of time neither idle nor iowait, and one
+ * per core (`cpu0`…), which are not read. Clamped to 0..100.
  */
 const cpuPercent: Derivation = {
-  requires: ['idle'],
+  requires: ['cpu'],
   from: (dimensions) => {
-    const idle = dimensions.get('idle');
-    if (idle === undefined) return null;
-    return Math.min(100, Math.max(0, 100 - idle));
+    const busy = dimensions.get('cpu');
+    if (busy === undefined) return null;
+    return Math.min(100, Math.max(0, busy));
   },
 };
 
 /**
- * (unconfirmed) these partition physical memory. A closed list, so a derived
- * dimension such as `available` cannot inflate the total.
+ * (unconfirmed) the `memory` graph is `truenas_meminfo.available`, whose one
+ * dimension is the kernel's `MemAvailable` in bytes. The total is in another
+ * chart the graph does not return, so no percentage is derived.
  */
-const MEMORY_PARTS = ['free', 'used', 'cached', 'buffers'];
-
-/**
- * A percentage because the graph's unit is unstated. `free` is required too:
- * with `used` alone the total is `used` and the answer is always 100%.
- */
-const memoryUsedPercent: Derivation = {
-  requires: ['used', 'free'],
-  from: (dimensions) => {
-    const used = dimensions.get('used');
-    if (used === undefined || dimensions.get('free') === undefined) return null;
-    let total = 0;
-    for (const part of MEMORY_PARTS) total += dimensions.get(part) ?? 0;
-    if (total <= 0) return null;
-    return Math.min(100, Math.max(0, (used / total) * 100));
-  },
+const memoryAvailable: Derivation = {
+  requires: ['available'],
+  from: (dimensions) => dimensions.get('available') ?? null,
 };
+
+const MEMORY_UNIT = 'bytes';
 
 /**
  * The magnitude, because netdata draws one direction of a two-way chart below
@@ -441,13 +433,15 @@ export const reportingUtilisation: ReadOnlyTool = {
     'the numbers are in; `min`, `max` and `mean` over the whole range; ' +
     '`latest`, the value at the most recent sample IN THE RANGE, which is not ' +
     'the value now unless the range ends now; and `buckets`. `cpu_percent` is ' +
-    'the percentage of CPU time that was NOT IDLE, across all cores together, ' +
-    'so 100 is every core fully busy and it does not say which core or which ' +
-    'workload. `memory_used_percent` is memory in use as a percentage of the ' +
-    'memory the system accounts for; CACHED AND BUFFERED MEMORY COUNT AS FREE ' +
-    'in that reading, because they are reclaimable, so a healthy system running ' +
-    'a large cache reports low. `network_received` and `network_sent` are ' +
-    'throughput in each direction on ONE INTERFACE, reported as a magnitude, ' +
+    'the percentage of CPU time that was neither idle NOR WAITING ON I/O, ' +
+    'across all cores together, so 100 is every core fully busy; a system ' +
+    'stalled on slow storage can read low, and it does not say which core or ' +
+    'which workload. `memory_available` is NOT A PERCENTAGE: it is the bytes ' +
+    'the kernel estimates new work could take without swapping, so LOWER IS ' +
+    'LESS HEADROOM; `system_info` reports the physical total. Whether the ZFS ' +
+    'ARC counts as available is NOT ESTABLISHED, so with a large ARC it may ' +
+    'read low for memory the system would give back. `network_received` and ' +
+    '`network_sent` are throughput in each direction on ONE INTERFACE, as a magnitude, ' +
     'and they cover at most six interfaces IN NAME ORDER — ' +
     '`truncated_interfaces` is true when the system has more than that and some ' +
     'were left out. Bridges, VLANs and link aggregations are reported ' +
@@ -460,9 +454,8 @@ export const reportingUtilisation: ReadOnlyTool = {
     'twelfth of the range and is given as `bucket_seconds`. A bucket the system ' +
     'collected nothing in is NULL, WHICH IS NOT ZERO — no measurement was ' +
     'taken, and the metric may have been at any value. Raw samples are never ' +
-    'returned: an hour is hundreds of them per metric, so the summary and the ' +
-    'twelve buckets are the whole answer and the result is the same size ' +
-    'whatever range is asked for. `unavailable` is null on a metric that was ' +
+    'returned, so the result is the same size whatever range is asked for. ' +
+    '`unavailable` is null on a metric that was ' +
     'measured, and otherwise names why there is nothing to report — the system ' +
     'collected no data in the range, its graph carried no series this metric ' +
     'could be derived from, the read itself failed with the reason the ' +
@@ -472,8 +465,7 @@ export const reportingUtilisation: ReadOnlyTool = {
     'ALL NULL AND `buckets` IS EMPTY, and that is never a system that was idle: ' +
     'nothing was measured. Metrics fail independently, so a result can report ' +
     'CPU and memory while every network metric is unavailable. `start` and ' +
-    '`end` are the range actually reported on, as ISO 8601 UTC timestamps, so ' +
-    'an unavailable metric is readable against the window it was asked for. ' +
+    '`end` are the range actually reported on, as ISO 8601 UTC timestamps. ' +
     'Give `start` and `end` to bound the range; OMITTED, THE LAST HOUR ending ' +
     'now, and a `start` with no `end` runs to now while an `end` with no ' +
     '`start` covers the hour before it. This tool reads recorded metrics. It ' +
@@ -511,11 +503,11 @@ export const reportingUtilisation: ReadOnlyTool = {
     const metrics: MetricReport[] = [
       graphMetric<UtilisationLabel>({ metric: 'cpu_percent', interface: null }, PERCENT, cpu, range, cpuPercent),
       graphMetric<UtilisationLabel>(
-        { metric: 'memory_used_percent', interface: null },
-        PERCENT,
+        { metric: 'memory_available', interface: null },
+        MEMORY_UNIT,
         memory,
         range,
-        memoryUsedPercent,
+        memoryAvailable,
       ),
     ];
     if (interfaces.names.length === 0) {

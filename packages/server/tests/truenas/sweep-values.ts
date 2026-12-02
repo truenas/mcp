@@ -26,9 +26,29 @@ function unreadableTime(value: unknown): string | null {
   return null;
 }
 
+/** Derived from dimension names a unit spec's legend can only guess at. */
+const HOST_METRICS = ['cpu_percent', 'memory_available'];
+
+/**
+ * The first of CPU and memory that was not measured over the last hour, as a
+ * reason. The range alone comes back whether or not either was derived.
+ */
+function unmeasuredHost(value: unknown): string | null {
+  const metrics = rows(value, 'metrics');
+  for (const name of HOST_METRICS) {
+    const entry = metrics.find((row) => row['metric'] === name);
+    if (entry === undefined) return `no ${name} metric: ${JSON.stringify(value)}`;
+    if (entry['unavailable'] !== null || typeof entry['mean'] !== 'number') {
+      return `${name} was not measured: ${JSON.stringify(entry)}`;
+    }
+  }
+  return null;
+}
+
 export const VALUE_CHECKS: Record<string, ValueCheck> = {
   storage_scrub_history: unreadableTime,
   pool_resilver_status: unreadableTime,
+  reporting_utilisation: unmeasuredHost,
 };
 
 /** The tool's value check's reason, or null where it passes or the tool has none. */

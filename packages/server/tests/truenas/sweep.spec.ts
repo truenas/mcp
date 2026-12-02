@@ -228,6 +228,22 @@ describe('checkValue', () => {
     },
   );
 
+  it('reporting_utilisation measured CPU and memory, not just the range', () => {
+    const tool = 'reporting_utilisation';
+    const measured = (metric: string): Record<string, unknown> => ({ metric, mean: 12.5, unavailable: null });
+    const both = { metrics: [measured('cpu_percent'), measured('memory_available'), measured('network_sent')] };
+    expect(checkValue(tool, both)).toBeNull();
+    const underived = {
+      metric: 'cpu_percent',
+      mean: null,
+      unavailable: 'the system reported no series this metric can be derived from',
+    };
+    expect(checkValue(tool, { metrics: [underived, measured('memory_available')] })).toContain(
+      'cpu_percent was not measured',
+    );
+    expect(checkValue(tool, { metrics: [measured('cpu_percent')] })).toContain('no memory_available metric');
+  });
+
   it('judges no value of a tool it has no check for', () => {
     expect(checkValue('system_info', { started_at: { $date: 1 } })).toBeNull();
   });
