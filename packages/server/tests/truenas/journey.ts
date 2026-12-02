@@ -568,7 +568,7 @@ async function actThenRead(
     }
     const row = rowShowing(readBack.value, pairing, reads);
     expect(row, `${pairing.read} shows no row for ${pairing.field}: ${JSON.stringify(readBack.value)}`).toBeDefined();
-    expect(row).toMatchObject(reads);
+    expect(row, `${pairing.read} after ${call.tool} answered ${JSON.stringify(row)}; ${call.tool} answered ${JSON.stringify(value)}`).toMatchObject(reads);
     if (call.gone !== undefined) {
       expect(rowShowing(readBack.value, pairing, call.gone), `${pairing.read} still shows it`).toBeUndefined();
     }

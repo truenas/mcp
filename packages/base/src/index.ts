@@ -206,6 +206,7 @@ export {
   vmCreate,
   vmDiskImageImport,
   vmUpdate,
+  vmConsoleWrite,
   isoDownload,
   isoDownloadStatus,
   systemUpdateApply,

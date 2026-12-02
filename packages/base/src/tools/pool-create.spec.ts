@@ -137,7 +137,7 @@ describe('pool_create', () => {
   const planText = async (args: Record<string, unknown> = mirrorArgs, fixture: Fixture = {}): Promise<string> =>
     (await planSteps(poolSystem(fixture).ctx, args))[3].description;
 
-  it('is the one irreversible mutating tool, needing the full role, on one system per call', () => {
+  it('is an irreversible mutating tool, needing the full role, on one system per call', () => {
     expect(poolCreate).toMatchObject({
       name: 'pool_create',
       mutating: true,

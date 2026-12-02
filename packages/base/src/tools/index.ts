@@ -121,7 +121,7 @@ import {
   snapshotTasksList,
   tasksRecentRuns,
 } from '@/tools/tasks';
-import { vmConsoleRead } from '@/tools/vm-console';
+import { vmConsoleRead, vmConsoleWrite } from '@/tools/vm-console';
 import {
   vmClone,
   vmCreate,
@@ -259,6 +259,7 @@ export function createDefaultCatalog(): ToolCatalog {
   catalog.register(vmCreate);
   catalog.register(vmDiskImageImport);
   catalog.register(vmUpdate);
+  catalog.register(vmConsoleWrite);
   catalog.register(isoDownload);
   catalog.register(systemUpdateApply);
   catalog.register(bootEnvironmentActivate);
@@ -387,6 +388,7 @@ export {
   userUpdate,
   vmClone,
   vmConsoleRead,
+  vmConsoleWrite,
   vmCreate,
   vmDevices,
   vmDiskImageImport,

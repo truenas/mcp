@@ -22,6 +22,8 @@ export interface WebSocketPeer {
   path: string;
   /** The next text frame the client sends. */
   nextText(): Promise<string>;
+  /** The next binary frame the client sends. */
+  nextBinary(): Promise<Uint8Array>;
   sendText(text: string): void;
   sendBinary(bytes: Uint8Array): void;
   /** Sends a close frame and ends the connection. */
@@ -73,9 +75,27 @@ function parseFrames(buffer: Buffer): { frames: { opcode: number; payload: Buffe
   return { frames, rest: buffer.subarray(at) };
 }
 
+/** Frames in arrival order, each handed to the first reader waiting or kept for the next. */
+function frameQueue<T>(): { put(item: T): void; next(): Promise<T> } {
+  const items: T[] = [];
+  const waiting: ((item: T) => void)[] = [];
+  return {
+    put: (item) => {
+      const reader = waiting.shift();
+      if (reader === undefined) items.push(item);
+      else reader(item);
+    },
+    next: () =>
+      new Promise((resolve) => {
+        if (items.length > 0) resolve(items.shift() as T);
+        else waiting.push(resolve);
+      }),
+  };
+}
+
 function peerOver(socket: Duplex, path: string): WebSocketPeer {
-  const texts: string[] = [];
-  const waiting: ((text: string) => void)[] = [];
+  const texts = frameQueue<string>();
+  const binaries = frameQueue<Uint8Array>();
   let pending: Buffer = Buffer.alloc(0);
   let markClosed: () => void = () => undefined;
   const closed = new Promise<void>((resolve) => {
@@ -86,10 +106,9 @@ function peerOver(socket: Duplex, path: string): WebSocketPeer {
     pending = parsed.rest;
     for (const { opcode, payload } of parsed.frames) {
       if (opcode === TEXT) {
-        const text = payload.toString('utf8');
-        const reader = waiting.shift();
-        if (reader === undefined) texts.push(text);
-        else reader(text);
+        texts.put(payload.toString('utf8'));
+      } else if (opcode === BINARY) {
+        binaries.put(new Uint8Array(payload));
       } else if (opcode === CLOSE) {
         socket.end();
         markClosed();
@@ -99,12 +118,8 @@ function peerOver(socket: Duplex, path: string): WebSocketPeer {
   socket.on('close', () => markClosed());
   return {
     path,
-    nextText: () =>
-      new Promise((resolve) => {
-        const text = texts.shift();
-        if (text === undefined) waiting.push(resolve);
-        else resolve(text);
-      }),
+    nextText: () => texts.next(),
+    nextBinary: () => binaries.next(),
     sendText: (text) => socket.write(frame(TEXT, Buffer.from(text, 'utf8'))),
     sendBinary: (bytes) => socket.write(frame(BINARY, bytes)),
     close: () => {

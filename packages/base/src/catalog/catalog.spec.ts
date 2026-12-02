@@ -3,6 +3,7 @@ import { ToolCatalog } from '@/catalog/catalog';
 import { MutatingTool, ReadOnlyTool } from '@/catalog/tool';
 import { Role } from '@/interfaces';
 import { poolCreate } from '@/tools/pools';
+import { vmConsoleWrite } from '@/tools/vm-console';
 
 const readOnly = (name: string, overrides: Partial<ReadOnlyTool> = {}): ReadOnlyTool => ({
   name,
@@ -39,27 +40,35 @@ describe('ToolCatalog', () => {
       catalog.register(mutating('storage_delete_pool', { destructiveness: 'irreversible' }));
     expect(register).toThrow(/destructive-action policy/);
     // The message says COMPOSES on purpose: the check rejects a tool that
-    // chooses what is destroyed, not one that triggers an operation an operator
-    // configured, and the wording must not promise more.
-    expect(register).toThrow(/composes an irreversibly destructive operation/);
+    // chooses what cannot be taken back, not one that triggers an operation an
+    // operator configured, and the wording must not promise more.
+    expect(register).toThrow(
+      'Tool "storage_delete_pool" composes an operation nothing takes back; the destructive-action ' +
+        'policy keeps such a tool out of the catalog unless it admits that very tool — direct users ' +
+        'to the web UI',
+    );
   });
 
-  it('admits pool_create as irreversible, and advertises the value it carries', () => {
-    // The policy's one exception: the tool chooses which disks
-    // are erased, so it composes the destruction and says so.
+  it.each([
+    // The tool chooses which disks are erased, so it composes the destruction.
+    ['pool_create', poolCreate],
+    // The caller composes the keystrokes, and the guest acts on them past undoing.
+    ['vm_console_write', vmConsoleWrite],
+  ])('admits %s as irreversible, and advertises the value it carries', (name, tool) => {
     const catalog = new ToolCatalog();
-    catalog.register(poolCreate);
-    expect(catalog.get('pool_create')).toBe(poolCreate);
-    expect(catalog.list(Role.Full)).toEqual([
-      expect.objectContaining({ name: 'pool_create', destructiveness: 'irreversible' }),
-    ]);
+    catalog.register(tool);
+    expect(catalog.get(name)).toBe(tool);
+    expect(catalog.list(Role.Full)).toEqual([expect.objectContaining({ name, destructiveness: 'irreversible' })]);
   });
 
-  it('admits the exception by identity, so another tool under its name is rejected', () => {
-    const catalog = new ToolCatalog();
-    const impostor = mutating('pool_create', { destructiveness: 'irreversible' });
-    expect(() => catalog.register(impostor)).toThrow(/composes an irreversibly destructive operation/);
-  });
+  it.each(['pool_create', 'vm_console_write'])(
+    'admits %s by identity, so another tool under its name is rejected',
+    (name) => {
+      const catalog = new ToolCatalog();
+      const impostor = mutating(name, { destructiveness: 'irreversible' });
+      expect(() => catalog.register(impostor)).toThrow(/composes an operation nothing takes back/);
+    },
+  );
 
   it('registers the reversible value, and advertises it', () => {
     // Including a tool that only TRIGGERS an operation configured elsewhere,

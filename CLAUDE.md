@@ -215,7 +215,7 @@ Inspector), `test:hosts` and `test:claude-truenas`.
   `maxBytes`, and the upload on a deadline; nothing contacts the URL before
   approval. Transfers live in the process: a restart loses them.
 - **Every connected system gets a VM console seam** (`console.ts`), so
-  `vm_console_read` works. It opens Node's global `WebSocket`, which the pins
+  `vm_console_read` and `vm_console_write` work. It opens Node's global `WebSocket`, which the pins
   and `allowSelfSigned` cover as they cover `fetch`, to the host the client
   is connected over at each attach. The token goes in the first frame, never
   the URL. `tests/helpers/websocket-server.ts` is a minimal WebSocket server

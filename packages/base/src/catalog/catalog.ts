@@ -1,15 +1,19 @@
 import { Role, roleSatisfies } from '@/interfaces';
+import { RESERVED_ARGS } from '@/catalog/reserved-args';
 import { Destructiveness, Tool } from '@/catalog/tool';
 import { poolCreate } from '@/tools/pools';
+import { vmConsoleWrite } from '@/tools/vm-console';
 
 /**
  * The tools the destructive-action policy admits although they compose an
- * irreversibly destructive operation, each by its own decision. Held by
- * identity, so another tool registered under the same name is still rejected.
+ * operation nothing takes back, each by its own decision. Held by identity, so
+ * another tool registered under the same name is still rejected.
  * `pool_create` erases its disks; it refuses any disk in a pool, the boot pool
- * included, and its plan names each disk it erases.
+ * included, and its plan names each disk it erases. `vm_console_write` types
+ * the keystrokes its caller composes into a guest's console, where they can do
+ * anything the guest allows; its plan states every byte it sends (#219).
  */
-const ADMITTED_IRREVERSIBLE: ReadonlySet<Tool> = new Set([poolCreate]);
+const ADMITTED_IRREVERSIBLE: ReadonlySet<Tool> = new Set([poolCreate, vmConsoleWrite]);
 
 /**
  * What `list` advertises: schema and metadata only, so an adapter cannot call a
@@ -21,7 +25,8 @@ export interface AdvertisedTool {
   inputSchema: Record<string, unknown>;
   mutating: boolean;
   /**
-   * Present on a mutating tool: `reversible`, except `pool_create`. It records
+   * Present on a mutating tool: `reversible`, except `pool_create` and
+   * `vm_console_write`. It records
    * the tool's OWN operation, not its effect on data (see
    * {@link Destructiveness}), so an adapter must not decide how loudly to warn
    * from this field alone: the effect is in `description` and each step's `caution`.
@@ -29,8 +34,7 @@ export interface AdvertisedTool {
   destructiveness?: Destructiveness;
 }
 
-/** Executor-level argument names; tools may not declare properties with these names. */
-export const RESERVED_ARGS = ['systems', 'confirmation_token'] as const;
+export { RESERVED_ARGS };
 
 const systemsSchema = {
   description:
@@ -69,14 +73,14 @@ export class ToolCatalog {
     if (this.tools.has(tool.name)) {
       throw new Error(`Tool "${tool.name}" is already registered`);
     }
-    // Rejects a tool that COMPOSES an irreversibly destructive operation, not
-    // one that triggers an operation someone else configured (see
+    // Rejects a tool that COMPOSES an operation nothing takes back, not one
+    // that triggers an operation someone else configured (see
     // Destructiveness); the message says so, and must not promise more.
     if (tool.mutating && tool.destructiveness === 'irreversible' && !ADMITTED_IRREVERSIBLE.has(tool)) {
       throw new Error(
-        `Tool "${tool.name}" composes an irreversibly destructive operation; the ` +
-          'destructive-action policy keeps such a tool out of the catalog — direct ' +
-          'users to the web UI',
+        `Tool "${tool.name}" composes an operation nothing takes back; the ` +
+          'destructive-action policy keeps such a tool out of the catalog unless it ' +
+          'admits that very tool — direct users to the web UI',
       );
     }
     const properties = tool.inputSchema['properties'];

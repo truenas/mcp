@@ -116,6 +116,7 @@ describe('tools that run on one system per call (truenas-mcp#73)', () => {
     'user_set_locked',
     'user_update',
     'vm_clone',
+    'vm_console_write',
     'vm_restart',
     'vm_start',
     'vm_stop',
@@ -147,7 +148,7 @@ describe('tools that run on one system per call (truenas-mcp#73)', () => {
 });
 
 describe('createDefaultCatalog', () => {
-  it('registers the one hundred and twenty-six sketch tools', () => {
+  it('registers the one hundred and twenty-eight sketch tools', () => {
     expect(createDefaultCatalog().list(Role.Full).map((t) => t.name)).toEqual([
       'system_info',
       'system_update_status',
@@ -270,6 +271,7 @@ describe('createDefaultCatalog', () => {
       'vm_create',
       'vm_disk_image_import',
       'vm_update',
+      'vm_console_write',
       'iso_download',
       'system_update_apply',
       'boot_environment_activate',
@@ -583,6 +585,11 @@ describe('createDefaultCatalog', () => {
 
   it('advertises vm_console_read to a read-only credential', () => {
     expect(createDefaultCatalog().list(Role.ReadOnly).map((t) => t.name)).toContain('vm_console_read');
+  });
+
+  it('advertises vm_console_write to a full-access credential only', () => {
+    expect(createDefaultCatalog().list(Role.ReadOnly).map((t) => t.name)).not.toContain('vm_console_write');
+    expect(createDefaultCatalog().list(Role.Full).map((t) => t.name)).toContain('vm_console_write');
   });
 
   it('advertises app_logs to a read-only credential', () => {

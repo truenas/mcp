@@ -1,6 +1,6 @@
 /**
  * The VM console seam the server gives every system it connects, so
- * `vm_console_read` can attach to a VM's serial console.
+ * `vm_console_read` and `vm_console_write` can attach to a VM's serial console.
  *
  * Sockets are Node's global `WebSocket`, which dials through the same global
  * dispatcher as `fetch`, so a system's pinned certificate (`pinning.ts`) and
@@ -30,7 +30,11 @@ export const openWebSocket: ConsoleSocketOpener = (url, handlers) => {
   socket.addEventListener('close', () => handlers.onClose());
   socket.addEventListener('error', (event) => handlers.onError(event));
   return {
-    send: (text) => socket.send(text),
+    send: (data) => {
+      // WebSocket drops a frame sent while closing or closed without a word.
+      if (socket.readyState !== WebSocket.OPEN) throw new Error('The console socket is not open');
+      socket.send(data);
+    },
     close: () => socket.close(),
   };
 };

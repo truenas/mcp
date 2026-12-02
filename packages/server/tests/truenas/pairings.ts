@@ -112,6 +112,12 @@ export const PAIRINGS: Record<string, Pairing> = {
     needs: VM,
     note: 'a restarted VM is RUNNING as before; tasks_recent_runs shows the vm.restart job',
   },
+  vm_console_write: {
+    read: 'vm_console_read',
+    field: 'output',
+    needs: VM,
+    note: 'what the guest printed afterwards, if anything; the write returns the same output itself',
+  },
   vm_disk_image_import: {
     read: 'storage_list_datasets',
     field: '[].id',

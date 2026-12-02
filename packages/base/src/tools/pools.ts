@@ -1967,9 +1967,9 @@ export const poolDeviceSetOnline: MutatingTool = {
 };
 
 /**
- * `pool_create`, the one tool registered `irreversible`: it erases disks the
- * caller chooses, and `catalog/catalog.ts` admits it by identity as the
- * policy's single exception. Weakening any of the following weakens that policy.
+ * `pool_create`, registered `irreversible`: it erases disks the caller
+ * chooses, and `catalog/catalog.ts` admits it by identity as one of the
+ * policy's exceptions. Weakening any of the following weakens that policy.
  *
  * - Every disk is checked at plan time and again in `execute`, and every read
  *   that fails refuses: `disk.query` reports it in no pool (an absent `pool`
@@ -2412,8 +2412,8 @@ export const poolCreate: MutatingTool = {
     'its serial, model and size, and states the ' +
     'estimated usable capacity and how many disks can fail without losing data. dRAID, encryption ' +
     'and cache, log, special, dedup or spare vdevs are not offered; the pool takes the system\'s ' +
-    'defaults otherwise. `destructiveness` is `irreversible`, the only tool in the catalog that is: ' +
-    'the destructive-action policy\'s one exception. THE RESULT IS ABOUT THE MOMENT THE ' +
+    'defaults otherwise. `destructiveness` is `irreversible`, an exception the destructive-action ' +
+    'policy admits explicitly. THE RESULT IS ABOUT THE MOMENT THE ' +
     `WATCH ENDED: this tool follows the job for at most ${POOL_CREATE_WATCH_SECONDS} seconds, then ` +
     'reads the pool and returns. A failure BEFORE anything was seen of the job fails this call, and ' +
     'even then the disks MAY HAVE BEEN ERASED: read `storage_pool_status` and `disks_list` rather ' +
@@ -2454,7 +2454,7 @@ export const poolCreate: MutatingTool = {
   },
   requiredRole: Role.Full,
   mutating: true,
-  // Admitted by identity in `catalog/catalog.ts` as the policy's one exception.
+  // Admitted by identity in `catalog/catalog.ts` as one of the policy's exceptions.
   destructiveness: 'irreversible',
   // A disk name means a different disk on every system.
   singleSystem: true,

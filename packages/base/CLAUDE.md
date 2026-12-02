@@ -318,14 +318,21 @@ families.
 
 - `Destructiveness` (`src/catalog/tool.ts`) records the operation, not what
   happens to the bytes. `ToolCatalog.register` rejects an `irreversible` tool,
-  i.e. one that **composes** a destruction (chooses the paths, disks or mode).
-  A tool that triggers what an operator configured (a cloud sync run) is
-  `reversible`, and its description and plan carry the account of the data.
-- `ADMITTED_IRREVERSIBLE` in `src/catalog/catalog.ts` admits `pool_create`
-  alone, by identity. A second exception is a decision of its own. What
-  `pool_create` must keep: disks named by kernel name and serial, each checked
-  three ways at plan time and again in `execute`, refused on anything unread;
-  `singleSystem`; the plan naming every disk erased, its serial, model and size.
+  i.e. one that **composes** an operation nothing takes back (chooses the
+  paths, disks or mode, or the input a guest acts on). A tool that triggers
+  what an operator configured (a cloud sync run) is `reversible`, and its
+  description and plan carry the account of the data.
+- `ADMITTED_IRREVERSIBLE` in `src/catalog/catalog.ts` admits `pool_create` and
+  `vm_console_write`, by identity. Each further exception is a decision of its
+  own, made by a person. What `pool_create` must keep: disks named by kernel
+  name and serial, each checked three ways at plan time and again in
+  `execute`, refused on anything unread; `singleSystem`; the plan naming every
+  disk erased, its serial, model and size. What `vm_console_write` must keep:
+  `Role.Full` and `singleSystem`; control bytes only through named keys, with
+  no detach key; the VM taken by numeric id only, never a name, and `execute`
+  sending only to the row with that id; the plan stating every byte it sends
+  and the VM by name and id; the running-state and serial-console checks at plan time and again in
+  `execute`; and a fresh attach per call, so each input needs its own approval.
 - Do not widen `Destructiveness` with a value that is only true per call; the
   plan and description state per-call effects. `catalog.spec.ts` pins the
   rejection wording; when a field's meaning is narrowed, fix the declaration,
@@ -482,10 +489,27 @@ families.
   `auth.generate_token` in the first frame, then binary output) and an
   injected `ConsoleSocketOpener`, built per system by a `ConsoleFactory`. An
   attach is a `ConsoleSession` whose `collect` waits a bounded time and keeps
-  at most `maxBytes`, and can be called again; a tool that types into a
-  console adds sending to the session rather than a second transport.
-  `vm_console_read` attaches fresh on every call and closes before it returns;
-  nothing holds a console open between calls.
+  at most `maxBytes`, and can be called again, and whose `send` writes the
+  input's UTF-8 bytes as one binary frame, refusing once the console has ended
+  rather than dropping it. Input must be binary: the middleware writes a
+  frame's data to the console's terminal as bytes, and a text frame after the
+  attach ends the console. An attach is handed over only once it has stayed
+  up for `settleMs` (3 s): the system's console client can answer and then
+  end at once while an earlier session still holds the console, and input
+  sent then is lost. One that ends sooner is closed and attached again with a
+  fresh token, up to `ATTACH_ATTEMPTS`, then refused as `ENDED`, quoting the
+  system's last output.
+  `vm_console_read` and `vm_console_write` attach fresh on every call and
+  close before they return; nothing holds a console open between calls.
+- `vm_console_write` takes printable `text` and named `keys`
+  (`CONSOLE_KEYS` in `vm-console.ts`, xterm's encodings; no Ctrl-], the
+  console client's detach key), so every control byte is named in the plan,
+  which states the exact bytes; text that is not well-formed UTF-16 (a lone
+  surrogate) is refused, since it would not encode to those bytes, and so are
+  format characters and line separators (`INVISIBLE`), which the plan's JSON
+  quoting would leave invisible. Its arguments are recorded verbatim in the
+  audit trail and nothing is masked; the description says never to type a
+  secret through it.
 - Event sources are reachable through `api.events(name, params)` (`app_logs`).
   A follow never ends, so the tool reads until quiet or a ceiling and releases
   it; nothing arriving is `NOTHING_ARRIVED`, not an empty read.

@@ -97,6 +97,35 @@ describe('shellConsoleFactory', () => {
     expect(call).toHaveBeenCalledWith('auth.generate_token', [60, {}, false, true]);
   });
 
+  // The middleware writes a frame's data to the console as bytes, so input
+  // must arrive as a binary frame; a text frame after the attach ends it.
+  it('sends input as a binary frame of its UTF-8 bytes', async () => {
+    const { client } = fakeClient(of(host));
+    const attaching = consolesFor(client).attach(4, 1024);
+    const peer = await server.nextPeer();
+    await peer.nextText();
+    peer.sendText(JSON.stringify({ msg: 'connected' }));
+    const session = await attaching;
+    session.send('root\r');
+    expect(new TextDecoder().decode(await peer.nextBinary())).toBe('root\r');
+    session.close();
+    await peer.closed;
+  });
+
+  it('refuses a send once the socket is closing, rather than dropping it', async () => {
+    const { client } = fakeClient(of(host));
+    const attaching = consolesFor(client).attach(4, 1024);
+    const peer = await server.nextPeer();
+    await peer.nextText();
+    peer.sendText(JSON.stringify({ msg: 'connected' }));
+    const session = await attaching;
+    session.close();
+    expect(() => session.send('root\r')).toThrow(
+      expect.objectContaining({ reason: 'CLOSED', message: 'The console of VM 4 has closed, so nothing was sent to it' }),
+    );
+    await peer.closed;
+  });
+
   it('reports the console ending when the system closes it', async () => {
     const { client } = fakeClient(of(host));
     const attaching = consolesFor(client).attach(4, 1024);

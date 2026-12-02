@@ -13,8 +13,9 @@ confirmation UX, audit sinks) enters through injected interfaces.
 ## What the sketch implements
 
 - **Tool catalog** — curated tools with role metadata; a tool that composes an
-  irreversibly destructive operation is rejected at registration by policy,
-  save the one the policy admits by its own decision, `pool_create`.
+  operation nothing takes back is rejected at registration by policy, save the
+  two the policy admits, each by its own decision: `pool_create` and
+  `vm_console_write`.
   Read-only family:
   `system_info`, `system_update_status`, `system_reboot_info`,
   `audit_log_query`, `audit_config`, `security_config`, `system_general_config`,
@@ -58,12 +59,16 @@ confirmation UX, audit sinks) enters through injected interfaces.
   `certificate_csr_create`, `alert_class_set`, `app_upgrade`, `app_rollback`,
   `app_start`, `app_stop`, `apps_pool_set`, `app_install`, `vm_create`, `vm_disk_image_import`, `vm_update`,
   `iso_download`, `system_update_apply`, `boot_environment_activate`, `system_reboot`,
-  `job_abort` — and `pool_create`, the one mutating tool registered
-  `destructiveness: 'irreversible'`: it creates a data pool from disks that
+  `job_abort` — and the two mutating tools registered
+  `destructiveness: 'irreversible'`. `pool_create` creates a data pool from disks that
   belong to no pool and ERASES them, refusing any disk the system lists in a
   pool, as a boot-pool disk, as not unused or as carrying an exported pool, at
   plan time and again before the call, and its plan names every disk it erases, the estimated usable capacity
-  and how many disks can fail. Of all these, `cloudsync_run`, `snapshot_task_run`, `replication_run`, `vm_stop`, `vm_restart`,
+  and how many disks can fail. `vm_console_write` types text and named keys
+  into a running VM's serial console, taking the VM by id alone so a name
+  cannot come to mean another machine after approval: the guest acts on them as if a person
+  typed them, which at an installer or a root shell can be anything, and
+  nothing takes a keystroke back; its plan states every byte it sends. Of all these, `cloudsync_run`, `snapshot_task_run`, `replication_run`, `vm_stop`, `vm_restart`,
   `service_control`, `container_stop`, `container_restart`,
   `certificate_csr_create`, `app_upgrade`, `app_rollback`, `app_start`,
   `app_stop`, `apps_pool_set`, `app_install`, `vm_disk_image_import`, `system_update_apply`, `pool_scrub_run`,
@@ -73,7 +78,8 @@ confirmation UX, audit sinks) enters through injected interfaces.
   out — and `container_start` the one whose answer depends on the version it is
   talking to, a job on TrueNAS 25.10 and a synchronous call on 27 and later,
   which its result says rather than flattening.
-  The three VM power tools, `vm_clone`, `vm_create` and `vm_update` are the catalog's only mutations
+  The three VM power tools, together with `vm_clone`, `vm_create`, `vm_update`
+  and `vm_console_write`, are the catalog's only mutations
   over the libvirt-backed `vm` stack, the current one on every supported
   version, and the power tools between them are
   what makes
@@ -569,7 +575,11 @@ confirmation UX, audit sinks) enters through injected interfaces.
   sent in the first frame and an adapter-supplied `ConsoleSocketOpener`. The
   byte bound is enforced on this side, and the token never reaches a tool.
   Absent unless `connectSystems` is given a `ConsoleFactory`, and
-  `vm_console_read` reports that.
+  `vm_console_read` and `vm_console_write` report that. `vm_console_write`
+  sends printable text and named keys as one binary frame over the same attach;
+  its plan states the exact bytes, and since a tool's arguments are recorded
+  verbatim in the audit trail, its description says never to type a password
+  that must stay secret through it.
 - **Stubs** — role mapping (always Full), audit sinks (console/noop).
 
 ## Usage sketch

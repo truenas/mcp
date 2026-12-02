@@ -208,8 +208,13 @@ export interface ConsoleSocketHandlers {
 
 /** One open WebSocket. */
 export interface ConsoleSocket {
-  /** Sends a text frame. Only called after `onOpen`. */
-  send(text: string): void;
+  /**
+   * Sends a string as a text frame and bytes as a binary frame. Only called
+   * after `onOpen`. Throws where the socket is no longer open, rather than
+   * dropping the frame. A property, not a method, so an implementation that
+   * takes only strings fails to compile.
+   */
+  send: (data: string | Uint8Array) => void;
   /** Closes the socket; safe to call more than once. */
   close(): void;
 }
@@ -238,6 +243,11 @@ export interface ConsoleSession {
    * the previous collect. Ends early at the byte bound or when the console ends.
    */
   collect(waitMs: number): Promise<ConsoleCapture>;
+  /**
+   * Sends `input` to the console as typed, its UTF-8 bytes in one binary
+   * frame. Throws a `SerialConsoleError` where the console has already ended.
+   */
+  send(input: string): void;
   /** Detaches; safe to call more than once. */
   close(): void;
 }
@@ -249,7 +259,8 @@ export interface ConsoleSession {
 export interface VmConsoleAttacher {
   /**
    * A fresh attach to VM `vmId`'s serial console, keeping at most `maxBytes`
-   * per collect. Rejects with a `SerialConsoleError` when it cannot attach.
+   * per collect, resolved only once it has stayed up for a moment. Rejects
+   * with a `SerialConsoleError` when it cannot attach, or every attach ends.
    */
   attach(vmId: number, maxBytes: number): Promise<ConsoleSession>;
 }

@@ -178,9 +178,10 @@ What it covers today, each described below:
   (`iscsi-target-create.spec.ts`, `iscsi-target-update.spec.ts`,
   `nvmeof-subsystem-create.spec.ts`, `nvmeof-subsystem-update.spec.ts`);
 - the VM journeys: `vm_create`, `vm_update`, `vm_clone`, `vm_start`,
-  `vm_restart`, `vm_stop`, `vm_disk_image_import` and `iso_download`, the
-  same way (`vm-create.spec.ts`, `vm-update.spec.ts`, `vm-clone.spec.ts`,
-  `vm-power.spec.ts`, `vm-disk-image-import.spec.ts`, `iso-download.spec.ts`);
+  `vm_console_write`, `vm_restart`, `vm_stop`, `vm_disk_image_import` and
+  `iso_download`, the same way (`vm-create.spec.ts`, `vm-update.spec.ts`,
+  `vm-clone.spec.ts`, `vm-power.spec.ts`, `vm-disk-image-import.spec.ts`,
+  `iso-download.spec.ts`);
 - the app and container journeys: `apps_pool_set`, `app_install`,
   `app_stop`, `app_start`, `app_upgrade`, `app_rollback`, `container_start`,
   `container_restart` and `container_stop`, the same way (`apps.spec.ts`,
@@ -639,7 +640,10 @@ stopping it first, then the dataset.
   guest with no operating system, which needs `force_after_timeout` to
   finish. Graceful with `force_after_timeout`, it is forced off after the
   timeout, inside the watch. Forced, once the suite's client has started it
-  again, it goes off at once.
+  again, it goes off at once. While the machine runs, between the start and
+  the restart, `vm_console_write` presses Enter on its serial console and
+  `vm_console_read` reads it back; what the firmware does with the key is not
+  asserted, only that the plan states the byte sent and the console stays up.
 - `vm_disk_image_import` imports a raw image into a new zvol. The suite's
   client cannot upload a file, so the spec makes the image on the system:
   a zvol exported with `vm.device.convert`.

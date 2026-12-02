@@ -70,9 +70,10 @@ export interface PlanStep {
  * operation does to the data.
  *
  * `irreversible` is rejected at registration: a tool that COMPOSES an
- * irreversibly destructive operation is not in the catalog, except those the
- * policy admits by identity in `catalog/catalog.ts` (only `pool_create`, which
- * erases its disks). A tool that only TRIGGERS an operation someone else
+ * operation nothing takes back is not in the catalog, except those the policy
+ * admits by identity in `catalog/catalog.ts` (`pool_create`, which erases its
+ * disks, and `vm_console_write`, whose keystrokes a guest acts on past
+ * undoing). A tool that only TRIGGERS an operation someone else
  * configured, such as `cloudsync_run` running a task whose `transfer_mode`
  * deletes, is `reversible`: it moves the moment, not the effect.
  *

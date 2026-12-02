@@ -1,7 +1,7 @@
 import type { CallParams, JobParams } from '@truenas/api-client';
 import { firstValueFrom } from 'rxjs';
 import { Role } from '@/interfaces';
-import { RESERVED_ARGS } from '@/catalog/catalog';
+import { RESERVED_ARGS } from '@/catalog/reserved-args';
 import {
   ApiSurface,
   MutatingTool,
@@ -351,6 +351,18 @@ export async function oneLibvirtVm(
     );
   }
   return { id: row.id, row };
+}
+
+/**
+ * The libvirt VM whose id is `id`, found by the row's id alone, so a machine
+ * only named like the id is never it. An unread list is fatal.
+ */
+export async function libvirtVmById(system: SystemHandle, id: number): Promise<{ id: number; row: VmRow }> {
+  const row = (await libvirtVms(system, String(id))).find((candidate) => candidate.id === id);
+  if (row === undefined) {
+    throw new Error(`No libvirt-backed virtual machine has id ${id} on this system`);
+  }
+  return { id, row };
 }
 
 async function logFilePath(

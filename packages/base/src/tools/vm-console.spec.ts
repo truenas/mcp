@@ -32,7 +32,7 @@ function wired(
   answer: ConsoleCapture = capture(),
 ) {
   const { ctx, call, query } = fakeSystem(responses);
-  const session: ConsoleSession = { collect: vi.fn(() => Promise.resolve(answer)), close: vi.fn() };
+  const session: ConsoleSession = { collect: vi.fn(() => Promise.resolve(answer)), send: vi.fn(), close: vi.fn() };
   const attach = vi.fn(() => Promise.resolve(session));
   ctx.system.consoles = { attach };
   return { ctx, call, query, attach, session };
@@ -55,6 +55,7 @@ describe('vm_console_read', () => {
     });
     expect(attach).toHaveBeenCalledWith(1, 16384);
     expect(session.collect).toHaveBeenCalledWith(3000);
+    expect(session.send).not.toHaveBeenCalled();
     expect(session.close).toHaveBeenCalled();
   });
 
