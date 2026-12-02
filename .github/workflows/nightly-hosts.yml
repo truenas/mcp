@@ -52,10 +52,8 @@ permissions:
 jobs:
   hosts:
     name: real MCP hosts (goose/Ollama + claude-code)
-    # GitHub-hosted, so it never waits on a self-hosted pool. No runner this
-    # repository can reach answers to truenas-lab-large, and webui's
-    # truenas-lab-xlarge is registered in the truenas org, whose runners
-    # cannot take truenas-connect jobs.
+    # GitHub-hosted, so it never waits on a self-hosted pool, nor on a runner
+    # group admitting this repository.
     runs-on: ubuntu-latest
     # Headroom for the worst case: six tests, each bounded by the suite's
     # 20-minute testTimeout and run strictly in sequence (fileParallelism:

@@ -12,7 +12,11 @@ A Yarn 4 workspace with two packages:
 
 This file and `packages/base/CLAUDE.md` state rules, not history: why a rule
 came about is in the issues, pull requests and `git log`. Keep both true with
-every change.
+every change. Issues and pull requests from before the move to truenas/mcp
+are in truenas-connect/truenas-mcp: commit messages from then cite them as
+`truenas-connect/truenas-mcp#N`, and the older base and server
+repositories' as `truenas-connect/truenas-mcp-base#N` and
+`truenas-connect/truenas-mcp-server#N`.
 
 ## Stack
 

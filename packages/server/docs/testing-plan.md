@@ -1,6 +1,6 @@
 # Testing plan — tiers 0–5
 
-**Status:** working document, last updated 2026-11-25. Temporary. It exists so
+**Status:** working document, last updated 2026-12-02. Temporary. It exists so
 the tier model and the phase breakdown are reviewable in one place; fold it into
 permanent documentation once tier 4 runs in CI.
 
@@ -11,10 +11,11 @@ Phase 3 (server#13), Phase 4 (server#15), Phase 5 (server#17, server#18,
 server#19) and Phase 6 (server#23) have all landed. **Tier 4 has a suite and a
 workflow.** `yarn test:truenas` (truenas-mcp#96, #97, #98, #99, #103)
 runs locally against any TrueNAS, and `.github/workflows/truenas-appliance.yml`
-runs it nightly on a runner-attached appliance from the truenas-connect scale
-set, whose `default` runner group admits this repository: its runs have
-picked up a runner since 2026-11-23, and the scheduled runs of 2026-11-24 and
-2026-11-25 passed.
+runs it nightly on a runner-attached appliance. Before the move to
+truenas/mcp, its runs picked up a runner from truenas-connect's scale set
+from 2026-11-23, and the scheduled runs of 2026-11-24 and 2026-11-25 passed.
+In truenas/mcp the runner comes from the truenas organization's scale set,
+which has to admit the repository first (see Open questions).
 
 Figures below are measured against `main` of both repos as of 2026-08-05, after
 Phase 1/1b. The "Measured today" block under Coverage policy is the exception:
@@ -926,10 +927,12 @@ the workflows that run them, `ci.yml`'s `appliance` job calls it once both
 appliance. Never from a fork, since the runner has hypervisor access. It
 stays non-blocking until it has been reliably green.
 
-The job runs on `runs-on: truenas-appliance`, the label of the
-truenas-connect GARM scale set that truenas-connect/cui's `e2e.yml` already
-uses. Each job gets an ephemeral runner with a copy-on-write clone of the
-`truenas_appliance:nightly` disk, which
+The job runs on `runs-on: truenas-appliance`, the label of the truenas
+organization's GARM scale set. A repository gets a runner from it only once
+the scale set's `e2e-appliances` runner group admits it. (Before the move to
+truenas/mcp, the label meant truenas-connect's own scale set, which
+truenas-connect/cui's `e2e.yml` uses.) Each job gets an ephemeral runner
+with a copy-on-write clone of the `truenas_appliance:nightly` disk, which
 `iXsystems/ux-github-workflows/.github/actions/truenas-appliance-runner`
 boots, putting `TN_HOST`, `TN_USERNAME` and `TN_PASSWORD` in the job's
 environment and `truenas-appliance` on `PATH`. truenas/webui's
@@ -1811,14 +1814,15 @@ without any release machinery. Not currently planned.
 
 Carried here so they are not lost; none block tiers 0–2.
 
-- **Answered: runner access for tier 4.** This repository is
-  `truenas-connect/truenas-mcp`. The `truenas` organization's scale set, whose
-  `e2e-appliances` runner group admits only truenas/webui, is out of reach,
-  but truenas-connect has a GARM scale set of its own under the same
-  `truenas-appliance` label, which truenas-connect/cui runs its e2e on. Its
-  `default` runner group admits this repository: `truenas-appliance.yml`
-  has picked up a runner since 2026-11-23 (the nightly of 2026-11-25, run
-  45551908586, logs runner group `default`).
+- **Open: runner access for tier 4 in truenas/mcp.** Until the move, this
+  repository was `truenas-connect/truenas-mcp`, and the `default` runner
+  group of truenas-connect's GARM scale set admitted it:
+  `truenas-appliance.yml` picked up a runner from 2026-11-23 (the nightly of
+  2026-11-25, run 45551908586, logs runner group `default`). truenas/mcp is
+  in the truenas organization, where the `truenas-appliance` label belongs to
+  the scale set whose `e2e-appliances` runner group has admitted only
+  truenas/webui. An org admin is asked to admit truenas/mcp; this is answered
+  once a run there picks up a runner.
 - **Answered: a pool for the mutating specs.** A fresh appliance has only
   its boot pool, so the suite creates its own with `pool_create` on two of
   the appliance's unused data disks (see The test pool); the job sets no

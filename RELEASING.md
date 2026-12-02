@@ -57,14 +57,17 @@ confirms. The first real release pushes `v0.0.0` beside `v0.1.0`.
 
 ## Credentials
 
-The job publishes with the `NPM_TOKEN` repository secret, the same way the
-other `@truenas` packages do. The `@truenas` npm scope is managed by IT, who
-issue the token and rotate it. It needs publish rights on the scope itself, not
-on named packages, since neither package existed before the first release.
+The job publishes with the `NPM_TOKEN` secret, the same way the other
+`@truenas` packages do. In truenas/mcp it is the truenas organization's
+secret, not one of the repository's, so releases are on from the first push
+to `main` there. The `@truenas` npm scope is managed by IT, who issue the
+token and rotate it. It needs publish rights on the scope itself, not on named
+packages, since neither package existed before the first release.
 
-**Until `NPM_TOKEN` exists, releases are off.** The job logs a notice saying
-so, runs `semantic-release --dry-run`, which logs the version it would release
-and the notes, and fails nothing. Once the secret is set, `yarn release` checks
-it with `yarn npm whoami` before semantic-release runs, so an expired or
-revoked token fails the job with nothing released. The next push to `main`
-then releases everything merged since the last tag.
+**Without `NPM_TOKEN`, releases are off**, as they were in
+truenas-connect/truenas-mcp before the move. The job logs a notice saying so,
+runs `semantic-release --dry-run`, which logs the version it would release
+and the notes, and fails nothing. Where the secret is set, `yarn release`
+checks it with `yarn npm whoami` before semantic-release runs, so an expired
+or revoked token fails the job with nothing released. Once a missing secret is
+set, the next push to `main` releases everything merged since the last tag.

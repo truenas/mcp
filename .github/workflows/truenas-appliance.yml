@@ -7,13 +7,12 @@ name: TrueNAS appliance (tiers 4 and 5)
 # Non-blocking: no branch protection requires either until it has been
 # reliably green.
 #
-# The runner comes from the truenas-connect GARM scale set, selected by the
-# `truenas-appliance` label alone, as truenas-connect/cui's e2e.yml does. Each
-# job gets a fresh machine with a copy-on-write clone of the
-# `truenas_appliance:nightly` disk, deleted when the job ends, so there is
-# nothing to release and no API key to clean up. A job that sits queued with
-# no runner means this repository is not in that scale set's runner group,
-# which an org admin grants.
+# The runner comes from the truenas organization's GARM scale set, selected
+# by the `truenas-appliance` label alone. Each job gets a fresh machine with a
+# copy-on-write clone of the `truenas_appliance:nightly` disk, deleted when
+# the job ends, so there is nothing to release and no API key to clean up. A
+# job that sits queued with no runner means this repository is not in that
+# scale set's `e2e-appliances` runner group, which an org admin grants.
 #
 # Runs nightly and on demand. On a pull request that changes the suites or
 # the workflows that run them, ci.yml's `appliance` job calls it once every
