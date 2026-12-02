@@ -120,6 +120,29 @@ with `--config` / `TRUENAS_MCP_CONFIG`):
   when it is loaded. Combined with `readOnly`, a mutating tool on the list is
   still not offered.
 
+### Adding a system during a session
+
+The `new_nas` tool adds a system to the running server and appends it to the
+config file, so the model can offer to onboard a NAS you mention. Your MCP
+host opens a page that truenas-mcp serves on `127.0.0.1`, and on it you answer
+the same questions `init` asks for one system: its name and host, whether to
+pin its certificate, and either a username and password (and two-factor code)
+for a new API key, or an API key to paste. Passwords, codes and keys go from
+your browser to the server only, never through the model. A system whose
+certificate is neither trusted nor pinned is refused. Once the key is
+verified, the system is connected, written into the config file (every other
+entry kept, mode 600) and usable straight away. If a step after the key was
+created fails, the key is deleted again.
+
+`new_nas` needs a host that supports URL-mode elicitation; with any other it
+refuses, and the system has to go into the config file by hand. The call
+lasts as long as you take on the page: a host that cancels it, or gives up
+waiting on a tool call after a time limit, while you are still on the page
+ends it, and nothing is added. It is not
+offered in read-only mode (top level, or every system), and like any tool it
+can be left out with `tools`. Rewriting the file drops any formatting of your
+own.
+
 ### Claude Desktop
 
 ```json

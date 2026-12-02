@@ -10,7 +10,8 @@
  *   }
  */
 
-import { readFileSync, statSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { chmodSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -108,17 +109,21 @@ function optionalBoolean(value: unknown, label: string): boolean | undefined {
   return value as boolean | undefined;
 }
 
-/** Rejects a name the catalog does not have, so a typo does not silently offer nothing. */
+/** The tool the server offers besides the catalog's: adding a system at runtime (`new-nas.ts`). */
+export const NEW_NAS = 'new_nas';
+
+/** Rejects a name no tool has, so a typo does not silently offer nothing. */
 function parseToolAllowlist(value: unknown, label: string): string[] {
   if (!Array.isArray(value) || value.length === 0) {
     throw new Error(`${label} must be a non-empty array of tool names`);
   }
   const names = value.map((entry, i) => requireString(entry, `${label}[${i}]`));
-  const known = new Set(
-    createDefaultCatalog()
+  const known = new Set([
+    NEW_NAS,
+    ...createDefaultCatalog()
       .list(Role.Full)
       .map((tool) => tool.name),
-  );
+  ]);
   const unknown = names.filter((name) => !known.has(name));
   if (unknown.length > 0) {
     throw new Error(`${label} names unknown tool(s): ${unknown.join(', ')}`);
@@ -254,6 +259,40 @@ export function loadConfig(path: string): ServerConfig {
   }
   warnIfBroadlyReadable(path);
   return parseConfig(text, path);
+}
+
+/** The names of the systems in the config file at `path`, as it is on disk now. */
+export function systemNamesInFile(path: string): string[] {
+  return parseConfig(readFileSync(path, 'utf8'), path).systems.map((system) => system.name);
+}
+
+/**
+ * Adds one system, in its on-disk shape, to the config file at `path`, keeping
+ * every other entry and key. The new text goes to a file beside it, mode 0600,
+ * which is renamed over it, so nothing ever reads half a config.
+ */
+export function appendSystemToFile(path: string, entry: { name: string }): void {
+  const target = realpathSync(path);
+  const text = readFileSync(target, 'utf8');
+  const current = parseConfig(text, path);
+  if (current.systems.some((system) => system.name === entry.name)) {
+    throw new Error(`${path} already has a system named "${entry.name}"`);
+  }
+  const raw = JSON.parse(text) as { systems: unknown[] };
+  const next = `${JSON.stringify({ ...raw, systems: [...raw.systems, entry] }, null, 2)}\n`;
+  parseConfig(next, path);
+  const temporary = `${target}.${randomBytes(6).toString('hex')}.tmp`;
+  try {
+    writeFileSync(temporary, next, { mode: 0o600, flag: 'wx' });
+    if (process.platform !== 'win32') {
+      // The creation mode is narrowed by the umask, never widened; this pins it.
+      chmodSync(temporary, 0o600);
+    }
+    renameSync(temporary, target);
+  } catch (error) {
+    rmSync(temporary, { force: true });
+    throw error;
+  }
 }
 
 /** The file holds API keys; warn on stderr if others can read it. */

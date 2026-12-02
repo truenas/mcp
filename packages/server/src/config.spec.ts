@@ -1,9 +1,10 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Role } from '@truenas/mcp-base';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  appendSystemToFile,
   applyTlsPolicy,
   configRoleMapper,
   defaultConfigPath,
@@ -11,6 +12,7 @@ import {
   loadConfig,
   parseConfig,
   resolveConfigPath,
+  systemNamesInFile,
   type ServerConfig,
 } from '@/config';
 
@@ -90,6 +92,7 @@ describe('parseConfig', () => {
       JSON.stringify({ systems: [system], tools: ['system_info', 'dataset_create'] }),
     );
     expect(config.tools).toEqual(['system_info', 'dataset_create']);
+    expect(parseConfig(JSON.stringify({ systems: [system], tools: ['new_nas'] })).tools).toEqual(['new_nas']);
   });
 
   it('expands ~ in auditLog', () => {
@@ -273,5 +276,81 @@ describe('loadConfig', () => {
     } finally {
       spy.mockRestore();
     }
+  });
+});
+
+describe('appendSystemToFile', () => {
+  let dir: string;
+  const added = { name: 'b', host: 'b.local', username: 'admin', apiKey: 'k2' };
+
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  function file(content: unknown, mode = 0o644): string {
+    dir = mkdtempSync(join(tmpdir(), 'tnmcp-append-'));
+    const path = join(dir, 'config.json');
+    writeFileSync(path, typeof content === 'string' ? content : JSON.stringify(content));
+    chmodSync(path, mode);
+    return path;
+  }
+
+  it('adds the system after the others, keeping every other key, mode 600', () => {
+    const path = file({ systems: [system], auditLog: '/tmp/a.jsonl', readOnly: false });
+    expect(systemNamesInFile(path)).toEqual(['a']);
+    appendSystemToFile(path, added);
+    expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({
+      systems: [system, added],
+      auditLog: '/tmp/a.jsonl',
+      readOnly: false,
+    });
+    expect(systemNamesInFile(path)).toEqual(['a', 'b']);
+    if (process.platform !== 'win32') {
+      expect(statSync(path).mode & 0o777).toBe(0o600);
+    }
+    expect(readdirSync(dir)).toEqual(['config.json']);
+  });
+
+  it('writes the file a symlink points at, leaving the link', () => {
+    if (process.platform === 'win32') return;
+    const target = file({ systems: [system] });
+    const link = join(dir, 'link.json');
+    symlinkSync(target, link);
+    appendSystemToFile(link, added);
+    expect(systemNamesInFile(target)).toEqual(['a', 'b']);
+    expect(readFileSync(link, 'utf8')).toBe(readFileSync(target, 'utf8'));
+  });
+
+  it.each([
+    ['a name the file already has', { systems: [system] }, { ...added, name: 'a' }, /already has a system named "a"/],
+    ['a file that does not parse', '{', added, /is not valid JSON/],
+    ['an entry the parser refuses', { systems: [system] }, { name: 'b' }, /systems\[1\] must have exactly one of/],
+  ])('refuses %s, leaving the file as it was', (_case, content, entry, message) => {
+    const path = file(content);
+    const before = readFileSync(path, 'utf8');
+    expect(() => appendSystemToFile(path, entry)).toThrow(message);
+    expect(readFileSync(path, 'utf8')).toBe(before);
+    expect(readdirSync(dir)).toEqual(['config.json']);
+  });
+
+  it('refuses a file that is not there', () => {
+    const path = file({ systems: [system] });
+    rmSync(path);
+    expect(() => appendSystemToFile(path, added)).toThrow(/ENOENT/);
+    expect(readdirSync(dir)).toEqual([]);
+  });
+
+  it('leaves no temporary file behind when the write fails', () => {
+    // Root writes into a read-only directory anyway.
+    if (process.platform === 'win32' || process.getuid?.() === 0) return;
+    const path = file({ systems: [system] });
+    chmodSync(dir, 0o500);
+    try {
+      expect(() => appendSystemToFile(path, added)).toThrow(/EACCES/);
+    } finally {
+      chmodSync(dir, 0o700);
+    }
+    expect(readdirSync(dir)).toEqual(['config.json']);
+    expect(systemNamesInFile(path)).toEqual(['a']);
   });
 });

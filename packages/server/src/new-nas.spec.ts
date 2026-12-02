@@ -1,0 +1,455 @@
+import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import {
+  ElicitRequestSchema,
+  ElicitationCompleteNotificationSchema,
+  type CallToolResult,
+  type ElicitResult,
+} from '@modelcontextprotocol/sdk/types.js';
+import type { TrueNasApiClient } from '@truenas/api-client';
+import {
+  ConfirmationService,
+  SystemRegistry,
+  ToolCatalog,
+  ToolExecutor,
+  type AuditEvent,
+  type ClientFactory,
+  type SystemHandle,
+} from '@truenas/mcp-base';
+import { of } from 'rxjs';
+import { getGlobalDispatcher, setGlobalDispatcher } from 'undici';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { walk, type Answer, type PageView } from '../tests/helpers/web-page';
+import type { CertificateReader, PresentedCertificate } from '@/certificate';
+import { parseConfig } from '@/config';
+import { newNasTool, type NewNasDeps } from '@/new-nas';
+import type { PasswordSession, SessionOpener } from '@/password-session';
+import { createServer } from '@/server';
+
+const PASSWORD = 'correct-horse-battery';
+const NEW_KEY = '7-NEWKEYNEWKEY';
+const PASTED = '9-PASTEDPASTED';
+const KEY_NAME = 'truenas-mcp (laptop)';
+const FINGERPRINT = Array.from({ length: 32 }, (_, i) => (i + 16).toString(16)).join(':').toUpperCase();
+const OTHER_FINGERPRINT = Array.from({ length: 32 }, () => 'AB').join(':');
+
+const EXISTING = {
+  systems: [{ name: 'old', host: 'old.local', username: 'admin', apiKey: 'OLD-KEY' }],
+  requireElicitation: true,
+};
+
+let dir: string;
+let path: string;
+const dispatcher = getGlobalDispatcher();
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'tnmcp-new-nas-'));
+  path = join(dir, 'config.json');
+  writeFileSync(path, JSON.stringify(EXISTING), { mode: 0o600 });
+});
+
+afterEach(() => {
+  // A system added with a pin leaves its pin installed, as the server would.
+  setGlobalDispatcher(dispatcher);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+const presented = (trusted: boolean): CertificateReader => () =>
+  Promise.resolve<PresentedCertificate>({
+    fingerprint: FINGERPRINT,
+    subject: 'nas2.local',
+    issuer: 'nas2.local',
+    validTo: 'Nov  7 00:00:00 2126 GMT',
+    trusted,
+  });
+
+function fakeSession() {
+  const session = {
+    login: vi.fn(() => Promise.resolve({ kind: 'success' } as const)),
+    loginWithOtp: vi.fn(() => Promise.resolve({ kind: 'success' } as const)),
+    keys: vi.fn(() => Promise.resolve<unknown>([])),
+    create: vi.fn((name: string) => Promise.resolve<unknown>({ id: 7, name, key: NEW_KEY })),
+    reset: vi.fn(() => Promise.resolve<unknown>({})),
+    remove: vi.fn(() => Promise.resolve<unknown>(true)),
+    close: vi.fn(),
+  } satisfies PasswordSession;
+  return { session, open: vi.fn<SessionOpener>(() => Promise.resolve(session)) };
+}
+
+/** Logs in with any key; `failing` names the logins, counted from 1, that fail. */
+function fakeFactory(failing: Record<number, () => Promise<never>> = {}) {
+  const close = vi.fn();
+  const call = vi.fn(() => of<unknown>(true));
+  let logins = 0;
+  const factory = vi.fn<ClientFactory>(() => {
+    logins++;
+    return failing[logins]?.() ?? Promise.resolve({ close, api: { call } } as unknown as TrueNasApiClient);
+  });
+  return { factory, close, call };
+}
+
+interface Setup {
+  answers?: Answer[];
+  /** What the client answers the URL elicitation with; it opens the page on accept. */
+  action?: ElicitResult['action'] | 'error';
+  capabilities?: Record<string, unknown>;
+  deps?: Partial<NewNasDeps>;
+  /** Runs before the page is walked. */
+  beforeWalk?: () => void;
+}
+
+async function setup(options: Setup = {}) {
+  const registry = new SystemRegistry();
+  registry.add({ name: 'old', client: {} as TrueNasApiClient } as SystemHandle);
+  const config = parseConfig(readFileSync(path, 'utf8'), path);
+  const { session, open } = fakeSession();
+  const { factory, call } = fakeFactory();
+  const audit: AuditEvent[] = [];
+  const deps: NewNasDeps = {
+    registry,
+    config,
+    configPath: path,
+    clientFactory: factory,
+    readCertificate: presented(true),
+    openSession: open,
+    localHostname: 'laptop',
+    timeoutMs: 200,
+    audit: { record: (event) => void audit.push(event) },
+    // Up until the walk below has seen the finished page.
+    page: { graceMs: 2000, timeoutMs: 5000 },
+    ...options.deps,
+  };
+  const catalog = new ToolCatalog();
+  const confirmations = new ConfirmationService();
+  const server = createServer({
+    catalog,
+    executor: new ToolExecutor({ catalog, registry, confirmations }),
+    confirmations,
+    newNas: newNasTool(deps),
+  });
+  const client = new Client(
+    { name: 'test', version: '0.0.0' },
+    { capabilities: options.capabilities ?? { elicitation: { form: {}, url: {} } } },
+  );
+  const completed: string[] = [];
+  let page: Promise<PageView> | undefined;
+  const elicited: { mode?: string; message: string; url?: string }[] = [];
+  const capabilities = options.capabilities ?? { elicitation: { form: {}, url: {} } };
+  if (capabilities['elicitation'] !== undefined) client.setRequestHandler(ElicitRequestSchema, (request) => {
+    const params = request.params as { mode?: string; message: string; url?: string };
+    elicited.push(params);
+    const action = options.action ?? 'accept';
+    if (action === 'error') {
+      throw new Error('no browser');
+    }
+    if (action === 'accept' && params.url !== undefined) {
+      options.beforeWalk?.();
+      page = walk(params.url, options.answers ?? []);
+    }
+    return { action };
+  });
+  if (options.capabilities === undefined) {
+    client.setNotificationHandler(ElicitationCompleteNotificationSchema, (notification) => {
+      completed.push(notification.params.elicitationId);
+    });
+  }
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+  const callTool = async (args: Record<string, unknown> = { name: 'nas2', host: 'nas2.local' }) => {
+    const result = (await client.callTool({ name: 'new_nas', arguments: args })) as CallToolResult;
+    return {
+      result,
+      text: (result.content[0] as { text: string }).text,
+      page: page === undefined ? undefined : await page,
+    };
+  };
+  return { callTool, registry, config, session, open, factory, call, audit, completed, elicited, client };
+}
+
+// Trusted certificate, the suggested name and host, the password path.
+const LOGIN: Answer[] = [
+  [/Name/, ''],
+  [/Host/, ''],
+  [/Choice/, '1'],
+  [/Username to log in as/, 'bob'],
+  [/Password/, PASSWORD],
+];
+const CREATE: Answer = [/Create the key\?/, 'yes'];
+
+function onDisk(): { systems: Record<string, unknown>[] } & Record<string, unknown> {
+  return JSON.parse(readFileSync(path, 'utf8')) as { systems: Record<string, unknown>[] };
+}
+
+describe('new_nas', () => {
+  it('logs in on the page, creates a key, and adds the system to the server and the config', async () => {
+    const { callTool, registry, config, session, factory, audit, completed, elicited } = await setup({
+      answers: [...LOGIN, CREATE],
+    });
+    const { result, text, page } = await callTool();
+    expect(result.isError).toBeUndefined();
+    expect(elicited).toEqual([expect.objectContaining({ mode: 'url' })]);
+    expect(text).toContain(`Added "nas2" (nas2.local) with its trusted TLS certificate`);
+    expect(text).toContain(`a new API key "${KEY_NAME}" created for "bob"`);
+    expect(text).not.toContain(NEW_KEY);
+    expect(session.login).toHaveBeenCalledWith('bob', PASSWORD);
+    expect(session.create).toHaveBeenCalledWith(KEY_NAME, 'bob');
+    // Proved once by enrollment, then connected for the registry.
+    expect(factory).toHaveBeenCalledTimes(2);
+    expect(registry.names()).toEqual(['old', 'nas2']);
+    expect(registry.get('nas2').client).toBeDefined();
+    expect(config.systems.map((system) => system.name)).toEqual(['old', 'nas2']);
+    expect(onDisk()).toEqual({
+      ...EXISTING,
+      systems: [...EXISTING.systems, { name: 'nas2', host: 'nas2.local', username: 'bob', apiKey: NEW_KEY }],
+    });
+    if (process.platform !== 'win32') {
+      expect(statSync(path).mode & 0o777).toBe(0o600);
+    }
+    expect(page?.html).toContain('carries every permission');
+    expect(page?.html).toContain('✓ Added "nas2"');
+    expect(page?.html).not.toContain(PASSWORD);
+    expect(completed).toHaveLength(1);
+    expect(audit).toEqual([
+      expect.objectContaining({ tool: 'new_nas', phase: 'execute', mutating: true, outcomes: [{ system: 'nas2', outcome: 'ok' }] }),
+    ]);
+    expect(JSON.stringify(audit)).not.toContain(NEW_KEY);
+  });
+
+  it('pins a certificate the user accepts, and keeps the pin', async () => {
+    const { callTool } = await setup({
+      answers: [[/Name/, ''], [/Host/, ''], [/Pin this certificate/, 'yes'], [/Choice/, '1'], [/Username/, ''], [/Password/, PASSWORD], CREATE],
+      deps: { readCertificate: presented(false) },
+    });
+    const { result, text } = await callTool();
+    expect(result.isError).toBeUndefined();
+    expect(text).toContain('with its TLS certificate pinned');
+    expect(onDisk().systems[1]).toMatchObject({ name: 'nas2', tlsFingerprint: FINGERPRINT });
+  });
+
+  it('adds a system with a pasted key, which the model never sees', async () => {
+    const { callTool, open, factory } = await setup({
+      answers: [[/Name/, 'pasted'], [/Host/, 'a.local, b.local'], [/Choice/, '2'], [/Username/, 'alice'], [/API key/, PASTED]],
+    });
+    const { result, text } = await callTool({});
+    expect(result.isError).toBeUndefined();
+    expect(text).toContain('the API key the user pasted for "alice"');
+    expect(text).not.toContain(PASTED);
+    expect(open).not.toHaveBeenCalled();
+    expect(factory).toHaveBeenCalledWith(expect.objectContaining({ apiKey: PASTED, hostnames: ['a.local', 'b.local'] }));
+    expect(onDisk().systems[1]).toEqual({
+      name: 'pasted',
+      hostnames: ['a.local', 'b.local'],
+      username: 'alice',
+      apiKey: PASTED,
+    });
+  });
+
+  it('rejects a name the server or the config file already has', async () => {
+    const config = { ...EXISTING, systems: [...EXISTING.systems, { name: 'filed', host: 'f.local', username: 'a', apiKey: 'k' }] };
+    writeFileSync(path, JSON.stringify(config));
+    const { callTool, session } = await setup({
+      answers: [[/Name/, 'old'], [/Name/, 'filed'], [/Name/, 'all'], [/Name/, 'cancel']],
+    });
+    const { result, text, page } = await callTool({ name: 'old' });
+    expect(result.isError).toBe(true);
+    expect(text).toBe('Nothing was added: Cancelled on the page; nothing was added.');
+    expect(page?.html).toContain('"old" is already used by another system');
+    expect(page?.html).toContain('"filed" is already used by another system');
+    expect(page?.html).toContain('reserved system name');
+    expect(session.create).not.toHaveBeenCalled();
+    expect(onDisk()).toEqual(config);
+  });
+
+  it.each([
+    ['the user declines to pin it', presented(false), [[/Name/, ''], [/Host/, ''], [/Pin this/, 'no']] as Answer[]],
+    ['it cannot be read', (() => Promise.reject(new Error('unreachable'))) as CertificateReader, [[/Name/, ''], [/Host/, '']] as Answer[]],
+  ])('refuses a certificate nothing verifies, when %s, before any credential', async (_case, readCertificate, answers) => {
+    const { callTool, open, registry } = await setup({ answers, deps: { readCertificate } });
+    const { result, text } = await callTool();
+    expect(result.isError).toBe(true);
+    expect(text).toContain('The TLS certificate of "nas2" is neither trusted by this machine nor pinned');
+    expect(open).not.toHaveBeenCalled();
+    expect(registry.names()).toEqual(['old']);
+    expect(onDisk()).toEqual(EXISTING);
+  });
+
+  it('creates nothing when the key is declined and the page then cancelled', async () => {
+    const { callTool, session, audit } = await setup({
+      answers: [...LOGIN, [/Create the key\?/, 'no'], [/Username the API key belongs to/, 'cancel']],
+    });
+    const { result, text } = await callTool();
+    expect(result.isError).toBe(true);
+    expect(text).toContain('Cancelled on the page');
+    expect(session.create).not.toHaveBeenCalled();
+    expect(onDisk()).toEqual(EXISTING);
+    expect(audit).toEqual([expect.objectContaining({ outcomes: [{ system: 'nas2', outcome: 'Cancelled on the page; nothing was added.' }] })]);
+  });
+
+  it.each([
+    ['declines', 'decline', 'The user did not open the page'],
+    ['cancels', 'cancel', 'The user did not open the page'],
+    ['fails', 'error', 'The host could not open the page'],
+  ] as const)('adds nothing when the host %s the page', async (_case, action, message) => {
+    const { callTool } = await setup({ action });
+    const { result, text } = await callTool();
+    expect(result.isError).toBe(true);
+    expect(text).toContain(message);
+    expect(onDisk()).toEqual(EXISTING);
+  });
+
+  it('deletes the created key when the system then fails to connect', async () => {
+    const { factory, call } = fakeFactory({ 2: () => Promise.reject(new Error('connection refused')) });
+    const { callTool, registry } = await setup({ answers: [...LOGIN, CREATE], deps: { clientFactory: factory } });
+    const { result, text, page } = await callTool();
+    expect(result.isError).toBe(true);
+    expect(text).toContain('connection refused');
+    expect(text).toContain(`The API key "${KEY_NAME}" created for it was deleted.`);
+    expect(text).not.toContain(NEW_KEY);
+    expect(call).toHaveBeenCalledWith('api_key.delete', [7]);
+    expect(page?.html).toContain('✗');
+    expect(registry.names()).toEqual(['old']);
+    expect(onDisk()).toEqual(EXISTING);
+  });
+
+  it('gives up on a connection that does not answer', async () => {
+    const { factory } = fakeFactory({ 2: () => new Promise<never>(() => undefined) });
+    const { callTool } = await setup({ answers: [...LOGIN, CREATE], deps: { clientFactory: factory } });
+    const { text } = await callTool();
+    expect(text).toContain('Connecting to "nas2": no answer within 0.2s');
+  });
+
+  it('deletes the key and changes nothing when the config file cannot take the system', async () => {
+    const changed = { ...EXISTING, systems: [...EXISTING.systems, { name: 'nas2', host: 'x.local', username: 'a', apiKey: 'k' }] };
+    const { callTool, call, registry, config } = await setup({
+      answers: [...LOGIN, CREATE],
+      // Someone else adds the name to the file while the page is open.
+      beforeWalk: () => writeFileSync(path, JSON.stringify(changed)),
+    });
+    const { result, text } = await callTool();
+    expect(result.isError).toBe(true);
+    expect(text).toContain('already has a system named "nas2"');
+    expect(call).toHaveBeenCalledWith('api_key.delete', [7]);
+    expect(registry.names()).toEqual(['old']);
+    expect(config.systems).toHaveLength(1);
+    expect(onDisk()).toEqual(changed);
+  });
+
+  it('refuses a pin that conflicts with one the config has, deleting the key', async () => {
+    writeFileSync(path, JSON.stringify({ systems: [{ ...EXISTING.systems[0], host: 'nas2.local', tlsFingerprint: OTHER_FINGERPRINT }] }));
+    const { callTool, call } = await setup({
+      answers: [[/Name/, ''], [/Host/, ''], [/Pin this/, 'yes'], [/Choice/, '1'], [/Username/, ''], [/Password/, PASSWORD], CREATE],
+      deps: { readCertificate: presented(false) },
+    });
+    const { text } = await callTool();
+    expect(text).toContain('"old" and "nas2" pin different certificates for nas2.local:443');
+    expect(call).toHaveBeenCalledWith('api_key.delete', [7]);
+  });
+
+  it('names a key it could not delete', async () => {
+    const { factory } = fakeFactory({
+      2: () => Promise.reject(new Error('connection refused')),
+      3: () => Promise.reject(new Error('gone')),
+    });
+    const { callTool } = await setup({ answers: [...LOGIN, CREATE], deps: { clientFactory: factory } });
+    const { text } = await callTool();
+    expect(text).toContain(`The API key "${KEY_NAME}" (id 7) created for it could not be deleted (gone)`);
+  });
+
+  it.each([
+    ['without URL elicitation', { elicitation: { form: {} } }],
+    ['without elicitation', {}],
+  ])('refuses a host %s, asking nothing', async (_case, capabilities) => {
+    const { callTool, elicited } = await setup({ capabilities });
+    const { result, text } = await callTool();
+    expect(result.isError).toBe(true);
+    expect(text).toContain('does not support URL elicitation');
+    expect(elicited).toEqual([]);
+  });
+
+  it('refuses a bad argument, or a config file it cannot read, before opening a page', async () => {
+    const { callTool, elicited } = await setup();
+    expect((await callTool({ name: 5 })).text).toBe('Nothing was added: "name" must be a string');
+    writeFileSync(path, '{');
+    expect((await callTool()).text).toContain('is not valid JSON');
+    expect(elicited).toEqual([]);
+  });
+
+  it('adds nothing once the host stops waiting for the call', async () => {
+    const { client, session, registry, elicited } = await setup();
+    const controller = new AbortController();
+    const call = client.callTool({ name: 'new_nas', arguments: {} }, undefined, { signal: controller.signal });
+    await vi.waitFor(() => expect(elicited).toHaveLength(1));
+    controller.abort();
+    await expect(call).rejects.toThrow();
+    const url = elicited[0]?.url ?? '';
+    await vi.waitFor(async () => expect((await walk(url, [])).html).toContain('The host stopped waiting for the call'));
+    expect(session.login).not.toHaveBeenCalled();
+    expect(registry.names()).toEqual(['old']);
+    expect(onDisk()).toEqual(EXISTING);
+  });
+
+  it('adds nothing, deleting the key, when the host stops waiting while the last answer is handled', async () => {
+    const controller = new AbortController();
+    const remove = vi.fn(() => of<unknown>(true));
+    const { client, session, registry } = await setup({
+      answers: [...LOGIN, CREATE],
+      deps: {
+        // The key's proving login is the last step before the system is added.
+        clientFactory: () => {
+          controller.abort();
+          return Promise.resolve({ close: () => undefined, api: { call: remove } } as unknown as TrueNasApiClient);
+        },
+      },
+    });
+    const args = { name: 'nas2', host: 'nas2.local' };
+    await expect(client.callTool({ name: 'new_nas', arguments: args }, undefined, { signal: controller.signal })).rejects.toThrow();
+    await vi.waitFor(() => expect(remove).toHaveBeenCalledWith('api_key.delete', [7]));
+    expect(session.create).toHaveBeenCalled();
+    expect(onDisk()).toEqual(EXISTING);
+    expect(registry.names()).toEqual(['old']);
+  });
+
+  it('asks nothing when the call was cancelled before the page opened', async () => {
+    const elicitInput = vi.fn();
+    const server = { getClientCapabilities: () => ({ elicitation: { url: {} } }), elicitInput } as unknown as Server;
+    const { factory } = fakeFactory();
+    const tool = newNasTool({ registry: new SystemRegistry(), config: parseConfig(JSON.stringify(EXISTING)), configPath: path, clientFactory: factory, page: { graceMs: 0 } });
+    const result = await tool.call(server, {}, AbortSignal.abort());
+    expect((result.content[0] as { text: string }).text).toBe('Nothing was added: The host stopped waiting for the call; nothing was added.');
+    expect(elicitInput).not.toHaveBeenCalled();
+    expect(onDisk()).toEqual(EXISTING);
+  });
+
+  it('runs one call at a time', async () => {
+    const { callTool, elicited } = await setup();
+    const first = callTool();
+    await vi.waitFor(() => expect(elicited).toHaveLength(1));
+    expect((await callTool()).text).toContain('Another new_nas call is still waiting');
+    await walk(elicited[0]?.url ?? '', [[/Name/, 'cancel']]);
+    expect((await first).text).toContain('Cancelled on the page');
+  });
+
+  it('keeps going when the audit sink fails', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { callTool } = await setup({
+      answers: [...LOGIN, CREATE],
+      deps: { audit: { record: () => Promise.reject(new Error('disk full')) } },
+    });
+    const { result } = await callTool();
+    expect(result.isError).toBeUndefined();
+    expect(error).toHaveBeenCalledWith('Audit sink failed for new_nas/execute:', expect.any(Error));
+    error.mockRestore();
+  });
+
+  it('leaves the config file mode 600, whatever its mode was', async () => {
+    if (process.platform === 'win32') return;
+    chmodSync(path, 0o644);
+    const { callTool } = await setup({ answers: [...LOGIN, CREATE] });
+    await callTool();
+    expect(statSync(path).mode & 0o777).toBe(0o600);
+  });
+});

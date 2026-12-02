@@ -25,6 +25,7 @@ import * as mcpBase from '@truenas/mcp-base';
 import { describe, expect, it, vi } from 'vitest';
 import { resultsBlock } from '../tests/helpers/results';
 import { ElicitationGate } from '@/gate';
+import type { NewNas } from '@/new-nas';
 import { createServer } from '@/server';
 
 interface SetupOptions {
@@ -41,6 +42,7 @@ interface SetupOptions {
   listRole?: Role;
   toolAllowlist?: string[];
   roleMapper?: RoleMapper;
+  newNas?: NewNas;
 }
 
 // Guidance text deliberately contains brackets and braces: the JSON block
@@ -136,6 +138,7 @@ async function setup(options: SetupOptions = {}) {
       : {}),
     ...(options.listRole !== undefined ? { listRole: options.listRole } : {}),
     ...(options.toolAllowlist !== undefined ? { toolAllowlist: options.toolAllowlist } : {}),
+    ...(options.newNas !== undefined ? { newNas: options.newNas } : {}),
   });
 
   const elicitations: string[] = [];
@@ -419,6 +422,58 @@ describe('read-only mode and the tool allowlist', () => {
       .sort();
     expect(readOnly.length).toBeGreaterThan(0);
     expect(await listed(client)).toEqual(readOnly);
+  });
+});
+
+describe('new_nas', () => {
+  const listed = async (client: Client): Promise<string[]> =>
+    (await client.listTools()).tools.map((tool) => tool.name).sort();
+  const stub = (call: NewNas['call'] = () => Promise.resolve({ content: [{ type: 'text', text: 'added' }] })) => ({
+    tool: { name: 'new_nas', description: 'adds one', inputSchema: { type: 'object' as const } },
+    call: vi.fn(call),
+  });
+
+  it('is listed and called beside the catalog where the server can change systems', async () => {
+    const newNas = stub();
+    const { client, executeSpy } = await setup({ newNas });
+    expect(await listed(client)).toEqual(['new_nas', 'pool_status', 'snap_create']);
+    const result = await client.callTool({ name: 'new_nas', arguments: { name: 'x' } });
+    expect(text(result)).toBe('added');
+    expect(newNas.call).toHaveBeenCalledWith(expect.anything(), { name: 'x' }, expect.any(AbortSignal));
+    expect(executeSpy).not.toHaveBeenCalled();
+  });
+
+  it('is not offered in read-only mode, and refused when called', async () => {
+    const newNas = stub();
+    const { client } = await setup({ newNas, listRole: Role.ReadOnly });
+    expect(await listed(client)).toEqual(['pool_status']);
+    const result = await client.callTool({ name: 'new_nas', arguments: {} });
+    expect((result as CallToolResult).isError).toBe(true);
+    expect(text(result)).toMatch(/"new_nas" changes a system, and this server is read-only/);
+    expect(newNas.call).not.toHaveBeenCalled();
+  });
+
+  it('is offered only when the allowlist names it', async () => {
+    const refused = await setup({ newNas: stub(), toolAllowlist: ['pool_status'] });
+    expect(await listed(refused.client)).toEqual(['pool_status']);
+    const result = await refused.client.callTool({ name: 'new_nas', arguments: {} });
+    expect(text(result)).toMatch(/"new_nas" is not in this server's "tools" allowlist/);
+
+    const allowed = await setup({ newNas: stub(), toolAllowlist: ['new_nas'] });
+    expect(await listed(allowed.client)).toEqual(['new_nas']);
+  });
+
+  it('is an unknown tool to a server built without it', async () => {
+    const { client } = await setup();
+    const result = await client.callTool({ name: 'new_nas', arguments: {} });
+    expect(text(result)).toMatch(/Unknown tool "new_nas"/);
+  });
+
+  it('answers a failure of its own as an error result', async () => {
+    const { client } = await setup({ newNas: stub(() => Promise.reject(new Error('no port'))) });
+    const result = await client.callTool({ name: 'new_nas', arguments: {} });
+    expect((result as CallToolResult).isError).toBe(true);
+    expect(text(result)).toBe('no port');
   });
 });
 

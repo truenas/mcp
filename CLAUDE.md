@@ -42,7 +42,7 @@ scripts/release.mjs       `yarn release`: the starting tag and the npm token che
 .claude/review-prompt.md  what the Claude Review check is told to look for, per package
 RELEASING.md              how a commit title becomes a release, and the NPM_TOKEN it waits for
 packages/base/            the core; see its CLAUDE.md
-packages/server/src/      cli, config, init, enrollment and password-session (init's per-system questions and its password path), run (connect and serve), server (MCP wiring), gate (elicitation), content (file downloads), transfers (files put onto a system from a URL), console (VM serial consoles), pinning and certificate (TLS pins), audit, trace, shutdown
+packages/server/src/      cli, config, init, enrollment and password-session (init's per-system questions and its password path), new-nas and web-prompt (the runtime tool adding a system, and the loopback page it asks on), run (connect and serve), server (MCP wiring), gate (elicitation), content (file downloads), transfers (files put onto a system from a URL), console (VM serial consoles), pinning and certificate (TLS pins), audit, trace, shutdown
 packages/server/tests/    tier 2 (dist.spec.ts, stdio.spec.ts, fixtures/), tier 3 (hosts/), tier 4 (truenas/), tier 5 (claude-truenas/), helpers/, release/ (.releaserc.json)
 packages/server/docs/testing-plan.md  the test tiers and the coverage policy
 ```
@@ -234,8 +234,21 @@ Inspector), `test:hosts` and `test:claude-truenas`.
   `chmod 600`. `init` can create a key from the user's password
   (`enrollment.ts`): only over a pinned or trusted certificate, never storing
   or printing the password, and deleting the key again when the config is
-  not written. Every file the server writes (the config from `init`, the audit
-  log, the trace) is created mode `0600`.
+  not written. Every file the server writes (the config from `init` and
+  `new_nas`, the audit log, the trace) is created mode `0600`.
+- **`new_nas` adds a system at runtime** (`new-nas.ts`): enrollment's
+  questions, asked on a page served on `127.0.0.1` at a random path
+  (`web-prompt.ts`) that the host opens through URL-mode elicitation, so no
+  credential is a tool argument, a form field or a result. It takes no
+  confirmation token: the user's answers on the page are the approval, and
+  nothing changes on a system or on disk before them. It refuses an
+  unverified certificate, connects the system, appends it to the config file
+  (written beside it and renamed over it), then registers it, and deletes a
+  key it created when a step fails. It is the one tool outside the catalog:
+  `createServer` lists it where `listingRole` is Full and the allowlist
+  allows, and one call runs at a time, since each installs and restores pins
+  on the global dispatcher. `tests/helpers/web-page.ts` answers the page in
+  specs.
 - **A tool failure is an `isError` result, never a crash**; a startup or CLI
   failure is a curated message on stderr with a non-zero exit
   (`TRUENAS_MCP_DEBUG=1` adds the stack).

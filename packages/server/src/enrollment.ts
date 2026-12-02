@@ -67,6 +67,10 @@ export interface EnrollOptions {
   taken(name: string): boolean;
   /** The name offered when the answer is empty. */
   defaultName?: string;
+  /** The host offered when the answer is empty. */
+  defaultHost?: string;
+  /** Throw {@link UnverifiedCertificateError} rather than ask for a key to a system nothing verifies. */
+  requireVerified?: boolean;
   readCertificate?: CertificateReader;
   /** Logs in with the new key to prove it; defaults to the core's factory. */
   clientFactory?: ClientFactory;
@@ -85,8 +89,16 @@ export interface EnrollOptions {
 /** A network step of the password path failed; the user is offered the paste path. */
 class EnrollmentFailure extends Error {}
 
+/** The system's certificate is neither trusted nor pinned, and the caller requires one that is. */
+export class UnverifiedCertificateError extends Error {
+  constructor(name: string) {
+    super(`The TLS certificate of "${name}" is neither trusted by this machine nor pinned`);
+    this.name = 'UnverifiedCertificateError';
+  }
+}
+
 /** Races `work` against a timer; a result arriving late is handed to `onLate`. */
-async function within<T>(
+export async function within<T>(
   work: Promise<T>,
   timeoutMs: number,
   what: string,
@@ -148,9 +160,10 @@ async function askName(io: EnrollIo, options: EnrollOptions): Promise<string> {
 }
 
 /** Validated here so an answer like "," re-prompts rather than failing at the end. */
-async function askHosts(io: EnrollIo): Promise<string[]> {
+async function askHosts(io: EnrollIo, def: string | undefined): Promise<string[]> {
   return splitHosts(
     await io.ask('  Host (comma-separate fallback hosts)', {
+      ...(def !== undefined ? { def } : {}),
       validate: (value) => {
         const hosts = splitHosts(value);
         if (hosts.length === 0) {
@@ -366,8 +379,11 @@ async function mintKey(
 /** Asks for one system: its name, hosts, certificate pin and credential. */
 export async function enrollSystem(io: EnrollIo, options: EnrollOptions): Promise<Enrolled> {
   const name = await askName(io, options);
-  const hostnames = await askHosts(io);
+  const hostnames = await askHosts(io, options.defaultHost);
   const pin = await askPin(name, hostnames, io, options.readCertificate);
+  if (pin.kind === 'unverified' && options.requireVerified === true) {
+    throw new UnverifiedCertificateError(name);
+  }
   const target: PinnedSpec = {
     name,
     hostnames,

@@ -24,7 +24,8 @@ import {
 } from '@/config';
 import { shellConsoleFactory } from '@/console';
 import { downloadReaderFactory } from '@/content';
-import { installPins } from '@/pinning';
+import { newNasTool } from '@/new-nas';
+import { installPins, type CertificateChangedError } from '@/pinning';
 import { createServer } from '@/server';
 import { fileTransfererFactory } from '@/transfers';
 import { createShutdown } from '@/shutdown';
@@ -67,12 +68,13 @@ export async function runServer(config: ServerConfig, options: RunServerOptions)
   // here, once for each certificate, since the client keeps retrying.
   let started = false;
   const reported = new Set<string>();
-  const pins = await installPins(config.systems, (refusal) => {
+  const onRefused = (refusal: CertificateChangedError): void => {
     if (started && !reported.has(refusal.message)) {
       reported.add(refusal.message);
       console.error(`Warning: ${refusal.message}`);
     }
-  });
+  };
+  const pins = await installPins(config.systems, onRefused);
   const registry = new SystemRegistry();
   const unavailable = await connectAvailableSystems(
     registry,
@@ -87,7 +89,7 @@ export async function runServer(config: ServerConfig, options: RunServerOptions)
     console.error(`Warning: "${system.name}" is not connected: ${system.reason}`);
   }
   try {
-    await serve(registry, config, options);
+    await serve(registry, config, options, onRefused);
   } catch (error) {
     try {
       registry.closeAll();
@@ -102,6 +104,7 @@ async function serve(
   registry: SystemRegistry,
   config: ServerConfig,
   options: RunServerOptions,
+  onRefused: (refusal: CertificateChangedError) => void,
 ): Promise<void> {
   const catalog = createDefaultCatalog();
   const confirmations = new ConfirmationService();
@@ -126,6 +129,17 @@ async function serve(
       : {}),
     listRole: listingRole(config),
     ...(config.tools !== undefined ? { toolAllowlist: config.tools } : {}),
+    newNas: newNasTool({
+      registry,
+      config,
+      configPath: options.configPath,
+      ...(options.clientFactory !== undefined ? { clientFactory: options.clientFactory } : {}),
+      contentReaderFactory: downloadReaderFactory(),
+      consoleFactory: shellConsoleFactory(),
+      fileTransfererFactory: fileTransfererFactory(),
+      onRefused,
+      audit,
+    }),
   });
 
   const shutdown = createShutdown({

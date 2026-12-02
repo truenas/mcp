@@ -1,0 +1,322 @@
+/**
+ * `new_nas`: adds a TrueNAS system to the running server and to its config
+ * file. Its questions are `enrollment.ts`'s, asked on a loopback page
+ * (`web-prompt.ts`) that the host opens through URL-mode elicitation, so a
+ * password, two-factor code or API key never passes through the host or the
+ * model. One call runs at a time: each installs and restores certificate pins
+ * on the process's one global dispatcher.
+ */
+
+import { randomUUID } from 'node:crypto';
+import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import type { CallToolResult, Tool as McpTool } from '@modelcontextprotocol/sdk/types.js';
+import {
+  SystemRegistry,
+  connectSystems,
+  defaultClientFactory,
+  type AuditSink,
+  type ClientFactory,
+  type ConsoleFactory,
+  type ContentReaderFactory,
+  type FileTransfererFactory,
+} from '@truenas/mcp-base';
+import type { CertificateReader } from '@/certificate';
+import {
+  NEW_NAS,
+  appendSystemToFile,
+  systemNamesInFile,
+  type ConfiguredSystem,
+  type ServerConfig,
+} from '@/config';
+import {
+  deleteCreatedKey,
+  enrollSystem,
+  within,
+  type CreatedKey,
+  type Enrolled,
+  type SystemEntry,
+} from '@/enrollment';
+import type { SessionOpener } from '@/password-session';
+import { installPins, pinsByHost, type CertificateChangedError } from '@/pinning';
+import { openWebPrompt, type WebPromptOptions } from '@/web-prompt';
+
+export interface NewNasDeps {
+  registry: SystemRegistry;
+  /** The running config; an added system joins its `systems`. */
+  config: ServerConfig;
+  configPath: string;
+  clientFactory?: ClientFactory;
+  contentReaderFactory?: ContentReaderFactory;
+  consoleFactory?: ConsoleFactory;
+  fileTransfererFactory?: FileTransfererFactory;
+  /** Hears a refusal by the added system's pin, as the startup pins' listener does. */
+  onRefused?: (refusal: CertificateChangedError) => void;
+  audit?: AuditSink;
+  readCertificate?: CertificateReader;
+  openSession?: SessionOpener;
+  localHostname?: string;
+  /** Cap on each connection, default 10s. */
+  timeoutMs?: number;
+  page?: Pick<WebPromptOptions, 'timeoutMs' | 'graceMs'>;
+}
+
+export interface NewNas {
+  tool: McpTool;
+  /** `signal` is the request's: the host cancelled the call, or stopped waiting for it. */
+  call(server: Server, args: Record<string, unknown>, signal?: AbortSignal): Promise<CallToolResult>;
+}
+
+const TOOL: McpTool = {
+  name: NEW_NAS,
+  description:
+    'Add a TrueNAS system to this server for the rest of the session, and save it to the ' +
+    "server's config file. The user's MCP host opens a local page where the user gives the " +
+    "system's name and address, accepts its TLS certificate, and either logs in with a " +
+    'password, which creates an API key for that user, or pastes an existing API key. ' +
+    'Passwords, codes and keys go only to that page, never through this conversation: do ' +
+    'not ask the user for them. "name" and "host" only fill in the first answers on the page. ' +
+    'Needs a host that supports URL elicitation.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      name: { type: 'string', description: 'The name to suggest for the system' },
+      host: {
+        type: 'string',
+        description: 'The host[:port] to suggest; comma-separate fallback hosts',
+      },
+    },
+  },
+  annotations: { readOnlyHint: false, destructiveHint: true },
+};
+
+function textResult(text: string, isError = false): CallToolResult {
+  return { content: [{ type: 'text', text }], ...(isError ? { isError: true } : {}) };
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function suggestion(args: Record<string, unknown>, key: string): string | undefined {
+  const value = args[key];
+  if (value !== undefined && typeof value !== 'string') {
+    throw new Error(`"${key}" must be a string`);
+  }
+  return value === '' ? undefined : value;
+}
+
+function specOf(entry: SystemEntry): ConfiguredSystem {
+  return {
+    name: entry.name,
+    hostnames: entry.hostnames ?? [entry.host as string],
+    username: entry.username,
+    apiKey: entry.apiKey,
+    ...(entry.tlsFingerprint !== undefined ? { tlsFingerprint: entry.tlsFingerprint } : {}),
+  };
+}
+
+/**
+ * Connects the enrolled system, writes it to the config file and registers
+ * it, in that order, so a failure leaves neither the file nor the registry
+ * changed. Its pin stays installed only once it is registered.
+ */
+async function addSystem(entry: SystemEntry, deps: NewNasDeps): Promise<void> {
+  const spec = specOf(entry);
+  pinsByHost([...deps.config.systems, spec]);
+  const pins = await installPins([spec], deps.onRefused);
+  const connecting = new SystemRegistry();
+  const clients: Awaited<ReturnType<ClientFactory>>[] = [];
+  const factory = pins.wrap(deps.clientFactory ?? defaultClientFactory);
+  try {
+    await within(
+      connectSystems(
+        connecting,
+        { getSystems: () => Promise.resolve([spec]) },
+        async (target) => {
+          const client = await factory(target);
+          clients.push(client);
+          return client;
+        },
+        deps.contentReaderFactory,
+        deps.consoleFactory,
+        deps.fileTransfererFactory,
+      ),
+      deps.timeoutMs ?? 10_000,
+      `Connecting to "${spec.name}"`,
+      // Connected after all: closed, since nothing will register it.
+      () => connecting.closeAll(),
+    );
+    appendSystemToFile(deps.configPath, entry);
+  } catch (error) {
+    for (const client of clients) {
+      try {
+        client.close();
+      } catch {
+        // Best-effort; connectSystems may have closed it already.
+      }
+    }
+    await pins.restore();
+    throw error;
+  }
+  deps.registry.add(connecting.get(spec.name));
+  deps.config.systems.push(spec);
+}
+
+/** What the call did, for the model: never the key, only its name and owner. */
+function summary(enrolled: Enrolled, deps: NewNasDeps): string {
+  const { entry, created } = enrolled;
+  const hosts = (entry.hostnames ?? [entry.host]).join(', ');
+  const certificate =
+    entry.tlsFingerprint === undefined ? 'its trusted TLS certificate' : 'its TLS certificate pinned';
+  const key =
+    created === undefined
+      ? `the API key the user pasted for "${entry.username}"`
+      : `a new API key "${created.name}" created for "${entry.username}", which carries that user's permissions`;
+  return (
+    `Added "${entry.name}" (${hosts}) with ${certificate} and ${key}. It is connected now, ` +
+    `and saved to ${deps.configPath}; address it as "${entry.name}" in "systems".`
+  );
+}
+
+async function removeKey(created: CreatedKey, deps: NewNasDeps): Promise<string> {
+  try {
+    await deleteCreatedKey(created, deps.clientFactory, deps.timeoutMs);
+    return ` The API key "${created.name}" created for it was deleted.`;
+  } catch (error) {
+    return (
+      ` The API key "${created.name}" (id ${created.id}) created for it could not be deleted ` +
+      `(${messageOf(error)}); delete it on the system's API Keys page.`
+    );
+  }
+}
+
+async function record(deps: NewNasDeps, args: Record<string, unknown>, system: string, outcome: string): Promise<void> {
+  try {
+    await deps.audit?.record({
+      at: Date.now(),
+      tool: NEW_NAS,
+      phase: 'execute',
+      mutating: true,
+      args,
+      outcomes: [{ system, outcome }],
+    });
+  } catch (error) {
+    console.error(`Audit sink failed for ${NEW_NAS}/execute:`, error);
+  }
+}
+
+const ABANDONED = 'The host stopped waiting for the call; nothing was added.';
+
+async function enroll(
+  server: Server,
+  deps: NewNasDeps,
+  args: Record<string, unknown>,
+  signal: AbortSignal | undefined,
+): Promise<CallToolResult> {
+  let defaultName: string | undefined;
+  let defaultHost: string | undefined;
+  let onDisk: string[];
+  try {
+    defaultName = suggestion(args, 'name');
+    defaultHost = suggestion(args, 'host');
+    onDisk = systemNamesInFile(deps.configPath);
+  } catch (error) {
+    return textResult(`Nothing was added: ${messageOf(error)}`, true);
+  }
+  const prompt = await openWebPrompt({ title: 'Add a TrueNAS system to truenas-mcp', ...deps.page });
+  // Whatever the page goes on to do would be reported to nobody.
+  const abandon = (): void => prompt.abort(ABANDONED);
+  // A function, since the signal can change between the checks.
+  const abandoned = (): boolean => signal?.aborted === true;
+  signal?.addEventListener('abort', abandon, { once: true });
+  const elicitationId = randomUUID();
+  let enrolled: Enrolled | undefined;
+  try {
+    // A cancel that came while the page was opening, before the listener.
+    if (abandoned()) {
+      throw new Error(ABANDONED);
+    }
+    // Asked alongside the questions, which wait for the page: a host may
+    // answer only once the page is done with.
+    void server
+      .elicitInput(
+        {
+          mode: 'url',
+          elicitationId,
+          url: prompt.url,
+          message:
+            'TrueNAS MCP wants to add a TrueNAS system. Open this page, served by truenas-mcp on ' +
+            'this machine, to enter its address and credentials; they go to truenas-mcp only.',
+        },
+        { timeout: deps.page?.timeoutMs ?? 10 * 60 * 1000 },
+      )
+      .then(
+        (result) => {
+          if (result.action !== 'accept') {
+            prompt.abort('The user did not open the page; nothing was added.');
+          }
+        },
+        (error: unknown) => prompt.abort(`The host could not open the page (${messageOf(error)}); nothing was added.`),
+      );
+    enrolled = await enrollSystem(prompt, {
+      taken: (name) => deps.registry.names().includes(name) || onDisk.includes(name),
+      ...(defaultName !== undefined ? { defaultName } : {}),
+      ...(defaultHost !== undefined ? { defaultHost } : {}),
+      requireVerified: true,
+      readCertificate: deps.readCertificate,
+      clientFactory: deps.clientFactory,
+      openSession: deps.openSession,
+      localHostname: deps.localHostname,
+      timeoutMs: deps.timeoutMs,
+    });
+    if (abandoned()) {
+      throw new Error(ABANDONED);
+    }
+    await addSystem(enrolled.entry, deps);
+    const text = summary(enrolled, deps);
+    prompt.finish(`✓ ${text} Return to your MCP host.`);
+    await server.createElicitationCompletionNotifier(elicitationId)().catch(() => undefined);
+    await record(deps, args, enrolled.entry.name, 'ok');
+    return textResult(text);
+  } catch (error) {
+    const removal = enrolled?.created === undefined ? '' : await removeKey(enrolled.created, deps);
+    const message = `${messageOf(error)}${removal}`;
+    prompt.finish(`✗ ${message}`);
+    await record(deps, args, enrolled?.entry.name ?? defaultName ?? '', message);
+    return textResult(`Nothing was added: ${message}`, true);
+  } finally {
+    signal?.removeEventListener('abort', abandon);
+    prompt.close();
+  }
+}
+
+/** The tool, for `createServer` to offer where the config is not read-only. */
+export function newNasTool(deps: NewNasDeps): NewNas {
+  let busy = false;
+  return {
+    tool: TOOL,
+    async call(server, args, signal) {
+      if (server.getClientCapabilities()?.elicitation?.url === undefined) {
+        return textResult(
+          'This MCP host does not support URL elicitation, so it cannot open the page where the ' +
+            'user enters credentials, and nothing was added. Credentials never go through the ' +
+            'conversation: add the system to the config file by hand, or write a new one with ' +
+            '"truenas-mcp init", and restart the server.',
+          true,
+        );
+      }
+      if (busy) {
+        return textResult(
+          'Another new_nas call is still waiting on its page; finish or cancel that one first.',
+          true,
+        );
+      }
+      busy = true;
+      try {
+        return await enroll(server, deps, args, signal);
+      } finally {
+        busy = false;
+      }
+    },
+  };
+}

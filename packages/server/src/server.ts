@@ -14,7 +14,9 @@ import {
   type ToolExecutor,
   succeeded,
 } from '@truenas/mcp-base';
+import { NEW_NAS } from '@/config';
 import { ElicitationGate, renderPlan } from '@/gate';
+import type { NewNas } from '@/new-nas';
 import { VERSION } from '@/version';
 
 export interface ServerDeps {
@@ -29,6 +31,8 @@ export interface ServerDeps {
   listRole?: Role;
   /** The only tools offered, by name; unset offers every tool `listRole` lists. */
   toolAllowlist?: readonly string[];
+  /** `new_nas`, offered where `listRole` is Full and the allowlist names it. */
+  newNas?: NewNas;
 }
 
 type PlanOutcome = Extract<ExecutionOutcome, { type: 'PLAN' }>;
@@ -95,6 +99,7 @@ export function createServer({
   requireElicitation,
   listRole = Role.Full,
   toolAllowlist,
+  newNas,
 }: ServerDeps): Server {
   const server = new Server(
     { name: 'truenas-mcp', version: VERSION },
@@ -104,14 +109,21 @@ export function createServer({
   const allowlist = toolAllowlist === undefined ? undefined : new Set(toolAllowlist);
   const offered = (): AdvertisedTool[] =>
     catalog.list(listRole).filter((tool) => allowlist?.has(tool.name) ?? true);
+  // Adding a system creates an API key on it, so read-only mode does not offer it.
+  const newNasOffered =
+    newNas !== undefined && listRole === Role.Full && (allowlist?.has(NEW_NAS) ?? true);
 
   /**
-   * Why a catalog tool is not offered. Undefined where it is offered, and for
-   * a name the catalog lacks, which the executor refuses as unknown.
+   * Why a tool is not offered. Undefined where it is offered, and for a name
+   * no tool has, which the executor refuses as unknown.
    */
   function notOffered(name: string): string | undefined {
     const listed = (tools: AdvertisedTool[]): boolean => tools.some((tool) => tool.name === name);
-    if (!listed(catalog.list(Role.Full)) || listed(offered())) {
+    if (name === NEW_NAS && newNas !== undefined) {
+      if (newNasOffered) {
+        return undefined;
+      }
+    } else if (!listed(catalog.list(Role.Full)) || listed(offered())) {
       return undefined;
     }
     if (allowlist !== undefined && !allowlist.has(name)) {
@@ -124,10 +136,10 @@ export function createServer({
   }
 
   server.setRequestHandler(ListToolsRequestSchema, () => ({
-    tools: offered().map(toMcpTool),
+    tools: [...offered().map(toMcpTool), ...(newNas !== undefined && newNasOffered ? [newNas.tool] : [])],
   }));
 
-  server.setRequestHandler(CallToolRequestSchema, async (request): Promise<CallToolResult> => {
+  server.setRequestHandler(CallToolRequestSchema, async (request, extra): Promise<CallToolResult> => {
     const name = request.params.name;
     const args = (request.params.arguments ?? {}) as Record<string, unknown>;
     const refusal = notOffered(name);
@@ -135,6 +147,11 @@ export function createServer({
       return textResult(refusal, true);
     }
     try {
+      // No confirmation token: nothing changes until the user, on the page
+      // the host opens, accepts the certificate and the key's creation.
+      if (name === NEW_NAS && newNas !== undefined) {
+        return await newNas.call(server, args, extra.signal);
+      }
       const outcome = await executor.execute(name, args);
       if (outcome.type === 'RESULTS') {
         return resultsResult(outcome);
