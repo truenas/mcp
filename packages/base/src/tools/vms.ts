@@ -591,7 +591,7 @@ type DeviceAttributes =
   | DiskAttributes
   | UsbAttributes;
 
-interface VmDeviceRow {
+export interface VmDeviceRow {
   id: number | null;
   vm: number | null;
   order: number | null;
@@ -683,7 +683,7 @@ function readAttributes(dtype: string, held: Record<string, unknown>): DeviceAtt
  * An unreadable row is still listed as nulls: dropping it would claim the VM
  * lacks a device, which is what a caller debugging a failed start looks for.
  */
-function readDevice(entry: unknown): VmDeviceRow {
+export function readDevice(entry: unknown): VmDeviceRow {
   const row = (recordOrNull(entry) ?? {}) as Partial<VmDeviceEntry>;
   const held = recordOrNull(row.attributes) ?? {};
   const dtype = textOrNull(held['dtype']);

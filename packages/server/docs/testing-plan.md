@@ -177,9 +177,10 @@ What it covers today, each described below:
   `nvmeof_subsystem_create` and `nvmeof_subsystem_update`, the same way
   (`iscsi-target-create.spec.ts`, `iscsi-target-update.spec.ts`,
   `nvmeof-subsystem-create.spec.ts`, `nvmeof-subsystem-update.spec.ts`);
-- the VM journeys: `vm_create`, `vm_update`, `vm_clone`, `vm_start`,
-  `vm_console_write`, `vm_restart`, `vm_stop`, `vm_disk_image_import` and
-  `iso_download`, the same way (`vm-create.spec.ts`, `vm-update.spec.ts`,
+- the VM journeys: `vm_create`, `vm_update`, `vm_device_order_set`,
+  `vm_clone`, `vm_start`, `vm_console_write`, `vm_restart`, `vm_stop`,
+  `vm_disk_image_import` and `iso_download`, the same way
+  (`vm-create.spec.ts`, `vm-update.spec.ts`, `vm-device-order.spec.ts`,
   `vm-clone.spec.ts`, `vm-power.spec.ts`, `vm-disk-image-import.spec.ts`,
   `iso-download.spec.ts`);
 - the app and container journeys: `apps_pool_set`, `app_install`,
@@ -628,6 +629,8 @@ stopping it first, then the dataset.
   interface.
 - `vm_update` gives a stopped machine the spec makes two vCPUs and twice the
   memory.
+- `vm_device_order_set` raises such a machine's disk's boot `order` by five,
+  read back through `vm_devices`; the machine keeps every device.
 - `vm_clone` clones such a machine under a name the spec chooses; the clone
   has a disk of its own, and the source keeps its disk.
 - `vm_start`, `vm_restart` and `vm_stop` run in that order on one machine
@@ -655,8 +658,8 @@ stopping it first, then the dataset.
 
 All but the import and `iso_download` need `virtualization`, which is what
 `vm.virtualization_details` reports. Whether the middleware defines a VM on a
-system without it is not established, so `vm_create`, `vm_update` and
-`vm_clone` need it as well as the power tools. The import runs `qemu-img`,
+system without it is not established, so `vm_create`, `vm_update`,
+`vm_device_order_set` and `vm_clone` need it as well as the power tools. The import runs `qemu-img`,
 not a guest, and it and `iso_download` need only `pool`. On the appliance runner,
 `truenas-appliance-runner` boots the appliance under KVM with `-cpu host`, so
 it sees the runner's virtualization extensions where the runner's own KVM

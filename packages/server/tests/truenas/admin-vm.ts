@@ -1,6 +1,6 @@
 import type { DefaultApiDirectory, TrueNasApiClient } from '@truenas/api-client';
 import { firstValueFrom, lastValueFrom } from 'rxjs';
-import type { Admin, VmRow } from './admin';
+import type { Admin, VmDeviceRow, VmRow } from './admin';
 
 /**
  * The suite's own reads and writes of virtual machines, for admin.ts: the
@@ -40,7 +40,15 @@ export function vms(
   client: Client,
 ): Pick<
   Admin,
-  'nicInterface' | 'createVm' | 'vm' | 'startVm' | 'vmDiskPaths' | 'deleteVm' | 'createVolume' | 'convertDisk'
+  | 'nicInterface'
+  | 'createVm'
+  | 'vm'
+  | 'startVm'
+  | 'vmDiskPaths'
+  | 'vmDevices'
+  | 'deleteVm'
+  | 'createVolume'
+  | 'convertDisk'
 > {
   const vm = async (name: string): Promise<VmRow | null> => {
     const row = records(await firstValueFrom(client.api.query('vm.query', [['name', '=', name]]))).find(
@@ -109,6 +117,19 @@ export function vms(
         .map((row) => (row['attributes'] ?? {}) as Record<string, unknown>)
         .filter((attributes) => attributes['dtype'] === 'DISK' && typeof attributes['path'] === 'string')
         .map((attributes) => attributes['path'] as string);
+    },
+    async vmDevices(id): Promise<VmDeviceRow[]> {
+      return records(await firstValueFrom(client.api.query('vm.device.query', [['vm', '=', id]])))
+        .filter((row) => row['vm'] === id && typeof row['id'] === 'number')
+        .map((row) => {
+          const attributes = (row['attributes'] ?? {}) as Record<string, unknown>;
+          return {
+            id: row['id'] as number,
+            dtype: typeof attributes['dtype'] === 'string' ? attributes['dtype'] : null,
+            order: numberOr(row['order']),
+            path: typeof attributes['path'] === 'string' ? attributes['path'] : null,
+          };
+        });
     },
     async deleteVm(name) {
       const row = await vm(name);

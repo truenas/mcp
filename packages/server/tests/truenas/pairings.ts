@@ -103,6 +103,7 @@ export const PAIRINGS: Record<string, Pairing> = {
     needs: VM,
     note: 'also memory_bytes and autostart',
   },
+  vm_device_order_set: { read: 'vm_devices', field: 'devices[].order', key: 'id', needs: VM },
   vm_start: { read: 'vms_list', field: 'vms[].state', key: 'id', needs: VM },
   vm_stop: { read: 'vms_list', field: 'vms[].state', key: 'id', needs: VM },
   vm_restart: {

@@ -58,6 +58,7 @@ confirmation UX, audit sinks) enters through injected interfaces.
   `dataset_set_property`, `dataset_create`, `dataset_rename`, `dataset_set_permissions`, `disk_identify`,
   `certificate_csr_create`, `alert_class_set`, `app_upgrade`, `app_rollback`,
   `app_start`, `app_stop`, `apps_pool_set`, `app_install`, `vm_create`, `vm_disk_image_import`, `vm_update`,
+  `vm_device_order_set`,
   `iso_download`, `system_update_apply`, `boot_environment_activate`, `system_reboot`,
   `job_abort` — and the two mutating tools registered
   `destructiveness: 'irreversible'`. `pool_create` creates a data pool from disks that
@@ -78,8 +79,8 @@ confirmation UX, audit sinks) enters through injected interfaces.
   out — and `container_start` the one whose answer depends on the version it is
   talking to, a job on TrueNAS 25.10 and a synchronous call on 27 and later,
   which its result says rather than flattening.
-  The three VM power tools, together with `vm_clone`, `vm_create`, `vm_update`
-  and `vm_console_write`, are the catalog's only mutations
+  The three VM power tools, together with `vm_clone`, `vm_create`, `vm_update`,
+  `vm_device_order_set` and `vm_console_write`, are the catalog's only mutations
   over the libvirt-backed `vm` stack, the current one on every supported
   version, and the power tools between them are
   what makes
@@ -123,6 +124,12 @@ confirmation UX, audit sinks) enters through injected interfaces.
   middleware would refuse the change: memory below the machine's memory floor,
   or a vCPU total a pinned machine's `cpuset` does not count. The result is the
   machine as the update answered with it.
+  `vm_device_order_set` changes one device's `order`, its place in the
+  machine's boot sequence, so a machine installed from a CD-ROM can boot its
+  disk while the image stays attached. It sends `order` alone, detaches and
+  deletes nothing, and takes effect at the machine's next start. Its plan names
+  the device by kind and path as well as id, its order now and requested, and
+  the machine's whole resulting sequence.
   `vm_disk_image_import` converts a qcow2, qed, raw, vdi, vhdx or vmdk image
   already on the system into a new zvol. The middleware converts only into a
   zvol that exists, so the tool makes it first with `pool.dataset.create` and

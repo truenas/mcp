@@ -117,6 +117,7 @@ describe('tools that run on one system per call (truenas-mcp#73)', () => {
     'user_update',
     'vm_clone',
     'vm_console_write',
+    'vm_device_order_set',
     'vm_restart',
     'vm_start',
     'vm_stop',
@@ -148,7 +149,7 @@ describe('tools that run on one system per call (truenas-mcp#73)', () => {
 });
 
 describe('createDefaultCatalog', () => {
-  it('registers the one hundred and twenty-eight sketch tools', () => {
+  it('registers the one hundred and twenty-nine sketch tools', () => {
     expect(createDefaultCatalog().list(Role.Full).map((t) => t.name)).toEqual([
       'system_info',
       'system_update_status',
@@ -271,6 +272,7 @@ describe('createDefaultCatalog', () => {
       'vm_create',
       'vm_disk_image_import',
       'vm_update',
+      'vm_device_order_set',
       'vm_console_write',
       'iso_download',
       'system_update_apply',
@@ -295,8 +297,8 @@ describe('createDefaultCatalog', () => {
     expect(createDefaultCatalog().list(Role.ReadOnly).map((t) => t.name)).not.toContain('pool_create');
   });
 
-  it('advertises vm_create, vm_disk_image_import, vm_update and iso_download to a full-access credential only', () => {
-    for (const name of ['vm_create', 'vm_disk_image_import', 'vm_update', 'iso_download']) {
+  it('advertises vm_create, vm_disk_image_import, vm_update, vm_device_order_set and iso_download to a full-access credential only', () => {
+    for (const name of ['vm_create', 'vm_disk_image_import', 'vm_update', 'vm_device_order_set', 'iso_download']) {
       expect(createDefaultCatalog().list(Role.Full).map((t) => t.name)).toContain(name);
       expect(createDefaultCatalog().list(Role.Sharing).map((t) => t.name)).not.toContain(name);
       expect(createDefaultCatalog().list(Role.ReadOnly).map((t) => t.name)).not.toContain(name);

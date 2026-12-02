@@ -210,6 +210,14 @@ export interface VmRow {
   autostart: boolean | null;
 }
 
+/** A device of a machine on the `vm` stack, as `vm.device.query` stores it. */
+export interface VmDeviceRow {
+  id: number;
+  dtype: string | null;
+  order: number | null;
+  path: string | null;
+}
+
 /** An installed application, as `app.query` reports it. */
 export interface AppRow {
   name: string;
@@ -424,6 +432,8 @@ export interface Admin extends CapabilityReads {
   startVm(id: number): Promise<void>;
   /** The `path` of each `DISK` device of the VM with this id. */
   vmDiskPaths(id: number): Promise<string[]>;
+  /** Every device of the VM with this id. */
+  vmDevices(id: number): Promise<VmDeviceRow[]>;
   /** Deletes the VM, stopping it and destroying its zvols, if it exists. */
   deleteVm(name: string): Promise<void>;
   /** Creates a zvol of `volsize` bytes. */
