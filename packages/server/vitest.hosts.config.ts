@@ -1,4 +1,7 @@
+import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
+
+const srcDir = fileURLToPath(new URL('./src', import.meta.url));
 
 // Tier-3 suite: drives REAL MCP hosts against the
 // tier-2 fixture. Needs host binaries and model credentials, spends real
@@ -6,6 +9,11 @@ import { defineConfig } from 'vitest/config';
 // unrelated to this code — so it is its own entry point (`yarn test:hosts`),
 // never part of `yarn test` / `yarn verify` / PR CI. Non-blocking by design.
 export default defineConfig({
+  // The same `@/` alias as vitest.config.ts, for a spec that reads a name
+  // the server defines (headless.spec.ts's expected tool list).
+  resolve: {
+    alias: [{ find: /^@\//, replacement: `${srcDir}/` }],
+  },
   test: {
     environment: 'node',
     globals: true,
