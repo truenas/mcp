@@ -1059,6 +1059,12 @@ of it the boot.
    tools are listed reaches a model with none of them, and it said so in two
    of three storage journeys and in `vm_start`. So `askClaude` waits until
    the trace holds the server's answer to `tools/list` before it types.
+5. **Built-in tools are off.** Before calling `dataset_create`, Haiku ran
+   `jq` through Bash and stopped at Claude Code's own approval prompt for
+   it, so the server never asked for approval. `--allowedTools` only skips
+   prompts, so `askClaude` also passes `--tools ""`, which removes Bash and
+   every other built-in tool and leaves the server's tools the only ones the
+   model can call; tier 3 is unchanged (truenas/mcp#7).
 
 **Where it runs in CI.** The `tier5` job of
 `.github/workflows/truenas-appliance.yml`, nightly with tier 4, on demand,
