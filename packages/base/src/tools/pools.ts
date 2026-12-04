@@ -229,7 +229,8 @@ interface ScanProgress {
  * issued by the total to examine less what was skipped (`_format_scan`,
  * truenas/middleware 247eca4). That total is an estimate ZFS fixes when the
  * scan starts, and the issued count can outgrow it, so a running scan has been
- * sent as 107. What makes it outgrow the total is (unconfirmed).
+ * sent as 107. Which change to the pool makes it outgrow the total was not
+ * established.
  */
 function scanPercentage(value: unknown): number | null {
   const percentage = numberOrNull(value);
