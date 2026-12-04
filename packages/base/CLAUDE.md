@@ -32,7 +32,7 @@ coverage and never lowered.
 ```
 src/interfaces.ts     the injected interfaces — the whole environment boundary
 src/catalog/          Tool, PlanStep, SystemHandle, ToolContext; the catalog and its policy
-src/registry/         SystemRegistry, connectSystems, connectAvailableSystems, the client factory, connect-failure wording
+src/registry/         SystemRegistry, connectSystems, connectAvailableSystems, the client factory, connect-failure wording, reconnecting
 src/execution/        the executor, fan-out and its per-system deadline, job outcomes, plan/confirm
 src/content/          bounded file content over core.download
 src/console/          VM serial consoles over /websocket/shell/
@@ -400,8 +400,20 @@ families.
   UNKNOWN. An `ops` operation already started is not torn down. The ceiling
   sits above the longest tool; a tool needing longer moves it deliberately.
 - `connectAvailableSystems` registers a system that failed to connect as an
-  `UnavailableSystem` (reason with the API key cut out), which `fanOut` answers
-  for with an `ERROR`; `connectSystems` fails closed. Both refuse a host that
+  `UnavailableSystem` (reason with the API key cut out, and when it was
+  tried), with a `Reconnect` that connects it afresh, side channels included;
+  `fanOut` answers for one with an `ERROR` and sends it nothing.
+  `connectSystems` fails closed.
+- **Reconnecting is `SystemRegistry.reconnect`**, which the executor runs on
+  the resolved targets before every call. A connected system is judged by its
+  client's own state (`connectionLost` in `src/registry/reconnect.ts`), never
+  by a probe request. One that is not, whether it failed at startup or lost
+  its session later, is tried at most once per `RECONNECT_INTERVAL_MS`, for
+  at most `RECONNECT_TIMEOUT_MS`, and both kinds read alike. A lost session is
+  only waited for: the client reopens and logs in again itself, so the
+  registry adds no second reconnect path. A target is never swapped for
+  another system.
+- Both connect functions refuse a host that
   is not a bare host[:port] before connecting, and word every reason through
   `connectFailureReason` (`src/registry/connect-failure.ts`), which reads the
   client's error classes and the Node error code under `fetch`'s "fetch

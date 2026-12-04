@@ -101,7 +101,9 @@ export class ToolExecutor {
     // TODO: audit these too, with their own event shape.
     const tool = this.catalog.get(toolName);
     const { systems: selector, confirmation_token: token, ...rawToolArgs } = rawArgs;
-    const targets = this.registry.resolve(selector);
+    // A target that is not connected is tried again here, never swapped for
+    // another: one still down is an ERROR row of its own in the fan-out.
+    const targets = await this.registry.reconnect(this.registry.resolve(selector));
     const { allowed, denied } = await this.partitionByRole(tool, targets);
 
     if (!tool.mutating) {
