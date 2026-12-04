@@ -73,7 +73,9 @@ export function unavailableMessage(system: UnavailableSystem): string {
 
 /**
  * Connects an unavailable system afresh, its side channels included. Rejects
- * with an Error whose message is the reason, without the credential.
+ * with an Error whose message is the reason, without the credential. The
+ * registry gives up on it after {@link RECONNECT_TIMEOUT_MS} and closes a
+ * handle that arrives later.
  */
 export type Reconnect = () => Promise<SystemHandle>;
 
@@ -182,7 +184,7 @@ export class SystemRegistry {
     const triedAt = Date.now();
     let next: ResolvedSystem;
     try {
-      next = await reconnect();
+      next = await within(reconnect(), RECONNECT_TIMEOUT_MS, closeHandle);
     } catch (error) {
       next = {
         name: entry.name,
@@ -457,14 +459,11 @@ export async function connectAvailableSystems(
   return unavailable;
 }
 
-/** A fresh connect of one spec, bounded by {@link RECONNECT_TIMEOUT_MS}. */
+/** A fresh connect of one spec; the registry bounds it by {@link RECONNECT_TIMEOUT_MS}. */
 function reconnectWith(spec: SystemSpec, clientFactory: ClientFactory, seams: SeamFactories): Reconnect {
   return async () => {
     try {
-      const connected = await within(connectOne(spec, clientFactory, seams), RECONNECT_TIMEOUT_MS, (late) =>
-        closeHandle(late.handle),
-      );
-      return connected.handle;
+      return (await connectOne(spec, clientFactory, seams)).handle;
     } catch (error) {
       throw new Error(connectFailureReason(spec, error));
     }

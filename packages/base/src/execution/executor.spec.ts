@@ -637,7 +637,6 @@ describe('ToolExecutor — unavailable systems', () => {
         connection: { opened: new BehaviorSubject(true), lastErrorMessage: new BehaviorSubject(null) },
       };
       registry.add({ name: 'c', client: client as unknown as TrueNasApiClient });
-      registry.add({ name: 'd', client: {} as TrueNasApiClient } as SystemHandle);
       const plan = await executor.execute('snap_create', { systems: 'c', dataset: 'tank' });
       if (plan.type !== 'PLAN') throw new Error('expected a plan');
 

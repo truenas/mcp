@@ -176,6 +176,15 @@ describe('SystemRegistry.reconnect', () => {
       expect(reasonOf(await current(registry, 'a'))).toBe('rejected [redacted]');
     });
 
+    it('bounds a reconnect handed to addUnavailable that never settles', async () => {
+      const registry = new SystemRegistry();
+      registry.addUnavailable({ name: 'a', reason: 'connect ECONNREFUSED' }, () => new Promise(() => undefined));
+      await vi.advanceTimersByTimeAsync(RECONNECT_INTERVAL_MS);
+      const pending = current(registry, 'a');
+      await vi.advanceTimersByTimeAsync(RECONNECT_TIMEOUT_MS);
+      expect(reasonOf(await pending)).toBe('connecting did not finish within 10s');
+    });
+
     it('is never tried where nothing can reconnect it, and says so', async () => {
       const registry = new SystemRegistry();
       const entry = registry.addUnavailable({ name: 'a', reason: 'connect ECONNREFUSED' });
