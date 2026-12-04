@@ -58,12 +58,18 @@ const MCP_TOOL_TIMEOUT_MS = '600000';
  * (the API key reaches the server only through its config file) and without
  * the TLS override the suite's own client sets for a self-signed system,
  * which the server sets for itself from `allowSelfSigned`.
+ *
+ * Tool search is off: with the server's full catalog Claude Code defers MCP
+ * schemas behind its ToolSearch tool, and Haiku then loaded the allowed
+ * tool's schema but described the call instead of making it, so the server
+ * never planned it (#3). `--allowedTools` skips the prompt only; it does not
+ * shrink the list that triggers the deferral.
  */
 function claudeEnv(): Record<string, string> {
   const env = Object.fromEntries(
     Object.entries(hostEnv()).filter(([key]) => !key.startsWith('TN_') && key !== 'NODE_TLS_REJECT_UNAUTHORIZED'),
   );
-  return { ...env, MCP_TOOL_TIMEOUT: MCP_TOOL_TIMEOUT_MS };
+  return { ...env, MCP_TOOL_TIMEOUT: MCP_TOOL_TIMEOUT_MS, ENABLE_TOOL_SEARCH: 'false' };
 }
 
 export interface ClaudeSession {
