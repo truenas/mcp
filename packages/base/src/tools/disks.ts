@@ -119,9 +119,11 @@ export const disksList: ReadOnlyTool = {
  * error counts and power-on hours are unreachable.
  *
  * Unconfirmed, and stated in the description rather than assumed:
- * - `disk.temperatures` is declared `Record<string, unknown>`, so both value
- *   shapes are read: a bare number is the temperature, a record is read through
- *   `TEMPERATURE_KEYS`.
+ * - `disk.temperatures` is declared `Record<string, unknown>`. The middleware
+ *   source (`plugins/disk_/temperature.py`) answers each disk with a
+ *   `[temp_c, crit]` pair when thresholds are asked for, a bare number when
+ *   not, and null for a disk it could not read. A record is still read, through
+ *   `TEMPERATURE_KEYS`, in case another version answers with one.
  * - Whether reading a temperature wakes a spun-down disk. The default of every
  *   disk is kept; the description tells a caller with parked disks to name them.
  *
@@ -247,9 +249,23 @@ function readDiskTemperature(
   }
 
   const value = temperatures[name];
+  // The `[temp_c, crit]` pair is what the middleware answers with when
+  // thresholds are asked for; it carries no warning threshold.
+  if (Array.isArray(value) && value.length === 2) {
+    return {
+      name,
+      temperature_reported: true,
+      temperature_celsius: numberOrNull(value[0]),
+      warning_celsius: null,
+      critical_celsius: numberOrNull(value[1]),
+      unreported_fields: null,
+      recent,
+    };
+  }
+
   const record = recordOrNull(value);
-  // A non-record is read as the temperature itself; `unreported_fields` is
-  // null because the entry named no keys.
+  // Anything else that is not a record is read as the temperature itself;
+  // `unreported_fields` is null because the entry named no keys.
   if (record === null) {
     return {
       name,
@@ -326,22 +342,19 @@ export const disksTemperature: ReadOnlyTool = {
     'reported for that disk, and are null where it reported none this tool ' +
     'could read — a null threshold is not "no threshold is set", it is "none ' +
     'was reported"; `alert_settings` is where the alert policy itself lives. ' +
-    'THE FIELD NAMES ABOVE ARE READ OUT OF AN OPEN RECORD AND ARE ' +
-    'UNCONFIRMED. The client types this response as a record of unknown ' +
-    'content, so the keys this tool looks for are a considered guess and have ' +
-    'not been checked against a live system. Nothing from the record is passed ' +
-    'through: `unreported_fields` names — by key name only, never by value — ' +
-    'every key the record actually carried whose value is not reported above, ' +
-    'which covers a key this tool does not look for and equally a key it does ' +
-    'look for whose value was not a number. IF ALL THREE FIELDS ARE NULL AND ' +
-    '`unreported_fields` IS FULL, the values are in the record under the names ' +
-    'listed and this tool did not read them; report that rather than reading ' +
-    'the nulls as a disk with no temperature. An EMPTY `unreported_fields` is ' +
-    'the other answer: the record was read and every key it carried is ' +
-    'reported. It is NULL where the entry was not a record at all — either ' +
-    'because the system reported the temperature as a bare number, which is ' +
-    'what a system carrying no thresholds is expected to answer with, or ' +
-    'because there was no entry for this disk. ' +
+    'The client declares the response as a record of unknown content. Per the ' +
+    'TrueNAS source (unconfirmed on a live system), each disk\'s entry is a ' +
+    'pair of the temperature and the critical threshold, which carries no ' +
+    'warning threshold, so `warning_celsius` is then null. AN ENTRY THAT IS A ' +
+    'RECORD INSTEAD IS READ UNDER GUESSED KEY NAMES, and nothing from it is ' +
+    'passed through: `unreported_fields` names — by key only, never by value — ' +
+    'every key it carried whose value is not reported above, including a key ' +
+    'looked for whose value was not a number. IF ALL THREE FIELDS ARE NULL AND ' +
+    '`unreported_fields` IS FULL, the values are under the names listed and ' +
+    'this tool did not read them; do not read the nulls as a disk with no ' +
+    'temperature. An EMPTY `unreported_fields` means every key the record ' +
+    'carried is reported. It is NULL where the entry was not a record: a ' +
+    'pair, a bare number, or no entry for this disk. ' +
     '`recent` is the history and is READ ONLY WHEN `history_days` ASKS FOR IT. ' +
     'It comes from the metrics the system records for itself rather than from ' +
     'the device, so it answers how a temperature has moved and never what it ' +
