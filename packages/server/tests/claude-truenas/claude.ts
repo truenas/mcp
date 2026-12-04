@@ -75,6 +75,14 @@ function claudeEnv(): Record<string, string> {
 }
 
 /**
+ * Claude Code's built-in tools are off, so the server's tools are the only
+ * ones the model has: Haiku ran `jq` through Bash before a call and stopped
+ * at Bash's own approval prompt, so the server never planned it
+ * (truenas/mcp#7). `--allowedTools` only skips prompts; it removes nothing.
+ */
+const NO_BUILT_IN_TOOLS = ['--tools', ''];
+
+/**
  * Whether the server has answered Claude Code's `tools/list`. Without tool
  * search, a prompt sent before then reaches a model with no truenas tools,
  * and it says so instead of calling one (truenas/mcp#3).
@@ -122,7 +130,7 @@ export async function askClaude(options: {
     JSON.stringify({ mcpServers: { truenas: { command: process.execPath, args } } }),
   );
   const allowed = options.tools.map((tool) => `mcp__truenas__${tool}`).join(',');
-  const argv = claudeCode.interactiveArgs?.(fixture, allowed) ?? [];
+  const argv = [...(claudeCode.interactiveArgs?.(fixture, allowed) ?? []), ...NO_BUILT_IN_TOOLS];
   const ready = claudeCode.readyPattern ?? /$^/;
   const startedAt = Date.now();
   const tui = await openTui(claudeCode, argv, ready, dir, options.onSpawn, claudeEnv());
