@@ -1013,6 +1013,13 @@ describe('fleet_health_rollup', () => {
     expect(row.reason_counts).toEqual({ critical: 0, warning: 1, unknown: 0, unranked: 0 });
   });
 
+  it('does not need attention for an alert an operator has dismissed', async () => {
+    const row = await rollup({ ['alert.list']: [alert({ level: 'CRITICAL', dismissed: true })] });
+    expect(row.verdict).toBe('OK');
+    expect(row.needs_attention).toBe(false);
+    expect(row.reasons_reported).toBe(0);
+  });
+
   it('does not answer needs_attention either way where the verdict is UNKNOWN', async () => {
     const row = await rollup({ ['pool.query']: [pool({ healthy: 'yes' })] });
     expect(row.verdict).toBe('UNKNOWN');

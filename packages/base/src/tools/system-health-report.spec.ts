@@ -93,6 +93,7 @@ describe('system_health_report', () => {
     expect(result['alerts']).toEqual({
       unavailable: null,
       total: 0,
+      dismissed: 0,
       by_level: [],
       most_severe: [],
       truncated: false,
@@ -341,6 +342,65 @@ describe('system_health_report', () => {
     expect(result['alerts']['by_level']).toEqual([
       { level: 'EMERGENCY', count: 1 },
       { level: 'INFO', count: 11 },
+    ]);
+  });
+
+  it('does not let a dismissed alert move the verdict, and counts it separately', async () => {
+    const result = await report(
+      healthy({
+        ['alert.list']: [
+          alert({ level: 'CRITICAL', dismissed: true }),
+          alert({ level: 'WARNING', dismissed: true }),
+        ],
+      }),
+    );
+    expect(result.verdict).toBe('OK');
+    expect(result.reasons).toEqual([]);
+    expect(result['alerts']).toEqual({
+      unavailable: null,
+      total: 2,
+      dismissed: 2,
+      by_level: [],
+      most_severe: [],
+      truncated: false,
+    });
+  });
+
+  it('still judges the alerts that are not dismissed beside one that is', async () => {
+    const result = await report(
+      healthy({
+        ['alert.list']: [
+          alert({ level: 'CRITICAL', klass: 'Acknowledged', dismissed: true }),
+          alert({ level: 'WARNING', klass: 'Fresh' }),
+        ],
+      }),
+    );
+    expect(result.verdict).toBe('WARNING');
+    expect(result.reasons).toEqual([
+      { section: 'alerts', severity: 'warning', detail: 'the system has raised 1 WARNING alert' },
+    ]);
+    expect(result['alerts']).toEqual(
+      expect.objectContaining({
+        total: 2,
+        dismissed: 1,
+        by_level: [{ level: 'WARNING', count: 1 }],
+      }),
+    );
+    expect((result['alerts']['most_severe'] as { klass: string }[]).map((a) => a.klass)).toEqual([
+      'Fresh',
+    ]);
+  });
+
+  it('judges an alert whose dismissed flag it could not read, rather than reading it as dismissed', async () => {
+    const result = await report(
+      healthy({ ['alert.list']: [alert({ level: 'CRITICAL', dismissed: 'yes' })] }),
+    );
+    expect(result.verdict).toBe('CRITICAL');
+    expect(result['alerts']).toEqual(
+      expect.objectContaining({ total: 1, dismissed: 0, by_level: [{ level: 'CRITICAL', count: 1 }] }),
+    );
+    expect(result['alerts']['most_severe']).toEqual([
+      expect.objectContaining({ level: 'CRITICAL', dismissed: null }),
     ]);
   });
 
@@ -620,7 +680,14 @@ describe('system_health_report', () => {
     const result = (await systemHealthReport.handler(ctx, {})) as Report;
     expect(result.verdict).toBe('UNKNOWN');
     expect(result['pools']['unavailable']).toBe('pools are gone');
-    expect(result['alerts']['unavailable']).toBe('alerts are gone');
+    expect(result['alerts']).toEqual({
+      unavailable: 'alerts are gone',
+      total: null,
+      dismissed: null,
+      by_level: null,
+      most_severe: null,
+      truncated: null,
+    });
     expect(result['disks']['unavailable']).toBe('pools are gone');
     expect(result['updates']['unavailable']).toBe('updates are gone');
     expect(result.reasons).toHaveLength(4);

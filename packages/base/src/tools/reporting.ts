@@ -1412,6 +1412,7 @@ export const reportingAppVmUsage: ReadOnlyTool = {
  *
  * - Every read is caught; a failed section carries `unavailable`.
  * - Counts and reasons cover everything; only detail lists are capped.
+ * - A dismissed alert is counted and never judged.
  * - `OK` means every section was read and raised nothing; anything not
  *   established is an `unknown` reason, making the verdict `UNKNOWN`.
  * - Fields are re-read through guards by name, never passed through.
@@ -1828,12 +1829,13 @@ export const systemHealthReport: ReadOnlyTool = {
     'place, and null where that cannot be computed rather than zero. A pool at ' +
     `or above ${CAPACITY_WARNING_PERCENT}% is a warning and one at or above ` +
     `${CAPACITY_CRITICAL_PERCENT}% is critical. \`pools.reported\` is how many ` +
-    'pools the system reported. `alerts.total` is how many alerts are active ' +
-    'and `alerts.by_level` counts them per severity, most severe first, over ' +
-    'ALL of them; `alerts.most_severe` lists the worst of them individually ' +
-    'with the `level`, `klass`, `formatted` message and `dismissed` flag of ' +
-    '`alerts_list`. A DISMISSED ALERT IS STILL AN ACTIVE CONDITION and is ' +
-    'counted. `ERROR`, `CRITICAL`, `ALERT` and `EMERGENCY` are critical, ' +
+    'pools the system reported. `alerts.total` counts every alert listed and ' +
+    '`alerts.dismissed` those dismissed, WHICH NEVER MOVE THE VERDICT (an ' +
+    'unreadable flag is not dismissed). `alerts.by_level` counts the rest per ' +
+    'level, worst first, and `alerts.most_severe` lists the worst with ' +
+    'the `level`, `klass`, `formatted` message and `dismissed` flag of ' +
+    '`alerts_list`. ' +
+    '`ERROR`, `CRITICAL`, `ALERT` and `EMERGENCY` are critical, ' +
     '`WARNING` is a warning, `INFO` and `NOTICE` produce no finding, and a ' +
     'level this tool does not recognise is reported at `unknown` RATHER THAN ' +
     'IGNORED. `disks` counts the LEAF devices beneath every pool — a grouping ' +
@@ -1885,12 +1887,14 @@ export const systemHealthReport: ReadOnlyTool = {
       section(() => updateStatus.handler(ctx, {}), updateReport),
     ]);
 
-    const counts = alerts.value === null ? null : alertCounts(alerts.value);
+    // An operator's dismissal is an acknowledgement, so only an explicit
+    // `true` keeps an alert out of the judgement; an unreadable flag is judged.
+    const judged =
+      alerts.value === null ? null : alerts.value.filter((alert) => alert.dismissed !== true);
+    const counts = judged === null ? null : alertCounts(judged);
     // Worst first, so the cap keeps the worst; stable within a level.
     const bySeverity =
-      alerts.value === null
-        ? null
-        : [...alerts.value].sort((a, b) => alertRank(b.level) - alertRank(a.level));
+      judged === null ? null : [...judged].sort((a, b) => alertRank(b.level) - alertRank(a.level));
 
     const reasons: Reason[] = [
       ...(pools.unavailable === null ? [] : [unavailableReason('pools', pools.unavailable)]),
@@ -1915,6 +1919,7 @@ export const systemHealthReport: ReadOnlyTool = {
       alerts: {
         unavailable: alerts.unavailable,
         total: alerts.value === null ? null : alerts.value.length,
+        dismissed: alerts.value === null || judged === null ? null : alerts.value.length - judged.length,
         by_level: counts,
         most_severe: bySeverity === null ? null : bySeverity.slice(0, MAX_LISTED),
         truncated: bySeverity === null ? null : bySeverity.length > MAX_LISTED,
