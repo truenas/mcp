@@ -2,7 +2,8 @@
  * The real TrueNAS system the tier-4 suite runs against, read from the
  * environment. `TN_HOST`, `TN_USERNAME` and `TN_API_KEY` name it; the core
  * accepts API keys only. `TN_ALLOW_SELF_SIGNED=1` writes `allowSelfSigned`
- * into the suite's config, for a VM or appliance with its own certificate.
+ * on the system in the suite's config, for a VM or appliance with its own
+ * certificate, and lets the suite's own client accept it.
  */
 export interface TrueNasTarget {
   host: string;

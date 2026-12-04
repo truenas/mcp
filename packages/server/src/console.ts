@@ -3,8 +3,8 @@
  * `vm_console_read` and `vm_console_write` can attach to a VM's serial console.
  *
  * Sockets are Node's global `WebSocket`, which dials through the same global
- * dispatcher as `fetch`, so a system's pinned certificate (`pinning.ts`) and
- * `allowSelfSigned` cover it. The origin is read from the connection on every
+ * dispatcher as `fetch`, so a system's pinned certificate or `allowSelfSigned`
+ * (`pinning.ts`) covers it. The origin is read from the connection on every
  * attach, as `content.ts` reads it for a download. The auth token travels in
  * the socket's first frame; nothing here logs or quotes it.
  */

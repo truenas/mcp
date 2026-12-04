@@ -15,13 +15,7 @@ import {
   type ClientFactory,
 } from '@truenas/mcp-base';
 import { createAuditSink } from '@/audit';
-import {
-  applyTlsPolicy,
-  configRoleMapper,
-  fileCredentialProvider,
-  listingRole,
-  type ServerConfig,
-} from '@/config';
+import { configRoleMapper, fileCredentialProvider, listingRole, type ServerConfig } from '@/config';
 import { shellConsoleFactory } from '@/console';
 import { downloadReaderFactory } from '@/content';
 import { newNasTool } from '@/new-nas';
@@ -47,17 +41,6 @@ export interface RunServerOptions {
  * connected clients. A system that cannot connect is not a startup failure.
  */
 export async function runServer(config: ServerConfig, options: RunServerOptions): Promise<void> {
-  // Applied before connecting, and never restored: runServer owns the process.
-  // An in-process caller using allowSelfSigned would leak the weakened TLS
-  // setting, so tests run this in a subprocess.
-  if (config.allowSelfSigned === true) {
-    applyTlsPolicy(config);
-    console.error(
-      'Warning: "allowSelfSigned" is enabled — TLS certificate verification is ' +
-        'disabled for every system without a pinned certificate.',
-    );
-  }
-
   if (options.tracePath !== undefined) {
     // An unusable path must fail here, before anything is serving.
     prepareTraceFile(options.tracePath);

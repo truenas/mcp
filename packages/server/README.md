@@ -105,13 +105,21 @@ with `--config` / `TRUENAS_MCP_CONFIG`):
   to a pinned host is checked, downloads included, and a different
   certificate is refused with an error saying it changed. After renewing or
   replacing the certificate on purpose, re-pin it by re-running `init` or
-  editing this field. A pinned host is connected to directly, never through
-  a proxy Node is configured to use.
-- `allowSelfSigned` (optional, kept for older configs): accept any
-  certificate. Node has no per-connection switch for this, so it disables
-  certificate verification **for the whole server process**, pinned systems
-  excepted. `init` asks about it only for a system left without a pin or a
-  trusted certificate; prefer pinning.
+  editing this field. Where Node is configured to use a proxy
+  (`NODE_USE_ENV_PROXY` with `HTTPS_PROXY`), a pinned host is reached through
+  it, in a CONNECT tunnel: the pin is checked against the system's own
+  certificate inside the tunnel, and the proxy's certificate, if it has one,
+  is verified as usual.
+- `allowSelfSigned` (optional, per system): accept whatever certificate that
+  system's hosts present. It covers only that system — its API socket,
+  downloads and consoles — and goes through a proxy as a pin does; every
+  other connection the server makes is still verified. It takes precedence
+  over `tlsFingerprint`. `init` asks about it only for a system left without
+  a pin or a trusted certificate; prefer pinning. A system with neither is
+  verified as usual, which suits a certificate a CA vouches for. The
+  top-level `allowSelfSigned` of older configs, which turned verification
+  off for the whole process, is refused when the config is loaded: set it on
+  each system that needs it instead.
 - `readOnly` (optional, top level or on a system; `init` asks about the top
   level): offer no tool that changes anything. At the top level, or on every
   system, mutating tools are left out of the tool list and refused if called.

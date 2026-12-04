@@ -1,32 +1,39 @@
 /**
- * Per-system certificate pins: a system whose config entry carries
+ * Per-system certificate checks. A system whose config entry carries
  * `tlsFingerprint` is reached only if the certificate it presents has that
- * SHA-256 fingerprint, whoever issued it and whatever name it carries.
+ * SHA-256 fingerprint, whoever issued it and whatever name it carries; one
+ * with `allowSelfSigned` accepts whatever certificate its hosts present. Every
+ * other host is verified as usual.
  *
  * Node's fetch and WebSocket take no per-connection TLS options, but both
  * dial through undici's global dispatcher, which covers the API socket, the
  * client's version discovery and the downloads in `content.ts` alike. So a
- * dispatcher in front of the global one sends each HTTPS request to a pinned
- * host and port to an undici `Agent` whose connector checks the pin, and
- * every other request on to the dispatcher that was there before. A pinned
- * host is dialled directly, never through a proxy. undici is imported only
- * when some system is pinned.
+ * dispatcher in front of the global one sends each HTTPS request to a host
+ * and port with a check of its own to an undici dispatcher that applies it,
+ * and every other request on to the dispatcher that was there before. Where
+ * that one is the proxy NODE_USE_ENV_PROXY sets up, the checked hosts go
+ * through the same proxy: a CONNECT tunnel, with the check applied to the
+ * system's certificate inside it and the proxy's own verified as usual.
+ * undici is imported only when some system has a check of its own.
  */
 
 import type { TLSSocket } from 'node:tls';
 import type { ClientFactory } from '@truenas/mcp-base';
 import type { buildConnector as BuildConnector, Dispatcher as DispatcherType } from 'undici';
 
-/** What a pin needs from a system's config entry. */
+/** What a host's check needs from a system's config entry. */
 export interface PinnedSystem {
   name: string;
   hostnames: string[];
   tlsFingerprint?: string;
+  allowSelfSigned?: boolean;
 }
 
+/** How one host's certificate is checked. */
 interface Pin {
   system: string;
-  fingerprint: string;
+  /** Undefined where the system accepts any certificate (`allowSelfSigned`). */
+  fingerprint?: string;
 }
 
 /** A connection refused because the certificate presented is not the pinned one. */
@@ -85,25 +92,39 @@ function connectKey(options: BuildConnector.Options): string {
   return `${unbracket(options.hostname.toLowerCase())}:${port}`;
 }
 
+/** A system's own check, or undefined where its hosts are verified as usual. */
+function pinOf(system: PinnedSystem): Pin | undefined {
+  if (system.allowSelfSigned === true) {
+    return { system: system.name };
+  }
+  return system.tlsFingerprint === undefined
+    ? undefined
+    : { system: system.name, fingerprint: system.tlsFingerprint };
+}
+
 /**
- * The pins by `host:port`. Throws where two systems pin one host and port to
- * different certificates, since a connection could satisfy only one of them.
+ * The checks by `host:port`. Throws where two systems check one host and port
+ * differently, since a connection could satisfy only one of them.
  */
 export function pinsByHost(systems: readonly PinnedSystem[]): Map<string, Pin> {
   const pins = new Map<string, Pin>();
   for (const system of systems) {
-    if (system.tlsFingerprint === undefined) {
+    const pin = pinOf(system);
+    if (pin === undefined) {
       continue;
     }
     for (const host of system.hostnames) {
       const key = hostKey(host);
       const other = pins.get(key);
-      if (other !== undefined && other.fingerprint !== system.tlsFingerprint) {
+      if (other !== undefined && other.fingerprint !== pin.fingerprint) {
         throw new Error(
-          `"${other.system}" and "${system.name}" pin different certificates for ${key}`,
+          other.fingerprint !== undefined && pin.fingerprint !== undefined
+            ? `"${other.system}" and "${system.name}" pin different certificates for ${key}`
+            : `"${other.system}" and "${system.name}" check the certificate of ${key} differently: ` +
+                'one pins it and the other sets "allowSelfSigned"',
         );
       }
-      pins.set(key, other ?? { system: system.name, fingerprint: system.tlsFingerprint });
+      pins.set(key, other ?? pin);
     }
   }
   return pins;
@@ -124,8 +145,47 @@ const NO_PINS: PinGuard = {
   restore: () => Promise.resolve(),
 };
 
+type Connector = BuildConnector.connector;
+
 /**
- * Makes the pins of `systems` the process's global dispatcher. `onRefused`
+ * Wraps a connector, direct or through a proxy's tunnel, so the socket it
+ * opens is handed on only if its certificate satisfies the host's pin.
+ */
+function checking(
+  connect: Connector,
+  pins: Map<string, Pin>,
+  refused: (refusal: CertificateChangedError) => void,
+): Connector {
+  return (options, callback) => {
+    const key = connectKey(options);
+    const pin = pins.get(key);
+    if (pin === undefined) {
+      callback(new Error(`${key} has no certificate check of its own`), null);
+      return;
+    }
+    connect(options, (error, socket) => {
+      if (error !== null) {
+        callback(error, null);
+        return;
+      }
+      // An empty object, without the fingerprint, when no certificate came.
+      const presented = (socket as TLSSocket).getPeerCertificate().fingerprint256 as
+        | string
+        | undefined;
+      if (pin.fingerprint === undefined || presented === pin.fingerprint) {
+        callback(null, socket);
+        return;
+      }
+      socket.destroy();
+      const refusal = new CertificateChangedError(pin.system, key, pin.fingerprint, presented);
+      refused(refusal);
+      callback(refusal, null);
+    });
+  };
+}
+
+/**
+ * Makes the checks of `systems` the process's global dispatcher. `onRefused`
  * hears every refusal, including those after startup, when a socket
  * reconnects.
  */
@@ -137,51 +197,40 @@ export async function installPins(
   if (pins.size === 0) {
     return NO_PINS;
   }
-  const { Agent, Dispatcher, buildConnector, getGlobalDispatcher, setGlobalDispatcher } =
+  const { Agent, Dispatcher, EnvHttpProxyAgent, Pool, buildConnector, getGlobalDispatcher, setGlobalDispatcher } =
     await import('undici');
-  // A resumed TLS session presents no certificate to check, so none is cached.
-  const pinned = buildConnector({ rejectUnauthorized: false, maxCachedSessions: 0 });
+  // The certificate is checked here instead; a resumed TLS session presents
+  // none to check, so none is cached.
+  const unchecked = { rejectUnauthorized: false, maxCachedSessions: 0 };
   const refusals = new Map<string, CertificateChangedError>();
-  const agent = new Agent({
-    connect(options, callback) {
-      const key = connectKey(options);
-      const pin = pins.get(key);
-      if (pin === undefined) {
-        callback(new Error(`${key} is not pinned`), null);
-        return;
-      }
-      pinned(options, (error, socket) => {
-        if (error !== null) {
-          callback(error, null);
-          return;
-        }
-        // An empty object, without the fingerprint, when no certificate came.
-        const presented = (socket as TLSSocket).getPeerCertificate().fingerprint256 as
-          | string
-          | undefined;
-        if (presented === pin.fingerprint) {
-          callback(null, socket);
-          return;
-        }
-        socket.destroy();
-        const refusal = new CertificateChangedError(pin.system, key, pin.fingerprint, presented);
-        refusals.set(key, refusal);
-        onRefused(refusal);
-        callback(refusal, null);
-      });
-    },
-  });
+  const options = {
+    connect: buildConnector(unchecked),
+    // What a proxy agent dials the system with inside its tunnel; the
+    // connection to the proxy itself is verified as usual.
+    requestTls: unchecked,
+    factory: (origin: string | URL, poolOptions: { connect?: unknown }) =>
+      new Pool(origin, {
+        ...poolOptions,
+        connect: checking(poolOptions.connect as Connector, pins, (refusal) => {
+          refusals.set(refusal.host, refusal);
+          onRefused(refusal);
+        }),
+      }),
+  };
   const previous = getGlobalDispatcher();
-  // Only a pinned origin goes to the pins; the rest keeps the dispatcher it
-  // had, such as the proxy NODE_USE_ENV_PROXY sets up.
+  // The same proxy, from the same environment, as the rest of the process.
+  const proxied = previous.constructor.name === 'EnvHttpProxyAgent';
+  const checked = proxied ? new EnvHttpProxyAgent(options) : new Agent(options);
+  // Only a checked origin goes to the checks; the rest keeps the dispatcher
+  // it had.
   class PinRouter extends Dispatcher {
     override dispatch(
-      options: DispatcherType.DispatchOptions,
+      dispatchOptions: DispatcherType.DispatchOptions,
       handler: DispatcherType.DispatchHandler,
     ): boolean {
-      const key = originKey(options.origin);
-      const target = key !== undefined && pins.has(key) ? agent : previous;
-      return target.dispatch(options, handler);
+      const key = originKey(dispatchOptions.origin);
+      const target = key !== undefined && pins.has(key) ? checked : previous;
+      return target.dispatch(dispatchOptions, handler);
     }
   }
   setGlobalDispatcher(new PinRouter());
@@ -200,7 +249,7 @@ export async function installPins(
     restore: async () => {
       setGlobalDispatcher(previous);
       // Not close(), which would wait on a connect still retrying.
-      await agent.destroy();
+      await checked.destroy();
     },
   };
 }

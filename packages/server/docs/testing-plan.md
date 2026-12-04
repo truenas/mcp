@@ -1387,13 +1387,13 @@ phase is *mirror the `init.ts` seam onto the serve path*, not *extract
 - `runServer` owns: trace-file preparation, `new SystemRegistry()`,
   `connectSystems(registry, fileCredentialProvider(config), factory)`, the
   serve body, and the existing `closeAll()` rollback on startup failure.
-- `runServer` **also applies the TLS policy and emits its stderr warning.**
-  Today `applyTlsPolicy` runs at `cli.ts:85-91`, before `connectSystems` at
-  `cli.ts:102`, because clients read the process-global TLS setting at connect
-  time. Leaving TLS in `main()` while `connectSystems` moves into `runServer`
-  would turn that ordering into a cross-boundary caller contract — and a caller
-  that got it wrong would silently start rejecting self-signed certificates,
-  with nothing in the error pointing at the cause. Moving it removes the
+- `runServer` **also installs each system's certificate check** (its pin or
+  `allowSelfSigned`, `pinning.ts`) before connecting, because clients dial
+  through the global dispatcher the checks sit in front of. Leaving that in
+  `main()` while `connectSystems` moves into `runServer` would turn the
+  ordering into a cross-boundary caller contract — and a caller that got it
+  wrong would silently start rejecting self-signed certificates, with nothing
+  in the error pointing at the cause. Keeping it in `runServer` removes the
   contract instead of documenting it.
 - `main()` retains argument parsing and config loading only.
 - Export `runServer` from `src/index.ts`.

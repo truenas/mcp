@@ -304,8 +304,8 @@ export function useJourney(options: { freshProcess?: boolean } = {}): Journey {
     }
     assertBuilt();
     dir = mkdtempSync(join(tmpdir(), 'tnmcp-truenas-'));
-    // The server sets this itself from allowSelfSigned; the suite's own
-    // client in this worker needs the same, and afterAll restores it.
+    // For the suite's own client in this worker, which afterAll restores;
+    // the server gets the system's allowSelfSigned instead (childEnv).
     tlsBefore = process.env['NODE_TLS_REJECT_UNAUTHORIZED'];
     if (read.target.allowSelfSigned) {
       process.env['NODE_TLS_REJECT_UNAUTHORIZED'] = '0';
