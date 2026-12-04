@@ -551,7 +551,12 @@ confirmation UX, audit sinks) enters through injected interfaces.
   what to check: a host that does not resolve, a refused or unanswered
   connection, a certificate that fails verification, a rejected API key, or a
   host value that is not a bare host[:port] (`hostProblem`, which is checked
-  before connecting).
+  before connecting). `SystemRegistry.reconnect`, which the executor runs
+  before every call, tries a system that is not connected again (one that
+  failed to connect, or whose client lost its session) at most once every 30
+  seconds and for at most 10, reading a connected one's state from its client
+  without a request; in between, the call answers with the last reason and
+  when connecting was last tried.
 - **Multi-system fan-out** — concurrent per-system execution with structured
   per-system results; partial failure is data, not an exception.
 - **Plan/confirm** — mutating tools are two-phase: phase one returns a plan
