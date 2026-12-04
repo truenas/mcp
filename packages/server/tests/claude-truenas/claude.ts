@@ -62,7 +62,7 @@ const MCP_TOOL_TIMEOUT_MS = '600000';
  * Tool search is off: with the server's full catalog Claude Code defers MCP
  * schemas behind its ToolSearch tool, and Haiku then loaded the allowed
  * tool's schema but described the call instead of making it, so the server
- * never planned it (#3). `--allowedTools` skips the prompt only; it does not
+ * never planned it (truenas/mcp#3). `--allowedTools` skips the prompt only; it does not
  * shrink the list that triggers the deferral.
  */
 function claudeEnv(): Record<string, string> {

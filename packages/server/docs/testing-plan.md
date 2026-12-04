@@ -1054,7 +1054,8 @@ of it the boot.
    loaded `vm_start`'s schema through ToolSearch and then described the call
    instead of making it, so the server never asked for approval. The suite
    sets `ENABLE_TOOL_SEARCH=false` (`claudeEnv` in `claude.ts`), so the
-   allowed tool's schema is in context from the start; tier 3 is unchanged.
+   allowed tool's schema is in context from the start; tier 3 is unchanged
+   (truenas/mcp#3).
 
 **Where it runs in CI.** The `tier5` job of
 `.github/workflows/truenas-appliance.yml`, nightly with tier 4, on demand,
