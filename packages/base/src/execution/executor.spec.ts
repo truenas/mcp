@@ -594,6 +594,39 @@ describe('ToolExecutor — unavailable systems', () => {
     }
   });
 
+  it('does not let a system that reconnects after the plan join its confirmation', async () => {
+    vi.useFakeTimers();
+    try {
+      const { executor, registry, confirmations, executeSpy } = setup({ systems: ['a'] });
+      const reconnect = vi
+        .fn<Reconnect>()
+        .mockResolvedValue({ name: 'c', client: {} as TrueNasApiClient } as SystemHandle);
+      registry.addUnavailable({ name: 'c', reason: 'connect ECONNREFUSED' }, reconnect);
+      const plan = await executor.execute('snap_create', { systems: ['a', 'c'], dataset: 'tank' });
+      if (plan.type !== 'PLAN') throw new Error('expected a plan');
+
+      await vi.advanceTimersByTimeAsync(RECONNECT_INTERVAL_MS);
+      await expect(
+        executor.execute('snap_create', {
+          systems: ['a', 'c'],
+          dataset: 'tank',
+          confirmation_token: confirmations.mint(plan.key),
+        }),
+      ).rejects.toThrow(ConfirmationError);
+      expect(reconnect).toHaveBeenCalledTimes(1);
+      expect(executeSpy).not.toHaveBeenCalled();
+
+      await executor.execute('snap_create', {
+        systems: ['a'],
+        dataset: 'tank',
+        confirmation_token: confirmations.mint(plan.key),
+      });
+      expect(executeSpy.mock.calls.map(([{ system }]) => system.name)).toEqual(['a']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('fails a confirmed change for a system that went down after the plan, sending it nowhere', async () => {
     vi.useFakeTimers();
     try {
