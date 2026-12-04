@@ -211,6 +211,61 @@ describe('disks_temperature', () => {
     return rows.find((row) => row['name'] === name) as Record<string, unknown>;
   };
 
+  it('reads the temperature and critical threshold out of the pair the system answers with', async () => {
+    // The shape `disk.temperatures` answers with when thresholds are asked for
+    // (truenas/middleware `plugins/disk_/temperature.py`): one
+    // `[temp_c, crit]` pair per disk, and null for a disk it could not read.
+    const { ctx } = fakeSystem({
+      ['disk.query']: listing('sda', 'nvme0n1', 'sdb'),
+      ['disk.temperatures']: { sda: [34, null], nvme0n1: [41.5, 84], sdb: null },
+    });
+    expect(await disksTemperature.handler(ctx, {})).toEqual({
+      disks: [
+        {
+          name: 'sda',
+          temperature_reported: true,
+          temperature_celsius: 34,
+          warning_celsius: null,
+          critical_celsius: null,
+          unreported_fields: null,
+          recent: null,
+        },
+        {
+          name: 'nvme0n1',
+          temperature_reported: true,
+          temperature_celsius: 41.5,
+          warning_celsius: null,
+          critical_celsius: 84,
+          unreported_fields: null,
+          recent: null,
+        },
+        {
+          name: 'sdb',
+          temperature_reported: true,
+          temperature_celsius: null,
+          warning_celsius: null,
+          critical_celsius: null,
+          unreported_fields: null,
+          recent: null,
+        },
+      ],
+      unavailable: null,
+      history: null,
+    });
+  });
+
+  it('reads no temperature out of a list that is not a pair', async () => {
+    const { ctx } = fakeSystem({
+      ['disk.query']: listing('sda'),
+      ['disk.temperatures']: { sda: [34, 60, 70] },
+    });
+    expect(rowFor(await disksTemperature.handler(ctx, {}), 'sda')).toMatchObject({
+      temperature_reported: true,
+      temperature_celsius: null,
+      critical_celsius: null,
+    });
+  });
+
   it('reads temperature and thresholds out of a per-disk record', async () => {
     const { ctx } = fakeSystem({
       ['disk.query']: listing('sda'),

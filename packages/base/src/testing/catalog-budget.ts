@@ -40,7 +40,7 @@ export const OVER_BUDGET: Readonly<Record<string, number>> = {
   dataset_set_property: 3_815,
   dataset_set_quota: 2_721,
   directory_services_status: 2_441,
-  disks_temperature: 5_353,
+  disks_temperature: 5_153,
   fc_list: 5_884,
   fleet_health_rollup: 4_438,
   ha_status: 2_668,
