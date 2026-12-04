@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createDefaultCatalog, Role } from '@truenas/mcp-base';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { NEW_NAS } from '@/config';
 import { adapterAvailable, adapters } from './adapters';
 import {
   elicitationAccepts,
@@ -26,10 +27,14 @@ import {
  * what they must have in common is the absence of an accept.
  */
 
-const expectedTools = createDefaultCatalog()
-  .list(Role.Full)
-  .map((tool) => tool.name)
-  .sort();
+// The fixture's config is Full with no allowlist, so the server offers the
+// whole catalog and, beside it, new_nas.
+const expectedTools = [
+  NEW_NAS,
+  ...createDefaultCatalog()
+    .list(Role.Full)
+    .map((tool) => tool.name),
+].sort();
 
 for (const adapter of adapters) {
   describe.skipIf(!adapterAvailable(adapter))(`${adapter.name} (headless)`, () => {
@@ -98,7 +103,7 @@ for (const adapter of adapters) {
         | undefined;
       expect(capabilities?.['elicitation'] !== undefined).toBe(adapter.expectsElicitation);
 
-      // tools/list returned the full default catalog.
+      // tools/list returned the full default catalog and new_nas.
       const listId = recv('tools/list')[0]?.message.id;
       expect(listId).toBeDefined();
       const listResult = frames.find((f) => f.dir === 'send' && f.message.id === listId);
