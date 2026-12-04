@@ -1048,6 +1048,17 @@ of it the boot.
 3. **The appliance runner reaches Anthropic.** The job's first step after
    the build fetches `claude.ai` and `api.anthropic.com` and fails, naming
    which, where either is out of reach. On the first run both answered.
+4. **Tool search is off.** With the server's full catalog, Claude Code
+   defers MCP tool schemas behind its ToolSearch tool, and `--allowedTools`
+   does not shrink the list it judges by. On Claude Code 2.1.336, Haiku
+   loaded `vm_start`'s schema through ToolSearch and then described the call
+   instead of making it, so the server never asked for approval. The suite
+   sets `ENABLE_TOOL_SEARCH=false` (`claudeEnv` in `claude.ts`), so the
+   allowed tool's schema is in context from the start; tier 3 is unchanged
+   (truenas/mcp#3). Without tool search, a prompt sent before the server's
+   tools are listed reaches a model with none of them, and it said so in two
+   of three storage journeys and in `vm_start`. So `askClaude` waits until
+   the trace holds the server's answer to `tools/list` before it types.
 
 **Where it runs in CI.** The `tier5` job of
 `.github/workflows/truenas-appliance.yml`, nightly with tier 4, on demand,

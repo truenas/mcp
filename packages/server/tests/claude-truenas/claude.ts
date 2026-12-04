@@ -35,6 +35,8 @@ import {
  * the `tools/call` the model made in our trace.
  */
 
+/** The budget for Claude Code to connect the server and list its tools. */
+const TO_LIST_MS = 120_000;
 /** The budget for the model to reach the call and the server to plan it. */
 const TO_PLAN_MS = 300_000;
 /** The server's own wait for an answer (src/gate.ts) is five minutes; the
@@ -58,12 +60,29 @@ const MCP_TOOL_TIMEOUT_MS = '600000';
  * (the API key reaches the server only through its config file) and without
  * the TLS override the suite's own client sets for a self-signed system,
  * which the server sets for itself from `allowSelfSigned`.
+ *
+ * Tool search is off: with the server's full catalog Claude Code defers MCP
+ * schemas behind its ToolSearch tool, and Haiku then loaded the allowed
+ * tool's schema but described the call instead of making it, so the server
+ * never planned it (truenas/mcp#3). `--allowedTools` skips the prompt only;
+ * it does not shrink the list that triggers the deferral.
  */
 function claudeEnv(): Record<string, string> {
   const env = Object.fromEntries(
     Object.entries(hostEnv()).filter(([key]) => !key.startsWith('TN_') && key !== 'NODE_TLS_REJECT_UNAUTHORIZED'),
   );
-  return { ...env, MCP_TOOL_TIMEOUT: MCP_TOOL_TIMEOUT_MS };
+  return { ...env, MCP_TOOL_TIMEOUT: MCP_TOOL_TIMEOUT_MS, ENABLE_TOOL_SEARCH: 'false' };
+}
+
+/**
+ * Whether the server has answered Claude Code's `tools/list`. Without tool
+ * search, a prompt sent before then reaches a model with no truenas tools,
+ * and it says so instead of calling one (truenas/mcp#3).
+ */
+function toolsListed(tracePath: string): boolean {
+  const frames = readTrace(tracePath);
+  const lists = frames.filter((f) => f.dir === 'recv' && f.message.method === 'tools/list').map((f) => f.message.id);
+  return frames.some((f) => f.dir === 'send' && f.message.result !== undefined && lists.includes(f.message.id));
 }
 
 export interface ClaudeSession {
@@ -107,6 +126,8 @@ export async function askClaude(options: {
   const ready = claudeCode.readyPattern ?? /$^/;
   const startedAt = Date.now();
   const tui = await openTui(claudeCode, argv, ready, dir, options.onSpawn, claudeEnv());
+  await until(() => toolsListed(fixture.tracePath), TO_LIST_MS);
+  expect(toolsListed(fixture.tracePath), `Claude Code never listed the server's tools\n${tui.screenText()}`).toBe(true);
   await submit(tui.pty, options.prompt);
 
   const elicited = (): boolean =>
