@@ -224,10 +224,22 @@ interface ScanProgress {
   total_secs_left: number | null;
 }
 
-/** A scan's progress counters, as sent. Only a running scan's estimate is live; a paused one's would read as an ETA. */
+/**
+ * The system's percentage, capped at 100. The middleware divides the bytes
+ * issued by the total to examine less what was skipped (`_format_scan`,
+ * truenas/middleware 247eca4). That total is an estimate ZFS fixes when the
+ * scan starts, and the issued count can outgrow it, so a running scan has been
+ * sent as 107. What makes it outgrow the total is (unconfirmed).
+ */
+function scanPercentage(value: unknown): number | null {
+  const percentage = numberOrNull(value);
+  return percentage === null ? null : Math.min(percentage, 100);
+}
+
+/** A scan's progress counters, as sent but for the capped percentage. Only a running scan's estimate is live; a paused one's would read as an ETA. */
 function scanProgressOf(scan: Record<string, unknown> | null, state: string | null): ScanProgress {
   return {
-    percentage: numberOrNull(scan?.['percentage']),
+    percentage: scanPercentage(scan?.['percentage']),
     bytes_to_process: numberOrNull(scan?.['bytes_to_process']),
     bytes_processed: numberOrNull(scan?.['bytes_processed']),
     bytes_issued: numberOrNull(scan?.['bytes_issued']),
@@ -271,7 +283,10 @@ const SCAN_COUNTER_MEANINGS =
   '`bytes_issued` is the amount issued so far (the first figure of the "issued" line). ' +
   '`percentage` is what has been issued as a share of what is to be issued, from 0 to 100; that ' +
   'total is in no field and is a little less than `bytes_processed`, so `bytes_issued` over ' +
-  '`bytes_processed` only approximates it. `bytes_issued` and `percentage` are the progress: the ' +
+  '`bytes_processed` only approximates it. That total is an estimate fixed when the scan starts, ' +
+  "and the system's own figure can pass 100 where the amount issued outgrows it; THIS TOOL CAPS " +
+  '`percentage` AT 100, so 100 on a `SCANNING` scan is not a finished one: `state` says when it ' +
+  'has ended. `bytes_issued` and `percentage` are the progress: the ' +
   'scanned figure can stay unchanged for minutes while they rise, which is normal and not a ' +
   'stalled scan. ';
 
@@ -281,7 +296,8 @@ const SCAN_COUNTER_MEANINGS =
  */
 const SCRUB_PROGRESS_GUIDANCE =
   '`percentage`, `bytes_to_process`, `bytes_processed` and `bytes_issued` are the ' +
-  "system's progress counters for the scrub, reported as sent and not recomputed. On a " +
+  "system's progress counters for the scrub, reported as sent and not recomputed, except " +
+  'that `percentage` is capped at 100 (below). On a ' +
   '`SCANNING` or `PAUSED` scrub they are how far it has got; on a `FINISHED` or `CANCELED` ' +
   'one they are where it got to, not progress being made. ' +
   SCAN_COUNTER_MEANINGS +
@@ -391,7 +407,8 @@ const RESILVER_STATUS_GUIDANCE =
   'between the two, null whenever either is. `errors` is the ' +
   "scan record's error count for the resilver, a running count while it goes. " +
   '`percentage`, `bytes_to_process`, `bytes_processed` and `bytes_issued` are ' +
-  "the system's progress counters, reported as sent and not recomputed; on a " +
+  "the system's progress counters, reported as sent and not recomputed, except that " +
+  '`percentage` is capped at 100 (below); on a ' +
   '`FINISHED` or `CANCELED` resilver they are where it got to, not progress ' +
   'being made. ' +
   SCAN_COUNTER_MEANINGS +

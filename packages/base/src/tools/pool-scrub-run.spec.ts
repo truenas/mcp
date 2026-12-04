@@ -321,6 +321,15 @@ describe('pool_scrub_run', () => {
       }
     });
 
+    it('caps a scrub percentage the system sent above 100', async () => {
+      const { ctx } = jobSystem({
+        reads: [{ rows: [pool({ scan: scanOf({ state: 'SCANNING', end_time: null, percentage: 107 }) })] }],
+      });
+      expect(await poolScrubRun.execute(ctx, startArgs)).toMatchObject({
+        scrub: { state: 'SCANNING', percentage: 100 },
+      });
+    });
+
     it('reports a refusal the job recorded as an ended run that did not succeed', async () => {
       const { ctx } = jobSystem({
         job: of(jobAt('FAILED', { error: 'tank is currently being resilvered' })),

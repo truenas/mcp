@@ -117,6 +117,12 @@ describe('pool_resilver_status', () => {
     });
   });
 
+  it('caps a percentage the system sent above 100, and keeps the resilver running', async () => {
+    const [result] = await read(pool({ scan: scan({ percentage: 107, bytes_issued: 4280000000000 }) }));
+    expect(result).toMatchObject({ state: 'SCANNING', percentage: 100, bytes_issued: 4280000000000 });
+    expect(poolResilverStatus.resultGuidance).toContain('CAPS `percentage` AT 100');
+  });
+
   it('reports a canceled resilver as CANCELED, with where it got to', async () => {
     const [result] = await read(
       pool({

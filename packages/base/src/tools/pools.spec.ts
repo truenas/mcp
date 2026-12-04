@@ -450,7 +450,8 @@ describe('storage_scrub_history', () => {
   // Every field a scan record carries, so the assertions below show what the
   // tool keeps. `bytes_to_process`, `bytes_processed`, `bytes_issued`,
   // `percentage` and `total_secs_left` are the progress counters, reported as
-  // sent, except that `total_secs_left` is kept only for a running scrub.
+  // sent, except that `percentage` is capped at 100 and `total_secs_left` is
+  // kept only for a running scrub.
   // Times arrive as the middleware's `{ $date }` envelope.
   const scan = (over: Record<string, unknown>) => ({
     function: 'SCRUB',
@@ -565,6 +566,32 @@ describe('storage_scrub_history', () => {
         total_secs_left: 7200,
       },
     ]);
+  });
+
+  it('caps a percentage the system sent above 100, and keeps the scrub running', async () => {
+    // The issued count can outgrow the total ZFS estimated when the scan
+    // started. The counters stay as sent.
+    const { ctx } = fakeSystem({
+      ['pool.query']: [
+        pool({
+          scan: scan({
+            state: 'SCANNING',
+            end_time: null,
+            percentage: 107.3,
+            bytes_processed: 4000787030016,
+            bytes_issued: 4292844483174,
+            total_secs_left: 0,
+          }),
+        }),
+      ],
+    });
+    const [result] = (await scrubHistory.handler(ctx, {})) as Record<string, unknown>[];
+    expect(result).toMatchObject({
+      state: 'SCANNING',
+      percentage: 100,
+      bytes_issued: 4292844483174,
+    });
+    expect(scrubHistory.resultGuidance).toContain('CAPS `percentage` AT 100');
   });
 
   it('distinguishes a paused scrub from one that is still running', async () => {
