@@ -266,6 +266,22 @@ describe('installPins', () => {
         await other.close();
       }
     });
+
+    it('tunnels through the proxy from checks installed over other checks, as new_nas does', async () => {
+      const other = await startTlsServer('b');
+      const outer = await installPins([{ name: 'other', hostnames: [other.host], allowSelfSigned: true }]);
+      try {
+        guard = await installPins(pinned(A));
+        expect(await (await fetch(`https://${server.host}/`)).text()).toBe('ok');
+        expect((await fetch(`https://${other.host}/`)).status).toBe(200);
+        expect(proxy.tunnels).toEqual([server.host, other.host]);
+      } finally {
+        await guard?.restore();
+        guard = undefined;
+        await outer.restore();
+        await other.close();
+      }
+    });
   });
 
   it('puts the previous dispatcher back', async () => {

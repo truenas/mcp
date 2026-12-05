@@ -196,7 +196,8 @@ Inspector), `test:hosts` and `test:claude-truenas`.
   passes through: an HTTPS request to a checked `host:port` goes to a
   dispatcher whose pools check each connection's certificate, and every other
   request to the dispatcher that was global before. Where that one is an
-  `EnvHttpProxyAgent` (what `NODE_USE_ENV_PROXY` installs), the checked
+  `EnvHttpProxyAgent` (what `NODE_USE_ENV_PROXY` installs), or earlier
+  checks over one (as `new_nas` installs its own over `run.ts`'s), the checked
   dispatcher is one too, from the same environment, so a checked host goes
   through the proxy in a CONNECT tunnel, checked inside it.
   Nothing sets `NODE_TLS_REJECT_UNAUTHORIZED`; a top-level `allowSelfSigned`

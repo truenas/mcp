@@ -11,7 +11,8 @@
  * dispatcher in front of the global one sends each HTTPS request to a host
  * and port with a check of its own to an undici dispatcher that applies it,
  * and every other request on to the dispatcher that was there before. Where
- * that one is the proxy NODE_USE_ENV_PROXY sets up, the checked hosts go
+ * that one, or the one beneath earlier checks, is the proxy
+ * NODE_USE_ENV_PROXY sets up, the checked hosts go
  * through the same proxy: a CONNECT tunnel, with the check applied to the
  * system's certificate inside it and the proxy's own verified as usual.
  * undici is imported only when some system has a check of its own.
@@ -148,6 +149,12 @@ const NO_PINS: PinGuard = {
 type Connector = BuildConnector.connector;
 
 /**
+ * The dispatcher each installed router passes unchecked requests to in the
+ * end, so checks installed over other checks (`new_nas`) still find the proxy.
+ */
+const underneath = new WeakMap<DispatcherType, DispatcherType>();
+
+/**
  * Wraps a connector, direct or through a proxy's tunnel, so the socket it
  * opens is handed on only if its certificate satisfies the host's pin.
  */
@@ -218,8 +225,9 @@ export async function installPins(
       }),
   };
   const previous = getGlobalDispatcher();
+  const base = underneath.get(previous) ?? previous;
   // The same proxy, from the same environment, as the rest of the process.
-  const proxied = previous.constructor.name === 'EnvHttpProxyAgent';
+  const proxied = base.constructor.name === 'EnvHttpProxyAgent';
   const checked = proxied ? new EnvHttpProxyAgent(options) : new Agent(options);
   // Only a checked origin goes to the checks; the rest keeps the dispatcher
   // it had.
@@ -233,7 +241,9 @@ export async function installPins(
       return target.dispatch(dispatchOptions, handler);
     }
   }
-  setGlobalDispatcher(new PinRouter());
+  const router = new PinRouter();
+  underneath.set(router, base);
+  setGlobalDispatcher(router);
   return {
     wrap: (factory) => async (spec) => {
       // A host no URL can hold is pinned by nothing; the factory's own error says why.
