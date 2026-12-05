@@ -35,6 +35,7 @@ const FORM_UNREADABLE = 'form unreadable';
 const ENV_VALUE = 'environment value';
 const NOT_SINGLE = 'not a single value';
 const CUSTOM_APP = 'custom app';
+const AMBIGUOUS = 'ambiguous in the form';
 
 type Shown = string | number | boolean | null;
 
@@ -106,11 +107,15 @@ function isFreeForm(item: Question): boolean {
   return fields.includes('name') && fields.includes('value');
 }
 
+/** An entry is read by the list's one item question; with several, none is known to be the one that covers it. */
 function walkList(q: Question, entries: unknown[], at: Place, out: Walk): void {
-  const item = questionsIn(q.schema['items'])[0];
+  const items = questionsIn(q.schema['items']);
+  const item = items.length === 1 ? items[0] : undefined;
+  const isPrivate = items.some((candidate) => candidate.schema['private'] === true);
   entries.forEach((entry, index) => {
-    const here = entryOf(at, index, item?.schema['private'] === true);
-    if (item === undefined) out.leaves.push(withheld(here, entry, NOT_IN_FORM));
+    const here = entryOf(at, index, isPrivate);
+    if (here.private) out.leaves.push(withheld(here, entry, PRIVATE));
+    else if (item === undefined) out.leaves.push(withheld(here, entry, items.length === 0 ? NOT_IN_FORM : AMBIGUOUS));
     else walkValue(item, entry, here, out, isFreeForm(item));
   });
 }
@@ -130,6 +135,33 @@ function walkValue(q: Question, value: unknown, at: Place, out: Walk, freeForm =
   else out.leaves.push(shown(at, value));
 }
 
+type Field = ReturnType<typeof questionsUnder>[number];
+
+/**
+ * A stored key several sibling questions name is one leaf, withheld: private
+ * where any of them is, applying or not, and otherwise ambiguous, since a
+ * group's children differ between them.
+ */
+function walkNamedTwice(first: Question, named: Field[], value: unknown, at: Place, out: Walk): void {
+  const isPrivate = named.some(({ q }) => q.schema['private'] === true);
+  if (!isPrivate && !named.some(({ applies }) => applies)) {
+    out.inapplicable += 1;
+    return;
+  }
+  const here = under(at, first.label, first.variable, isPrivate);
+  out.leaves.push(withheld(here, value, here.private ? PRIVATE : AMBIGUOUS));
+}
+
+function walkField({ q, applies }: Field, value: unknown, at: Place, out: Walk, freeForm: boolean): void {
+  if (!applies) {
+    out.inapplicable += 1;
+    return;
+  }
+  const here = under(at, q.label, q.variable, q.schema['private'] === true);
+  if (freeForm && q.variable === 'value' && !here.private) out.leaves.push(withheld(here, value, ENV_VALUE));
+  else walkValue(q, value, here, out);
+}
+
 /**
  * One dict of stored values against its questions. A field with nothing
  * stored is not listed; a stored key no question names is withheld.
@@ -141,23 +173,19 @@ function walkFields(
   out: Walk,
   options: { freeForm: boolean; only: string | null },
 ): void {
-  const fields = questionsUnder(questions, values);
-  const named = new Set(fields.map(({ q }) => q.variable));
-  for (const { q, applies } of fields) {
-    if (!Object.hasOwn(values, q.variable) || (options.only !== null && q.variable !== options.only)) continue;
-    if (!applies) {
-      out.inapplicable += 1;
-      continue;
-    }
-    const here = under(at, q.label, q.variable, q.schema['private'] === true);
-    if (options.freeForm && q.variable === 'value' && !here.private) {
-      out.leaves.push(withheld(here, values[q.variable], ENV_VALUE));
-    } else {
-      walkValue(q, values[q.variable], here, out);
-    }
+  const byVariable = new Map<string, Field[]>();
+  for (const field of questionsUnder(questions, values)) {
+    byVariable.set(field.q.variable, [...(byVariable.get(field.q.variable) ?? []), field]);
+  }
+  for (const [variable, named] of byVariable) {
+    if (!Object.hasOwn(values, variable) || (options.only !== null && variable !== options.only)) continue;
+    const [first, ...others] = named;
+    if (first === undefined) continue;
+    if (others.length > 0) walkNamedTwice(first.q, named, values[variable], at, out);
+    else walkField(first, values[variable], at, out, options.freeForm);
   }
   for (const key of Object.keys(values)) {
-    if (named.has(key) || (options.only !== null && key !== options.only)) continue;
+    if (byVariable.has(key) || (options.only !== null && key !== options.only)) continue;
     out.leaves.push(withheld(under(at, key, key), values[key], NOT_IN_FORM));
   }
 }
@@ -317,7 +345,8 @@ const APP_CONFIG_GUIDANCE =
   '`private` (the form marks it, or a group above it, as a secret), `not in the installed form` (every `ix_*` ' +
   'key, which the system adds and which can hold a private key, anything left from an older version or ' +
   'unknown, and a single value stored where the form has a group or list), `environment value` (the value of a name/value environment entry; its name is shown), `not a ' +
-  'single value`, `form unreadable`, or `custom app`. `set` is whether something non-empty is stored there; ' +
+  'single value`, `ambiguous in the form` (the form names it more than once, or its list has several item kinds), ' +
+  '`form unreadable`, or `custom app`. `set` is whether something non-empty is stored there; ' +
   'it says nothing of what. A withheld group is one leaf, not one per value inside it. `cut` marks text cut at ' +
   `${MAX_TEXT} characters. A field with nothing stored is not listed, and \`inapplicable\` counts stored ` +
   "fields left out because the form hides them or turns them off (`show_if`) under the other settings. " +

@@ -130,8 +130,8 @@ interface Tree {
 
 /**
  * A form and stored values grown together: dicts, lists of text and of dicts,
- * text fields, `private` at any level, keys no question names, and values of
- * the wrong shape. Every planted text is a sentinel, filed by whether it may show.
+ * text fields, `private` at any level, keys no question names, sibling
+ * questions naming one variable, and values of the wrong shape. Every planted text is a sentinel, filed by whether it may show.
  */
 function generated(seed: number): Tree {
   const next = random(seed);
@@ -182,14 +182,26 @@ function generated(seed: number): Tree {
   const fill = (questions: unknown[], values: Record<string, unknown>, depth: number, hiddenAbove: boolean): void => {
     for (let i = 0; i < 1 + Math.floor(next() * 3); i += 1) {
       const { question, value } = field(depth, hiddenAbove);
+      const variable = (question as { variable: string }).variable;
       questions.push(question);
-      values[(question as { variable: string }).variable] = value;
+      values[variable] = value;
+      // A sibling naming the same variable: which question covers the value is no longer known.
+      if (next() < 0.1) {
+        questions.push(text(variable, 'Twin', { private: next() < 0.5 }));
+        unshow(value, tree);
+      }
     }
     if (next() < 0.3) values[`unknown${(counter += 1)}`] = { deep: plant(false) };
   };
   fill(tree.questions, tree.values, 0, false);
   tree.values['ix_certificates'] = { 1: { privatekey: plant(false) } };
   return tree;
+}
+
+/** Files every planted text inside a value as one that must not show. */
+function unshow(value: unknown, tree: Tree): void {
+  if (typeof value === 'string' && tree.showable.delete(value)) tree.hidden.add(value);
+  else if (typeof value === 'object' && value !== null) for (const inner of Object.values(value)) unshow(inner, tree);
 }
 
 /** A copy of one list entry's grown value with fresh sentinels, filed as the original was. */
@@ -358,6 +370,49 @@ describe('app_config', () => {
       ['app.keys', 'not in the installed form', true],
       ['app.logins[0]', 'not in the installed form', true],
     ]);
+  });
+
+  it('withholds, once, a key sibling questions both name, and a list entry of a list with several item questions', async () => {
+    const [password, child, offPrivate, entry, privateEntry] = Array.from({ length: 5 }, sentinel);
+    const twins = (variable: string, label: string, first: Record<string, unknown>, second: Record<string, unknown>) => [
+      { variable, label, schema: first },
+      { variable, label: `${label} again`, schema: second },
+    ];
+    const form = [
+      group('app', 'App', [
+        text('mode', 'Mode'),
+        ...twins('password', 'Password', { type: 'string', private: true }, { type: 'string' }),
+        ...twins(
+          'creds',
+          'Credentials',
+          { type: 'dict', attrs: [text('token', 'Token')] },
+          { type: 'dict', attrs: [text('token', 'Token', { private: true })] },
+        ),
+        ...twins('pin', 'PIN', { type: 'string', private: true, show_if: [['mode', '=', 'b']] }, { type: 'string' }),
+        ...twins('off', 'Off', { type: 'string', show_if: [['mode', '=', 'b']] }, { type: 'string', hidden: true }),
+        { variable: 'mixed', label: 'Mixed', schema: { type: 'list', items: [text('a', 'A'), text('b', 'B')] } },
+        {
+          variable: 'keys',
+          label: 'Keys',
+          schema: { type: 'list', items: [text('a', 'A'), text('b', 'B', { private: true })] },
+        },
+      ]),
+    ];
+    const values = {
+      app: { mode: 'a', password, creds: { token: child }, pin: offPrivate, off: 'x', mixed: [entry], keys: [privateEntry] },
+    };
+    const { ctx } = system({ query: { value: [appRow(form)] }, config: { value: values } });
+    const result = await run(ctx, { app_name: 'tailscale' });
+    expectAbsent(result, password, child, offPrivate, entry, privateEntry);
+    expect(result.leaves.map((l) => [l.variable, l.path, l.withheld, l.set])).toEqual([
+      ['app.mode', 'App > Mode', null, true],
+      ['app.password', 'App > Password', 'private', true],
+      ['app.creds', 'App > Credentials', 'ambiguous in the form', true],
+      ['app.pin', 'App > PIN', 'private', true],
+      ['app.mixed[0]', 'App > Mixed > entry 1', 'ambiguous in the form', true],
+      ['app.keys[0]', 'App > Keys > entry 1', 'private', true],
+    ]);
+    expect(result).toMatchObject({ leaves_total: 6, inapplicable: 1 });
   });
 
   it('leaves out and counts stored fields the form hides or turns off, and lists nothing unstored', async () => {
