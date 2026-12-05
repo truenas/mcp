@@ -110,28 +110,24 @@ function walkList(q: Question, entries: unknown[], at: Place, out: Walk): void {
   const item = questionsIn(q.schema['items'])[0];
   entries.forEach((entry, index) => {
     const here = entryOf(at, index, item?.schema['private'] === true);
-    const record = recordOrNull(entry);
     if (item === undefined) out.leaves.push(withheld(here, entry, NOT_IN_FORM));
-    else if (here.private) out.leaves.push(withheld(here, entry, PRIVATE));
-    else if (item.schema['type'] === 'dict' && record !== null) {
-      walkFields(item.schema['attrs'], record, here, out, { freeForm: isFreeForm(item), only: null });
-    } else out.leaves.push(shown(here, entry));
+    else walkValue(item, entry, here, out, isFreeForm(item));
   });
 }
 
-function walkValue(q: Question, value: unknown, at: Place, out: Walk): void {
-  if (at.private) {
-    out.leaves.push(withheld(at, value, PRIVATE));
-    return;
-  }
+/**
+ * A group's question covers only a group: a single value stored where the
+ * form has a dict or list is not what it describes, and its private children
+ * may be what was stored there.
+ */
+function walkValue(q: Question, value: unknown, at: Place, out: Walk, freeForm = false): void {
+  const type = q.schema['type'];
   const record = recordOrNull(value);
-  if (q.schema['type'] === 'dict' && record !== null) {
-    walkFields(q.schema['attrs'], record, at, out, { freeForm: false, only: null });
-  } else if (q.schema['type'] === 'list' && Array.isArray(value)) {
-    walkList(q, value, at, out);
-  } else {
-    out.leaves.push(shown(at, value));
-  }
+  if (at.private) out.leaves.push(withheld(at, value, PRIVATE));
+  else if (type === 'dict' && record !== null) walkFields(q.schema['attrs'], record, at, out, { freeForm, only: null });
+  else if (type === 'list' && Array.isArray(value)) walkList(q, value, at, out);
+  else if (type === 'dict' || type === 'list') out.leaves.push(withheld(at, value, NOT_IN_FORM));
+  else out.leaves.push(shown(at, value));
 }
 
 /**
@@ -319,8 +315,8 @@ const APP_CONFIG_GUIDANCE =
   'names it; `variable` is where it is stored, dotted, with `[i]` for list items. A leaf either has a `value` ' +
   '(text, number, true/false or null) and a null `withheld`, or a null `value` and `withheld` saying why: ' +
   '`private` (the form marks it, or a group above it, as a secret), `not in the installed form` (every `ix_*` ' +
-  'key, which the system adds and which can hold a private key, and anything left from an older version or ' +
-  'unknown), `environment value` (the value of a name/value environment entry; its name is shown), `not a ' +
+  'key, which the system adds and which can hold a private key, anything left from an older version or ' +
+  'unknown, and a single value stored where the form has a group or list), `environment value` (the value of a name/value environment entry; its name is shown), `not a ' +
   'single value`, `form unreadable`, or `custom app`. `set` is whether something non-empty is stored there; ' +
   'it says nothing of what. A withheld group is one leaf, not one per value inside it. `cut` marks text cut at ' +
   `${MAX_TEXT} characters. A field with nothing stored is not listed, and \`inapplicable\` counts stored ` +

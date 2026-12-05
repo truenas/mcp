@@ -143,23 +143,29 @@ function generated(seed: number): Tree {
     return secret;
   };
   const field = (depth: number, hiddenAbove: boolean): { question: Record<string, unknown>; value: unknown } => {
+    const grown = grow(depth, hiddenAbove);
+    // A single value where the form has a group: what its children held is no longer told apart.
+    return grown.reshaped ? { question: grown.question, value: plant(false) } : grown;
+  };
+  const grow = (depth: number, hiddenAbove: boolean): { question: Record<string, unknown>; value: unknown; reshaped: boolean } => {
     counter += 1;
     const variable = `v${counter}`;
     const isPrivate = next() < 0.25;
-    const hide = hiddenAbove || isPrivate;
     const kind = depth >= 3 ? 0 : Math.floor(next() * 4);
+    const reshaped = kind !== 0 && next() < 0.1;
+    const hide = hiddenAbove || isPrivate || reshaped;
     const base = { variable, label: `L${counter}` };
     if (kind === 1) {
       const attrs: unknown[] = [];
       const value: Record<string, unknown> = {};
       fill(attrs, value, depth + 1, hide);
-      return { question: { ...base, schema: { type: 'dict', private: isPrivate, attrs } }, value };
+      return { question: { ...base, schema: { type: 'dict', private: isPrivate, attrs } }, value, reshaped };
     }
     if (kind === 2) {
       const itemPrivate = next() < 0.25;
       const items = [text('item', 'Item', { private: itemPrivate })];
       const value = Array.from({ length: 1 + Math.floor(next() * 3) }, () => plant(!(hide || itemPrivate)));
-      return { question: { ...base, schema: { type: 'list', private: isPrivate, items } }, value };
+      return { question: { ...base, schema: { type: 'list', private: isPrivate, items } }, value, reshaped };
     }
     if (kind === 3) {
       const attrs: unknown[] = [];
@@ -167,11 +173,11 @@ function generated(seed: number): Tree {
       fill(attrs, first, depth + 1, hide);
       const entries = [first, ...(next() < 0.5 ? [regrow(first, tree, plant)] : [])];
       const items = [{ variable: 'entry', label: 'Entry', schema: { type: 'dict', attrs } }];
-      return { question: { ...base, schema: { type: 'list', private: isPrivate, items } }, value: entries };
+      return { question: { ...base, schema: { type: 'list', private: isPrivate, items } }, value: entries, reshaped };
     }
     const wrongShape = next() < 0.15;
     const value = wrongShape ? { inner: plant(false) } : plant(!hide);
-    return { question: text(variable, `L${counter}`, { private: isPrivate }), value };
+    return { question: text(variable, `L${counter}`, { private: isPrivate }), value, reshaped };
   };
   const fill = (questions: unknown[], values: Record<string, unknown>, depth: number, hiddenAbove: boolean): void => {
     for (let i = 0; i < 1 + Math.floor(next() * 3); i += 1) {
@@ -327,6 +333,30 @@ describe('app_config', () => {
       ['app.tokens[1]', 'private', false],
       ['app.loose[0]', 'not in the installed form', true],
       ['app.name', 'not a single value', true],
+    ]);
+  });
+
+  it('withholds a single value stored where the form has a group or a list, whose children may be private', async () => {
+    const [dict, list, item] = Array.from({ length: 3 }, sentinel);
+    const form = [
+      group('app', 'App', [
+        group('creds', 'Credentials', [text('password', 'Password', { private: true })]),
+        { variable: 'keys', label: 'Keys', schema: { type: 'list', items: [text('key', 'Key', { private: true })] } },
+        {
+          variable: 'logins',
+          label: 'Logins',
+          schema: { type: 'list', items: [group('login', 'Login', [text('secret', 'Secret', { private: true })])] },
+        },
+      ]),
+    ];
+    const values = { app: { creds: dict, keys: list, logins: [item] } };
+    const { ctx } = system({ query: { value: [appRow(form)] }, config: { value: values } });
+    const result = await run(ctx, { app_name: 'tailscale' });
+    expectAbsent(result, dict, list, item);
+    expect(result.leaves.map((l) => [l.variable, l.withheld, l.set])).toEqual([
+      ['app.creds', 'not in the installed form', true],
+      ['app.keys', 'not in the installed form', true],
+      ['app.logins[0]', 'not in the installed form', true],
     ]);
   });
 
