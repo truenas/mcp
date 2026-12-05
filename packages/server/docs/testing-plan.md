@@ -692,6 +692,12 @@ beyond what the tools do, and reads every change back
   the read after the start takes either, and the suite's client then waits
   for `RUNNING`, which `apps_list` shows too. `app_logs` then reads lines
   from its containers.
+- `app_config` reads its settings after the suite's client has planted a
+  unique value in its form's name/value environment list with `app.update`:
+  the value must be absent and its entry reported withheld, the name shown,
+  every `ix_*` key withheld, the form read (`version_details` present) and
+  some setting shown. IT Tools's form marks no field private, so the
+  `private` rule is checked in the base's specs only.
 - `app_upgrade` moves it to the newest version and `app_rollback` back to the
   one it ran; `apps_list` shows each version. Both need `older-app-version`.
 
@@ -861,8 +867,8 @@ source lists reads that argument from a source of its own instead
 (`TOOL_ARGUMENT_SOURCES`): `vm_console_read` only a running VM, since a
 stopped one is an error. Where the system has none of the thing
 (no app, no share), the tool is skipped and says so, naming the journey
-that calls it against one it makes (the source's `readBy`): `app_logs` in
-`apps.spec.ts`, `vm_logs` and `vm_console_read` in `vm-power.spec.ts` while
+that calls it against one it makes (the source's `readBy`): `app_logs` and
+`app_config` in `apps.spec.ts`, `vm_logs` and `vm_console_read` in `vm-power.spec.ts` while
 its machine runs, and
 `share_access` in `smb-share-create.spec.ts` and `nfs-share-create.spec.ts`
 for the share each made. Those calls check a value only a working call

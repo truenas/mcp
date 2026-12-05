@@ -41,7 +41,7 @@ src/tools/common.ts   the shared guards, watchJob and the switching helpers; not
 src/tools/share-account-access.ts  per-account weighing for share_access, smb_share_create and app_install
 src/tools/smb-share-service.ts  the SMB service steps and read in smb_share_create
 src/tools/share-address.ts  the addresses shares_list and the share creates report
-src/tools/app-form.ts  reading a catalog app's install form, for app_install and app_catalog_details
+src/tools/app-form.ts  reading a catalog app's install form, for app_install, app_catalog_details and app_config
 src/tools/app-folder-access.ts  app_install's folders weighed for the run-as user, and the ACL entry it adds
 src/tools/web-ui.ts   the web UI step a tool names where it stops at a password or a permission
 src/tools/task-effects.ts  what a task deletes each run, for the plans that enable, reschedule or run it
@@ -419,7 +419,11 @@ families.
   secret either.
 - Secret-bearing fields declared as plain strings are common (`cloud_backup`'s
   `password`, a display device's `password`, `monpwd`, CHAP `secret`, SSH
-  `private_key`, an app's `config`, a certificate's `privatekey`). Name fields
+  `private_key`, an app's `config`, a certificate's `privatekey`). `app_config`
+  is the one tool that reads an app's stored settings, and it shows a value
+  only through the installed form, as an allow-list that fails closed:
+  `private` on the question or a group above it withholds, as does anything
+  no question covers. Never add a name pattern or a deny-list there. Name fields
   so none of them is reported, not even as whether one is set unless that
   answers the tool's question. A credential is read by `id` and `name` only;
   reaching a host through a credential record means naming `host` and `port`.
@@ -462,7 +466,7 @@ families.
 - **An app is installed with no `values` taken**; the form's defaults apply,
   and a required secret refuses with the web UI install page named.
   `app-form.ts` is the one reading of the form, shared with
-  `app_catalog_details`. A folder ACL entry is an argument, never chosen in
+  `app_catalog_details` and `app_config`. A folder ACL entry is an argument, never chosen in
   `execute`, and never sent with `force`.
 
 ## The content reader, file transfers, the console seam and event sources

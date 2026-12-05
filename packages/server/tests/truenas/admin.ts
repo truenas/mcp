@@ -463,6 +463,12 @@ export interface Admin extends CapabilityReads {
   waitForApp(name: string, state: string, ms: number): Promise<AppRow>;
   /** Deletes the app with its images and volumes, if it exists. */
   deleteApp(name: string): Promise<void>;
+  /** The app's stored settings as `app.config` answers them, secrets included: never log them. */
+  appConfig(name: string): Promise<Record<string, unknown>>;
+  /** The installed version's form questions from `app.query`'s `version_details`, or null where it sent none. */
+  appForm(name: string): Promise<unknown[] | null>;
+  /** Runs `app.update` with `values`, which replace the stored top-level groups they name, and waits for the job. */
+  updateApp(name: string, values: Record<string, unknown>): Promise<void>;
   /** The local account's ssh public key and password-less sudo commands. */
   sshAccess(username: string): Promise<SshAccess>;
   /** Sets the local account's ssh public key and password-less sudo commands. */

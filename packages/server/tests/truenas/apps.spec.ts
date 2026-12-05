@@ -1,5 +1,7 @@
+import { randomUUID } from 'node:crypto';
 import { beforeAll, expect, it, type TestContext } from 'vitest';
 import { e2eName, useJourney } from './journey';
+import { isRow, rows, type Row } from './sweep';
 import { missing, needs } from './needs';
 import { addOlderVersion } from './older-app-version';
 import { SYSTEM } from './session';
@@ -13,7 +15,9 @@ import { SYSTEM } from './session';
  * where the catalog lists one (older-app-version.ts), or else its only one,
  * approved by elicitation in the call that installs it;
  * app_stop and app_start stop and start it, and app_logs reads its
- * containers' output, all of them and one service's by `container`; app_upgrade moves it to the newest version and
+ * containers' output, all of them and one service's by `container`; app_config
+ * reads its settings once the suite has planted an environment value through
+ * `app.update`, which it must withhold; app_upgrade moves it to the newest version and
  * app_rollback back again, and both need `older-app-version`. Each test
  * starts where the last left the app.
  * apps_pool_set only chooses a pool where none is, so on a system whose
@@ -24,6 +28,38 @@ import { SYSTEM } from './session';
 
 /** IT Tools: one small nginx image and no secret in its form. */
 const CATALOG_APP = 'it-tools';
+
+/** The environment variable app_config's journey plants a value under. */
+const PLANTED = 'TRUENAS_MCP_E2E';
+
+interface AppConfigLeaf {
+  path: string;
+  variable: string;
+  value: unknown;
+  withheld: string | null;
+  set: boolean;
+}
+
+type AppConfig = Record<string, unknown> & { leaves: AppConfigLeaf[] };
+
+/**
+ * The first top-level group holding a list whose items are `name`/`value`
+ * pairs, such as `<app>.additional_envs`, as app_config recognises one.
+ */
+function freeFormList(questions: unknown[]): { top: string; list: string } | null {
+  const fieldsOf = (schema: unknown): Row[] => (isRow(schema) ? rows(schema['attrs']) : []);
+  for (const group of rows(questions)) {
+    for (const field of fieldsOf(group['schema'])) {
+      const schema = isRow(field['schema']) ? field['schema'] : {};
+      const item = rows(schema['items'])[0];
+      const names = fieldsOf(item?.['schema']).map((attr) => attr['variable']);
+      if (schema['type'] === 'list' && names.includes('name') && names.includes('value')) {
+        return { top: String(group['variable']), list: String(field['variable']) };
+      }
+    }
+  }
+  return null;
+}
 
 /** An install or upgrade pulls an image and waits for it to come up. */
 const APP_WAIT_MS = 300_000;
@@ -196,6 +232,40 @@ needs('pool').describe('the app journeys on a real TrueNAS system', () => {
       expect(one.containers.length).toBeGreaterThan(0);
       expect(one.containers.every((entry) => entry.service_name === service), JSON.stringify(one)).toBe(true);
       expect(one.containers.length).toBe(logs.containers.filter((entry) => entry.service_name === service).length);
+    },
+    SLOW_MS,
+  );
+
+  needs('egress').it(
+    'app_config reads the installed form and stored settings, withholding what the system adds and a planted environment value',
+    async (context) => {
+      needApp(context);
+      const admin = journey.admin();
+      const form = await admin.appForm(name);
+      expect(form, 'app.query sends the installed version_details').not.toBeNull();
+      const env = freeFormList(form ?? []);
+      expect(env, `${CATALOG_APP}'s form has a name/value environment list to plant a value in`).not.toBeNull();
+      const { top, list } = env as { top: string; list: string };
+      const secret = `${e2eName('secret')}-${randomUUID()}`;
+      const group = (await admin.appConfig(name))[top];
+      await admin.updateApp(name, { [top]: { ...(isRow(group) ? group : {}), [list]: [{ name: PLANTED, value: secret }] } });
+      await admin.waitForApp(name, 'RUNNING', APP_WAIT_MS);
+      const stored = await admin.appConfig(name);
+      expect(JSON.stringify(stored), 'the planted value is stored').toContain(secret);
+
+      const value = (await journey.read('app_config', { app_name: name })) as AppConfig;
+      expect(JSON.stringify(value)).not.toContain(secret);
+      expect(value).toMatchObject({ app_name: name, version: older, custom_app: false, form_unavailable: null });
+      const at = (variable: string): AppConfigLeaf | undefined => value.leaves.find((leaf) => leaf.variable === variable);
+      expect(at(`${top}.${list}[0].name`), JSON.stringify(value)).toMatchObject({ value: PLANTED, withheld: null });
+      expect(at(`${top}.${list}[0].value`)).toMatchObject({ value: null, withheld: 'environment value', set: true });
+      const added = Object.keys(stored).filter((key) => key.startsWith('ix_'));
+      expect(added.length, 'the system stores ix_* keys beside the form').toBeGreaterThan(0);
+      for (const key of added) {
+        expect(at(key), key).toMatchObject({ value: null, withheld: 'not in the installed form' });
+      }
+      // The positive case: something the form describes is shown, so the tool is not trivially empty.
+      expect(value.leaves.filter((leaf) => leaf.withheld === null).length, JSON.stringify(value)).toBeGreaterThan(1);
     },
     SLOW_MS,
   );

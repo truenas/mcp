@@ -178,6 +178,7 @@ describe('createDefaultCatalog', () => {
       'apps_update_summary',
       'app_logs',
       'app_catalog_details',
+      'app_config',
       'vms_list',
       'vm_logs',
       'vm_console_read',
@@ -596,6 +597,10 @@ describe('createDefaultCatalog', () => {
 
   it('advertises app_logs to a read-only credential', () => {
     expect(createDefaultCatalog().list(Role.ReadOnly).map((t) => t.name)).toContain('app_logs');
+  });
+
+  it('advertises app_config to a read-only credential', () => {
+    expect(createDefaultCatalog().list(Role.ReadOnly).map((t) => t.name)).toContain('app_config');
   });
 
   it('advertises app_catalog_details to a read-only credential', () => {
