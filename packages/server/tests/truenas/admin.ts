@@ -8,6 +8,7 @@ import { alerts, certificates, cloudSync, enclosures, jobs } from './admin-syste
 import { automatedTasks, scrubTasks, services, snapshotTasks } from './admin-tasks';
 import { vms } from './admin-vm';
 import type { TrueNasTarget } from './environment';
+import { retryRateLimited } from './rate-limit';
 
 /**
  * The suite's own connection to the system, through `@truenas/api-client`
@@ -515,8 +516,9 @@ export interface Admin extends CapabilityReads {
 
 type Client = TrueNasApiClient<DefaultApiDirectory>;
 
-/** Signs in with the target's API key. Fails fast on an unreachable host,
- * which the client would otherwise retry forever. */
+/** Signs in with the target's API key, waiting out the login rate limit
+ * (rate-limit.ts). Fails fast on an unreachable host, which the client would
+ * otherwise retry forever. */
 export async function connectAdmin(target: TrueNasTarget): Promise<Admin> {
   try {
     await fetch(`https://${target.host}/api/versions`, { signal: AbortSignal.timeout(10_000) });
@@ -524,23 +526,7 @@ export async function connectAdmin(target: TrueNasTarget): Promise<Admin> {
     const cause = error instanceof Error ? (error.cause ?? error) : error;
     throw new Error(`cannot reach https://${target.host}/api/versions: ${String(cause)}`);
   }
-  const client = await createTrueNasClient<DefaultApiDirectory>({
-    uuid: 'tier4-admin',
-    hostnames: [target.host],
-    enabled: true,
-    systemName: 'tier4-admin',
-  });
-  try {
-    const login = await firstValueFrom(
-      client.authenticator.loginWithApiKey({ username: target.username, key: target.apiKey }),
-    );
-    if (String(login.response_type) !== 'SUCCESS') {
-      throw new Error(`authentication failed (${login.response_type})`);
-    }
-  } catch (error) {
-    client.close();
-    throw error;
-  }
+  const client = await retryRateLimited(() => signIn(target));
   return {
     ...pools(client),
     ...datasets(client),
@@ -569,6 +555,28 @@ export async function connectAdmin(target: TrueNasTarget): Promise<Admin> {
     ...capabilityReads(client),
     close: () => client.close(),
   };
+}
+
+/** One connection and login; the client is closed when the login fails. */
+async function signIn(target: TrueNasTarget): Promise<Client> {
+  const client = await createTrueNasClient<DefaultApiDirectory>({
+    uuid: 'tier4-admin',
+    hostnames: [target.host],
+    enabled: true,
+    systemName: 'tier4-admin',
+  });
+  try {
+    const login = await firstValueFrom(
+      client.authenticator.loginWithApiKey({ username: target.username, key: target.apiKey }),
+    );
+    if (String(login.response_type) !== 'SUCCESS') {
+      throw new Error(`authentication failed (${login.response_type})`);
+    }
+  } catch (error) {
+    client.close();
+    throw error;
+  }
+  return client;
 }
 
 /**
