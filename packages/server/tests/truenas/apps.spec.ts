@@ -251,7 +251,8 @@ needs('pool').describe('the app journeys on a real TrueNAS system', () => {
       await admin.updateApp(name, { [top]: { ...(isRow(group) ? group : {}), [list]: [{ name: PLANTED, value: secret }] } });
       await admin.waitForApp(name, 'RUNNING', APP_WAIT_MS);
       const stored = await admin.appConfig(name);
-      expect(JSON.stringify(stored), 'the planted value is stored').toContain(secret);
+      // A boolean, so a failure prints no stored setting.
+      expect(JSON.stringify(stored).includes(secret), 'the planted value is stored').toBe(true);
 
       const value = (await journey.read('app_config', { app_name: name })) as AppConfig;
       expect(JSON.stringify(value)).not.toContain(secret);
