@@ -75,7 +75,18 @@ export function newestFirst(versions: string[]): string[] {
 
 export function apps(client: Client): Pick<
   Admin,
-  'appsPool' | 'setAppsPool' | 'waitForEngine' | 'syncCatalog' | 'catalogApp' | 'app' | 'installApp' | 'waitForApp' | 'deleteApp'
+  | 'appsPool'
+  | 'setAppsPool'
+  | 'waitForEngine'
+  | 'syncCatalog'
+  | 'catalogApp'
+  | 'app'
+  | 'installApp'
+  | 'waitForApp'
+  | 'deleteApp'
+  | 'appConfig'
+  | 'appForm'
+  | 'updateApp'
 > {
   const appsPool = async (): Promise<string | null> => {
     const pool = record(await firstValueFrom(client.api.call('docker.config')))?.['pool'];
@@ -159,6 +170,24 @@ export function apps(client: Client): Pick<
     async deleteApp(name) {
       if ((await app(name)) !== null) {
         await lastValueFrom(client.api.job('app.delete', [name, { remove_images: true, remove_ix_volumes: true }]));
+      }
+    },
+    async appConfig(name) {
+      return record(await firstValueFrom(client.api.call('app.config', [name]))) ?? {};
+    },
+    async appForm(name) {
+      const rows = records(
+        await firstValueFrom(client.api.query('app.query', [['id', '=', name]], { extra: { include_app_schema: true } })),
+      );
+      const details = record(rows.find((candidate) => candidate['id'] === name)?.['version_details']);
+      const questions = record(details?.['schema'])?.['questions'];
+      return Array.isArray(questions) ? questions : null;
+    },
+    async updateApp(name, values) {
+      const job = record(await lastValueFrom(looseApi(client).job('app.update', [name, { values }])));
+      // The client can complete a failed job's stream without raising. Its error is not quoted: it can echo values.
+      if (job?.['state'] !== 'SUCCESS') {
+        throw new Error(`app.update of ${name} ended ${JSON.stringify(job?.['state'])}, not SUCCESS`);
       }
     },
   };

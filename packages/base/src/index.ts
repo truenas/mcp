@@ -132,6 +132,7 @@ export {
   appsUpdateSummary,
   appLogs,
   appCatalogDetails,
+  appConfig,
   appUpgrade,
   appRollback,
   appStart,
