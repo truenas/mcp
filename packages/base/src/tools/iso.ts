@@ -214,8 +214,8 @@ const PARTIAL_WRITE_SENTENCE =
   'CATALOG DELETES A FILE.';
 
 const UNVERIFIED_TLS_SENTENCE =
-  "Where this server's config sets `allowSelfSigned`, which turns certificate checks off for the whole process, " +
-  "the download's certificate is not checked either, and the SHA-256 is then the only check on what arrives.";
+  "The download's certificate is checked as usual, except where the URL's host is a system this server's config " +
+  'sets `allowSelfSigned` on: its certificate is then not checked, and the SHA-256 is the only check on what arrives.';
 
 function putStep(args: IsoDownloadArgs, space: ParentSpace): PlanStep {
   return {

@@ -1,6 +1,12 @@
 import type { TrueNasApiClient } from '@truenas/api-client';
 import type { ClientFactory, SystemSpec } from '@truenas/mcp-base';
-import { Agent, getGlobalDispatcher, setGlobalDispatcher, type Dispatcher } from 'undici';
+import {
+  Agent,
+  EnvHttpProxyAgent,
+  getGlobalDispatcher,
+  setGlobalDispatcher,
+  type Dispatcher,
+} from 'undici';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   CertificateChangedError,
@@ -10,6 +16,7 @@ import {
   pinsByHost,
   type PinGuard,
 } from '@/pinning';
+import { startConnectProxy, type ConnectProxy } from '../tests/helpers/connect-proxy';
 import {
   fixtureFingerprint,
   openWebSocket,
@@ -60,6 +67,24 @@ describe('pinsByHost', () => {
       '"a" and "b" pin different certificates for nas:443',
     );
   });
+
+  it('accepts any certificate for a system that allows self-signed ones, pinned or not', () => {
+    const pins = pinsByHost([
+      { ...system('a', ['a.local'], A), allowSelfSigned: true },
+      { ...system('b', ['b.local']), allowSelfSigned: true },
+      { ...system('c', ['c.local']), allowSelfSigned: false },
+    ]);
+    expect(Object.fromEntries(pins)).toEqual({
+      'a.local:443': { system: 'a' },
+      'b.local:443': { system: 'b' },
+    });
+  });
+
+  it('refuses one host pinned by one system and allowed any certificate by another', () => {
+    expect(() =>
+      pinsByHost([system('a', ['nas'], A), { ...system('b', ['nas']), allowSelfSigned: true }]),
+    ).toThrow('"a" and "b" check the certificate of nas:443 differently');
+  });
 });
 
 describe('installPins', () => {
@@ -80,12 +105,32 @@ describe('installPins', () => {
     { name: 'nas', hostnames: [server.host], tlsFingerprint: fingerprint },
   ];
 
-  it('changes nothing when no system is pinned', async () => {
+  it('changes nothing when no system is pinned, so a self-signed certificate is refused', async () => {
     const before = getGlobalDispatcher();
-    guard = await installPins([{ name: 'nas', hostnames: [server.host] }]);
+    guard = await installPins([{ name: 'nas', hostnames: [server.host], allowSelfSigned: false }]);
     expect(getGlobalDispatcher()).toBe(before);
     const factory: ClientFactory = vi.fn();
     expect(guard.wrap(factory)).toBe(factory);
+    const failure = await fetch(`https://${server.host}/`).catch((error: unknown) => error);
+    expect(String((failure as Error).cause)).toMatch(/self[- ]signed/);
+  });
+
+  it('accepts any certificate from a system that allows self-signed ones, and only from it', async () => {
+    const other = await startTlsServer('b');
+    try {
+      guard = await installPins([
+        { name: 'nas', hostnames: [server.host], allowSelfSigned: true },
+        { name: 'verified', hostnames: [other.host] },
+      ]);
+      expect(await (await fetch(`https://${server.host}/`)).text()).toBe('ok');
+      expect(await openWebSocket(`wss://${server.host}/websocket`)).toBe('open');
+      server.present('b');
+      expect((await fetch(`https://${server.host}/`)).status).toBe(200);
+      const failure = await fetch(`https://${other.host}/`).catch((error: unknown) => error);
+      expect(String((failure as Error).cause)).toMatch(/self[- ]signed/);
+    } finally {
+      await other.close();
+    }
   });
 
   it('accepts the pinned certificate over fetch and WebSocket, whoever issued it', async () => {
@@ -161,6 +206,82 @@ describe('installPins', () => {
       setGlobalDispatcher(before);
       await inner.destroy();
     }
+  });
+
+  describe('behind the proxy NODE_USE_ENV_PROXY sets up', () => {
+    let proxy: ConnectProxy;
+    let before: Dispatcher;
+    let environment: EnvHttpProxyAgent;
+
+    beforeEach(async () => {
+      proxy = await startConnectProxy();
+      for (const name of ['https_proxy', 'HTTPS_PROXY']) {
+        vi.stubEnv(name, proxy.url);
+      }
+      for (const name of ['http_proxy', 'HTTP_PROXY', 'no_proxy', 'NO_PROXY']) {
+        vi.stubEnv(name, '');
+      }
+      before = getGlobalDispatcher();
+      environment = new EnvHttpProxyAgent();
+      setGlobalDispatcher(environment);
+    });
+
+    afterEach(async () => {
+      await guard?.restore();
+      guard = undefined;
+      setGlobalDispatcher(before);
+      vi.unstubAllEnvs();
+      await environment.destroy();
+      await proxy.close();
+    });
+
+    it('tunnels to a pinned system through the proxy and accepts its certificate', async () => {
+      guard = await installPins(pinned(A));
+      expect(await (await fetch(`https://${server.host}/`)).text()).toBe('ok');
+      expect(await openWebSocket(`wss://${server.host}/websocket`)).toBe('open');
+      expect(proxy.tunnels).toEqual([server.host, server.host]);
+    });
+
+    it('refuses a different certificate inside the tunnel, and says so', async () => {
+      const onRefused = vi.fn();
+      guard = await installPins(pinned(B), onRefused);
+      const failure = await fetch(`https://${server.host}/`).catch((error: unknown) => error);
+      expect((failure as Error).cause).toBeInstanceOf(CertificateChangedError);
+      expect(proxy.tunnels).toEqual([server.host]);
+      expect(onRefused).toHaveBeenCalledOnce();
+    });
+
+    it('tunnels to a system that allows self-signed certificates, and verifies the rest', async () => {
+      const other = await startTlsServer('b');
+      try {
+        guard = await installPins([
+          { name: 'nas', hostnames: [server.host], allowSelfSigned: true },
+          { name: 'verified', hostnames: [other.host] },
+        ]);
+        expect((await fetch(`https://${server.host}/`)).status).toBe(200);
+        const failure = await fetch(`https://${other.host}/`).catch((error: unknown) => error);
+        expect(String((failure as Error).cause)).toMatch(/self[- ]signed/);
+        expect(proxy.tunnels).toEqual([server.host, other.host]);
+      } finally {
+        await other.close();
+      }
+    });
+
+    it('tunnels through the proxy from checks installed over other checks, as new_nas does', async () => {
+      const other = await startTlsServer('b');
+      const outer = await installPins([{ name: 'other', hostnames: [other.host], allowSelfSigned: true }]);
+      try {
+        guard = await installPins(pinned(A));
+        expect(await (await fetch(`https://${server.host}/`)).text()).toBe('ok');
+        expect((await fetch(`https://${other.host}/`)).status).toBe(200);
+        expect(proxy.tunnels).toEqual([server.host, other.host]);
+      } finally {
+        await guard?.restore();
+        guard = undefined;
+        await outer.restore();
+        await other.close();
+      }
+    });
   });
 
   it('puts the previous dispatcher back', async () => {
