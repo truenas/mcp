@@ -60,6 +60,13 @@ For each system, `init` offers two ways to get the API key it needs:
 2. **Paste an API key** created in the TrueNAS web UI, with the username it
    belongs to (the input is masked).
 
+Before either, `init` asks where the server should read the key from: the
+config file, which then holds it, or an environment variable the config
+names (see [Keeping keys out of the config file](#keeping-keys-out-of-the-config-file)).
+In the second case no key is written to disk: once the config is written, a
+key `init` created is shown once, with the variable to store it under, and a
+pasted key is not echoed.
+
 Or write `~/.config/truenas-mcp/config.json` by hand (point at another path
 with `--config` / `TRUENAS_MCP_CONFIG`):
 
@@ -76,7 +83,7 @@ with `--config` / `TRUENAS_MCP_CONFIG`):
       "name": "nas-b",
       "hostnames": ["nas-b.local", "10.0.0.5"],
       "username": "truenas_admin",
-      "apiKey": "2-efgh..."
+      "apiKeyEnv": "NAS_B_API_KEY"
     }
   ],
   "auditLog": "~/.local/state/truenas-mcp/audit.jsonl"
@@ -88,8 +95,12 @@ with `--config` / `TRUENAS_MCP_CONFIG`):
   the two. Each entry is a bare `host[:port]` (no URL scheme or path); write
   IPv6 literals bracketed, e.g. `"[2001:db8::1]"`.
 - API keys are user-scoped TrueNAS API keys (System → API Keys), whether
-  `init` created them or you wrote them in by hand. The file holds
-  credentials: `chmod 600` it (the server warns otherwise).
+  `init` created them or you wrote them in by hand. Each system has exactly
+  one of `apiKey`, the key itself, or `apiKeyEnv`, the name of an environment
+  variable the server reads it from when it starts. A variable that is unset
+  or empty stops the server with an error naming the system and the variable.
+  A file holding keys holds credentials: `chmod 600` it (the server warns
+  otherwise).
 - `auditLog` is optional; without it audit events go to stderr.
 - `requireElicitation` (optional, **defaults to `true`**): refuse mutating
   tools when the connected MCP client does not support elicitation. Set it to
@@ -123,14 +134,38 @@ with `--config` / `TRUENAS_MCP_CONFIG`):
   when it is loaded. Combined with `readOnly`, a mutating tool on the list is
   still not offered.
 
+### Keeping keys out of the config file
+
+Use `apiKeyEnv` wherever the config file sits on a disk that others can read,
+such as one that several agent sessions share: whatever is on that disk, every
+session can read at any time. With `apiKeyEnv` the key reaches the server from
+a vault or a secrets manager as an environment variable and lives only in the
+MCP server's memory. No key, from the file or the environment, appears in a
+tool result, an error message, the audit log or stderr, and the server starts
+no other process, so none inherits the variable.
+
+A process holding a key is not the model seeing it. Where the key goes, and
+who types it, decides which:
+
+- Have the vault inject the variable into the **MCP server's** environment:
+  the `env` of its entry in your MCP host's config, or a wrapper that starts
+  it. Not into the agent's shell: a key there is one command away from being
+  printed into the conversation.
+- When an agent runs `init` through its shell, the password typed into it and
+  the key it shows once are part of the conversation. Run `init` yourself, in
+  a terminal of your own, to keep them out.
+- `new_nas` asks on a page in your browser, so the key it shows once in the
+  same mode never reaches the model.
+
 ### Adding a system during a session
 
 The `new_nas` tool adds a system to the running server and appends it to the
 config file, so the model can offer to onboard a NAS you mention. Your MCP
 host opens a page that truenas-mcp serves on `127.0.0.1`, and on it you answer
 the same questions `init` asks for one system: its name and host, whether to
-pin its certificate, and either a username and password (and two-factor code)
-for a new API key, or an API key to paste. Passwords, codes and keys go from
+pin its certificate, whether the config holds the key or names a variable for
+it, and either a username and password (and two-factor code) for a new API
+key, or an API key to paste. Passwords, codes and keys go from
 your browser to the server only, never through the model. A system whose
 certificate is neither trusted nor pinned is refused. Once the key is
 verified, the system is connected, written into the config file (every other

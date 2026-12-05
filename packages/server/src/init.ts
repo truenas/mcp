@@ -24,8 +24,10 @@ import { applyTlsPolicy, expandTilde, parseConfig } from '@/config';
 import {
   deleteCreatedKey,
   enrollSystem,
+  keyEnvNotice,
   type AskOptions,
   type CreatedKey,
+  type Enrolled,
   type SystemEntry,
 } from '@/enrollment';
 import type { SessionOpener } from '@/password-session';
@@ -188,6 +190,8 @@ export async function runInit(options: InitOptions): Promise<boolean> {
     }
     write(`Creating ${options.path}\n\n`);
 
+    // Each with its key, held here whether or not its entry holds it.
+    const systems: Enrolled[] = [];
     const entries: SystemEntry[] = [];
     // Systems with neither a trusted certificate nor a pin.
     const unverified: string[] = [];
@@ -197,6 +201,7 @@ export async function runInit(options: InitOptions): Promise<boolean> {
         { write, ask, confirm },
         {
           taken: (name) => entries.some((entry) => entry.name === name),
+          keyEnvTaken: (name) => entries.some((entry) => entry.apiKeyEnv === name),
           ...(entries.length === 0 ? { defaultName: 'truenas' } : {}),
           readCertificate: options.readCertificate,
           clientFactory: options.clientFactory,
@@ -206,6 +211,7 @@ export async function runInit(options: InitOptions): Promise<boolean> {
           timeoutMs: options.verifyTimeoutMs,
         },
       );
+      systems.push(enrolled);
       entries.push(enrolled.entry);
       if (enrolled.unverified) {
         unverified.push(enrolled.entry.name);
@@ -252,7 +258,13 @@ export async function runInit(options: InitOptions): Promise<boolean> {
       2,
     )}\n`;
     // Through the real parser, so init never writes a config the server refuses.
-    const config = parseConfig(text, options.path);
+    // The variables entries name need not be set here, so the keys come from enrollment.
+    const parsed = parseConfig(text, options.path, false);
+    const keys = new Map(systems.map((enrolled) => [enrolled.entry.name, enrolled.apiKey]));
+    const config = {
+      ...parsed,
+      systems: parsed.systems.map((system) => ({ ...system, apiKey: keys.get(system.name) ?? system.apiKey })),
+    };
 
     mkdirSync(dirname(options.path), { recursive: true });
     writeFileSync(options.path, text, { mode: 0o600 });
@@ -261,7 +273,17 @@ export async function runInit(options: InitOptions): Promise<boolean> {
       // writeFileSync's mode only applies on creation; enforce it on overwrite too.
       chmodSync(options.path, 0o600);
     }
-    write(`\nWrote ${options.path} (mode 600 — it contains API keys)\n`);
+    const keyEnvs = entries.flatMap((entry) => (entry.apiKeyEnv === undefined ? [] : [entry.apiKeyEnv]));
+    write(
+      keyEnvs.length === entries.length
+        ? `\nWrote ${options.path} (mode 600)\n`
+        : `\nWrote ${options.path} (mode 600 — it contains API keys)\n`,
+    );
+    if (keyEnvs.length > 0) {
+      // Only now, with the config written, is a created key no longer deleted on failure.
+      write(systems.map((enrolled) => keyEnvNotice(enrolled)).join(''));
+      write(`The server starts only once its environment sets ${keyEnvs.join(', ')}.\n`);
+    }
 
     if (config.auditLog !== undefined) {
       // The runtime sink fails quietly, so probe the target now as it will write.
