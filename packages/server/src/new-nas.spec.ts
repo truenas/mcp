@@ -170,10 +170,12 @@ async function setup(options: Setup = {}) {
   return { callTool, registry, config, session, open, factory, call, audit, completed, elicited, client };
 }
 
-// Trusted certificate, the suggested name and host, the password path.
+// Trusted certificate, the suggested name and host, the key in the config
+// file, the password path.
 const LOGIN: Answer[] = [
   [/Name/, ''],
   [/Host/, ''],
+  [/Choice/, '1'],
   [/Choice/, '1'],
   [/Username to log in as/, 'bob'],
   [/Password/, PASSWORD],
@@ -221,7 +223,7 @@ describe('new_nas', () => {
 
   it('pins a certificate the user accepts, and keeps the pin', async () => {
     const { callTool } = await setup({
-      answers: [[/Name/, ''], [/Host/, ''], [/Pin this certificate/, 'yes'], [/Choice/, '1'], [/Username/, ''], [/Password/, PASSWORD], CREATE],
+      answers: [[/Name/, ''], [/Host/, ''], [/Pin this certificate/, 'yes'], [/Choice/, '1'], [/Choice/, '1'], [/Username/, ''], [/Password/, PASSWORD], CREATE],
       deps: { readCertificate: presented(false) },
     });
     const { result, text } = await callTool();
@@ -232,7 +234,7 @@ describe('new_nas', () => {
 
   it('adds a system with a pasted key, which the model never sees', async () => {
     const { callTool, open, factory } = await setup({
-      answers: [[/Name/, 'pasted'], [/Host/, 'a.local, b.local'], [/Choice/, '2'], [/Username/, 'alice'], [/API key/, PASTED]],
+      answers: [[/Name/, 'pasted'], [/Host/, 'a.local, b.local'], [/Choice/, '1'], [/Choice/, '2'], [/Username/, 'alice'], [/API key/, PASTED]],
     });
     const { result, text } = await callTool({});
     expect(result.isError).toBeUndefined();
@@ -246,6 +248,25 @@ describe('new_nas', () => {
       username: 'alice',
       apiKey: PASTED,
     });
+  });
+
+  it('names a variable for the key in the config, showing a created key only on the page', async () => {
+    const { callTool, registry, config, factory, audit } = await setup({
+      answers: [[/Name/, ''], [/Host/, ''], [/Choice/, '2'], [/Environment variable name/, 'NAS2_KEY'], [/Choice/, '1'], [/Username/, 'bob'], [/Password/, PASSWORD], CREATE],
+    });
+    const { result, text, page } = await callTool();
+    expect(result.isError).toBeUndefined();
+    expect(text).toContain('names the environment variable NAS2_KEY for its key');
+    expect(text).not.toContain(NEW_KEY);
+    expect(JSON.stringify(audit)).not.toContain(NEW_KEY);
+    expect(page?.html).toContain(NEW_KEY);
+    expect(page?.html).toContain('as NAS2_KEY');
+    expect(onDisk().systems[1]).toEqual({ name: 'nas2', host: 'nas2.local', username: 'bob', apiKeyEnv: 'NAS2_KEY' });
+    expect(readFileSync(path, 'utf8')).not.toContain(NEW_KEY);
+    // Connected now with the key enrollment holds, though NAS2_KEY is unset here.
+    expect(factory).toHaveBeenLastCalledWith(expect.objectContaining({ name: 'nas2', apiKey: NEW_KEY }));
+    expect(registry.names()).toEqual(['old', 'nas2']);
+    expect(config.systems[1]).toMatchObject({ apiKeyEnv: 'NAS2_KEY', apiKey: NEW_KEY });
   });
 
   it('rejects a name the server or the config file already has', async () => {
@@ -341,7 +362,7 @@ describe('new_nas', () => {
   it('refuses a pin that conflicts with one the config has, deleting the key', async () => {
     writeFileSync(path, JSON.stringify({ systems: [{ ...EXISTING.systems[0], host: 'nas2.local', tlsFingerprint: OTHER_FINGERPRINT }] }));
     const { callTool, call } = await setup({
-      answers: [[/Name/, ''], [/Host/, ''], [/Pin this/, 'yes'], [/Choice/, '1'], [/Username/, ''], [/Password/, PASSWORD], CREATE],
+      answers: [[/Name/, ''], [/Host/, ''], [/Pin this/, 'yes'], [/Choice/, '1'], [/Choice/, '1'], [/Username/, ''], [/Password/, PASSWORD], CREATE],
       deps: { readCertificate: presented(false) },
     });
     const { text } = await callTool();

@@ -189,6 +189,8 @@ export async function runInit(options: InitOptions): Promise<boolean> {
     write(`Creating ${options.path}\n\n`);
 
     const entries: SystemEntry[] = [];
+    // Each entry's key, held here whether or not the entry holds it.
+    const keys: string[] = [];
     // Systems with neither a trusted certificate nor a pin.
     const unverified: string[] = [];
     do {
@@ -197,6 +199,7 @@ export async function runInit(options: InitOptions): Promise<boolean> {
         { write, ask, confirm },
         {
           taken: (name) => entries.some((entry) => entry.name === name),
+          keyEnvTaken: (name) => entries.some((entry) => entry.apiKeyEnv === name),
           ...(entries.length === 0 ? { defaultName: 'truenas' } : {}),
           readCertificate: options.readCertificate,
           clientFactory: options.clientFactory,
@@ -207,6 +210,7 @@ export async function runInit(options: InitOptions): Promise<boolean> {
         },
       );
       entries.push(enrolled.entry);
+      keys.push(enrolled.apiKey);
       if (enrolled.unverified) {
         unverified.push(enrolled.entry.name);
       }
@@ -252,7 +256,9 @@ export async function runInit(options: InitOptions): Promise<boolean> {
       2,
     )}\n`;
     // Through the real parser, so init never writes a config the server refuses.
-    const config = parseConfig(text, options.path);
+    // The variables entries name need not be set here, so the keys come from enrollment.
+    const parsed = parseConfig(text, options.path, false);
+    const config = { ...parsed, systems: parsed.systems.map((system, i) => ({ ...system, apiKey: keys[i] })) };
 
     mkdirSync(dirname(options.path), { recursive: true });
     writeFileSync(options.path, text, { mode: 0o600 });
@@ -261,7 +267,15 @@ export async function runInit(options: InitOptions): Promise<boolean> {
       // writeFileSync's mode only applies on creation; enforce it on overwrite too.
       chmodSync(options.path, 0o600);
     }
-    write(`\nWrote ${options.path} (mode 600 — it contains API keys)\n`);
+    const keyEnvs = entries.flatMap((entry) => (entry.apiKeyEnv === undefined ? [] : [entry.apiKeyEnv]));
+    write(
+      keyEnvs.length === entries.length
+        ? `\nWrote ${options.path} (mode 600)\n`
+        : `\nWrote ${options.path} (mode 600 — it contains API keys)\n`,
+    );
+    if (keyEnvs.length > 0) {
+      write(`The server starts only once its environment sets ${keyEnvs.join(', ')}.\n`);
+    }
 
     if (config.auditLog !== undefined) {
       // The runtime sink fails quietly, so probe the target now as it will write.

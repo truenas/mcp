@@ -2,7 +2,8 @@
  * Adding one system to the config: its name, hosts, certificate pin and
  * credential. The credential is an API key pasted in, or one created on the
  * user's behalf after logging in with their password, which is never stored.
- * Every question goes through the {@link EnrollIo} callbacks, so a runtime
+ * The entry holds the key, or names the environment variable the server reads
+ * it from, in which case the key is never written. Every question goes through the {@link EnrollIo} callbacks, so a runtime
  * tool that adds a system can share these steps with `init`.
  */
 
@@ -16,6 +17,7 @@ import {
 } from '@truenas/mcp-base';
 import { firstValueFrom } from 'rxjs';
 import { askPin, type CertificateReader, type PinStepIo } from '@/certificate';
+import { envNameProblem } from '@/config';
 import { installPins } from '@/pinning';
 import { openPasswordSession, type PasswordSession, type SessionOpener } from '@/password-session';
 
@@ -39,7 +41,9 @@ export interface SystemEntry {
   host?: string;
   hostnames?: string[];
   username: string;
-  apiKey: string;
+  /** Exactly one of the key, or the environment variable the server reads it from. */
+  apiKey?: string;
+  apiKeyEnv?: string;
   tlsFingerprint?: string;
 }
 
@@ -57,6 +61,8 @@ export interface CreatedKey {
 
 export interface Enrolled {
   entry: SystemEntry;
+  /** The key, held in memory to connect now, whether or not the entry holds it. */
+  apiKey: string;
   /** Neither trusted by this machine nor pinned. */
   unverified: boolean;
   created?: CreatedKey;
@@ -65,6 +71,8 @@ export interface Enrolled {
 export interface EnrollOptions {
   /** A name another system already uses. */
   taken(name: string): boolean;
+  /** An environment variable another system's key is already read from. */
+  keyEnvTaken?(name: string): boolean;
   /** The name offered when the answer is empty. */
   defaultName?: string;
   /** The host offered when the answer is empty. */
@@ -179,6 +187,42 @@ async function askPastedKey(io: EnrollIo): Promise<{ username: string; apiKey: s
   const username = await io.ask('  Username the API key belongs to', { def: 'truenas_admin' });
   const apiKey = await io.ask('  API key (input masked)', { secret: true });
   return { username, apiKey };
+}
+
+export function defaultKeyEnv(name: string): string {
+  return `TRUENAS_${name.toUpperCase().replace(/[^A-Z0-9]/g, '_')}_API_KEY`;
+}
+
+/** Where the key is kept: undefined for the config file, else the variable the server reads it from. */
+async function askKeyEnv(io: EnrollIo, name: string, options: EnrollOptions): Promise<string | undefined> {
+  io.write(
+    `  Where should truenas-mcp read the API key for "${name}" from?\n` +
+      '    1  The config file, which holds the key\n' +
+      "    2  An environment variable the config names; the key is not written to disk\n",
+  );
+  const choice = await io.ask('  Choice', {
+    def: '1',
+    validate: (value) => (value === '1' || value === '2' ? undefined : 'Answer 1 or 2'),
+  });
+  if (choice === '1') {
+    return undefined;
+  }
+  return io.ask('  Environment variable name', {
+    def: defaultKeyEnv(name),
+    validate: (value) =>
+      envNameProblem(value) ??
+      (options.keyEnvTaken?.(value) === true ? `Another system's key is already read from ${value}` : undefined),
+  });
+}
+
+/** Where the user puts the key, which the config only names. A pasted key is not echoed. */
+function keyEnvNotice(keyEnv: string, minted: string | undefined): string {
+  const where =
+    `in the truenas-mcp server's environment as ${keyEnv}, from your vault,\n` +
+    "  not in your shell's or an agent's, where a model could print it.";
+  return minted === undefined
+    ? `  Put the key you pasted ${where}\n`
+    : `  Put this key ${where}\n  It is shown only this once and is not written to disk:\n\n    ${minted}\n\n`;
 }
 
 async function choosePasswordPath(io: EnrollIo, name: string): Promise<boolean> {
@@ -298,16 +342,24 @@ function keyOf(answer: unknown, name: string): { id: number; key: string; keyhas
   return { id, key, ...(typeof keyhash === 'string' ? { keyhash } : {}) };
 }
 
-function keyNotice(system: string, plan: { name: string; replace?: number }, username: string): string {
+function keyNotice(
+  system: string,
+  plan: { name: string; replace?: number },
+  username: string,
+  keyEnv: string | undefined,
+): string {
   const what =
     plan.replace === undefined
       ? `An API key named "${plan.name}" will be created on "${system}" on your behalf`
       : `The API key "${plan.name}" on "${system}" will be replaced on your behalf, and its\n` +
         '  current value will stop working';
+  const kept =
+    keyEnv === undefined
+      ? 'It is written to\n  the config file; the password is not.\n'
+      : `It is shown to\n  you once, to keep as ${keyEnv}; neither it nor the password is written.\n`;
   return (
     `  ${what}. It belongs to "${username}" and carries every permission\n` +
-    `  "${username}" has: anyone holding it can do whatever that user can. It is written to\n` +
-    '  the config file; the password is not.\n'
+    `  "${username}" has: anyone holding it can do whatever that user can. ${kept}`
   );
 }
 
@@ -320,6 +372,7 @@ async function mintKey(
   io: EnrollIo,
   target: PinnedSpec,
   options: EnrollOptions,
+  keyEnv: string | undefined,
 ): Promise<{ username: string; apiKey: string; created: CreatedKey } | undefined> {
   const timeoutMs = options.timeoutMs ?? 10_000;
   const secrets: string[] = [];
@@ -339,7 +392,7 @@ async function mintKey(
       username,
       options.keepKeys,
     );
-    io.write(keyNotice(target.name, plan, username));
+    io.write(keyNotice(target.name, plan, username, keyEnv));
     if (!(await io.confirm('  Create the key?', true))) {
       return undefined;
     }
@@ -391,21 +444,26 @@ export async function enrollSystem(io: EnrollIo, options: EnrollOptions): Promis
     apiKey: '',
     ...(pin.kind === 'pinned' ? { tlsFingerprint: pin.fingerprint } : {}),
   };
+  const keyEnv = await askKeyEnv(io, name, options);
   let minted: Awaited<ReturnType<typeof mintKey>>;
   if (pin.kind === 'unverified') {
     io.write('  Logging in with a password needs a pinned or trusted certificate, so paste an API key.\n');
   } else if (await choosePasswordPath(io, name)) {
-    minted = await mintKey(io, target, options);
+    minted = await mintKey(io, target, options, keyEnv);
   }
   const { username, apiKey } = minted ?? (await askPastedKey(io));
+  if (keyEnv !== undefined) {
+    io.write(keyEnvNotice(keyEnv, minted?.apiKey));
+  }
   return {
     entry: {
       name,
       ...(hostnames.length === 1 ? { host: hostnames[0] } : { hostnames }),
       username,
-      apiKey,
+      ...(keyEnv === undefined ? { apiKey } : { apiKeyEnv: keyEnv }),
       ...(target.tlsFingerprint !== undefined ? { tlsFingerprint: target.tlsFingerprint } : {}),
     },
+    apiKey,
     unverified: pin.kind === 'unverified',
     ...(minted ? { created: minted.created } : {}),
   };

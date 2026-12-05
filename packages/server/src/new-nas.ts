@@ -34,7 +34,6 @@ import {
   within,
   type CreatedKey,
   type Enrolled,
-  type SystemEntry,
 } from '@/enrollment';
 import type { SessionOpener } from '@/password-session';
 import { installPins, pinsByHost, type CertificateChangedError } from '@/pinning';
@@ -105,12 +104,14 @@ function suggestion(args: Record<string, unknown>, key: string): string | undefi
   return value === '' ? undefined : value;
 }
 
-function specOf(entry: SystemEntry): ConfiguredSystem {
+/** Connected with the key enrollment holds, since a variable the entry names is not in this process's environment. */
+function specOf({ entry, apiKey }: Enrolled): ConfiguredSystem {
   return {
     name: entry.name,
     hostnames: entry.hostnames ?? [entry.host as string],
     username: entry.username,
-    apiKey: entry.apiKey,
+    apiKey,
+    ...(entry.apiKeyEnv !== undefined ? { apiKeyEnv: entry.apiKeyEnv } : {}),
     ...(entry.tlsFingerprint !== undefined ? { tlsFingerprint: entry.tlsFingerprint } : {}),
   };
 }
@@ -120,8 +121,9 @@ function specOf(entry: SystemEntry): ConfiguredSystem {
  * it, in that order, so a failure leaves neither the file nor the registry
  * changed. Its pin stays installed only once it is registered.
  */
-async function addSystem(entry: SystemEntry, deps: NewNasDeps): Promise<void> {
-  const spec = specOf(entry);
+async function addSystem(enrolled: Enrolled, deps: NewNasDeps): Promise<void> {
+  const { entry } = enrolled;
+  const spec = specOf(enrolled);
   pinsByHost([...deps.config.systems, spec]);
   const pins = await installPins([spec], deps.onRefused);
   const connecting = new SystemRegistry();
@@ -172,9 +174,14 @@ function summary(enrolled: Enrolled, deps: NewNasDeps): string {
     created === undefined
       ? `the API key the user pasted for "${entry.username}"`
       : `a new API key "${created.name}" created for "${entry.username}", which carries that user's permissions`;
+  const keyEnv =
+    entry.apiKeyEnv === undefined
+      ? ''
+      : ` The config file names the environment variable ${entry.apiKeyEnv} for its key rather than ` +
+        "holding it, so the server's environment must set it before the server next starts.";
   return (
     `Added "${entry.name}" (${hosts}) with ${certificate} and ${key}. It is connected now, ` +
-    `and saved to ${deps.configPath}; address it as "${entry.name}" in "systems".`
+    `and saved to ${deps.configPath}; address it as "${entry.name}" in "systems".${keyEnv}`
   );
 }
 
@@ -260,6 +267,7 @@ async function enroll(
       );
     enrolled = await enrollSystem(prompt, {
       taken: (name) => deps.registry.names().includes(name) || onDisk.includes(name),
+      keyEnvTaken: (name) => deps.config.systems.some((system) => system.apiKeyEnv === name),
       ...(defaultName !== undefined ? { defaultName } : {}),
       ...(defaultHost !== undefined ? { defaultHost } : {}),
       requireVerified: true,
@@ -272,7 +280,7 @@ async function enroll(
     if (abandoned()) {
       throw new Error(ABANDONED);
     }
-    await addSystem(enrolled.entry, deps);
+    await addSystem(enrolled, deps);
     const text = summary(enrolled, deps);
     prompt.finish(`✓ ${text} Return to your MCP host.`);
     await server.createElicitationCompletionNotifier(elicitationId)().catch(() => undefined);
