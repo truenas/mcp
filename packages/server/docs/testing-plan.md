@@ -846,6 +846,15 @@ run is unaffected: the key is in the baseline, so it is still there.
 wait, the no-appliance path and when the suite reverts without a system, in
 `yarn test`.
 
+The middleware allows each unauthenticated method, login included, 20 calls
+a minute from one address, and every spec logs in again from the runner's.
+When the suite's own login is refused with EBUSY `Rate Limit Exceeded`,
+`connectAdmin` tries it again every two seconds for up to a minute
+(`tests/truenas/rate-limit.ts`), then fails with the first refusal; any other
+failure fails at once. `rate-limit.spec.ts` checks it in `yarn test`. The
+server's own login under test is not retried: it connects before it serves,
+so a wait there would hold the host's startup.
+
 **The read-only sweep** (`read-only.spec.ts`) calls every tool the session's
 `tools/list` marks `readOnlyHint`, each as its own case named after the tool,
 and ends by printing every one as passed, failed or skipped with the reason.
