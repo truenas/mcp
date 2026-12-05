@@ -215,14 +215,22 @@ async function askKeyEnv(io: EnrollIo, name: string, options: EnrollOptions): Pr
   });
 }
 
-/** Where the user puts the key, which the config only names. A pasted key is not echoed. */
-function keyEnvNotice(keyEnv: string, minted: string | undefined): string {
+/**
+ * Where the user puts a key the entry only names, or '' for a key the entry
+ * holds. A created key is in it, so it is shown only once the system is saved
+ * and the key can no longer be deleted; a pasted key is not echoed.
+ */
+export function keyEnvNotice({ entry, apiKey, created }: Enrolled): string {
+  if (entry.apiKeyEnv === undefined) {
+    return '';
+  }
   const where =
-    `in the truenas-mcp server's environment as ${keyEnv}, from your vault,\n` +
-    "  not in your shell's or an agent's, where a model could print it.";
-  return minted === undefined
-    ? `  Put the key you pasted ${where}\n`
-    : `  Put this key ${where}\n  It is shown only this once and is not written to disk:\n\n    ${minted}\n\n`;
+    `in the truenas-mcp server's environment\n  as ${entry.apiKeyEnv}, from your vault, ` +
+    "not in your shell's or an agent's, where a model could print it.";
+  return created === undefined
+    ? `  Put the key you pasted for "${entry.name}" ${where}\n`
+    : `  Put the key created for "${entry.name}" ${where}\n` +
+        `  It is shown only this once and is not written to disk:\n\n    ${apiKey}\n\n`;
 }
 
 async function choosePasswordPath(io: EnrollIo, name: string): Promise<boolean> {
@@ -356,7 +364,7 @@ function keyNotice(
   const kept =
     keyEnv === undefined
       ? 'It is written to\n  the config file; the password is not.\n'
-      : `It is shown to\n  you once, to keep as ${keyEnv}; neither it nor the password is written.\n`;
+      : `It is shown to\n  you once the system is saved, to keep as ${keyEnv}; neither it nor the password\n  is written.\n`;
   return (
     `  ${what}. It belongs to "${username}" and carries every permission\n` +
     `  "${username}" has: anyone holding it can do whatever that user can. ${kept}`
@@ -452,9 +460,6 @@ export async function enrollSystem(io: EnrollIo, options: EnrollOptions): Promis
     minted = await mintKey(io, target, options, keyEnv);
   }
   const { username, apiKey } = minted ?? (await askPastedKey(io));
-  if (keyEnv !== undefined) {
-    io.write(keyEnvNotice(keyEnv, minted?.apiKey));
-  }
   return {
     entry: {
       name,

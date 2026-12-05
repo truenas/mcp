@@ -63,8 +63,9 @@ For each system, `init` offers two ways to get the API key it needs:
 Before either, `init` asks where the server should read the key from: the
 config file, which then holds it, or an environment variable the config
 names (see [Keeping keys out of the config file](#keeping-keys-out-of-the-config-file)).
-In the second case no key is written to disk: a key `init` created is shown
-once, with the variable to store it under, and a pasted key is not echoed.
+In the second case no key is written to disk: once the config is written, a
+key `init` created is shown once, with the variable to store it under, and a
+pasted key is not echoed.
 
 Or write `~/.config/truenas-mcp/config.json` by hand (point at another path
 with `--config` / `TRUENAS_MCP_CONFIG`):

@@ -375,11 +375,25 @@ describe('init keeping the key in an environment variable', () => {
       systems: [{ name: 'truenas', host: 'nas.local', username: 'truenas_admin', apiKeyEnv: VARIABLE }],
     });
     expect(readFileSync(path, 'utf8')).not.toContain(NEW_KEY);
-    expect(transcript).toContain(`It is shown to\n  you once, to keep as ${VARIABLE}`);
+    expect(transcript).toContain(`It is shown to\n  you once the system is saved, to keep as ${VARIABLE}`);
     expect(transcript.split(NEW_KEY)).toHaveLength(2);
+    expect(transcript.indexOf(NEW_KEY)).toBeGreaterThan(transcript.indexOf(`Wrote ${path}`));
     expect(transcript).toContain(`The server starts only once its environment sets ${VARIABLE}.`);
     expect(transcript).not.toContain('it contains API keys');
     expect(transcript).not.toContain(PASSWORD);
+  });
+
+  it('never shows a created key that is deleted because the config was not written', async () => {
+    const { open } = fakeSession();
+    const { factory, call } = fakeFactory();
+    // As above, then input ends at "Add another system?".
+    const { ok, transcript } = await run(['', 'nas.local', '2', '', '', '', PASSWORD, ''], {
+      openSession: open,
+      clientFactory: factory,
+    });
+    expect(ok).toBe(false);
+    expect(call).toHaveBeenCalledWith('api_key.delete', [7]);
+    expect(transcript).not.toContain(NEW_KEY);
   });
 
   it('never echoes a pasted key, and verifies with it though the variable is unset here', async () => {
@@ -397,7 +411,7 @@ describe('init keeping the key in an environment variable', () => {
     });
     expect(readFileSync(path, 'utf8')).not.toContain('pasted-key');
     expect(transcript).not.toContain('pasted-key');
-    expect(transcript).toContain("Put the key you pasted in the truenas-mcp server's environment as NAS1_API_KEY");
+    expect(transcript).toContain(`Put the key you pasted for "truenas" in the truenas-mcp server's environment\n  as NAS1_API_KEY`);
     expect(factory).toHaveBeenCalledWith(expect.objectContaining({ apiKey: 'pasted-key' }));
     expect(transcript).toContain('✓ Connected and authenticated: truenas');
   });

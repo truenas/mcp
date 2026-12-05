@@ -269,6 +269,20 @@ describe('new_nas', () => {
     expect(config.systems[1]).toMatchObject({ apiKeyEnv: 'NAS2_KEY', apiKey: NEW_KEY });
   });
 
+  it('never shows a created key that is deleted because the system could not be added', async () => {
+    const { factory, call } = fakeFactory({ 2: () => Promise.reject(new Error('connection refused')) });
+    const { callTool } = await setup({
+      answers: [[/Name/, ''], [/Host/, ''], [/Choice/, '2'], [/Environment variable name/, ''], [/Choice/, '1'], [/Username/, 'bob'], [/Password/, PASSWORD], CREATE],
+      deps: { clientFactory: factory },
+    });
+    const { result, page } = await callTool();
+    expect(result.isError).toBe(true);
+    expect(call).toHaveBeenCalledWith('api_key.delete', [7]);
+    expect(page?.html).toContain('✗');
+    expect(page?.html).not.toContain(NEW_KEY);
+    expect(onDisk()).toEqual(EXISTING);
+  });
+
   it('rejects a name the server or the config file already has', async () => {
     const config = { ...EXISTING, systems: [...EXISTING.systems, { name: 'filed', host: 'f.local', username: 'a', apiKey: 'k' }] };
     writeFileSync(path, JSON.stringify(config));

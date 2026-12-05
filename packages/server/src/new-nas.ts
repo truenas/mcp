@@ -31,6 +31,7 @@ import {
 import {
   deleteCreatedKey,
   enrollSystem,
+  keyEnvNotice,
   within,
   type CreatedKey,
   type Enrolled,
@@ -281,6 +282,8 @@ async function enroll(
       throw new Error(ABANDONED);
     }
     await addSystem(enrolled, deps);
+    // On the page only, and only now that a failure no longer deletes the key.
+    prompt.write(keyEnvNotice(enrolled));
     const text = summary(enrolled, deps);
     prompt.finish(`✓ ${text} Return to your MCP host.`);
     await server.createElicitationCompletionNotifier(elicitationId)().catch(() => undefined);

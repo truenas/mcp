@@ -24,8 +24,10 @@ import { applyTlsPolicy, expandTilde, parseConfig } from '@/config';
 import {
   deleteCreatedKey,
   enrollSystem,
+  keyEnvNotice,
   type AskOptions,
   type CreatedKey,
+  type Enrolled,
   type SystemEntry,
 } from '@/enrollment';
 import type { SessionOpener } from '@/password-session';
@@ -188,9 +190,9 @@ export async function runInit(options: InitOptions): Promise<boolean> {
     }
     write(`Creating ${options.path}\n\n`);
 
+    // Each with its key, held here whether or not its entry holds it.
+    const systems: Enrolled[] = [];
     const entries: SystemEntry[] = [];
-    // Each entry's key, held here whether or not the entry holds it.
-    const keys: string[] = [];
     // Systems with neither a trusted certificate nor a pin.
     const unverified: string[] = [];
     do {
@@ -209,8 +211,8 @@ export async function runInit(options: InitOptions): Promise<boolean> {
           timeoutMs: options.verifyTimeoutMs,
         },
       );
+      systems.push(enrolled);
       entries.push(enrolled.entry);
-      keys.push(enrolled.apiKey);
       if (enrolled.unverified) {
         unverified.push(enrolled.entry.name);
       }
@@ -258,7 +260,11 @@ export async function runInit(options: InitOptions): Promise<boolean> {
     // Through the real parser, so init never writes a config the server refuses.
     // The variables entries name need not be set here, so the keys come from enrollment.
     const parsed = parseConfig(text, options.path, false);
-    const config = { ...parsed, systems: parsed.systems.map((system, i) => ({ ...system, apiKey: keys[i] })) };
+    const keys = new Map(systems.map((enrolled) => [enrolled.entry.name, enrolled.apiKey]));
+    const config = {
+      ...parsed,
+      systems: parsed.systems.map((system) => ({ ...system, apiKey: keys.get(system.name) ?? system.apiKey })),
+    };
 
     mkdirSync(dirname(options.path), { recursive: true });
     writeFileSync(options.path, text, { mode: 0o600 });
@@ -274,6 +280,8 @@ export async function runInit(options: InitOptions): Promise<boolean> {
         : `\nWrote ${options.path} (mode 600 — it contains API keys)\n`,
     );
     if (keyEnvs.length > 0) {
+      // Only now, with the config written, is a created key no longer deleted on failure.
+      write(systems.map((enrolled) => keyEnvNotice(enrolled)).join(''));
       write(`The server starts only once its environment sets ${keyEnvs.join(', ')}.\n`);
     }
 
