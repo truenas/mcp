@@ -58,6 +58,9 @@ export async function runServer(config: ServerConfig, options: RunServerOptions)
     }
   };
   const pins = await installPins(config.systems, onRefused);
+  for (const system of config.systems.filter((entry) => entry.allowSelfSigned === true)) {
+    console.error(`Note: "${system.name}" accepts any TLS certificate ("allowSelfSigned")`);
+  }
   const registry = new SystemRegistry();
   const unavailable = await connectAvailableSystems(
     registry,

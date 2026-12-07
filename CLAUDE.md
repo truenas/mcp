@@ -190,7 +190,9 @@ Inspector), `test:hosts` and `test:claude-truenas`.
   `server.connect` with no `await` between them.
 - **A system's `tlsFingerprint` pins its certificate, and its
   `allowSelfSigned` accepts any** (`pinning.ts`); a config setting both on one
-  system fails, and a system with neither is verified as usual. Node's fetch and
+  system fails, as does one where an `allowSelfSigned` system shares a
+  `host:port` with a system that sets neither, and a system with neither is
+  verified as usual. Node's fetch and
   WebSocket take no per-connection TLS options, so these checks go in front
   of undici's global dispatcher, which every connection the process makes
   passes through: an HTTPS request to a checked `host:port` goes to a
@@ -201,14 +203,18 @@ Inspector), `test:hosts` and `test:claude-truenas`.
   own over `run.ts`'s), the checked dispatcher is one too, from the same
   environment, so a checked host goes through the proxy in a CONNECT tunnel,
   checked inside it. Any dispatcher but that and a plain `Agent` is refused,
-  since the checks could not follow it.
+  since the checks could not follow it, and so is a proxy whose URL is not
+  `http:` or `https:` (`usesEnvProxy`): undici dials a SOCKS proxy's tunnel
+  itself, past the connector that applies the check.
   Nothing sets `NODE_TLS_REJECT_UNAUTHORIZED`; a top-level `allowSelfSigned`
   fails the config. undici is a dependency of the server alone, imported only
-  when some system has a check of its own;
+  when some system has a check of its own, or to read a certificate through
+  the proxy;
   `tests/helpers/connect-proxy.ts` is a CONNECT proxy for the specs.
   The client reports a refused connection as a bare network error, so
   `PinGuard.wrap` puts the pin's own message back as the connect failure.
-  `init` reads each system's certificate (`certificate.ts`) and offers the
+  `init` reads each system's certificate (`certificate.ts`), through the
+  environment's proxy where the checks would go through it, and offers the
   pin; `tests/fixtures/tls/` holds two self-signed test certificates and
   `tests/helpers/tls-server.ts` serves them.
 - **`runServer` never restores the checks it installs**, so a test that

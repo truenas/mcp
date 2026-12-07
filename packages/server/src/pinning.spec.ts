@@ -86,6 +86,13 @@ describe('pinsByHost', () => {
       pinsByHost([system('a', ['nas'], A), { ...system('b', ['nas']), allowSelfSigned: true }]),
     ).toThrow('"a" and "b" check the certificate of nas:443 differently');
   });
+
+  it('refuses one host allowed any certificate by one system and verified by another', () => {
+    expect(() =>
+      pinsByHost([{ ...system('a', ['nas']), allowSelfSigned: true }, system('b', ['nas:443', 'not a host'])]),
+    ).toThrow('"a" sets "allowSelfSigned" for nas:443, which "b" reaches with its certificate verified');
+    expect(pinsByHost([system('a', ['nas'], A), system('b', ['nas'])]).size).toBe(1);
+  });
 });
 
 describe('installPins', () => {
@@ -301,6 +308,26 @@ describe('installPins', () => {
           'they dial directly, or through the proxy Node sets up from the environment with ' +
           'NODE_USE_ENV_PROXY=1 or --use-env-proxy, and through no other',
       );
+      expect(getGlobalDispatcher()).toBe(environment);
+    });
+
+    // undici dials a SOCKS proxy's tunnel past the checking connector, so a pin would accept anything.
+    it.each([
+      ['HTTPS_PROXY', 'socks5://127.0.0.1:1080', '"socks5://…"'],
+      ['https_proxy', 'socks://user:secret@127.0.0.1:1080', '"socks://…"'],
+      ['HTTP_PROXY', 'socks5h://127.0.0.1:1080', '"socks5h://…"'],
+      ['HTTPS_PROXY', 'not a url', 'set'],
+    ])('refuses a pin through %s=%s, which is not an HTTP(S) proxy', async (name, url, named) => {
+      for (const variable of ['https_proxy', 'HTTPS_PROXY', 'http_proxy', 'HTTP_PROXY']) {
+        vi.stubEnv(variable, undefined);
+      }
+      vi.stubEnv(name, url);
+      const failure = await installPins(pinned(B)).catch((error: unknown) => error);
+      expect((failure as Error).message).toBe(
+        `The certificate checks cannot go through the proxy ${named} in HTTPS_PROXY or HTTP_PROXY: ` +
+          'they tunnel only through an http:// or https:// proxy',
+      );
+      expect((failure as Error).message).not.toContain('secret');
       expect(getGlobalDispatcher()).toBe(environment);
     });
   });

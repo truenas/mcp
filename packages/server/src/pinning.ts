@@ -11,12 +11,11 @@
  * dispatcher in front of the global one sends each HTTPS request to a host
  * and port with a check of its own to an undici dispatcher that applies it,
  * and every other request on to the dispatcher that was there before. Where
- * that one, or the one beneath earlier checks, is the proxy
- * NODE_USE_ENV_PROXY sets up, the checked hosts go
- * through the same proxy: a CONNECT tunnel, with the check applied to the
- * system's certificate inside it and the proxy's own verified as usual. Any
- * other dispatcher beneath, which the checks could not follow, is refused.
- * undici is imported only when some system has a check of its own.
+ * that one, or the one beneath earlier checks, is the proxy NODE_USE_ENV_PROXY
+ * sets up, the checked hosts go through it in a CONNECT tunnel, checked inside
+ * it, and the proxy's own certificate is verified as usual. Any other
+ * dispatcher beneath, or a proxy that is not HTTP(S), is refused, since the
+ * checks could not follow it. undici is imported only when needed.
  */
 
 import type { TLSSocket } from 'node:tls';
@@ -106,9 +105,30 @@ function pinOf(system: PinnedSystem): Pin | undefined {
 
 /**
  * The checks by `host:port`. Throws where two systems check one host and port
- * differently, since a connection could satisfy only one of them.
+ * differently, since a connection could satisfy only one of them, and where
+ * one accepts any certificate for a host and port another verifies, since the
+ * check covers every connection to it.
  */
 export function pinsByHost(systems: readonly PinnedSystem[]): Map<string, Pin> {
+  const pins = checksByHost(systems);
+  for (const system of systems) {
+    if (pinOf(system) !== undefined) {
+      continue;
+    }
+    for (const host of system.hostnames.filter((name) => URL.canParse(`https://${name}`))) {
+      const other = pins.get(hostKey(host));
+      if (other !== undefined && other.fingerprint === undefined) {
+        throw new Error(
+          `"${other.system}" sets "allowSelfSigned" for ${hostKey(host)}, which "${system.name}" ` +
+            'reaches with its certificate verified; set it on both or on neither',
+        );
+      }
+    }
+  }
+  return pins;
+}
+
+function checksByHost(systems: readonly PinnedSystem[]): Map<string, Pin> {
   const pins = new Map<string, Pin>();
   for (const system of systems) {
     const pin = pinOf(system);
@@ -161,6 +181,32 @@ function nodeUsesEnvProxy(): boolean {
   return process.env['NODE_USE_ENV_PROXY'] === '1' || flags.includes('--use-env-proxy');
 }
 
+/** The proxy undici's `EnvHttpProxyAgent` sends HTTPS requests to, read as it reads it. */
+function envHttpsProxy(): string | undefined {
+  const env = process.env;
+  return (env['https_proxy'] ?? env['HTTPS_PROXY']) || (env['http_proxy'] ?? env['HTTP_PROXY']) || undefined;
+}
+
+/**
+ * Whether HTTPS requests go through the proxy Node's environment names. Throws
+ * where that proxy is not an HTTP(S) one: undici dials a SOCKS proxy's tunnel
+ * itself, past the connector that checks the certificate inside it.
+ */
+export function usesEnvProxy(): boolean {
+  if (!nodeUsesEnvProxy()) {
+    return false;
+  }
+  const proxy = envHttpsProxy();
+  const scheme = proxy !== undefined && URL.canParse(proxy) ? new URL(proxy).protocol : undefined;
+  if (proxy !== undefined && scheme !== 'http:' && scheme !== 'https:') {
+    throw new Error(
+      `The certificate checks cannot go through the proxy ${scheme === undefined ? 'set' : `"${scheme}//…"`} ` +
+        'in HTTPS_PROXY or HTTP_PROXY: they tunnel only through an http:// or https:// proxy',
+    );
+  }
+  return true;
+}
+
 /**
  * Whether checked hosts go through the proxy, judged from the dispatcher the
  * rest of the process ends on. Node's dispatchers are not this undici's
@@ -174,7 +220,7 @@ function throughProxy(base: DispatcherType): boolean {
   if (kind === 'Agent') {
     return false;
   }
-  if (kind === 'EnvHttpProxyAgent' && nodeUsesEnvProxy()) {
+  if (kind === 'EnvHttpProxyAgent' && usesEnvProxy()) {
     return true;
   }
   throw new Error(

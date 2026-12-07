@@ -4,8 +4,9 @@
  */
 
 import { isIP } from 'node:net';
-import { checkServerIdentity, connect } from 'node:tls';
-import { hostKey } from '@/pinning';
+import { checkServerIdentity, connect, type TLSSocket } from 'node:tls';
+import type { buildConnector as BuildConnector } from 'undici';
+import { hostKey, usesEnvProxy } from '@/pinning';
 
 export interface PresentedCertificate {
   /** SHA-256, as `AB:CD:…`. */
@@ -24,11 +25,38 @@ function names(fields: Record<string, unknown> | undefined): string {
   return typeof cn === 'string' ? cn : Array.isArray(cn) ? cn.join(', ') : '(no common name)';
 }
 
-/** Opens a TLS connection to `host` (`name[:port]`) and reads what it presents, trusted or not. */
+/** What a connected socket presents; throws where it presents nothing. */
+function presentedBy(socket: TLSSocket, hostname: string): PresentedCertificate {
+  const cert = socket.getPeerCertificate();
+  if (typeof cert.fingerprint256 !== 'string') {
+    throw new Error('it presented no certificate');
+  }
+  return {
+    fingerprint: cert.fingerprint256,
+    subject: names(cert.subject as Record<string, unknown> | undefined),
+    issuer: names(cert.issuer as Record<string, unknown> | undefined),
+    validTo: cert.valid_to,
+    trusted: socket.authorized && checkServerIdentity(hostname, cert) === undefined,
+  };
+}
+
+/**
+ * Opens a TLS connection to `host` (`name[:port]`) and reads what it presents,
+ * trusted or not, through the proxy the server's own connections would take.
+ */
 export function readCertificate(host: string, timeoutMs = 10_000): Promise<PresentedCertificate> {
   const key = hostKey(host);
   const at = key.lastIndexOf(':');
   const hostname = key.slice(0, at);
+  let proxied: boolean;
+  try {
+    proxied = usesEnvProxy();
+  } catch (error) {
+    return Promise.reject(error as Error);
+  }
+  if (proxied) {
+    return readThroughProxy(host, hostname, timeoutMs);
+  }
   return new Promise((resolve, reject) => {
     const socket = connect({
       host: hostname,
@@ -41,21 +69,68 @@ export function readCertificate(host: string, timeoutMs = 10_000): Promise<Prese
     });
     socket.once('error', reject);
     socket.once('secureConnect', () => {
-      const cert = socket.getPeerCertificate();
       socket.end();
-      if (typeof cert.fingerprint256 !== 'string') {
-        reject(new Error('it presented no certificate'));
-        return;
+      try {
+        resolve(presentedBy(socket, hostname));
+      } catch (error) {
+        reject(error as Error);
       }
-      resolve({
-        fingerprint: cert.fingerprint256,
-        subject: names(cert.subject as Record<string, unknown> | undefined),
-        issuer: names(cert.issuer as Record<string, unknown> | undefined),
-        validTo: cert.valid_to,
-        trusted: socket.authorized && checkServerIdentity(hostname, cert) === undefined,
-      });
     });
   });
+}
+
+/**
+ * Reads the certificate with an undici `EnvHttpProxyAgent`, which tunnels to
+ * the host as the checks in `pinning.ts` do, or dials it where NO_PROXY says.
+ * The connector reads the socket and closes it, so no request is sent.
+ */
+async function readThroughProxy(
+  host: string,
+  hostname: string,
+  timeoutMs: number,
+): Promise<PresentedCertificate> {
+  const { EnvHttpProxyAgent, Pool, buildConnector } = await import('undici');
+  const unchecked = { rejectUnauthorized: false, maxCachedSessions: 0, timeout: timeoutMs };
+  let presented: PresentedCertificate | undefined;
+  const agent = new EnvHttpProxyAgent({
+    connect: buildConnector(unchecked),
+    requestTls: unchecked,
+    factory: (origin: string | URL, poolOptions: { connect?: unknown }) =>
+      new Pool(origin, {
+        ...poolOptions,
+        connect: (options, callback) => {
+          (poolOptions.connect as BuildConnector.connector)(options, (error, socket) => {
+            if (error !== null) {
+              callback(error, null);
+              return;
+            }
+            try {
+              presented = presentedBy(socket as TLSSocket, hostname);
+              callback(new Error('certificate read'), null);
+            } catch (failure) {
+              callback(failure as Error, null);
+            } finally {
+              socket.destroy();
+            }
+          });
+        },
+      }),
+  });
+  try {
+    await agent.request({ origin: `https://${host}`, path: '/', method: 'HEAD' });
+  } catch (error) {
+    if (presented === undefined) {
+      throw (error as Error).name === 'ConnectTimeoutError'
+        ? new Error(`no TLS answer within ${timeoutMs / 1000}s`)
+        : error;
+    }
+  } finally {
+    await agent.destroy();
+  }
+  if (presented === undefined) {
+    throw new Error('the connection carried no TLS');
+  }
+  return presented;
 }
 
 export interface PinStepIo {

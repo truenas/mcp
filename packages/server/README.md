@@ -109,14 +109,20 @@ with `--config` / `TRUENAS_MCP_CONFIG`):
   (`NODE_USE_ENV_PROXY=1` or `--use-env-proxy`, with `HTTPS_PROXY`), a pinned
   host is reached through it, in a CONNECT tunnel: the pin is checked against
   the system's own certificate inside the tunnel, and the proxy's
-  certificate, if it has one, is verified as usual. A program that embeds the
+  certificate, if it has one, is verified as usual. `init` and `new_nas` read
+  the certificate to pin through the same proxy. Only an `http://` or
+  `https://` proxy is supported: with a SOCKS proxy (`socks5://…`) in
+  `HTTPS_PROXY` or `HTTP_PROXY`, a server with a pinned system fails to start
+  rather than skip the pin. A program that embeds the
   server and sets some other global dispatcher of its own fails to start with
   a pinned system, rather than have the pin bypass its dispatcher.
 - `allowSelfSigned` (optional, per system): accept whatever certificate that
   system's hosts present. It covers only that system — its API socket,
   downloads and consoles — and goes through a proxy as a pin does; every
-  other connection the server makes is still verified. A system cannot set
-  both it and `tlsFingerprint`. `init` asks about it only for a system left without
+  other connection the server makes is still verified, and the server names
+  each such system on stderr at startup. A system cannot set both it and
+  `tlsFingerprint`, nor share a host and port with a system that sets
+  neither. `init` asks about it only for a system left without
   a pin or a trusted certificate; prefer pinning. A system with neither is
   verified as usual, which suits a certificate a CA vouches for. The
   top-level `allowSelfSigned` of older configs, which turned verification
