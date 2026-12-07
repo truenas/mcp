@@ -11,7 +11,7 @@ import {
   loadConfig,
   parseConfig,
   resolveConfigPath,
-  systemNamesInFile,
+  systemsInFile,
   type ServerConfig,
 } from '@/config';
 
@@ -152,8 +152,18 @@ describe('parseConfig', () => {
       /exactly one of "host"/,
     ],
     [
-      'a missing apiKey',
+      'neither apiKey nor apiKeyEnv',
       JSON.stringify({ systems: [{ name: 'a', host: 'h', username: 'admin' }] }),
+      /systems\[0\] must have exactly one of "apiKey" \(the key\) or "apiKeyEnv"/,
+    ],
+    [
+      'both apiKey and apiKeyEnv',
+      JSON.stringify({ systems: [{ ...system, apiKeyEnv: 'NAS_KEY' }] }),
+      /systems\[0\] must have exactly one of "apiKey" \(the key\) or "apiKeyEnv"/,
+    ],
+    [
+      'an empty apiKey',
+      JSON.stringify({ systems: [{ ...system, apiKey: '' }] }),
       /apiKey must be a non-empty string/,
     ],
     [
@@ -207,6 +217,68 @@ describe('parseConfig', () => {
 
   it('prefixes errors with the source label', () => {
     expect(() => parseConfig('{}', '/etc/tn.json')).toThrow(/^\/etc\/tn\.json/);
+  });
+});
+
+describe('parseConfig — apiKeyEnv', () => {
+  const fromEnv = { name: 'b', host: 'b.local', username: 'admin', apiKeyEnv: 'NAS_B_KEY' };
+  const text = JSON.stringify({ systems: [system, fromEnv] });
+
+  it('reads the key from the variable the entry names, beside a key the file holds', () => {
+    const config = parseConfig(text, 'config', { NAS_B_KEY: 's3cret-b' });
+    expect(config.systems).toEqual([
+      { name: 'a', hostnames: ['a.local'], username: 'admin', apiKey: 'k' },
+      { name: 'b', hostnames: ['b.local'], username: 'admin', apiKey: 's3cret-b', apiKeyEnv: 'NAS_B_KEY' },
+    ]);
+  });
+
+  it('reads the process environment by default', () => {
+    vi.stubEnv('NAS_B_KEY', 'from-process');
+    try {
+      expect(parseConfig(text).systems[1]?.apiKey).toBe('from-process');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.each([
+    ['unset', {}],
+    ['empty', { NAS_B_KEY: '' }],
+  ])('refuses a variable that is %s, naming the system and the variable', (_case, env) => {
+    expect(() => parseConfig(text, '/etc/tn.json', env)).toThrow(
+      '/etc/tn.json: systems[1]: the API key of "b" is read from the environment variable NAS_B_KEY, ' +
+        "which is unset or empty — set it in the server's environment",
+    );
+  });
+
+  it('refuses a value no variable can be named, without quoting it', () => {
+    const key = '1-AbCdEf0123456789';
+    const bad = JSON.stringify({ systems: [{ ...fromEnv, apiKeyEnv: key }] });
+    let message = '';
+    try {
+      parseConfig(bad, 'config', {});
+    } catch (error) {
+      message = (error as Error).message;
+    }
+    expect(message).toMatch(/systems\[0\]\.apiKeyEnv must be an environment variable name/);
+    expect(message).not.toContain(key);
+  });
+
+  it('is read by a server that starts no process, so no child inherits a key variable', () => {
+    const src = new URL('.', import.meta.url);
+    const sources = readdirSync(src, { recursive: true, encoding: 'utf8' }).filter(
+      (name) => name.endsWith('.ts') && !name.endsWith('.spec.ts'),
+    );
+    expect(sources).toContain('run.ts');
+    for (const name of sources) {
+      expect(readFileSync(new URL(name, src), 'utf8'), name).not.toMatch(
+        /child_process|worker_threads|node:cluster|['"]cluster['"]/,
+      );
+    }
+  });
+
+  it('checks only the shape, connecting nothing, when given no environment', () => {
+    expect(parseConfig(text, 'config', false).systems[1]).toMatchObject({ apiKey: '', apiKeyEnv: 'NAS_B_KEY' });
   });
 });
 
@@ -274,6 +346,15 @@ describe('loadConfig', () => {
     expect(loadConfig(path).systems).toHaveLength(1);
   });
 
+  it('reads apiKeyEnv from the environment it is given', () => {
+    dir = mkdtempSync(join(tmpdir(), 'tnmcp-'));
+    const path = join(dir, 'config.json');
+    const entry = { name: 'a', host: 'a.local', username: 'admin', apiKeyEnv: 'NAS_A_KEY' };
+    writeFileSync(path, JSON.stringify({ systems: [entry] }), { mode: 0o600 });
+    expect(loadConfig(path, { NAS_A_KEY: 'k-env' }).systems[0]?.apiKey).toBe('k-env');
+    expect(() => loadConfig(path, {})).toThrow(/environment variable NAS_A_KEY, which is unset/);
+  });
+
   it('explains a missing file', () => {
     dir = mkdtempSync(join(tmpdir(), 'tnmcp-'));
     expect(() => loadConfig(join(dir, 'nope.json'))).toThrow(/Config file not found at .*nope\.json/);
@@ -317,18 +398,25 @@ describe('appendSystemToFile', () => {
 
   it('adds the system after the others, keeping every other key, mode 600', () => {
     const path = file({ systems: [system], auditLog: '/tmp/a.jsonl', readOnly: false });
-    expect(systemNamesInFile(path)).toEqual(['a']);
+    expect(systemsInFile(path).names).toEqual(['a']);
     appendSystemToFile(path, added);
     expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({
       systems: [system, added],
       auditLog: '/tmp/a.jsonl',
       readOnly: false,
     });
-    expect(systemNamesInFile(path)).toEqual(['a', 'b']);
+    expect(systemsInFile(path).names).toEqual(['a', 'b']);
     if (process.platform !== 'win32') {
       expect(statSync(path).mode & 0o777).toBe(0o600);
     }
     expect(readdirSync(dir)).toEqual(['config.json']);
+  });
+
+  it('adds a system whose key is in a variable this process does not have', () => {
+    const path = file({ systems: [system] });
+    const fromEnv = { name: 'b', host: 'b.local', username: 'admin', apiKeyEnv: 'UNSET_HERE_KEY' };
+    appendSystemToFile(path, fromEnv);
+    expect(systemsInFile(path).names).toEqual(['a', 'b']);
   });
 
   it('writes the file a symlink points at, leaving the link', () => {
@@ -337,7 +425,7 @@ describe('appendSystemToFile', () => {
     const link = join(dir, 'link.json');
     symlinkSync(target, link);
     appendSystemToFile(link, added);
-    expect(systemNamesInFile(target)).toEqual(['a', 'b']);
+    expect(systemsInFile(target).names).toEqual(['a', 'b']);
     expect(readFileSync(link, 'utf8')).toBe(readFileSync(target, 'utf8'));
   });
 
@@ -371,6 +459,6 @@ describe('appendSystemToFile', () => {
       chmodSync(dir, 0o700);
     }
     expect(readdirSync(dir)).toEqual(['config.json']);
-    expect(systemNamesInFile(path)).toEqual(['a']);
+    expect(systemsInFile(path).names).toEqual(['a']);
   });
 });

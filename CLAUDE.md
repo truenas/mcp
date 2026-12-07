@@ -254,9 +254,18 @@ Inspector), `test:hosts` and `test:claude-truenas`.
   serves the rest and answers calls aimed at it with the reason. A later call
   aimed at it, or at a system whose connection dropped, tries to connect it
   again first (the base's `SystemRegistry.reconnect`).
-- **The config file holds API keys.** No key may reach a log, a tool result,
-  an audit event or an error message; the server warns when the file is not
-  `chmod 600`. `init` can create a key from the user's password
+- **The config file holds API keys**, or names for each system the
+  environment variable (`apiKeyEnv`) the server reads its key from at
+  startup; `parseConfig` takes the environment, or `false` where only the
+  file's shape matters, as when `init` and `new_nas` write a variable this
+  process lacks. No key, from either source, may reach a log, a tool result,
+  an audit event or an error message, and an error about an `apiKeyEnv` that
+  is not a valid name never quotes it, since it may be a key. A key `init`
+  creates for a variable is shown once the config is written; one `new_nas`
+  creates is shown on its page, which saves the system only once the user
+  says they stored it. The server starts no child process, so none inherits
+  a key variable; `config.spec.ts` checks the sources for one. It warns when
+  the file is not `chmod 600`. `init` can create a key from the user's password
   (`enrollment.ts`): only over a pinned or trusted certificate, never storing
   or printing the password, and deleting the key again when the config is
   not written. Every file the server writes (the config from `init` and

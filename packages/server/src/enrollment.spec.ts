@@ -89,9 +89,9 @@ function written(): unknown {
   return JSON.parse(readFileSync(path, 'utf8'));
 }
 
-// Trusted certificate: name, host, choose the password (default), username
-// (default), password, then the key's confirmation.
-const LOGIN = ['', 'nas.local', '', '', PASSWORD];
+// Trusted certificate: name, host, the key in the file (default), choose the
+// password (default), username (default), password, then the key's confirmation.
+const LOGIN = ['', 'nas.local', '', '', '', PASSWORD];
 // No more systems, not read-only, no audit log, skip verification.
 const REST = ['n', '', '', 'n'];
 
@@ -121,7 +121,7 @@ describe('init with a password', () => {
     const { open } = fakeSession();
     const { factory } = fakeFactory();
     // name, host, pin (default yes), then as LOGIN.
-    const { ok } = await run(['', 'nas.local', '', '', '', PASSWORD, '', ...REST], {
+    const { ok } = await run(['', 'nas.local', '', '', '', '', PASSWORD, '', ...REST], {
       readCertificate: presented(false),
       openSession: open,
       clientFactory: factory,
@@ -133,9 +133,10 @@ describe('init with a password', () => {
 
   it('offers no password login without a pinned or trusted certificate', async () => {
     const { open } = fakeSession();
-    // name, host, decline the pin, username, key, allow self-signed, no more
+    // name, host, decline the pin, key in the file, username, key, allow
+    // self-signed, no more
     // systems, not read-only, no audit log, skip verification.
-    const { ok, transcript } = await run(['', 'nas.local', 'n', '', 'k', 'y', 'n', '', '', 'n'], {
+    const { ok, transcript } = await run(['', 'nas.local', 'n', '', '', 'k', 'y', 'n', '', '', 'n'], {
       readCertificate: presented(false),
       openSession: open,
     });
@@ -166,7 +167,7 @@ describe('init with a password', () => {
     const { session, open } = fakeSession({ logins: [{ kind: 'refused', retryOtp: false }] });
     const { factory } = fakeFactory();
     const { ok, transcript } = await run(
-      ['', 'nas.local', '', '', 'wrong', '', 'bob', PASSWORD, '', ...REST],
+      ['', 'nas.local', '', '', '', 'wrong', '', 'bob', PASSWORD, '', ...REST],
       { openSession: open, clientFactory: factory },
     );
     expect(ok).toBe(true);
@@ -205,7 +206,7 @@ describe('init with a password', () => {
     expect(written()).toMatchObject({ systems: [{ apiKey: RESET_KEY }] });
   });
 
-  const SECOND = ['nas2', '10.0.0.5', '', '', PASSWORD, ''];
+  const SECOND = ['nas2', '10.0.0.5', '', '', '', PASSWORD, ''];
 
   it('never replaces a key created earlier in the same run, which may be the same system', async () => {
     const { session, open } = fakeSession();
@@ -256,7 +257,7 @@ describe('init with a password', () => {
 
   it('gives up on a system that does not answer, naming it', async () => {
     const open = vi.fn<SessionOpener>(() => new Promise(() => undefined));
-    const { ok, transcript } = await run(['', 'nas.local', '', '', 'pasted', ...REST], {
+    const { ok, transcript } = await run(['', 'nas.local', '', '', '', 'pasted', ...REST], {
       openSession: open,
       verifyTimeoutMs: 50,
     });
@@ -344,7 +345,8 @@ describe('init with a password', () => {
     };
     await answer('Name (how the LLM', '\n');
     await answer('Host (comma-separate', 'nas.local\n');
-    await answer('Choice', '\n');
+    await answer('Where should truenas-mcp read', '\n');
+    await answer('How should truenas-mcp sign in', '\n');
     await answer('Username to log in as', '\n');
     await answer('Password (input masked', `${PASSWORD}\n`);
     await answer('Create the key?', '\n');
@@ -355,6 +357,77 @@ describe('init with a password', () => {
     expect(await done).toBe(true);
     expect(transcript()).toContain('*'.repeat(PASSWORD.length));
     expect(transcript()).not.toContain(PASSWORD);
+  });
+});
+
+describe('init keeping the key in an environment variable', () => {
+  const VARIABLE = 'TRUENAS_TRUENAS_API_KEY';
+
+  it('names the variable in the config, and shows a created key once, never writing it', async () => {
+    const { open } = fakeSession();
+    const { factory } = fakeFactory();
+    // name, host, an environment variable, its default name, then as LOGIN.
+    const { ok, transcript } = await run(['', 'nas.local', '2', '', '', '', PASSWORD, '', ...REST], {
+      openSession: open,
+      clientFactory: factory,
+    });
+    expect(ok).toBe(true);
+    expect(written()).toEqual({
+      systems: [{ name: 'truenas', host: 'nas.local', username: 'truenas_admin', apiKeyEnv: VARIABLE }],
+    });
+    expect(readFileSync(path, 'utf8')).not.toContain(NEW_KEY);
+    expect(transcript).toContain(`It is shown to\n  you once, to keep as ${VARIABLE}`);
+    expect(transcript.split(NEW_KEY)).toHaveLength(2);
+    expect(transcript.indexOf(NEW_KEY)).toBeGreaterThan(transcript.indexOf(`Wrote ${path}`));
+    expect(transcript).toContain(`The server starts only once its environment sets ${VARIABLE}.`);
+    expect(transcript).toContain("never as values in your MCP host's config");
+    expect(transcript).not.toContain('it contains API keys');
+    expect(transcript).not.toContain(PASSWORD);
+  });
+
+  it('never shows a created key that is deleted because the config was not written', async () => {
+    const { open } = fakeSession();
+    const { factory, call } = fakeFactory();
+    // As above, then input ends at "Add another system?".
+    const { ok, transcript } = await run(['', 'nas.local', '2', '', '', '', PASSWORD, ''], {
+      openSession: open,
+      clientFactory: factory,
+    });
+    expect(ok).toBe(false);
+    expect(call).toHaveBeenCalledWith('api_key.delete', [7]);
+    expect(transcript).not.toContain(NEW_KEY);
+  });
+
+  it('never echoes a pasted key, and verifies with it though the variable is unset here', async () => {
+    const close = vi.fn();
+    const factory = vi.fn<ClientFactory>(() => Promise.resolve({ close } as unknown as TrueNasApiClient));
+    // name, host, an environment variable named NAS1_API_KEY, paste a key,
+    // username, key, no more systems, not read-only, no audit log, verify.
+    const { ok, transcript } = await run(
+      ['', 'nas.local', '2', 'NAS1_API_KEY', '2', '', 'pasted-key', 'n', '', '', ''],
+      { clientFactory: factory },
+    );
+    expect(ok).toBe(true);
+    expect(written()).toEqual({
+      systems: [{ name: 'truenas', host: 'nas.local', username: 'truenas_admin', apiKeyEnv: 'NAS1_API_KEY' }],
+    });
+    expect(readFileSync(path, 'utf8')).not.toContain('pasted-key');
+    expect(transcript).not.toContain('pasted-key');
+    expect(transcript).toContain(`Put the key you pasted for "truenas" in the truenas-mcp server's environment\n  as NAS1_API_KEY`);
+    expect(factory).toHaveBeenCalledWith(expect.objectContaining({ apiKey: 'pasted-key' }));
+    expect(transcript).toContain('✓ Connected and authenticated: truenas');
+  });
+
+  it("re-prompts for a name no variable can have, and for another system's variable", async () => {
+    const { ok, transcript } = await run([
+      'nas1', 'a.local', '2', 'NAS-1-KEY', 'NAS_KEY', '2', '', 'k1',
+      'y', 'nas2', 'b.local', '2', 'NAS_KEY', 'NAS2_KEY', '2', '', 'k2',
+      ...REST,
+    ]);
+    expect(ok).toBe(true);
+    expect(transcript).toContain('an environment variable name is letters, digits and "_"');
+    expect(transcript).toContain("Another system's key is already read from NAS_KEY");
+    expect(written()).toMatchObject({ systems: [{ apiKeyEnv: 'NAS_KEY' }, { apiKeyEnv: 'NAS2_KEY' }] });
   });
 });
 

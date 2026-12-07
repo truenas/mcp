@@ -170,15 +170,18 @@ async function setup(options: Setup = {}) {
   return { callTool, registry, config, session, open, factory, call, audit, completed, elicited, client };
 }
 
-// Trusted certificate, the suggested name and host, the password path.
+// Trusted certificate, the suggested name and host, the key in the config
+// file, the password path.
 const LOGIN: Answer[] = [
   [/Name/, ''],
   [/Host/, ''],
+  [/Choice/, '1'],
   [/Choice/, '1'],
   [/Username to log in as/, 'bob'],
   [/Password/, PASSWORD],
 ];
 const CREATE: Answer = [/Create the key\?/, 'yes'];
+const STORED: Answer = [/Have you stored the key/, 'yes'];
 
 function onDisk(): { systems: Record<string, unknown>[] } & Record<string, unknown> {
   return JSON.parse(readFileSync(path, 'utf8')) as { systems: Record<string, unknown>[] };
@@ -221,7 +224,7 @@ describe('new_nas', () => {
 
   it('pins a certificate the user accepts, and keeps the pin', async () => {
     const { callTool } = await setup({
-      answers: [[/Name/, ''], [/Host/, ''], [/Pin this certificate/, 'yes'], [/Choice/, '1'], [/Username/, ''], [/Password/, PASSWORD], CREATE],
+      answers: [[/Name/, ''], [/Host/, ''], [/Pin this certificate/, 'yes'], [/Choice/, '1'], [/Choice/, '1'], [/Username/, ''], [/Password/, PASSWORD], CREATE],
       deps: { readCertificate: presented(false) },
     });
     const { result, text } = await callTool();
@@ -232,7 +235,7 @@ describe('new_nas', () => {
 
   it('adds a system with a pasted key, which the model never sees', async () => {
     const { callTool, open, factory } = await setup({
-      answers: [[/Name/, 'pasted'], [/Host/, 'a.local, b.local'], [/Choice/, '2'], [/Username/, 'alice'], [/API key/, PASTED]],
+      answers: [[/Name/, 'pasted'], [/Host/, 'a.local, b.local'], [/Choice/, '1'], [/Choice/, '2'], [/Username/, 'alice'], [/API key/, PASTED]],
     });
     const { result, text } = await callTool({});
     expect(result.isError).toBeUndefined();
@@ -246,6 +249,78 @@ describe('new_nas', () => {
       username: 'alice',
       apiKey: PASTED,
     });
+  });
+
+  it('names a variable for the key in the config, showing a created key only on the page', async () => {
+    const { callTool, registry, config, factory, audit } = await setup({
+      answers: [
+        [/Name/, ''], [/Host/, ''], [/Choice/, '2'], [/Environment variable name/, 'NAS2_KEY'], [/Choice/, '1'],
+        [/Username/, 'bob'], [/Password/, PASSWORD], CREATE, STORED,
+      ],
+    });
+    const { result, text, page } = await callTool();
+    expect(result.isError).toBeUndefined();
+    expect(text).toContain('names the environment variable NAS2_KEY for its key');
+    expect(text).not.toContain(NEW_KEY);
+    expect(JSON.stringify(audit)).not.toContain(NEW_KEY);
+    expect(page?.html).toContain(NEW_KEY);
+    expect(page?.html).toContain('as NAS2_KEY');
+    // Shown before the system is saved, so a page closed afterwards cannot lose it.
+    expect(page?.html.indexOf(NEW_KEY)).toBeLessThan(page?.html.indexOf('✓ Added') ?? -1);
+    expect(onDisk().systems[1]).toEqual({ name: 'nas2', host: 'nas2.local', username: 'bob', apiKeyEnv: 'NAS2_KEY' });
+    expect(readFileSync(path, 'utf8')).not.toContain(NEW_KEY);
+    // Connected now with the key enrollment holds, though NAS2_KEY is unset here.
+    expect(factory).toHaveBeenLastCalledWith(expect.objectContaining({ name: 'nas2', apiKey: NEW_KEY }));
+    expect(registry.names()).toEqual(['old', 'nas2']);
+    expect(config.systems[1]).toMatchObject({ apiKeyEnv: 'NAS2_KEY', apiKey: NEW_KEY });
+  });
+
+  it('adds nothing and deletes a created key the user has not stored', async () => {
+    const { factory, call } = fakeFactory();
+    const { callTool, registry } = await setup({
+      answers: [
+        [/Name/, ''], [/Host/, ''], [/Choice/, '2'], [/Environment variable name/, ''], [/Choice/, '1'],
+        [/Username/, 'bob'], [/Password/, PASSWORD], CREATE, [/Have you stored the key/, 'no'],
+      ],
+      deps: { clientFactory: factory },
+    });
+    const { result, text } = await callTool();
+    expect(result.isError).toBe(true);
+    expect(text).toContain('The key was not stored as TRUENAS_NAS2_API_KEY; nothing was added.');
+    expect(text).toContain('was deleted');
+    expect(call).toHaveBeenCalledWith('api_key.delete', [7]);
+    expect(registry.names()).toEqual(['old']);
+    expect(onDisk()).toEqual(EXISTING);
+  });
+
+  it('deletes a stored key when the system cannot be added, and says so on the page', async () => {
+    const { factory, call } = fakeFactory({ 2: () => Promise.reject(new Error('connection refused')) });
+    const { callTool } = await setup({
+      answers: [
+        [/Name/, ''], [/Host/, ''], [/Choice/, '2'], [/Environment variable name/, ''], [/Choice/, '1'],
+        [/Username/, 'bob'], [/Password/, PASSWORD], CREATE, STORED,
+      ],
+      deps: { clientFactory: factory },
+    });
+    const { result, text, page } = await callTool();
+    expect(result.isError).toBe(true);
+    expect(text).not.toContain(NEW_KEY);
+    expect(call).toHaveBeenCalledWith('api_key.delete', [7]);
+    expect(page?.html).toContain(`✗`);
+    expect(page?.html).toContain(`The API key "${KEY_NAME}" created for it was deleted.`);
+    expect(onDisk()).toEqual(EXISTING);
+  });
+
+  it('rejects a variable a system added to the config file since startup reads its key from', async () => {
+    const { callTool } = await setup({
+      answers: [[/Name/, ''], [/Host/, ''], [/Choice/, '2'], [/Environment variable name/, 'FILED_KEY'], [/Environment variable name/, 'cancel']],
+    });
+    const config = { ...EXISTING, systems: [...EXISTING.systems, { name: 'filed', host: 'f.local', username: 'a', apiKeyEnv: 'FILED_KEY' }] };
+    writeFileSync(path, JSON.stringify(config));
+    const { result, page } = await callTool();
+    expect(result.isError).toBe(true);
+    expect(page?.html).toContain("Another system's key is already read from FILED_KEY");
+    expect(onDisk()).toEqual(config);
   });
 
   it('rejects a name the server or the config file already has', async () => {
@@ -341,7 +416,7 @@ describe('new_nas', () => {
   it('refuses a pin that conflicts with one the config has, deleting the key', async () => {
     writeFileSync(path, JSON.stringify({ systems: [{ ...EXISTING.systems[0], host: 'nas2.local', tlsFingerprint: OTHER_FINGERPRINT }] }));
     const { callTool, call } = await setup({
-      answers: [[/Name/, ''], [/Host/, ''], [/Pin this/, 'yes'], [/Choice/, '1'], [/Username/, ''], [/Password/, PASSWORD], CREATE],
+      answers: [[/Name/, ''], [/Host/, ''], [/Pin this/, 'yes'], [/Choice/, '1'], [/Choice/, '1'], [/Username/, ''], [/Password/, PASSWORD], CREATE],
       deps: { readCertificate: presented(false) },
     });
     const { text } = await callTool();
@@ -411,6 +486,23 @@ describe('new_nas', () => {
     expect(session.create).toHaveBeenCalled();
     expect(onDisk()).toEqual(EXISTING);
     expect(registry.names()).toEqual(['old']);
+  });
+
+  it('adds nothing, deleting the key, when the host stops waiting on the stored-key question', async () => {
+    const { client, call, registry, elicited } = await setup();
+    const controller = new AbortController();
+    const pending = client.callTool({ name: 'new_nas', arguments: {} }, undefined, { signal: controller.signal });
+    await vi.waitFor(() => expect(elicited).toHaveLength(1));
+    const page = await walk(elicited[0]?.url ?? '', [
+      [/Name/, 'nas2'], [/Host/, 'nas2.local'], [/Choice/, '2'], [/Environment variable name/, ''], [/Choice/, '1'],
+      [/Username/, 'bob'], [/Password/, PASSWORD], CREATE,
+    ]);
+    expect(page.label).toMatch(/Have you stored the key as TRUENAS_NAS2_API_KEY/);
+    controller.abort();
+    await expect(pending).rejects.toThrow();
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith('api_key.delete', [7]));
+    expect(registry.names()).toEqual(['old']);
+    expect(onDisk()).toEqual(EXISTING);
   });
 
   it('asks nothing when the call was cancelled before the page opened', async () => {

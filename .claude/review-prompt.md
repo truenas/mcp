@@ -50,9 +50,12 @@ config file, and local audit sinks. Pay particular attention to:
   token, and safety decisions must never be delegated to the LLM.
 - Protocol hygiene: stdout is the MCP channel — nothing but protocol traffic
   may ever be written to it; all human-facing output goes to stderr.
-- Credential hygiene: the config file holds API keys — file-permission
-  handling matters, and keys must never leak into logs, tool results, audit
-  events, or error messages.
+- Credential hygiene: the config file holds API keys, or names the
+  environment variable (`apiKeyEnv`) each is read from — file-permission
+  handling matters, and keys from either source must never leak into logs,
+  tool results, audit events, or error messages. In `apiKeyEnv` mode no key
+  may be written to disk, and the server must not pass its environment to
+  any process it starts.
 - Error surfacing: tool failures must come back as structured,
   LLM-interpretable `isError` content rather than crashes; startup and CLI
   failures need clear human-readable messages and correct exit codes.
