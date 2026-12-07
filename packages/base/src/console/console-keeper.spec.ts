@@ -231,10 +231,41 @@ describe('keepConsoles', () => {
     expect(kept.state(3)).toBe('KEEPING');
     second.print('after');
     await vi.advanceTimersByTimeAsync(300);
-    const output = await kept.read(3, null, 1024, 0);
+    const output = await kept.read(3, 0, 1024, 0);
     expect(text(output.bytes)).toBe('beforeafter');
     expect(output.gaps).toBe(1);
     expect(attach).toHaveBeenCalledTimes(2);
+  });
+
+  it('reads from the latest attach of an ended console where no cursor is given', async () => {
+    const first = fakeSession();
+    const second = fakeSession();
+    const kept = keptOf(keepConsoles(attacherOf(first, second).inner));
+    await kept.start(3);
+    first.print('old boot');
+    first.end();
+    await vi.advanceTimersByTimeAsync(300);
+    await kept.start(3);
+    second.print('new boot');
+    await vi.advanceTimersByTimeAsync(300);
+    const output = await kept.read(3, null, 1024, 0);
+    expect(text(output.bytes)).toBe('new boot');
+    expect(output).toMatchObject({ start: 8, end: 16, dropped: 0, gaps: 1 });
+  });
+
+  it('reports what the bounded buffer dropped since the latest attach, where no cursor is given', async () => {
+    const first = fakeSession();
+    const second = fakeSession();
+    const kept = keptOf(keepConsoles(attacherOf(first, second).inner));
+    await kept.start(3);
+    first.print('old boot');
+    first.end();
+    await vi.advanceTimersByTimeAsync(300);
+    await kept.start(3);
+    second.print('x'.repeat(KEPT_BYTES + 4));
+    await vi.advanceTimersByTimeAsync(300);
+    const output = await kept.read(3, null, 10, 0);
+    expect(output).toMatchObject({ start: 12, dropped: 4, end: 22 });
   });
 
   it('attaches once for a start already under way or a console already kept', async () => {
