@@ -278,7 +278,7 @@ export interface KeptOutput {
   start: number;
   /** The position after the last byte: the cursor for the next read. */
   end: number;
-  /** Bytes between the cursor asked for and `start` that were dropped as the buffer filled. */
+  /** Bytes between the cursor asked for (or the latest attach) and `start` that were dropped as the buffer filled. */
   dropped: number;
   /** Bytes kept past `end` that `maxBytes` left out. */
   remaining: number;
@@ -297,11 +297,14 @@ export interface KeptConsoles {
   state(vmId: number): KeptState;
   /**
    * Starts keeping VM `vmId`'s console, resolved once attached; an ended one is
-   * attached again, its output kept. Rejects as `attach` does.
+   * attached again, its output kept and a read with no cursor starting at the
+   * new attach. Rejects as `attach` does.
    */
   start(vmId: number): Promise<void>;
   /**
-   * What is kept from `from` on, or from the oldest kept byte where it is null.
+   * What is kept from `from` on or, where it is null, from where the latest
+   * attach began: the start of keeping, or the re-attach after the console
+   * ended. Output dropped since then counts as `dropped`.
    * Answers at once where anything is kept past it; otherwise waits up to
    * `waitMs`, ending early at `maxBytes` or the console ending. Throws where
    * nothing is kept for the VM or `from` is past what was.

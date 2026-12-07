@@ -530,7 +530,10 @@ families.
   attaches fresh per call. Keeping stops when the console ends (its output
   stays readable, even with the VM stopped), on `keep: false`, or when
   `closeAll` stops every kept console. Positions go on across a stop, so an
-  old cursor reads as dropped output. Whether a kept attach blocks the web
+  old cursor reads as dropped output. A read with no cursor starts where the
+  latest attach began, the keeping's start or its re-attach after the
+  console ended, so an earlier boot's output never reads as the current
+  screen, and what was dropped since then counts as `dropped`. Whether a kept attach blocks the web
   UI's console is not established.
 - `vm_console_write` takes printable `text` and named `keys`
   (`CONSOLE_KEYS` in `vm-console.ts`, xterm's encodings; no Ctrl-], the

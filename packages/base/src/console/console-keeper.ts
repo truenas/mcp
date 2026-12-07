@@ -33,10 +33,6 @@ class KeptBuffer {
     this.last = at;
   }
 
-  get start(): number {
-    return this.first;
-  }
-
   get end(): number {
     return this.last;
   }
@@ -64,8 +60,7 @@ class KeptBuffer {
     if (this.gapsAt.at(-1) !== this.last) this.gapsAt.push(this.last);
   }
 
-  read(from: number | null, maxBytes: number): Omit<KeptOutput, 'ended'> {
-    const asked = from ?? this.first;
+  read(asked: number, maxBytes: number): Omit<KeptOutput, 'ended'> {
     const start = Math.max(asked, this.first);
     const end = Math.min(this.last, start + maxBytes);
     const bytes = new Uint8Array(end - start);
@@ -84,6 +79,8 @@ class KeptBuffer {
 
 interface Keeping {
   buffer: KeptBuffer;
+  /** Where the latest attach began, at the start or again after the console ended: a read with no cursor starts here. */
+  attachedAt: number;
   /** The attach being collected, or null while none is (ended, or stepped aside). */
   session: ConsoleSession | null;
   /** The collect loop over `session`, settled once it stops. */
@@ -233,12 +230,16 @@ export function keepConsoles(inner: VmConsoleAttacher): VmConsoleAttacher {
     }
     const existing = keepings.get(vmId);
     if (existing !== undefined) {
+      // What was kept before belongs to the console's earlier run, such as a boot before the VM stopped.
       existing.buffer.gap();
+      existing.attachedAt = existing.buffer.end;
       keepOn(vmId, existing, session);
       return;
     }
+    const at = stoppedAt.get(vmId) ?? 0;
     const keeping: Keeping = {
-      buffer: new KeptBuffer(stoppedAt.get(vmId) ?? 0),
+      buffer: new KeptBuffer(at),
+      attachedAt: at,
       session: null,
       pumping: Promise.resolve(),
       ended: false,
@@ -274,7 +275,7 @@ export function keepConsoles(inner: VmConsoleAttacher): VmConsoleAttacher {
           `Position ${from} is past the end of what is kept for the console of VM ${vmId}, at position ${keeping.buffer.end}`,
         );
       }
-      const at = from ?? keeping.buffer.start;
+      const at = from ?? keeping.attachedAt;
       if (keeping.buffer.end <= at && !keeping.ended) {
         await new Promise<void>((resolve) => {
           const done = (): void => {
@@ -289,7 +290,7 @@ export function keepConsoles(inner: VmConsoleAttacher): VmConsoleAttacher {
           keeping.listeners.add(check);
         });
       }
-      return { ...keeping.buffer.read(from, maxBytes), ended: keeping.ended };
+      return { ...keeping.buffer.read(at, maxBytes), ended: keeping.ended };
     },
     stop(vmId) {
       stops.set(vmId, (stops.get(vmId) ?? 0) + 1);
