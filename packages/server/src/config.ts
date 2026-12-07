@@ -304,8 +304,9 @@ export function parseConfig(
   rejectTopLevelAllowSelfSigned(raw, source);
   rejectUnknownKeys(raw, ['systems', 'auditLog', 'requireElicitation', 'readOnly', 'tools'], source);
   const systems = raw['systems'];
-  if (!Array.isArray(systems) || systems.length === 0) {
-    throw new Error(`${source}: "systems" must be a non-empty array`);
+  // Empty is allowed: the server starts, and new_nas adds the first system.
+  if (!Array.isArray(systems)) {
+    throw new Error(`${source}: "systems" must be an array`);
   }
   const config: ServerConfig = {
     systems: systems.map((entry, i) => parseSystem(entry, `${source}: systems[${i}]`, env)),
@@ -420,10 +421,14 @@ export function configRoleMapper(config: ServerConfig): RoleMapper {
   };
 }
 
-/** The role tools are listed for: Full while any system can be changed. */
+/**
+ * The role tools are listed for: Full while any system can be changed, and
+ * with none configured, where `new_nas` can add one.
+ */
 export function listingRole(config: ServerConfig): Role {
   const everyReadOnly =
-    config.readOnly === true || config.systems.every((system) => system.readOnly === true);
+    config.readOnly === true ||
+    (config.systems.length > 0 && config.systems.every((system) => system.readOnly === true));
   return everyReadOnly ? Role.ReadOnly : Role.Full;
 }
 

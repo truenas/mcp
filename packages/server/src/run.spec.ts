@@ -108,6 +108,17 @@ describe('runServer — config to createServer wire', () => {
   });
 });
 
+describe('runServer — no systems configured', () => {
+  it('starts, lists for Full so new_nas is offered, and reports that it has no systems', async () => {
+    const stderr: string[] = [];
+    const deps = await run({ systems: [] }, healthyFactory, stderr);
+    expect(deps.listRole).toBe(Role.Full);
+    expect(deps.newNas).toBeDefined();
+    expect(deps.hasSystems?.()).toBe(false);
+    expect(stderr.join('\n')).toMatch(/serving no systems/);
+  });
+});
+
 describe('runServer — a system that cannot connect', () => {
   const twoSystems: ServerConfig = {
     systems: [

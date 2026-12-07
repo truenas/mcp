@@ -131,6 +131,10 @@ describe('parseConfig', () => {
     expect(parseConfig(JSON.stringify({ systems: [system], tools: ['new_nas'] })).tools).toEqual(['new_nas']);
   });
 
+  it('accepts an empty systems list, so a first system can be added with new_nas', () => {
+    expect(parseConfig('{"systems":[]}').systems).toEqual([]);
+  });
+
   it('expands ~ in auditLog', () => {
     const config = parseConfig(JSON.stringify({ systems: [system], auditLog: '~/audit.jsonl' }));
     expect(config.auditLog).toBe(join(homedir(), 'audit.jsonl'));
@@ -139,8 +143,8 @@ describe('parseConfig', () => {
   it.each([
     ['not JSON at all', 'nope{', /not valid JSON/],
     ['a non-object root', '[]', /must be a JSON object/],
-    ['a missing systems list', '{}', /"systems" must be a non-empty array/],
-    ['an empty systems list', '{"systems":[]}', /"systems" must be a non-empty array/],
+    ['a missing systems list', '{}', /"systems" must be an array/],
+    ['a systems list that is not an array', '{"systems":{}}', /"systems" must be an array/],
     [
       'both host and hostnames',
       JSON.stringify({ systems: [{ ...system, hostnames: ['x'] }] }),
@@ -317,6 +321,11 @@ describe('configRoleMapper and listingRole', () => {
     config.systems[0].readOnly = true;
     expect(listingRole(config)).toBe(Role.ReadOnly);
   });
+
+  it('lists for Full with no systems, so new_nas is offered, unless the config is read-only', () => {
+    expect(listingRole({ systems: [] })).toBe(Role.Full);
+    expect(listingRole({ systems: [], readOnly: true })).toBe(Role.ReadOnly);
+  });
 });
 
 describe('resolveConfigPath', () => {
@@ -410,6 +419,13 @@ describe('appendSystemToFile', () => {
       expect(statSync(path).mode & 0o777).toBe(0o600);
     }
     expect(readdirSync(dir)).toEqual(['config.json']);
+  });
+
+  it('adds the first system to a config that has none', () => {
+    const path = file({ systems: [] });
+    expect(systemsInFile(path).names).toEqual([]);
+    appendSystemToFile(path, added);
+    expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ systems: [added] });
   });
 
   it('adds a system whose key is in a variable this process does not have', () => {
