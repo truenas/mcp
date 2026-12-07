@@ -41,6 +41,7 @@ export interface SystemEntry {
   username: string;
   apiKey: string;
   tlsFingerprint?: string;
+  allowSelfSigned?: boolean;
 }
 
 /** A system as connected to, with its pin. */

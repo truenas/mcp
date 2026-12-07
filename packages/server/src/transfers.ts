@@ -11,9 +11,9 @@
  * parameter: read from the TrueNAS web UI and middleware, (unconfirmed) on a
  * live system. The token is never logged or quoted.
  *
- * Both legs use the global `fetch`, so a system's pin covers the upload, and
- * `allowSelfSigned`, which turns verification off for the whole process, also
- * covers the download. A download fails on a stall, an overall deadline, or
+ * Both legs use the global `fetch`, so the system's pin or `allowSelfSigned`
+ * covers the upload; the download is verified as usual unless its host is a
+ * system's. A download fails on a stall, an overall deadline, or
  * more bytes than the request allows, and the upload on a deadline of its own.
  * A temporary file is removed when its transfer ends, and any left are removed
  * when the process exits.

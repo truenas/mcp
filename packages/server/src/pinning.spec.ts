@@ -1,6 +1,13 @@
 import type { TrueNasApiClient } from '@truenas/api-client';
 import type { ClientFactory, SystemSpec } from '@truenas/mcp-base';
-import { Agent, getGlobalDispatcher, setGlobalDispatcher, type Dispatcher } from 'undici';
+import {
+  Agent,
+  EnvHttpProxyAgent,
+  getGlobalDispatcher,
+  ProxyAgent,
+  setGlobalDispatcher,
+  type Dispatcher,
+} from 'undici';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   CertificateChangedError,
@@ -10,6 +17,7 @@ import {
   pinsByHost,
   type PinGuard,
 } from '@/pinning';
+import { startConnectProxy, type ConnectProxy } from '../tests/helpers/connect-proxy';
 import {
   fixtureFingerprint,
   openWebSocket,
@@ -60,6 +68,31 @@ describe('pinsByHost', () => {
       '"a" and "b" pin different certificates for nas:443',
     );
   });
+
+  it('accepts any certificate for a system that allows self-signed ones, pinned or not', () => {
+    const pins = pinsByHost([
+      { ...system('a', ['a.local'], A), allowSelfSigned: true },
+      { ...system('b', ['b.local']), allowSelfSigned: true },
+      { ...system('c', ['c.local']), allowSelfSigned: false },
+    ]);
+    expect(Object.fromEntries(pins)).toEqual({
+      'a.local:443': { system: 'a' },
+      'b.local:443': { system: 'b' },
+    });
+  });
+
+  it('refuses one host pinned by one system and allowed any certificate by another', () => {
+    expect(() =>
+      pinsByHost([system('a', ['nas'], A), { ...system('b', ['nas']), allowSelfSigned: true }]),
+    ).toThrow('"a" and "b" check the certificate of nas:443 differently');
+  });
+
+  it('refuses one host allowed any certificate by one system and verified by another', () => {
+    expect(() =>
+      pinsByHost([{ ...system('a', ['nas']), allowSelfSigned: true }, system('b', ['nas:443', 'not a host'])]),
+    ).toThrow('"a" sets "allowSelfSigned" for nas:443, which "b" reaches with its certificate verified');
+    expect(pinsByHost([system('a', ['nas'], A), system('b', ['nas'])]).size).toBe(1);
+  });
 });
 
 describe('installPins', () => {
@@ -80,12 +113,32 @@ describe('installPins', () => {
     { name: 'nas', hostnames: [server.host], tlsFingerprint: fingerprint },
   ];
 
-  it('changes nothing when no system is pinned', async () => {
+  it('changes nothing when no system is pinned, so a self-signed certificate is refused', async () => {
     const before = getGlobalDispatcher();
-    guard = await installPins([{ name: 'nas', hostnames: [server.host] }]);
+    guard = await installPins([{ name: 'nas', hostnames: [server.host], allowSelfSigned: false }]);
     expect(getGlobalDispatcher()).toBe(before);
     const factory: ClientFactory = vi.fn();
     expect(guard.wrap(factory)).toBe(factory);
+    const failure = await fetch(`https://${server.host}/`).catch((error: unknown) => error);
+    expect(String((failure as Error).cause)).toMatch(/self[- ]signed/);
+  });
+
+  it('accepts any certificate from a system that allows self-signed ones, and only from it', async () => {
+    const other = await startTlsServer('b');
+    try {
+      guard = await installPins([
+        { name: 'nas', hostnames: [server.host], allowSelfSigned: true },
+        { name: 'verified', hostnames: [other.host] },
+      ]);
+      expect(await (await fetch(`https://${server.host}/`)).text()).toBe('ok');
+      expect(await openWebSocket(`wss://${server.host}/websocket`)).toBe('open');
+      server.present('b');
+      expect((await fetch(`https://${server.host}/`)).status).toBe(200);
+      const failure = await fetch(`https://${other.host}/`).catch((error: unknown) => error);
+      expect(String((failure as Error).cause)).toMatch(/self[- ]signed/);
+    } finally {
+      await other.close();
+    }
   });
 
   it('accepts the pinned certificate over fetch and WebSocket, whoever issued it', async () => {
@@ -160,6 +213,137 @@ describe('installPins', () => {
       guard = undefined;
       setGlobalDispatcher(before);
       await inner.destroy();
+    }
+  });
+
+  describe('behind the proxy NODE_USE_ENV_PROXY sets up', () => {
+    let proxy: ConnectProxy;
+    let before: Dispatcher;
+    let environment: EnvHttpProxyAgent;
+
+    beforeEach(async () => {
+      proxy = await startConnectProxy();
+      for (const name of ['https_proxy', 'HTTPS_PROXY']) {
+        vi.stubEnv(name, proxy.url);
+      }
+      for (const name of ['http_proxy', 'HTTP_PROXY', 'no_proxy', 'NO_PROXY']) {
+        vi.stubEnv(name, '');
+      }
+      vi.stubEnv('NODE_USE_ENV_PROXY', '1');
+      before = getGlobalDispatcher();
+      environment = new EnvHttpProxyAgent();
+      setGlobalDispatcher(environment);
+    });
+
+    afterEach(async () => {
+      await guard?.restore();
+      guard = undefined;
+      setGlobalDispatcher(before);
+      vi.unstubAllEnvs();
+      await environment.destroy();
+      await proxy.close();
+    });
+
+    it('tunnels to a pinned system through the proxy and accepts its certificate', async () => {
+      guard = await installPins(pinned(A));
+      expect(await (await fetch(`https://${server.host}/`)).text()).toBe('ok');
+      expect(await openWebSocket(`wss://${server.host}/websocket`)).toBe('open');
+      expect(proxy.tunnels).toEqual([server.host, server.host]);
+    });
+
+    it('refuses a different certificate inside the tunnel, and says so', async () => {
+      const onRefused = vi.fn();
+      guard = await installPins(pinned(B), onRefused);
+      const failure = await fetch(`https://${server.host}/`).catch((error: unknown) => error);
+      expect((failure as Error).cause).toBeInstanceOf(CertificateChangedError);
+      expect(proxy.tunnels).toEqual([server.host]);
+      expect(onRefused).toHaveBeenCalledOnce();
+    });
+
+    it('tunnels to a system that allows self-signed certificates, and verifies the rest', async () => {
+      const other = await startTlsServer('b');
+      try {
+        guard = await installPins([
+          { name: 'nas', hostnames: [server.host], allowSelfSigned: true },
+          { name: 'verified', hostnames: [other.host] },
+        ]);
+        expect((await fetch(`https://${server.host}/`)).status).toBe(200);
+        const failure = await fetch(`https://${other.host}/`).catch((error: unknown) => error);
+        expect(String((failure as Error).cause)).toMatch(/self[- ]signed/);
+        expect(proxy.tunnels).toEqual([server.host, other.host]);
+      } finally {
+        await other.close();
+      }
+    });
+
+    it('tunnels through the proxy from checks installed over other checks, as new_nas does', async () => {
+      const other = await startTlsServer('b');
+      const outer = await installPins([{ name: 'other', hostnames: [other.host], allowSelfSigned: true }]);
+      try {
+        guard = await installPins(pinned(A));
+        expect(await (await fetch(`https://${server.host}/`)).text()).toBe('ok');
+        expect((await fetch(`https://${other.host}/`)).status).toBe(200);
+        expect(proxy.tunnels).toEqual([server.host, other.host]);
+      } finally {
+        await guard?.restore();
+        guard = undefined;
+        await outer.restore();
+        await other.close();
+      }
+    });
+
+    it('follows the proxy Node sets up for --use-env-proxy too', async () => {
+      vi.stubEnv('NODE_USE_ENV_PROXY', '');
+      vi.stubEnv('NODE_OPTIONS', '--max-old-space-size=512 --use-env-proxy');
+      guard = await installPins(pinned(A));
+      expect(await (await fetch(`https://${server.host}/`)).text()).toBe('ok');
+      expect(proxy.tunnels).toEqual([server.host]);
+    });
+
+    it('refuses a proxy Node was not told to build from the environment, rather than bypass it', async () => {
+      vi.stubEnv('NODE_USE_ENV_PROXY', '');
+      vi.stubEnv('NODE_OPTIONS', '');
+      await expect(installPins(pinned(A))).rejects.toThrow(
+        "The certificate checks cannot follow this process's global dispatcher (EnvHttpProxyAgent): " +
+          'they dial directly, or through the proxy Node sets up from the environment with ' +
+          'NODE_USE_ENV_PROXY=1 or --use-env-proxy, and through no other',
+      );
+      expect(getGlobalDispatcher()).toBe(environment);
+    });
+
+    // undici dials a SOCKS proxy's tunnel past the checking connector, so a pin would accept anything.
+    it.each([
+      ['HTTPS_PROXY', 'socks5://127.0.0.1:1080', '"socks5://…"'],
+      ['https_proxy', 'socks://user:secret@127.0.0.1:1080', '"socks://…"'],
+      ['HTTP_PROXY', 'socks5h://127.0.0.1:1080', '"socks5h://…"'],
+      ['HTTPS_PROXY', 'not a url', 'set'],
+    ])('refuses a pin through %s=%s, which is not an HTTP(S) proxy', async (name, url, named) => {
+      for (const variable of ['https_proxy', 'HTTPS_PROXY', 'http_proxy', 'HTTP_PROXY']) {
+        vi.stubEnv(variable, undefined);
+      }
+      vi.stubEnv(name, url);
+      const failure = await installPins(pinned(B)).catch((error: unknown) => error);
+      expect((failure as Error).message).toBe(
+        `The certificate checks cannot go through the proxy ${named} in HTTPS_PROXY or HTTP_PROXY: ` +
+          'they tunnel only through an http:// or https:// proxy',
+      );
+      expect((failure as Error).message).not.toContain('secret');
+      expect(getGlobalDispatcher()).toBe(environment);
+    });
+  });
+
+  it('refuses any other dispatcher, such as a ProxyAgent, rather than bypass it', async () => {
+    const before = getGlobalDispatcher();
+    const other = new ProxyAgent('http://127.0.0.1:9');
+    setGlobalDispatcher(other);
+    try {
+      await expect(installPins(pinned(A))).rejects.toThrow(
+        "The certificate checks cannot follow this process's global dispatcher (ProxyAgent)",
+      );
+      expect(getGlobalDispatcher()).toBe(other);
+    } finally {
+      setGlobalDispatcher(before);
+      await other.destroy();
     }
   });
 

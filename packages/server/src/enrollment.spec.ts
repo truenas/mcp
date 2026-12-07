@@ -133,9 +133,9 @@ describe('init with a password', () => {
 
   it('offers no password login without a pinned or trusted certificate', async () => {
     const { open } = fakeSession();
-    // name, host, decline the pin, username, key, no more systems, not
-    // read-only, allow self-signed, no audit log, skip verification.
-    const { ok, transcript } = await run(['', 'nas.local', 'n', '', 'k', 'n', '', 'y', '', 'n'], {
+    // name, host, decline the pin, username, key, allow self-signed, no more
+    // systems, not read-only, no audit log, skip verification.
+    const { ok, transcript } = await run(['', 'nas.local', 'n', '', 'k', 'y', 'n', '', '', 'n'], {
       readCertificate: presented(false),
       openSession: open,
     });
@@ -143,7 +143,7 @@ describe('init with a password', () => {
     expect(transcript).toContain('needs a pinned or trusted certificate');
     expect(transcript).not.toContain('How should truenas-mcp sign in');
     expect(open).not.toHaveBeenCalled();
-    expect(written()).toMatchObject({ systems: [{ apiKey: 'k' }], allowSelfSigned: true });
+    expect(written()).toMatchObject({ systems: [{ apiKey: 'k', allowSelfSigned: true }] });
   });
 
   it('asks for a two-factor code, and again when one is refused', async () => {

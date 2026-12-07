@@ -31,11 +31,16 @@ export function writeConfig(
     path,
     JSON.stringify({
       systems: [
-        { name: SYSTEM, host: target.host, username: target.username, apiKey: target.apiKey },
+        {
+          name: SYSTEM,
+          host: target.host,
+          username: target.username,
+          apiKey: target.apiKey,
+          ...(target.allowSelfSigned ? { allowSelfSigned: true } : {}),
+        },
       ],
       auditLog,
       ...options,
-      ...(target.allowSelfSigned ? { allowSelfSigned: true } : {}),
     }),
     { mode: 0o600 },
   );
@@ -60,11 +65,15 @@ export async function auditHolds(path: string, needle: string, from = 0): Promis
 }
 
 /** Env for the child with the suite's own and the server's variables
- * scrubbed: the credential reaches the server only through its config file. */
+ * scrubbed: the credential reaches the server only through its config file,
+ * and its certificate checks only through the system's `allowSelfSigned`,
+ * not the TLS override the suite's own client sets in this process. */
 export function childEnv(): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(process.env)) {
-    if (value !== undefined && !key.startsWith('TRUENAS_MCP_') && !key.startsWith('TN_')) {
+    const scrubbed =
+      key.startsWith('TRUENAS_MCP_') || key.startsWith('TN_') || key === 'NODE_TLS_REJECT_UNAUTHORIZED';
+    if (value !== undefined && !scrubbed) {
       env[key] = value;
     }
   }

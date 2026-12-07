@@ -20,7 +20,7 @@ import { createInterface } from 'node:readline/promises';
 import { Writable } from 'node:stream';
 import { SystemRegistry, connectSystems, defaultClientFactory, type ClientFactory } from '@truenas/mcp-base';
 import type { CertificateReader } from '@/certificate';
-import { applyTlsPolicy, expandTilde, parseConfig } from '@/config';
+import { expandTilde, parseConfig } from '@/config';
 import {
   deleteCreatedKey,
   enrollSystem,
@@ -189,7 +189,7 @@ export async function runInit(options: InitOptions): Promise<boolean> {
     write(`Creating ${options.path}\n\n`);
 
     const entries: SystemEntry[] = [];
-    // Systems with neither a trusted certificate nor a pin.
+    // Systems with neither a trusted certificate, a pin nor allowSelfSigned.
     const unverified: string[] = [];
     do {
       write(entries.length === 0 ? 'First TrueNAS system:\n' : `System ${entries.length + 1}:\n`);
@@ -208,7 +208,11 @@ export async function runInit(options: InitOptions): Promise<boolean> {
       );
       entries.push(enrolled.entry);
       if (enrolled.unverified) {
-        unverified.push(enrolled.entry.name);
+        if (await confirmSelfSigned(enrolled.entry.name, { write, confirm })) {
+          enrolled.entry.allowSelfSigned = true;
+        } else {
+          unverified.push(enrolled.entry.name);
+        }
       }
       if (enrolled.created) {
         created.push(enrolled.created);
@@ -217,15 +221,6 @@ export async function runInit(options: InitOptions): Promise<boolean> {
 
     write('\nRead-only mode offers only the tools that change nothing on any system.\n');
     const readOnly = await confirm('Read-only mode?', false);
-
-    let allowSelfSigned = false;
-    if (unverified.length > 0) {
-      write(`\nNo certificate is pinned for ${unverified.join(', ')}, and this machine may not\n`);
-      write('trust the one presented. Allowing self-signed certificates turns verification\n');
-      write('off for every system without a pin, and for anything else the server connects\n');
-      write('to. Pinning is safer: re-run "init" while each system is reachable, and pin it.\n');
-      allowSelfSigned = await confirm('Allow self-signed certificates?', false);
-    }
 
     const auditLog = await ask(
       'JSONL audit log path (a file, e.g. ~/.local/state/truenas-mcp/audit.jsonl; empty = audit to stderr)',
@@ -245,7 +240,6 @@ export async function runInit(options: InitOptions): Promise<boolean> {
       {
         systems: entries,
         ...(readOnly ? { readOnly: true } : {}),
-        ...(allowSelfSigned ? { allowSelfSigned: true } : {}),
         ...(auditLog ? { auditLog } : {}),
       },
       null,
@@ -285,7 +279,6 @@ export async function runInit(options: InitOptions): Promise<boolean> {
     if (await confirm('Verify connectivity to the configured system(s) now?', true)) {
       const timeoutMs = options.verifyTimeoutMs ?? 10_000;
       const registry = new SystemRegistry();
-      const restoreTls = applyTlsPolicy(config);
       const pins = await installPins(config.systems);
       // Tracked so a timeout can close clients not yet in the registry, whose
       // retrying sockets would keep the event loop alive.
@@ -321,10 +314,7 @@ export async function runInit(options: InitOptions): Promise<boolean> {
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         write(`✗ ${message}\n`);
-        const unpinnedCertificate =
-          config.allowSelfSigned !== true &&
-          unverified.length > 0 &&
-          /self[ -]?signed|certificate/i.test(message);
+        const unpinnedCertificate = unverified.length > 0 && /self[ -]?signed|certificate/i.test(message);
         if (unpinnedCertificate) {
           write('  Self-signed certificate? Re-run "init" while the system is reachable, and pin it.\n');
         }
@@ -332,7 +322,6 @@ export async function runInit(options: InitOptions): Promise<boolean> {
         return false;
       } finally {
         clearTimeout(timer);
-        restoreTls();
         // A client stuck inside its factory is unreachable here; the CLI's
         // explicit exit after init covers it.
         for (const client of created) {
@@ -360,6 +349,17 @@ export async function runInit(options: InitOptions): Promise<boolean> {
       await deleteCreated(created, write, options);
     }
   }
+}
+
+/** Asks whether a system nothing verifies may present any certificate. */
+async function confirmSelfSigned(
+  name: string,
+  io: { write: (text: string) => void; confirm: (question: string, def: boolean) => Promise<boolean> },
+): Promise<boolean> {
+  io.write(`  No certificate is pinned for "${name}", and this machine may not trust the one\n`);
+  io.write('  it presents. Allowing a self-signed certificate turns verification off for this\n');
+  io.write('  system\'s hosts alone. Pinning is safer: re-run "init" while it is reachable, and pin it.\n');
+  return io.confirm(`  Allow a self-signed certificate for "${name}"?`, false);
 }
 
 /** Deletes the keys created for a config that was never written; a key nobody holds only piles up. */

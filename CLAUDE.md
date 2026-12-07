@@ -88,7 +88,9 @@ Inspector), `test:hosts` and `test:claude-truenas`.
   by a model: nightly, non-blocking, needs credentials and is never a PR check.
   `test:truenas` is tier 4, `dist/cli.js` against a real TrueNAS named by
   `TN_HOST`, `TN_USERNAME` and `TN_API_KEY` (`TN_ALLOW_SELF_SIGNED=1` for a
-  self-signed certificate); without them every test skips and says so. A spec
+  self-signed certificate, which sets the system's `allowSelfSigned`; the
+  server's process never inherits the suite's own TLS override); without
+  them every test skips and says so. A spec
   under `tests/truenas/` that needs no system is listed in
   `tests/truenas/system-free.ts`, which puts it in `yarn test` and out of
   `test:truenas`. A spec
@@ -186,26 +188,40 @@ Inspector), `test:hosts` and `test:claude-truenas`.
   environment variable to swap it. Keep two orderings: the trace file is
   prepared before anything serves, and `enableTracing` follows
   `server.connect` with no `await` between them.
-- **A system's `tlsFingerprint` pins its certificate** (`pinning.ts`). Node's
-  fetch and WebSocket take no per-connection TLS options, so the pins go in
-  front of undici's global dispatcher, which every connection the process
-  makes passes through: an HTTPS request to a pinned `host:port` goes to an
-  `Agent` that checks the pin on each connection, directly and never through
-  a proxy, and every other request to the dispatcher that was global before.
-  undici is a dependency of the server alone, imported only when something
-  is pinned.
+- **A system's `tlsFingerprint` pins its certificate, and its
+  `allowSelfSigned` accepts any** (`pinning.ts`); a config setting both on one
+  system fails, as does one where an `allowSelfSigned` system shares a
+  `host:port` with a system that sets neither, and a system with neither is
+  verified as usual. Node's fetch and
+  WebSocket take no per-connection TLS options, so these checks go in front
+  of undici's global dispatcher, which every connection the process makes
+  passes through: an HTTPS request to a checked `host:port` goes to a
+  dispatcher whose pools check each connection's certificate, and every other
+  request to the dispatcher that was global before. Where that one is the
+  `EnvHttpProxyAgent` Node installs for `NODE_USE_ENV_PROXY=1` or
+  `--use-env-proxy`, or earlier checks over one (as `new_nas` installs its
+  own over `run.ts`'s), the checked dispatcher is one too, from the same
+  environment, so a checked host goes through the proxy in a CONNECT tunnel,
+  checked inside it. Any dispatcher but that and a plain `Agent` is refused,
+  since the checks could not follow it, and so is a proxy whose URL is not
+  `http:` or `https:` (`usesEnvProxy`): undici dials a SOCKS proxy's tunnel
+  itself, past the connector that applies the check.
+  Nothing sets `NODE_TLS_REJECT_UNAUTHORIZED`; a top-level `allowSelfSigned`
+  fails the config. undici is a dependency of the server alone, imported only
+  when some system has a check of its own, or to read a certificate through
+  the proxy;
+  `tests/helpers/connect-proxy.ts` is a CONNECT proxy for the specs.
   The client reports a refused connection as a bare network error, so
   `PinGuard.wrap` puts the pin's own message back as the connect failure.
-  `init` reads each system's certificate (`certificate.ts`) and offers the
+  `init` reads each system's certificate (`certificate.ts`), through the
+  environment's proxy where the checks would go through it, and offers the
   pin; `tests/fixtures/tls/` holds two self-signed test certificates and
   `tests/helpers/tls-server.ts` serves them.
-- **`allowSelfSigned` turns off TLS verification for the whole process**,
-  pinned systems excepted, and `runServer` restores neither it nor the pins,
-  so a test that sets `allowSelfSigned` runs in a subprocess and one that
-  pins puts the previous dispatcher back.
+- **`runServer` never restores the checks it installs**, so a test that
+  installs them itself puts the previous dispatcher back.
 - **Every connected system gets a file content reader** (`content.ts`), so a
   tool that reads a file (`vm_logs`) works. It downloads with the global
-  `fetch`, which the pins and `allowSelfSigned` cover, from the scheme and
+  `fetch`, which the system's check covers, from the scheme and
   host the client is connected over at the time of each read. The download
   URL carries a single-use token and appears in no message.
 - **Every connected system gets a file transferer** (`transfers.ts`), so
@@ -214,13 +230,14 @@ Inspector), `test:hosts` and `test:claude-truenas`.
   arrives, and only once it is whole and any SHA-256 matches uploads it with
   `filesystem.put` through `/_upload`, authorised by a single-use
   `auth.generate_token` token that no message quotes. Both legs use the global
-  `fetch`, so `allowSelfSigned` leaves the download unverified too. A download
+  `fetch`, so the download is verified as usual unless its host is a
+  system's, whose check applies. A download
   fails on a stall, an overall deadline or more bytes than the request's
   `maxBytes`, and the upload on a deadline; nothing contacts the URL before
   approval. Transfers live in the process: a restart loses them.
 - **Every connected system gets a VM console seam** (`console.ts`), so
-  `vm_console_read` and `vm_console_write` work. It opens Node's global `WebSocket`, which the pins
-  and `allowSelfSigned` cover as they cover `fetch`, to the host the client
+  `vm_console_read` and `vm_console_write` work. It opens Node's global `WebSocket`, which the
+  system's check covers as it covers `fetch`, to the host the client
   is connected over at each attach. The token goes in the first frame, never
   the URL. The seam is wrapped in the base's `keepConsoles`, so a console
   `vm_console_read` keeps stays attached for the life of the process, like a
