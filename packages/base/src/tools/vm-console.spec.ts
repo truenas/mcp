@@ -106,6 +106,19 @@ describe('vm_console_read', () => {
     });
   });
 
+  it('keeps display attributes as markers where asked, and refuses an attributes value it cannot read', async () => {
+    const raw = `${ESC}[1;1H${ESC}[7mDHCP${ESC}[0m Static`;
+    const { ctx } = wired(undefined, capture({ bytes: new TextEncoder().encode(raw) }));
+    expect(await vmConsoleRead.handler(ctx, { vm: 1, attributes: true })).toMatchObject({
+      output: '[[sgr 7]]DHCP[[sgr 0]] Static',
+      control_sequences_removed: 1,
+    });
+    expect(await vmConsoleRead.handler(ctx, { vm: 1 })).toMatchObject({ output: 'DHCP Static' });
+    await expect(vmConsoleRead.handler(ctx, { vm: 1, attributes: 'yes' })).rejects.toThrow(
+      '"attributes" must be true or false',
+    );
+  });
+
   it('says a stopped VM has no console to read, before attaching', async () => {
     const { ctx, attach, call } = wired({ ['vm.query']: [vm({ status: { state: 'STOPPED' } })] });
     await expect(vmConsoleRead.handler(ctx, { vm: 'installer' })).rejects.toThrow(
@@ -403,5 +416,28 @@ describe('consoleText', () => {
 
   it('decodes UTF-8 across the whole capture', () => {
     expect(clean('Grüße ✓')).toEqual({ text: 'Grüße ✓', removed: 0 });
+  });
+
+  describe('with attributes', () => {
+    const marked = (raw: string) => consoleText(new TextEncoder().encode(raw), true);
+
+    it('keeps each SGR sequence as a marker of its parameters, uncounted', () => {
+      expect(marked(`${ESC}[7m1) Configure${ESC}[27m\n2) Reset${ESC}[0;37;44m`)).toEqual({
+        text: '[[sgr 7]]1) Configure[[sgr 27]]\n2) Reset[[sgr 0;37;44]]',
+        removed: 0,
+      });
+    });
+
+    it('reads an SGR with no parameters as the reset', () => {
+      expect(marked(`a${ESC}[mb`)).toEqual({ text: 'a[[sgr 0]]b', removed: 0 });
+    });
+
+    it('keeps colon sub-parameters, as an extended colour sends them', () => {
+      expect(marked(`${ESC}[38:5:196mx`)).toEqual({ text: '[[sgr 38:5:196]]x', removed: 0 });
+    });
+
+    it('still removes cursor movement, private and intermediate sequences, and an SGR cut off', () => {
+      expect(marked(`${ESC}[2;5H${ESC}[>4;1m${ESC}[ q${ESC}]0;t\u0007a${ESC}[7`)).toEqual({ text: 'a', removed: 5 });
+    });
   });
 });
