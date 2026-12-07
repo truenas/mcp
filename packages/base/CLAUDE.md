@@ -32,7 +32,7 @@ coverage and never lowered.
 ```
 src/interfaces.ts     the injected interfaces — the whole environment boundary
 src/catalog/          Tool, PlanStep, SystemHandle, ToolContext; the catalog and its policy
-src/registry/         SystemRegistry, connectSystems, connectAvailableSystems, the client factory, connect-failure wording
+src/registry/         SystemRegistry, connectSystems, connectAvailableSystems, the client factory, connect-failure wording, reconnecting
 src/execution/        the executor, fan-out and its per-system deadline, job outcomes, plan/confirm
 src/content/          bounded file content over core.download
 src/console/          VM serial consoles over /websocket/shell/
@@ -41,7 +41,7 @@ src/tools/common.ts   the shared guards, watchJob and the switching helpers; not
 src/tools/share-account-access.ts  per-account weighing for share_access, smb_share_create and app_install
 src/tools/smb-share-service.ts  the SMB service steps and read in smb_share_create
 src/tools/share-address.ts  the addresses shares_list and the share creates report
-src/tools/app-form.ts  reading a catalog app's install form, for app_install and app_catalog_details
+src/tools/app-form.ts  reading a catalog app's install form, for app_install, app_catalog_details and app_config
 src/tools/app-folder-access.ts  app_install's folders weighed for the run-as user, and the ACL entry it adds
 src/tools/web-ui.ts   the web UI step a tool names where it stops at a password or a permission
 src/tools/task-effects.ts  what a task deletes each run, for the plans that enable, reschedule or run it
@@ -400,8 +400,20 @@ families.
   UNKNOWN. An `ops` operation already started is not torn down. The ceiling
   sits above the longest tool; a tool needing longer moves it deliberately.
 - `connectAvailableSystems` registers a system that failed to connect as an
-  `UnavailableSystem` (reason with the API key cut out), which `fanOut` answers
-  for with an `ERROR`; `connectSystems` fails closed. Both refuse a host that
+  `UnavailableSystem` (reason with the API key cut out, and when it was
+  tried), with a `Reconnect` that connects it afresh, side channels included;
+  `fanOut` answers for one with an `ERROR` and sends it nothing.
+  `connectSystems` fails closed.
+- **Reconnecting is `SystemRegistry.reconnect`**, which the executor runs on
+  the resolved targets before every call. A connected system is judged by its
+  client's own state (`connectionLost` in `src/registry/reconnect.ts`), never
+  by a probe request. One that is not, whether it failed at startup or lost
+  its session later, is tried at most once per `RECONNECT_INTERVAL_MS`, for
+  at most `RECONNECT_TIMEOUT_MS`, and both kinds read alike. A lost session is
+  only waited for: the client reopens and logs in again itself, so the
+  registry adds no second reconnect path. A target is never swapped for
+  another system.
+- Both connect functions refuse a host that
   is not a bare host[:port] before connecting, and word every reason through
   `connectFailureReason` (`src/registry/connect-failure.ts`), which reads the
   client's error classes and the Node error code under `fetch`'s "fetch
@@ -419,7 +431,11 @@ families.
   secret either.
 - Secret-bearing fields declared as plain strings are common (`cloud_backup`'s
   `password`, a display device's `password`, `monpwd`, CHAP `secret`, SSH
-  `private_key`, an app's `config`, a certificate's `privatekey`). Name fields
+  `private_key`, an app's `config`, a certificate's `privatekey`). `app_config`
+  is the one tool that reads an app's stored settings, and it shows a value
+  only through the installed form, as an allow-list that fails closed:
+  `private` on the question or a group above it withholds, as does anything
+  no question covers. Never add a name pattern or a deny-list there. Name fields
   so none of them is reported, not even as whether one is set unless that
   answers the tool's question. A credential is read by `id` and `name` only;
   reaching a host through a credential record means naming `host` and `port`.
@@ -462,7 +478,7 @@ families.
 - **An app is installed with no `values` taken**; the form's defaults apply,
   and a required secret refuses with the web UI install page named.
   `app-form.ts` is the one reading of the form, shared with
-  `app_catalog_details`. A folder ACL entry is an argument, never chosen in
+  `app_catalog_details` and `app_config`. A folder ACL entry is an argument, never chosen in
   `execute`, and never sent with `force`.
 
 ## The content reader, file transfers, the console seam and event sources

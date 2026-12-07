@@ -26,9 +26,9 @@ describe('systems_connection_status', () => {
           system: 'bad',
           status: 'ERROR',
           error: {
-            message:
-              'System "bad" is not connected: Authentication failed (EXPIRED). ' +
-              'It is not retried; fix the cause and restart the server.',
+            message: expect.stringMatching(
+              /^System "bad" is not connected: Authentication failed \(EXPIRED\)\. Nothing was sent to it\. /,
+            ) as unknown,
             errname: null,
             errno: null,
           },

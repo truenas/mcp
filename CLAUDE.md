@@ -234,7 +234,9 @@ Inspector), `test:hosts` and `test:claude-truenas`.
   and the allowlist both offer, and refuses a call to anything else before the
   executor sees it.
 - **A system that fails to connect is not a startup failure.** The server
-  serves the rest and answers calls aimed at it with the reason.
+  serves the rest and answers calls aimed at it with the reason. A later call
+  aimed at it, or at a system whose connection dropped, tries to connect it
+  again first (the base's `SystemRegistry.reconnect`).
 - **The config file holds API keys**, or names for each system the
   environment variable (`apiKeyEnv`) the server reads its key from at
   startup; `parseConfig` takes the environment, or `false` where only the

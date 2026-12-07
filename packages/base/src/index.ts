@@ -69,6 +69,7 @@ export type {
   SystemTarget,
   UnavailableSystem,
   ResolvedSystem,
+  Reconnect,
 } from '@/registry/system-registry';
 
 // ── Bounded file content ─────────────────────────────────────────────────────
@@ -132,6 +133,7 @@ export {
   appsUpdateSummary,
   appLogs,
   appCatalogDetails,
+  appConfig,
   appUpgrade,
   appRollback,
   appStart,

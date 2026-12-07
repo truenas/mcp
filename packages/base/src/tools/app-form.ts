@@ -1,8 +1,9 @@
 import { numberOrNull, recordOrNull, textOrNull } from '@/tools/common';
 
 /**
- * Reading a catalog app's install form. Internal; `app_install` and
- * `app_catalog_details` both read through it so they cannot disagree.
+ * Reading a catalog app's install form. Internal; `app_install`,
+ * `app_catalog_details` and `app_config` all read through it so they cannot
+ * disagree.
  *
  * The form (`versions[<v>].schema.questions` on `catalog.get_app_details`) is
  * an open record on the surface; its shape was read from `truenas/apps` and
@@ -11,13 +12,13 @@ import { numberOrNull, recordOrNull, textOrNull } from '@/tools/common';
  * takes its `default`, and a field whose `show_if` does not hold is left out.
  */
 
-interface Question {
+export interface Question {
   variable: string;
   label: string;
   schema: Record<string, unknown>;
 }
 
-function questionOf(raw: unknown): Question | null {
+export function questionOf(raw: unknown): Question | null {
   const row = recordOrNull(raw);
   const variable = textOrNull(row?.['variable']);
   const schema = recordOrNull(row?.['schema']);
@@ -27,7 +28,7 @@ function questionOf(raw: unknown): Question | null {
   return { variable, label: label === null || label === '' ? variable : label, schema };
 }
 
-function questionsIn(raw: unknown): Question[] {
+export function questionsIn(raw: unknown): Question[] {
   return (Array.isArray(raw) ? raw : []).map(questionOf).filter((q): q is Question => q !== null);
 }
 
@@ -55,13 +56,25 @@ function shown(q: Question, siblings: Record<string, unknown>): boolean {
   });
 }
 
-function applying(raw: unknown, sent: Record<string, unknown> | null): { q: Question; value: unknown }[] {
+/** Each question with its value and whether it applies: a `hidden` one or an unmet `show_if` does not. */
+export function questionsUnder(
+  raw: unknown,
+  sent: Record<string, unknown> | null,
+): { q: Question; value: unknown; applies: boolean }[] {
   const questions = questionsIn(raw);
   const siblings: Record<string, unknown> = {};
   for (const q of questions) siblings[q.variable] = effective(q, sent);
-  return questions
-    .filter((q) => q.schema['hidden'] !== true && shown(q, siblings))
-    .map((q) => ({ q, value: siblings[q.variable] }));
+  return questions.map((q) => ({
+    q,
+    value: siblings[q.variable],
+    applies: q.schema['hidden'] !== true && shown(q, siblings),
+  }));
+}
+
+function applying(raw: unknown, sent: Record<string, unknown> | null): { q: Question; value: unknown }[] {
+  return questionsUnder(raw, sent)
+    .filter((entry) => entry.applies)
+    .map(({ q, value }) => ({ q, value }));
 }
 
 /** The fields an install would leave without a value. Each is named by its labels, outermost first. */

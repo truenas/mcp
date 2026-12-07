@@ -265,8 +265,12 @@ A system that cannot be reached or authenticated at startup is not a startup
 failure. The server starts with the systems that connected, prints a warning
 naming each one that did not and why, and answers any tool call aimed at it with
 that reason. `systems_connection_status` reports every system's state, so the
-model can see which are down and help find the cause. A failed system is not
-retried: fix the cause and restart the server.
+model can see which are down and help find the cause. A call aimed at a system
+that is not connected, whether it failed at startup or lost its connection
+later, tries to connect it again first, at most once every 30 seconds per
+system and for at most 10 seconds; until then the call answers with the last
+reason and when it was tried. The call goes ahead on the systems that are
+connected, and a change aimed at one that is not is never sent anywhere else.
 
 ## Development
 
