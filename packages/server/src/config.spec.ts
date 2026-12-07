@@ -266,10 +266,14 @@ describe('parseConfig — apiKeyEnv', () => {
 
   it('is read by a server that starts no process, so no child inherits a key variable', () => {
     const src = new URL('.', import.meta.url);
-    const sources = readdirSync(src).filter((name) => name.endsWith('.ts') && !name.endsWith('.spec.ts'));
+    const sources = readdirSync(src, { recursive: true, encoding: 'utf8' }).filter(
+      (name) => name.endsWith('.ts') && !name.endsWith('.spec.ts'),
+    );
     expect(sources).toContain('run.ts');
     for (const name of sources) {
-      expect(readFileSync(new URL(name, src), 'utf8'), name).not.toMatch(/child_process|worker_threads/);
+      expect(readFileSync(new URL(name, src), 'utf8'), name).not.toMatch(
+        /child_process|worker_threads|node:cluster|['"]cluster['"]/,
+      );
     }
   });
 
