@@ -63,8 +63,8 @@ describe('vm_create', () => {
         const answer = deviceAnswers[device];
         device += 1;
         if (answer !== undefined) return emit(answer);
-        const attributes = (params[0] as { attributes: Record<string, unknown> }).attributes;
-        return of({ id: 20 + device, vm: 7, attributes: { ...attributes, mac: '00:a0:98:11:22:33' } });
+        const { attributes, order } = params[0] as { attributes: Record<string, unknown>; order: number };
+        return of({ id: 20 + device, vm: 7, order, attributes: { mac: '00:a0:98:11:22:33', ...attributes } });
       }
       throw new Error(`unexpected call ${method}`);
     });
@@ -115,6 +115,10 @@ describe('vm_create', () => {
       'zvol_volsize',
       'nic_attach',
       'iso_path',
+      'disk_bus',
+      'nic_type',
+      'nic_mac',
+      'boot_order',
     ]);
     expect(schema.required).toEqual(['name', 'vcpus', 'memory', 'zvol_name', 'zvol_volsize', 'nic_attach']);
   });
@@ -134,6 +138,14 @@ describe('vm_create', () => {
   it.each([
     [{ name: '' }, '"name" is required'],
     [{ name: undefined }, '"name" is required'],
+    [{ name: 'truenas-test' }, '"name" may hold only letters, digits and "_"'],
+    [{ name: 'my vm' }, 'so "my vm" would be refused when the machine is made'],
+    [{ disk_bus: 'SCSI' }, '"disk_bus" must be one of AHCI, VIRTIO'],
+    [{ nic_type: 'RTL8139' }, '"nic_type" must be one of E1000, VIRTIO'],
+    [{ nic_mac: '00:a0:98:11:22' }, '"nic_mac" must be six two-digit hex bytes'],
+    [{ nic_mac: '' }, '"nic_mac" must be non-empty'],
+    [{ boot_order: 'net_first' }, '"boot_order" must be one of disk_first, cdrom_first'],
+    [{ boot_order: 'disk_first', iso_path: undefined }, 'no "iso_path" was given'],
     [{ description: '' }, '"description" must be non-empty'],
     [{ vcpus: 0 }, '"vcpus" is required and must be a whole number'],
     [{ cores: 1.5 }, '"cores" must be a whole number'],
@@ -165,7 +177,19 @@ describe('vm_create', () => {
       zvol_volsize: 64 * 2 ** 30,
       nic_attach: 'br0',
       iso_path: null,
+      disk_bus: 'VIRTIO',
+      nic_type: 'E1000',
+      nic_mac: null,
+      boot_order: null,
     });
+  });
+
+  it('accepts a name with an underscore, as the middleware does', () => {
+    expect(vmCreate.normalizeArgs?.(args({ name: 'truenas_test_1' }))).toMatchObject({ name: 'truenas_test_1' });
+  });
+
+  it('defaults boot_order to cdrom_first where an ISO is given', () => {
+    expect(vmCreate.normalizeArgs?.(args())).toMatchObject({ boot_order: 'cdrom_first' });
   });
 
   describe('plan', () => {
@@ -190,12 +214,29 @@ describe('vm_create', () => {
           ensure_display_device: false,
         },
       ]);
-      expect(steps.slice(1).map((step) => (step.params as { attributes: unknown }[])[0].attributes)).toEqual([
-        { dtype: 'DISK', create_zvol: true, zvol_name: 'tank/vms/runner-disk', zvol_volsize: 64 * 2 ** 30 },
-        { dtype: 'NIC', nic_attach: 'br0' },
-        { dtype: 'CDROM', path: '/mnt/tank/isos/installer.iso' },
+      expect(steps.slice(1).map((step) => step.params)).toEqual([
+        [
+          {
+            vm: '(the id the vm.create call answers with)',
+            attributes: {
+              dtype: 'DISK',
+              type: 'VIRTIO',
+              create_zvol: true,
+              zvol_name: 'tank/vms/runner-disk',
+              zvol_volsize: 64 * 2 ** 30,
+            },
+            order: 1001,
+          },
+        ],
+        [{ vm: '(the id the vm.create call answers with)', attributes: { dtype: 'NIC', type: 'E1000', nic_attach: 'br0' }, order: 1002 }],
+        [
+          {
+            vm: '(the id the vm.create call answers with)',
+            attributes: { dtype: 'CDROM', path: '/mnt/tank/isos/installer.iso' },
+            order: 1000,
+          },
+        ],
       ]);
-      expect(steps[1].params).toEqual([expect.objectContaining({ vm: '(the id the vm.create call answers with)' })]);
       expect(steps[0].description).toContain('4 vCPUs');
       expect(steps[0].description).toContain('NOTHING IS ROLLED BACK');
       expect(steps[0].description).toContain('`bootloader` UEFI.');
@@ -207,6 +248,40 @@ describe('vm_create', () => {
       expect(steps[0].params).toEqual([expect.not.objectContaining({ bootloader: expect.anything() })]);
       expect(steps[0].params).toEqual([expect.not.objectContaining({ description: expect.anything() })]);
       expect(steps[0].description).toContain("the system's default is used");
+    });
+
+    it('sends the disk first with disk_first, and the bus, NIC model and MAC asked for', async () => {
+      const steps = await plan({}, { boot_order: 'disk_first', disk_bus: 'AHCI', nic_type: 'VIRTIO', nic_mac: '02:00:00:aa:bb:cc' });
+      expect(steps.slice(1).map((step) => (step.params as { order: number }[])[0].order)).toEqual([1000, 1002, 1001]);
+      expect((steps[1].params as { attributes: unknown }[])[0].attributes).toMatchObject({ type: 'AHCI' });
+      expect((steps[2].params as { attributes: unknown }[])[0].attributes).toEqual({
+        dtype: 'NIC',
+        type: 'VIRTIO',
+        nic_attach: 'br0',
+        mac: '02:00:00:aa:bb:cc',
+      });
+      expect(steps[1].description).toContain('`type` AHCI, an emulated SATA controller.');
+      expect(steps[1].description).toContain('It is sent with `order` 1000.');
+      expect(steps[2].description).toContain('`type` VIRTIO, a paravirtual card');
+      expect(steps[2].description).toContain('Its MAC address is 02:00:00:aa:bb:cc, as given');
+      expect(steps[3].description).toContain('`boot_order` disk_first puts the disk before the CD-ROM.');
+      expect(steps[3].description).toContain('usually passes over a disk with nothing bootable on it');
+    });
+
+    it('states the defaults: a VIRTIO disk, an E1000 NIC with a generated MAC, and the CD-ROM first', async () => {
+      const steps = await plan();
+      expect(steps[1].description).toContain('THE GUEST SEES IT ONLY WITH A VIRTIO DRIVER');
+      expect(steps[2].description).toContain('`type` E1000, an emulated Intel card.');
+      expect(steps[2].description).toContain('Its MAC address is generated by the middleware');
+      expect(steps[3].description).toContain('`boot_order` cdrom_first puts the CD-ROM before the disk.');
+      expect(steps[3].description).toContain('THE MACHINE TRIES THE CD-ROM FIRST ON EVERY START');
+      expect(steps[3].description).toContain('after a `vm_restart`, which stops and starts it');
+    });
+
+    it('states no boot order where there is no CD-ROM, and sends the orders the middleware would give', async () => {
+      const steps = await plan({}, { iso_path: undefined });
+      expect(steps.slice(1).map((step) => (step.params as { order: number }[])[0].order)).toEqual([1001, 1002]);
+      expect(steps.map((step) => step.description).join(' ')).not.toContain('boot_order');
     });
 
     it('states memory with no unit asserted', async () => {
@@ -326,10 +401,12 @@ describe('vm_create', () => {
           vm: 7,
           attributes: {
             dtype: 'DISK',
+            type: 'VIRTIO',
             create_zvol: true,
             zvol_name: 'tank/vms/runner-disk',
             zvol_volsize: 64 * 2 ** 30,
           },
+          order: 1001,
         },
       ]);
       expect(result).toMatchObject({
@@ -343,12 +420,14 @@ describe('vm_create', () => {
         {
           kind: 'DISK',
           device_id: 21,
+          order: 1001,
+          disk_bus: 'VIRTIO',
           zvol_name: 'tank/vms/runner-disk',
           zvol_volsize: 64 * 2 ** 30,
           path: null,
         },
-        { kind: 'NIC', device_id: 22, nic_attach: 'br0', mac: '00:a0:98:11:22:33' },
-        { kind: 'CDROM', device_id: 23, path: '/mnt/tank/isos/installer.iso' },
+        { kind: 'NIC', device_id: 22, order: 1002, nic_type: 'E1000', nic_attach: 'br0', mac: '00:a0:98:11:22:33' },
+        { kind: 'CDROM', device_id: 23, order: 1000, path: '/mnt/tank/isos/installer.iso' },
       ]);
     });
 
@@ -366,8 +445,8 @@ describe('vm_create', () => {
     it('reads every device field as null where the answer carried none', async () => {
       const result = await run({ devices: [{ value: null }, { value: { id: 'x' } }] }, { iso_path: undefined });
       expect(result['created_devices']).toEqual([
-        { kind: 'DISK', device_id: null, zvol_name: null, zvol_volsize: null, path: null },
-        { kind: 'NIC', device_id: null, nic_attach: null, mac: null },
+        { kind: 'DISK', device_id: null, order: null, disk_bus: null, zvol_name: null, zvol_volsize: null, path: null },
+        { kind: 'NIC', device_id: null, order: null, nic_type: null, nic_attach: null, mac: null },
       ]);
       expect(result['complete']).toBe(true);
     });
@@ -380,6 +459,14 @@ describe('vm_create', () => {
       expect(result['complete']).toBe(false);
       expect(result['failed_devices']).toHaveLength(3);
       expect((result['failed_devices'] as { error: string }[])[0].error).toContain('may still exist');
+    });
+
+    it('reports the MAC the device answered with, not the one it was sent', async () => {
+      const result = await run(
+        { devices: [{ value: {} }, { value: { attributes: { type: 'E1000', mac: '02:00:00:aa:bb:cc' } } }] },
+        { nic_mac: '02-00-00-AA-BB-CC', iso_path: undefined },
+      );
+      expect((result['created_devices'] as Record<string, unknown>[])[1]).toMatchObject({ mac: '02:00:00:aa:bb:cc' });
     });
 
     it('fails only where vm.create itself is refused, and then makes nothing else', async () => {
