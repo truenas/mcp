@@ -155,17 +155,30 @@ with `--config` / `TRUENAS_MCP_CONFIG`):
 Use `apiKeyEnv` wherever the config file sits on a disk that others can read,
 such as one that several agent sessions share: whatever is on that disk, every
 session can read at any time. With `apiKeyEnv` the key reaches the server from
-a vault or a secrets manager as an environment variable and lives only in the
-MCP server's memory. No key, from the file or the environment, appears in a
-tool result, an error message, the audit log or stderr, and the server starts
-no other process, so none inherits the variable.
+a vault or a secrets manager as an environment variable, and nothing writes it
+to disk. No key, from the file or the environment, appears in a tool result,
+an error message, the audit log or stderr, and the server starts no other
+process, so none inherits the variable.
+
+The key is out of the file, but not out of reach of other processes run by
+the same OS user. The variable stays in the server process's environment for
+as long as it runs, and any process of that user can read it there:
+`ps eww <pid>` (`ps -E` on macOS) or `/proc/<pid>/environ` on Linux. An agent
+session with a shell, running as the same user, is one command away from it.
+To close that gap, run the MCP server as a user of its own, which the agent's
+user cannot act as.
 
 A process holding a key is not the model seeing it. Where the key goes, and
 who types it, decides which:
 
-- Have the vault inject the variable into the **MCP server's** environment:
-  the `env` of its entry in your MCP host's config, or a wrapper that starts
-  it. Not into the agent's shell: a key there is one command away from being
+- Have the vault inject the variable into the **MCP server's** environment
+  when it starts: a wrapper that fetches the key from the vault at launch,
+  such as `op run -- node …/cli.js` (see [Claude Desktop](#claude-desktop)),
+  or a reference your MCP host expands from a secret store. Never paste the
+  key itself into the `env` of the server's entry in your MCP host's config:
+  `claude_desktop_config.json`, `.mcp.json` and the like are ordinary files,
+  and a key there is back on disk.
+- Never into the agent's shell: a key there is one command away from being
   printed into the conversation.
 - When an agent runs `init` through its shell, the password typed into it and
   the key it shows once are part of the conversation. Run `init` yourself, in
@@ -216,6 +229,26 @@ with `node`, using the full path to the checkout:
 
 Once the first release is on npm, `"command": "npx"` with
 `"args": ["-y", "@truenas/mcp"]` will run it without a checkout.
+
+For a system with `apiKeyEnv`, start the server through your vault's
+launcher, so the variable is set in the server's environment alone. With
+1Password's CLI, for example, and `NAS_B_API_KEY` from the config above:
+
+```json
+{
+  "mcpServers": {
+    "truenas": {
+      "command": "op",
+      "args": ["run", "--", "node", "/path/to/truenas-mcp/packages/server/dist/cli.js"],
+      "env": { "NAS_B_API_KEY": "op://Private/nas-b/credential" }
+    }
+  }
+}
+```
+
+The `env` here holds a reference to the secret, which `op run` resolves at
+launch, never the key itself (see
+[Keeping keys out of the config file](#keeping-keys-out-of-the-config-file)).
 
 ### MCP Inspector (quick test)
 

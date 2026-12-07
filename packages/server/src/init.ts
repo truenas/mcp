@@ -277,6 +277,10 @@ export async function runInit(options: InitOptions): Promise<boolean> {
       // Only now, with the config written, is a created key no longer deleted on failure.
       write(systems.map((enrolled) => keyEnvNotice(enrolled)).join(''));
       write(`The server starts only once its environment sets ${keyEnvs.join(', ')}.\n`);
+      write(
+        'Have your vault set them when it launches the server, never as values in your MCP host\'s config;\n' +
+          'see "Keeping keys out of the config file" in the README.\n',
+      );
     }
 
     if (config.auditLog !== undefined) {

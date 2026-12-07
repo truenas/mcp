@@ -380,6 +380,7 @@ describe('init keeping the key in an environment variable', () => {
     expect(transcript.split(NEW_KEY)).toHaveLength(2);
     expect(transcript.indexOf(NEW_KEY)).toBeGreaterThan(transcript.indexOf(`Wrote ${path}`));
     expect(transcript).toContain(`The server starts only once its environment sets ${VARIABLE}.`);
+    expect(transcript).toContain("never as values in your MCP host's config");
     expect(transcript).not.toContain('it contains API keys');
     expect(transcript).not.toContain(PASSWORD);
   });
