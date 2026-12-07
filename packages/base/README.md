@@ -27,6 +27,7 @@ confirmation UX, audit sinks) enters through injected interfaces.
   `system_dataset_config`,
   `disks_list`, `disks_temperature`, `apps_list`,
   `app_engine_status`, `apps_update_summary`, `app_logs`, `app_catalog_details`,
+  `app_config`,
   `vms_list`, `vm_logs`, `vm_console_read`, `vm_devices`, `iso_download_status`,
   `container_list`,
   `alerts_list`, `snapshots_list`,
@@ -513,6 +514,16 @@ confirmation UX, audit sinks) enters through injected interfaces.
   default. The form is read the way `app_install` reads it, so an app reported
   as needing a secret is one `app_install` refuses. The readme and changelog
   are not reported.
+  `app_config` reads an installed app's current settings, labelled by the
+  form of the version it runs (`app.config` for the values, `app.query`'s
+  `version_details` for the form). The middleware redacts nothing there, so
+  the form is an allow-list: a value is shown only where a question covers
+  it, neither it nor a group above it is marked `private`, and it is a single
+  value. Everything else (secrets, the `ix_*` keys the system adds, keys an
+  older version left, the values of free-form environment entries) is listed
+  as withheld with whether it is set, and nothing is shown where the form
+  cannot be read. A custom app shows only its services' names, images and
+  environment variable names. Neither call's error text is quoted.
   `app_logs` reads the recent output of one application's containers, one
   entry per container with its service name, id, image and state. It is the
   catalog's first read over an event source: `app.container_log_follow` sends

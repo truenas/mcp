@@ -10,6 +10,7 @@ import {
 } from '@/tools/accounts';
 import { alertClassSet, alertsDismiss, alertSettings, alertsList, alertsRestore } from '@/tools/alerts';
 import { appCatalogDetails } from '@/tools/app-catalog';
+import { appConfig } from '@/tools/app-config';
 import {
   appEngineStatus,
   appInstall,
@@ -166,6 +167,7 @@ export function createDefaultCatalog(): ToolCatalog {
   catalog.register(appsUpdateSummary);
   catalog.register(appLogs);
   catalog.register(appCatalogDetails);
+  catalog.register(appConfig);
   catalog.register(vmsList);
   catalog.register(vmLogs);
   catalog.register(vmConsoleRead);
@@ -278,6 +280,7 @@ export {
   alertsList,
   alertsRestore,
   appCatalogDetails,
+  appConfig,
   appEngineStatus,
   appInstall,
   appLogs,

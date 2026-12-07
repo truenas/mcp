@@ -472,7 +472,7 @@ export const appsUpdateSummary: ReadOnlyTool = {
  * named field in `extra`, as is the listing read after the watch.
  */
 
-function parseAppName(args: Record<string, unknown>): string {
+export function parseAppName(args: Record<string, unknown>): string {
   const name = args['app_name'];
   if (typeof name !== 'string' || name === '') {
     throw new Error('"app_name" is required and must be the application\'s `name` as `apps_list` reports it');
