@@ -700,7 +700,7 @@ export const vmConsoleWrite: MutatingTool = {
         minimum: 1,
         maximum: MAX_KEY_DELAY_MS,
         description:
-          'Milliseconds to pause before each key, each key then sent as its own frame after the text. ' +
+          'Milliseconds between frames, the text going as one frame and each key as its own. ' +
           'Omitted, the text and keys go as one frame.',
       },
       wait_seconds: {
