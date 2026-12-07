@@ -376,7 +376,7 @@ describe('init keeping the key in an environment variable', () => {
       systems: [{ name: 'truenas', host: 'nas.local', username: 'truenas_admin', apiKeyEnv: VARIABLE }],
     });
     expect(readFileSync(path, 'utf8')).not.toContain(NEW_KEY);
-    expect(transcript).toContain(`It is shown to\n  you once the system is saved, to keep as ${VARIABLE}`);
+    expect(transcript).toContain(`It is shown to\n  you once, to keep as ${VARIABLE}`);
     expect(transcript.split(NEW_KEY)).toHaveLength(2);
     expect(transcript.indexOf(NEW_KEY)).toBeGreaterThan(transcript.indexOf(`Wrote ${path}`));
     expect(transcript).toContain(`The server starts only once its environment sets ${VARIABLE}.`);

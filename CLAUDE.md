@@ -259,9 +259,12 @@ Inspector), `test:hosts` and `test:claude-truenas`.
   startup; `parseConfig` takes the environment, or `false` where only the
   file's shape matters, as when `init` and `new_nas` write a variable this
   process lacks. No key, from either source, may reach a log, a tool result,
-  an audit event or an error message, and an error about `apiKeyEnv` never
-  quotes its value. The server starts no child process, so none inherits a
-  key variable; `config.spec.ts` checks the sources for one. It warns when
+  an audit event or an error message, and an error about an `apiKeyEnv` that
+  is not a valid name never quotes it, since it may be a key. A key `init`
+  creates for a variable is shown once the config is written; one `new_nas`
+  creates is shown on its page, which saves the system only once the user
+  says they stored it. The server starts no child process, so none inherits
+  a key variable; `config.spec.ts` checks the sources for one. It warns when
   the file is not `chmod 600`. `init` can create a key from the user's password
   (`enrollment.ts`): only over a pinned or trusted certificate, never storing
   or printing the password, and deleting the key again when the config is

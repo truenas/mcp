@@ -38,7 +38,7 @@ import {
 } from '@/enrollment';
 import type { SessionOpener } from '@/password-session';
 import { installPins, pinsByHost, type CertificateChangedError } from '@/pinning';
-import { openWebPrompt, type WebPromptOptions } from '@/web-prompt';
+import { openWebPrompt, type WebPrompt, type WebPromptOptions } from '@/web-prompt';
 
 export interface NewNasDeps {
   registry: SystemRegistry;
@@ -215,6 +215,22 @@ async function record(deps: NewNasDeps, args: Record<string, unknown>, system: s
 
 const ABANDONED = 'The host stopped waiting for the call; nothing was added.';
 
+/**
+ * Shows where a key the entry only names goes, on the page only. A created key
+ * is in it, so the system is saved only once the user says they have stored
+ * it: a page closed after that can no longer lose the key's only copy.
+ */
+async function confirmKeyStored(prompt: WebPrompt, enrolled: Enrolled): Promise<void> {
+  prompt.write(keyEnvNotice(enrolled));
+  const { entry, created } = enrolled;
+  if (created === undefined || entry.apiKeyEnv === undefined) {
+    return;
+  }
+  if (!(await prompt.confirm(`  Have you stored the key as ${entry.apiKeyEnv}?`, false))) {
+    throw new Error(`The key was not stored as ${entry.apiKeyEnv}; nothing was added.`);
+  }
+}
+
 async function enroll(
   server: Server,
   deps: NewNasDeps,
@@ -281,9 +297,8 @@ async function enroll(
     if (abandoned()) {
       throw new Error(ABANDONED);
     }
+    await confirmKeyStored(prompt, enrolled);
     await addSystem(enrolled, deps);
-    // On the page only, and only now that a failure no longer deletes the key.
-    prompt.write(keyEnvNotice(enrolled));
     const text = summary(enrolled, deps);
     prompt.finish(`✓ ${text} Return to your MCP host.`);
     await server.createElicitationCompletionNotifier(elicitationId)().catch(() => undefined);

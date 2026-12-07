@@ -219,8 +219,9 @@ async function askKeyEnv(io: EnrollIo, name: string, options: EnrollOptions): Pr
 
 /**
  * Where the user puts a key the entry only names, or '' for a key the entry
- * holds. A created key is in it, so it is shown only once the system is saved
- * and the key can no longer be deleted; a pasted key is not echoed.
+ * holds. A created key is in it, so it is shown only where the caller decides:
+ * `init` once the config is written, `new_nas` before it saves the system, so
+ * the user confirms they stored it. A pasted key is not echoed.
  */
 export function keyEnvNotice({ entry, apiKey, created }: Enrolled): string {
   if (entry.apiKeyEnv === undefined) {
@@ -366,7 +367,7 @@ function keyNotice(
   const kept =
     keyEnv === undefined
       ? 'It is written to\n  the config file; the password is not.\n'
-      : `It is shown to\n  you once the system is saved, to keep as ${keyEnv}; neither it nor the password\n  is written.\n`;
+      : `It is shown to\n  you once, to keep as ${keyEnv}; neither it nor the password is written.\n`;
   return (
     `  ${what}. It belongs to "${username}" and carries every permission\n` +
     `  "${username}" has: anyone holding it can do whatever that user can. ${kept}`

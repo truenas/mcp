@@ -181,6 +181,7 @@ const LOGIN: Answer[] = [
   [/Password/, PASSWORD],
 ];
 const CREATE: Answer = [/Create the key\?/, 'yes'];
+const STORED: Answer = [/Have you stored the key/, 'yes'];
 
 function onDisk(): { systems: Record<string, unknown>[] } & Record<string, unknown> {
   return JSON.parse(readFileSync(path, 'utf8')) as { systems: Record<string, unknown>[] };
@@ -252,7 +253,10 @@ describe('new_nas', () => {
 
   it('names a variable for the key in the config, showing a created key only on the page', async () => {
     const { callTool, registry, config, factory, audit } = await setup({
-      answers: [[/Name/, ''], [/Host/, ''], [/Choice/, '2'], [/Environment variable name/, 'NAS2_KEY'], [/Choice/, '1'], [/Username/, 'bob'], [/Password/, PASSWORD], CREATE],
+      answers: [
+        [/Name/, ''], [/Host/, ''], [/Choice/, '2'], [/Environment variable name/, 'NAS2_KEY'], [/Choice/, '1'],
+        [/Username/, 'bob'], [/Password/, PASSWORD], CREATE, STORED,
+      ],
     });
     const { result, text, page } = await callTool();
     expect(result.isError).toBeUndefined();
@@ -261,6 +265,8 @@ describe('new_nas', () => {
     expect(JSON.stringify(audit)).not.toContain(NEW_KEY);
     expect(page?.html).toContain(NEW_KEY);
     expect(page?.html).toContain('as NAS2_KEY');
+    // Shown before the system is saved, so a page closed afterwards cannot lose it.
+    expect(page?.html.indexOf(NEW_KEY)).toBeLessThan(page?.html.indexOf('✓ Added') ?? -1);
     expect(onDisk().systems[1]).toEqual({ name: 'nas2', host: 'nas2.local', username: 'bob', apiKeyEnv: 'NAS2_KEY' });
     expect(readFileSync(path, 'utf8')).not.toContain(NEW_KEY);
     // Connected now with the key enrollment holds, though NAS2_KEY is unset here.
@@ -269,17 +275,39 @@ describe('new_nas', () => {
     expect(config.systems[1]).toMatchObject({ apiKeyEnv: 'NAS2_KEY', apiKey: NEW_KEY });
   });
 
-  it('never shows a created key that is deleted because the system could not be added', async () => {
-    const { factory, call } = fakeFactory({ 2: () => Promise.reject(new Error('connection refused')) });
-    const { callTool } = await setup({
-      answers: [[/Name/, ''], [/Host/, ''], [/Choice/, '2'], [/Environment variable name/, ''], [/Choice/, '1'], [/Username/, 'bob'], [/Password/, PASSWORD], CREATE],
+  it('adds nothing and deletes a created key the user has not stored', async () => {
+    const { factory, call } = fakeFactory();
+    const { callTool, registry } = await setup({
+      answers: [
+        [/Name/, ''], [/Host/, ''], [/Choice/, '2'], [/Environment variable name/, ''], [/Choice/, '1'],
+        [/Username/, 'bob'], [/Password/, PASSWORD], CREATE, [/Have you stored the key/, 'no'],
+      ],
       deps: { clientFactory: factory },
     });
-    const { result, page } = await callTool();
+    const { result, text } = await callTool();
     expect(result.isError).toBe(true);
+    expect(text).toContain('The key was not stored as TRUENAS_NAS2_API_KEY; nothing was added.');
+    expect(text).toContain('was deleted');
     expect(call).toHaveBeenCalledWith('api_key.delete', [7]);
-    expect(page?.html).toContain('✗');
-    expect(page?.html).not.toContain(NEW_KEY);
+    expect(registry.names()).toEqual(['old']);
+    expect(onDisk()).toEqual(EXISTING);
+  });
+
+  it('deletes a stored key when the system cannot be added, and says so on the page', async () => {
+    const { factory, call } = fakeFactory({ 2: () => Promise.reject(new Error('connection refused')) });
+    const { callTool } = await setup({
+      answers: [
+        [/Name/, ''], [/Host/, ''], [/Choice/, '2'], [/Environment variable name/, ''], [/Choice/, '1'],
+        [/Username/, 'bob'], [/Password/, PASSWORD], CREATE, STORED,
+      ],
+      deps: { clientFactory: factory },
+    });
+    const { result, text, page } = await callTool();
+    expect(result.isError).toBe(true);
+    expect(text).not.toContain(NEW_KEY);
+    expect(call).toHaveBeenCalledWith('api_key.delete', [7]);
+    expect(page?.html).toContain(`✗`);
+    expect(page?.html).toContain(`The API key "${KEY_NAME}" created for it was deleted.`);
     expect(onDisk()).toEqual(EXISTING);
   });
 

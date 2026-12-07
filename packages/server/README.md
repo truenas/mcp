@@ -171,7 +171,8 @@ who types it, decides which:
   the key it shows once are part of the conversation. Run `init` yourself, in
   a terminal of your own, to keep them out.
 - `new_nas` asks on a page in your browser, so the key it shows once in the
-  same mode never reaches the model.
+  same mode never reaches the model. It saves the system only once you say on
+  the page that you stored the key; otherwise it deletes the key again.
 
 ### Adding a system during a session
 
