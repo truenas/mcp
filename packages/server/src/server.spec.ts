@@ -502,6 +502,15 @@ describe('new_nas', () => {
     expect(text(result)).toMatch(/^No TrueNAS system is configured .* "systems" in the config file/);
     expect(text(result)).not.toMatch(/new_nas/);
   });
+
+  it('with no system configured and no new_nas given to it, points at the config file', async () => {
+    const { client } = await setup({ systems: [] });
+    expect(await listed(client)).toEqual(['pool_status', 'snap_create']);
+    const result = await client.callTool({ name: 'pool_status', arguments: {} });
+    expect((result as CallToolResult).isError).toBe(true);
+    expect(text(result)).toMatch(/^No TrueNAS system is configured .* "systems" in the config file/);
+    expect(text(result)).not.toMatch(/new_nas/);
+  });
 });
 
 describe('tools/call — result guidance', () => {
