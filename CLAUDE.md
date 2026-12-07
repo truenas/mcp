@@ -246,7 +246,10 @@ Inspector), `test:hosts` and `test:claude-truenas`.
 - **What the server offers comes from the config.** `readOnly` (top level or
   per system) becomes each system's role through `configRoleMapper`, which the
   executor enforces, and `listingRole` lists for `ReadOnly` only when every
-  system is read-only. `tools` is an allowlist checked against the default
+  system is read-only or the top-level `readOnly` is set. `systems` may be
+  empty, so a first system can be added with `new_nas`; until one is,
+  `createServer` answers every catalog tool that none is configured
+  (`hasSystems`). `tools` is an allowlist checked against the default
   catalog when the config is parsed. `createServer` lists only what the role
   and the allowlist both offer, and refuses a call to anything else before the
   executor sees it.

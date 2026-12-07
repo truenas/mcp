@@ -40,6 +40,11 @@ verify connectivity right away. From the checkout's root, after `yarn build`
 yarn workspace @truenas/mcp run init
 ```
 
+It writes `~/.config/truenas-mcp/config.json` unless `--config <path>` or
+`TRUENAS_MCP_CONFIG` names another file, and asks before replacing one that
+exists. For a second install beside an existing one, pass `--config` here
+and to the server.
+
 Once the first release is on npm, `npx -y @truenas/mcp init` will do the same
 without a checkout.
 
@@ -83,6 +88,9 @@ with `--config` / `TRUENAS_MCP_CONFIG`):
 }
 ```
 
+- `systems` may be empty, `{ "systems": [] }`, to start the server with no
+  system and add the first with `new_nas` (below). Until then every other
+  tool answers that no system is configured.
 - `name` is how the LLM addresses the system (`"all"` is reserved).
 - `host` (one) or `hostnames` (primary first, then fallbacks) — exactly one of
   the two. Each entry is a bare `host[:port]` (no URL scheme or path); write

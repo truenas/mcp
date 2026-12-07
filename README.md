@@ -35,7 +35,8 @@ You need Node.js 22 or later, with Corepack enabled so it provides Yarn 4.
    ```
 
    It asks for each system, writes `~/.config/truenas-mcp/config.json` with
-   `chmod 600`, and offers to check the connection. The
+   `chmod 600` (another path with `--config <path>`, which the server then
+   needs too), and offers to check the connection. The
    [server README](packages/server/README.md#setup) describes the file and
    each setting, if you would rather write it yourself.
 
