@@ -311,6 +311,18 @@ describe('new_nas', () => {
     expect(onDisk()).toEqual(EXISTING);
   });
 
+  it('rejects a variable a system added to the config file since startup reads its key from', async () => {
+    const { callTool } = await setup({
+      answers: [[/Name/, ''], [/Host/, ''], [/Choice/, '2'], [/Environment variable name/, 'FILED_KEY'], [/Environment variable name/, 'cancel']],
+    });
+    const config = { ...EXISTING, systems: [...EXISTING.systems, { name: 'filed', host: 'f.local', username: 'a', apiKeyEnv: 'FILED_KEY' }] };
+    writeFileSync(path, JSON.stringify(config));
+    const { result, page } = await callTool();
+    expect(result.isError).toBe(true);
+    expect(page?.html).toContain("Another system's key is already read from FILED_KEY");
+    expect(onDisk()).toEqual(config);
+  });
+
   it('rejects a name the server or the config file already has', async () => {
     const config = { ...EXISTING, systems: [...EXISTING.systems, { name: 'filed', host: 'f.local', username: 'a', apiKey: 'k' }] };
     writeFileSync(path, JSON.stringify(config));

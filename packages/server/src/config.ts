@@ -353,9 +353,13 @@ export function loadConfig(path: string, env: KeyEnvironment = process.env): Ser
   return parseConfig(text, path, env);
 }
 
-/** The names of the systems in the config file at `path`, as it is on disk now. */
-export function systemNamesInFile(path: string): string[] {
-  return parseConfig(readFileSync(path, 'utf8'), path, false).systems.map((system) => system.name);
+/** The systems' names, and the variables their keys are read from, in the config file at `path` as it is on disk now. */
+export function systemsInFile(path: string): { names: string[]; keyEnvs: string[] } {
+  const { systems } = parseConfig(readFileSync(path, 'utf8'), path, false);
+  return {
+    names: systems.map((system) => system.name),
+    keyEnvs: systems.flatMap((system) => (system.apiKeyEnv === undefined ? [] : [system.apiKeyEnv])),
+  };
 }
 
 /**

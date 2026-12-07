@@ -24,7 +24,7 @@ import type { CertificateReader } from '@/certificate';
 import {
   NEW_NAS,
   appendSystemToFile,
-  systemNamesInFile,
+  systemsInFile,
   type ConfiguredSystem,
   type ServerConfig,
 } from '@/config';
@@ -239,11 +239,11 @@ async function enroll(
 ): Promise<CallToolResult> {
   let defaultName: string | undefined;
   let defaultHost: string | undefined;
-  let onDisk: string[];
+  let onDisk: ReturnType<typeof systemsInFile>;
   try {
     defaultName = suggestion(args, 'name');
     defaultHost = suggestion(args, 'host');
-    onDisk = systemNamesInFile(deps.configPath);
+    onDisk = systemsInFile(deps.configPath);
   } catch (error) {
     return textResult(`Nothing was added: ${messageOf(error)}`, true);
   }
@@ -283,8 +283,9 @@ async function enroll(
         (error: unknown) => prompt.abort(`The host could not open the page (${messageOf(error)}); nothing was added.`),
       );
     enrolled = await enrollSystem(prompt, {
-      taken: (name) => deps.registry.names().includes(name) || onDisk.includes(name),
-      keyEnvTaken: (name) => deps.config.systems.some((system) => system.apiKeyEnv === name),
+      taken: (name) => deps.registry.names().includes(name) || onDisk.names.includes(name),
+      keyEnvTaken: (name) =>
+        deps.config.systems.some((system) => system.apiKeyEnv === name) || onDisk.keyEnvs.includes(name),
       ...(defaultName !== undefined ? { defaultName } : {}),
       ...(defaultHost !== undefined ? { defaultHost } : {}),
       requireVerified: true,

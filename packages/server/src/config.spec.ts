@@ -11,7 +11,7 @@ import {
   loadConfig,
   parseConfig,
   resolveConfigPath,
-  systemNamesInFile,
+  systemsInFile,
   type ServerConfig,
 } from '@/config';
 
@@ -398,14 +398,14 @@ describe('appendSystemToFile', () => {
 
   it('adds the system after the others, keeping every other key, mode 600', () => {
     const path = file({ systems: [system], auditLog: '/tmp/a.jsonl', readOnly: false });
-    expect(systemNamesInFile(path)).toEqual(['a']);
+    expect(systemsInFile(path).names).toEqual(['a']);
     appendSystemToFile(path, added);
     expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({
       systems: [system, added],
       auditLog: '/tmp/a.jsonl',
       readOnly: false,
     });
-    expect(systemNamesInFile(path)).toEqual(['a', 'b']);
+    expect(systemsInFile(path).names).toEqual(['a', 'b']);
     if (process.platform !== 'win32') {
       expect(statSync(path).mode & 0o777).toBe(0o600);
     }
@@ -416,7 +416,7 @@ describe('appendSystemToFile', () => {
     const path = file({ systems: [system] });
     const fromEnv = { name: 'b', host: 'b.local', username: 'admin', apiKeyEnv: 'UNSET_HERE_KEY' };
     appendSystemToFile(path, fromEnv);
-    expect(systemNamesInFile(path)).toEqual(['a', 'b']);
+    expect(systemsInFile(path).names).toEqual(['a', 'b']);
   });
 
   it('writes the file a symlink points at, leaving the link', () => {
@@ -425,7 +425,7 @@ describe('appendSystemToFile', () => {
     const link = join(dir, 'link.json');
     symlinkSync(target, link);
     appendSystemToFile(link, added);
-    expect(systemNamesInFile(target)).toEqual(['a', 'b']);
+    expect(systemsInFile(target).names).toEqual(['a', 'b']);
     expect(readFileSync(link, 'utf8')).toBe(readFileSync(target, 'utf8'));
   });
 
@@ -459,6 +459,6 @@ describe('appendSystemToFile', () => {
       chmodSync(dir, 0o700);
     }
     expect(readdirSync(dir)).toEqual(['config.json']);
-    expect(systemNamesInFile(path)).toEqual(['a']);
+    expect(systemsInFile(path).names).toEqual(['a']);
   });
 });
