@@ -294,10 +294,10 @@ async function enroll(
       localHostname: deps.localHostname,
       timeoutMs: deps.timeoutMs,
     });
+    await confirmKeyStored(prompt, enrolled);
     if (abandoned()) {
       throw new Error(ABANDONED);
     }
-    await confirmKeyStored(prompt, enrolled);
     await addSystem(enrolled, deps);
     const text = summary(enrolled, deps);
     prompt.finish(`✓ ${text} Return to your MCP host.`);

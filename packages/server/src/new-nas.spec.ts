@@ -476,6 +476,23 @@ describe('new_nas', () => {
     expect(registry.names()).toEqual(['old']);
   });
 
+  it('adds nothing, deleting the key, when the host stops waiting on the stored-key question', async () => {
+    const { client, call, registry, elicited } = await setup();
+    const controller = new AbortController();
+    const pending = client.callTool({ name: 'new_nas', arguments: {} }, undefined, { signal: controller.signal });
+    await vi.waitFor(() => expect(elicited).toHaveLength(1));
+    const page = await walk(elicited[0]?.url ?? '', [
+      [/Name/, 'nas2'], [/Host/, 'nas2.local'], [/Choice/, '2'], [/Environment variable name/, ''], [/Choice/, '1'],
+      [/Username/, 'bob'], [/Password/, PASSWORD], CREATE,
+    ]);
+    expect(page.label).toMatch(/Have you stored the key as TRUENAS_NAS2_API_KEY/);
+    controller.abort();
+    await expect(pending).rejects.toThrow();
+    await vi.waitFor(() => expect(call).toHaveBeenCalledWith('api_key.delete', [7]));
+    expect(registry.names()).toEqual(['old']);
+    expect(onDisk()).toEqual(EXISTING);
+  });
+
   it('asks nothing when the call was cancelled before the page opened', async () => {
     const elicitInput = vi.fn();
     const server = { getClientCapabilities: () => ({ elicitation: { url: {} } }), elicitInput } as unknown as Server;
