@@ -2295,7 +2295,7 @@ function parseVmCreateArgs(args: Record<string, unknown>): VmCreateArgs {
     zvolVolsize: countArg(args, 'zvol_volsize', null),
     nicAttach: textArg(args, 'nic_attach', true) as string,
     isoPath,
-    diskBus: choiceArg(args, 'disk_bus', VM_DISK_BUSES, 'VIRTIO'),
+    diskBus: choiceArg(args, 'disk_bus', VM_DISK_BUSES, 'AHCI'),
     nicType: choiceArg(args, 'nic_type', VM_NIC_TYPES, 'E1000'),
     nicMac,
     bootOrder: isoPath === null ? null : choiceArg(args, 'boot_order', VM_BOOT_ORDERS, 'cdrom_first'),
@@ -2670,8 +2670,8 @@ export const vmCreate: MutatingTool = {
     'product. `memory` CARRIES NO UNIT ON THIS API: `vms_list` reads it as MiB (unconfirmed), and it is sent ' +
     "as given. `bootloader` omitted is the system's default, which this API does not state. `zvol_name`'s " +
     'PARENT DATASET MUST EXIST AND THE NAME MUST NOT. `zvol_volsize` is bytes, and THE PLAN STATES IT AGAINST ' +
-    "THE POOL'S FREE SPACE. `disk_bus` defaults to VIRTIO, which a guest without a virtio driver (a Windows " +
-    'installer) cannot see; AHCI is emulated SATA. `nic_type` defaults to E1000; `nic_mac` omitted is ' +
+    "THE POOL'S FREE SPACE. `disk_bus` defaults to AHCI, emulated SATA; VIRTIO, which needs a virtio driver, " +
+    'suits a Linux guest, TrueNAS included. `nic_type` defaults to E1000; `nic_mac` omitted is ' +
     'generated. `boot_order`, with `iso_path`, puts the CD-ROM (the default) or the disk first, from the first ' +
     'start on. `nic_attach` must be an interface `network_interfaces` names, and `iso_path` a file ' +
     '`filesystem.stat` reads. Every check is made at plan time and NOT AGAIN. `autostart` AND ' +
@@ -2726,8 +2726,8 @@ export const vmCreate: MutatingTool = {
       disk_bus: {
         type: 'string',
         enum: Object.keys(VM_DISK_BUSES),
-        default: 'VIRTIO',
-        description: "The disk's controller. Default VIRTIO; AHCI for a guest with no virtio driver.",
+        default: 'AHCI',
+        description: "The disk's controller. Default AHCI; VIRTIO for a Linux guest, TrueNAS included.",
       },
       nic_type: {
         type: 'string',

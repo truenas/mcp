@@ -78,7 +78,7 @@ needs('virtualization', 'pool').describe('vm_create on a real TrueNAS system', (
         expect.objectContaining({
           dtype: 'DISK',
           order: 1001,
-          attributes: expect.objectContaining({ path: `/dev/zvol/${zvol}`, type: 'VIRTIO' }),
+          attributes: expect.objectContaining({ path: `/dev/zvol/${zvol}`, type: 'AHCI' }),
         }),
         expect.objectContaining({
           dtype: 'NIC',
