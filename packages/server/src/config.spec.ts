@@ -5,7 +5,6 @@ import { Role } from '@truenas/mcp-base';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   appendSystemToFile,
-  applyTlsPolicy,
   configRoleMapper,
   defaultConfigPath,
   listingRole,
@@ -39,9 +38,46 @@ describe('parseConfig', () => {
     expect(config.systems[0].uuid).toBe('u1');
   });
 
-  it('accepts allowSelfSigned', () => {
-    const config = parseConfig(JSON.stringify({ systems: [system], allowSelfSigned: true }));
-    expect(config.allowSelfSigned).toBe(true);
+  it("accepts a system's allowSelfSigned", () => {
+    const config = parseConfig(
+      JSON.stringify({ systems: [{ ...system, allowSelfSigned: true }, { ...system, name: 'b', host: 'b.local' }] }),
+    );
+    expect(config.systems.map((entry) => entry.allowSelfSigned)).toEqual([true, undefined]);
+  });
+
+  it('refuses the top-level allowSelfSigned, saying to set it on each system', () => {
+    for (const value of [true, false]) {
+      expect(() => parseConfig(JSON.stringify({ systems: [system], allowSelfSigned: value }))).toThrow(
+        'config: the top-level "allowSelfSigned" is no longer supported, since it turned certificate ' +
+          'checks off for the whole process. Remove it, and set "allowSelfSigned": true on each system ' +
+          'in "systems" that needs it',
+      );
+    }
+  });
+
+  it('refuses a system that both pins its certificate and allows any', () => {
+    expect(() =>
+      parseConfig(
+        JSON.stringify({ systems: [{ ...system, tlsFingerprint: 'ab'.repeat(32), allowSelfSigned: true }] }),
+      ),
+    ).toThrow(
+      'config: systems[0] sets both "tlsFingerprint" and "allowSelfSigned": true. Keep "tlsFingerprint" ' +
+        'to accept only that certificate, or remove it to accept any',
+    );
+    const config = parseConfig(
+      JSON.stringify({ systems: [{ ...system, tlsFingerprint: 'ab'.repeat(32), allowSelfSigned: false }] }),
+    );
+    expect(config.systems[0].allowSelfSigned).toBe(false);
+  });
+
+  it('refuses one host pinned by one system and allowed any certificate by another', () => {
+    const systems = [
+      { ...system, tlsFingerprint: 'ab'.repeat(32) },
+      { ...system, name: 'b', allowSelfSigned: true },
+    ];
+    expect(() => parseConfig(JSON.stringify({ systems }))).toThrow(
+      'config: "a" and "b" check the certificate of a.local:443 differently',
+    );
   });
 
   it('accepts a pinned certificate fingerprint and normalizes it', () => {
@@ -50,15 +86,15 @@ describe('parseConfig', () => {
     expect(config.systems[0].tlsFingerprint).toBe(Array(32).fill('AB').join(':'));
   });
 
-  it('refuses a fingerprint that is not SHA-256, or a host it cannot be pinned for', () => {
+  it('refuses a fingerprint that is not SHA-256, or a host its check cannot cover', () => {
     expect(() =>
       parseConfig(JSON.stringify({ systems: [{ ...system, tlsFingerprint: 'AB:CD' }] })),
     ).toThrow('config: systems[0].tlsFingerprint must be a SHA-256 fingerprint');
-    expect(() =>
-      parseConfig(
-        JSON.stringify({ systems: [{ ...system, host: 'a b', tlsFingerprint: 'ab'.repeat(32) }] }),
-      ),
-    ).toThrow('config: systems[0]: "a b" is not a host[:port] a certificate can be pinned for');
+    for (const check of [{ tlsFingerprint: 'ab'.repeat(32) }, { allowSelfSigned: true }]) {
+      expect(() =>
+        parseConfig(JSON.stringify({ systems: [{ ...system, host: 'a b', ...check }] })),
+      ).toThrow('config: systems[0]: "a b" is not a host[:port] a certificate can be checked for');
+    }
   });
 
   it('refuses two systems pinning one host to different certificates', () => {
@@ -141,9 +177,9 @@ describe('parseConfig', () => {
       /unknown key\(s\): audit_log/,
     ],
     [
-      'a non-boolean allowSelfSigned',
-      JSON.stringify({ systems: [system], allowSelfSigned: 'yes' }),
-      /allowSelfSigned must be a boolean/,
+      "a non-boolean system's allowSelfSigned",
+      JSON.stringify({ systems: [{ ...system, allowSelfSigned: 'yes' }] }),
+      /systems\[0\]\.allowSelfSigned must be a boolean/,
     ],
     [
       'a non-boolean readOnly',
@@ -289,22 +325,6 @@ describe('resolveConfigPath', () => {
 
   it('expands ~ in the resolved path', () => {
     expect(resolveConfigPath('~/tn.json', {})).toBe(join(homedir(), 'tn.json'));
-  });
-});
-
-describe('applyTlsPolicy', () => {
-  it('sets NODE_TLS_REJECT_UNAUTHORIZED=0 and restores the previous value', () => {
-    const before = process.env['NODE_TLS_REJECT_UNAUTHORIZED'];
-    const restore = applyTlsPolicy({ systems: [], allowSelfSigned: true });
-    expect(process.env['NODE_TLS_REJECT_UNAUTHORIZED']).toBe('0');
-    restore();
-    expect(process.env['NODE_TLS_REJECT_UNAUTHORIZED']).toBe(before);
-  });
-
-  it('does nothing when allowSelfSigned is not enabled', () => {
-    const before = process.env['NODE_TLS_REJECT_UNAUTHORIZED'];
-    applyTlsPolicy({ systems: [] })();
-    expect(process.env['NODE_TLS_REJECT_UNAUTHORIZED']).toBe(before);
   });
 });
 

@@ -58,8 +58,8 @@ const MCP_TOOL_TIMEOUT_MS = '600000';
 /**
  * The host's environment: tier 3's, without the suite's `TN_*` variables
  * (the API key reaches the server only through its config file) and without
- * the TLS override the suite's own client sets for a self-signed system,
- * which the server sets for itself from `allowSelfSigned`.
+ * the TLS override the suite's own client sets for a self-signed system:
+ * the server accepts that system's certificate from its own `allowSelfSigned`.
  *
  * Tool search is off: with the server's full catalog Claude Code defers MCP
  * schemas behind its ToolSearch tool, and Haiku then loaded the allowed

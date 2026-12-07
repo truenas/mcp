@@ -3,8 +3,8 @@
  * tool that reads a file (`vm_logs`) can reach it.
  *
  * Downloads go through Node's global `fetch`, so a system's pinned certificate
- * (`pinning.ts`) and `allowSelfSigned` cover them as they cover the socket: both
- * dial through the global dispatcher and read NODE_TLS_REJECT_UNAUTHORIZED. The origin
+ * or `allowSelfSigned` (`pinning.ts`) covers them as it covers the socket: both
+ * dial through the global dispatcher. The origin
  * is read from the connection at the start of every read, so a read after a
  * failover goes to the new host; a failover during one read can still send its
  * download to the old one. The minted URL carries a single-use token; nothing

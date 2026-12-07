@@ -1,6 +1,7 @@
 import { createServer, type AddressInfo, type Server } from 'node:net';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { askPin, readCertificate, type PresentedCertificate } from '@/certificate';
+import { startConnectProxy, type ConnectProxy } from '../tests/helpers/connect-proxy';
 import { fixtureFingerprint, startTlsServer, type TlsServer } from '../tests/helpers/tls-server';
 
 const A = fixtureFingerprint('a');
@@ -43,6 +44,58 @@ describe('readCertificate', () => {
     await expect(readCertificate(`127.0.0.1:${port}`, 50)).rejects.toThrow(
       'no TLS answer within 0.05s',
     );
+  });
+
+  describe('behind the proxy NODE_USE_ENV_PROXY sets up', () => {
+    let proxy: ConnectProxy;
+
+    beforeEach(async () => {
+      proxy = await startConnectProxy();
+      vi.stubEnv('https_proxy', proxy.url);
+      for (const name of ['HTTPS_PROXY', 'http_proxy', 'HTTP_PROXY', 'no_proxy', 'NO_PROXY']) {
+        vi.stubEnv(name, undefined);
+      }
+      vi.stubEnv('NODE_USE_ENV_PROXY', '1');
+    });
+
+    afterEach(async () => {
+      vi.unstubAllEnvs();
+      await proxy.close();
+    });
+
+    it('reads the certificate inside a CONNECT tunnel, as the server would reach the host', async () => {
+      server = await startTlsServer('a');
+      await expect(readCertificate(server.host)).resolves.toMatchObject({ fingerprint: A, trusted: false });
+      expect(proxy.tunnels).toEqual([server.host]);
+    });
+
+    it('dials a host NO_PROXY names directly', async () => {
+      server = await startTlsServer('b');
+      vi.stubEnv('NO_PROXY', '127.0.0.1');
+      await expect(readCertificate(server.host)).resolves.toMatchObject({ fingerprint: B });
+      expect(proxy.tunnels).toEqual([]);
+    });
+
+    it('fails when the proxy refuses the connection', async () => {
+      server = await startTlsServer('a');
+      await proxy.close();
+      await expect(readCertificate(server.host)).rejects.toThrow(/ECONNREFUSED/);
+    });
+
+    it('gives up on a host that never answers the handshake', async () => {
+      const listener = createServer(() => undefined);
+      silent = listener;
+      await new Promise<void>((resolve) => listener.listen(0, '127.0.0.1', resolve));
+      const { port } = listener.address() as AddressInfo;
+      await expect(readCertificate(`127.0.0.1:${port}`, 200)).rejects.toThrow('no TLS answer within 0.2s');
+    });
+
+    it('refuses a proxy that is not HTTP(S)', async () => {
+      vi.stubEnv('https_proxy', 'socks5://127.0.0.1:1080');
+      await expect(readCertificate('nas.local')).rejects.toThrow(
+        'The certificate checks cannot go through the proxy "socks5://…"',
+      );
+    });
   });
 });
 

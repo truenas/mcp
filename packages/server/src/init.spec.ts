@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import type { TrueNasApiClient } from '@truenas/api-client';
 import type { ClientFactory } from '@truenas/mcp-base';
+import { getGlobalDispatcher } from 'undici';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CertificateReader, PresentedCertificate } from '@/certificate';
 import { runInit } from '@/init';
@@ -61,9 +62,9 @@ class FakeTty extends PassThrough {
 describe('runInit', () => {
   it('creates a single-system config using the defaults', async () => {
     // name (default), host, key in the file (default), username (default),
-    // apiKey, no more systems, not read-only, no self-signed, no audit log,
+    // apiKey, no self-signed, no more systems, not read-only, no audit log,
     // skip verification.
-    const { ok, transcript } = await run(['', 'nas.local', '', '', 'secret-key', 'n', '', '', '', 'n']);
+    const { ok, transcript } = await run(['', 'nas.local', '', '', 'secret-key', '', 'n', '', '', 'n']);
     expect(ok).toBe(true);
     expect(transcript).toContain(`Wrote ${path}`);
     expect(written()).toEqual({
@@ -77,7 +78,7 @@ describe('runInit', () => {
   it('turns comma-separated hosts into a hostnames list and keeps the audit log', async () => {
     const audit = join(dir, 'audit.jsonl');
     const { ok, transcript } = await run([
-      'nas1', 'a.local, 10.0.0.5', '', 'root', 'k', 'n', '', '', audit, 'n',
+      'nas1', 'a.local, 10.0.0.5', '', 'root', 'k', '', 'n', '', audit, 'n',
     ]);
     expect(ok).toBe(true);
     expect(written()).toEqual({
@@ -90,14 +91,14 @@ describe('runInit', () => {
   });
 
   it('records read-only mode when asked for', async () => {
-    const { ok } = await run(['', 'nas.local', '', '', 'k','n', 'y', '', '', 'n']);
+    const { ok } = await run(['', 'nas.local', '', '', 'k', '', 'n', 'y', '', 'n']);
     expect(ok).toBe(true);
     expect(written()).toMatchObject({ readOnly: true });
   });
 
   it('re-prompts on hosts that are URLs or not parseable, and accepts host:port', async () => {
     const { ok, transcript } = await run([
-      'nas1', 'https://a.local', 'a b', 'nas.local:8443', '', '', 'k', 'n', '', '', '', 'n',
+      'nas1', 'https://a.local', 'a b', 'nas.local:8443', '', '', 'k', '', 'n', '', '', 'n',
     ]);
     expect(ok).toBe(true);
     expect(transcript).toContain('"https://a.local" must be a bare host');
@@ -108,7 +109,7 @@ describe('runInit', () => {
   it('tightens a pre-existing audit file to mode 600 during the probe', async () => {
     const audit = join(dir, 'audit.jsonl');
     writeFileSync(audit, '', { mode: 0o644 });
-    const { ok, transcript } = await run(['', 'nas.local', '', '', 'k','n', '', '', audit, 'n']);
+    const { ok, transcript } = await run(['', 'nas.local', '', '', 'k', '', 'n', '', audit, 'n']);
     expect(ok).toBe(true);
     expect(transcript).toContain(`✓ Audit log ${audit} is writable`);
     expect(statSync(audit).mode & 0o777).toBe(0o600);
@@ -116,7 +117,7 @@ describe('runInit', () => {
 
   it('rejects a directory as the audit log path and probes the accepted one', async () => {
     const audit = join(dir, 'audit.jsonl');
-    const { ok, transcript } = await run(['', 'nas.local', '', '', 'k','n', '', '', dir, audit, 'n']);
+    const { ok, transcript } = await run(['', 'nas.local', '', '', 'k', '', 'n', '', dir, audit, 'n']);
     expect(ok).toBe(true);
     expect(transcript).toContain(`${dir} is a directory`);
     expect(written()).toMatchObject({ auditLog: audit });
@@ -127,7 +128,7 @@ describe('runInit', () => {
     // the probe fails the same way the runtime sink's would.
     writeFileSync(join(dir, 'blocker'), '');
     const audit = join(dir, 'blocker', 'audit.jsonl');
-    const { ok, transcript } = await run(['', 'nas.local', '', '', 'k','n', '', '', audit, 'n']);
+    const { ok, transcript } = await run(['', 'nas.local', '', '', 'k', '', 'n', '', audit, 'n']);
     expect(ok).toBe(false);
     expect(transcript).toContain(`✗ Cannot write audit log ${audit}`);
     expect(transcript).toContain('written anyway');
@@ -144,7 +145,7 @@ describe('runInit', () => {
   });
 
   it('re-prompts when the host answer contains no hosts', async () => {
-    const { ok, transcript } = await run(['nas1', ', ,', 'a.local', '', '', 'k', 'n', '', '', '', 'n']);
+    const { ok, transcript } = await run(['nas1', ', ,', 'a.local', '', '', 'k', '', 'n', '', '', 'n']);
     expect(ok).toBe(true);
     expect(transcript).toContain('At least one host is required');
     expect(written()).toMatchObject({ systems: [{ name: 'nas1', host: 'a.local' }] });
@@ -153,10 +154,10 @@ describe('runInit', () => {
   it('collects multiple systems and re-prompts on reserved or duplicate names', async () => {
     const { ok, transcript } = await run([
       // First system: "all" is rejected, then accepted as nas1.
-      'all', 'nas1', 'a.local', '', '', 'k1',
+      'all', 'nas1', 'a.local', '', '', 'k1', '',
       // Second system: duplicate rejected, then nas2.
-      'y', 'nas1', 'nas2', 'b.local', '', '', 'k2',
-      'n', '', '', '', 'n',
+      'y', 'nas1', 'nas2', 'b.local', '', '', 'k2', '',
+      'n', '', '', 'n',
     ]);
     expect(ok).toBe(true);
     expect(transcript).toContain('"all" is a reserved system name');
@@ -179,7 +180,7 @@ describe('runInit', () => {
   it('overwrites without asking when force is set', async () => {
     path = join(dir, 'config.json');
     writeFileSync(path, '{"existing":true}');
-    const { ok } = await run(['', 'nas.local', '', '', 'k','n', '', '', '', 'n'], { force: true });
+    const { ok } = await run(['', 'nas.local', '', '', 'k', '', 'n', '', '', 'n'], { force: true });
     expect(ok).toBe(true);
     expect(written()).toHaveProperty('systems');
   });
@@ -189,7 +190,7 @@ describe('runInit', () => {
     const factory: ClientFactory = () =>
       Promise.resolve({ close } as unknown as TrueNasApiClient);
     // Empty last answer takes the verification default (yes).
-    const { ok, transcript } = await run(['', 'nas.local', '', '', 'k','n', '', '', '', ''], {
+    const { ok, transcript } = await run(['', 'nas.local', '', '', 'k', '', 'n', '', '', ''], {
       clientFactory: factory,
     });
     expect(ok).toBe(true);
@@ -199,7 +200,7 @@ describe('runInit', () => {
 
   it('keeps the written config and reports failure when verification fails', async () => {
     const factory: ClientFactory = () => Promise.reject(new Error('self-signed certificate'));
-    const { ok, transcript } = await run(['', 'nas.local', '', '', 'k','n', '', '', '', 'y'], {
+    const { ok, transcript } = await run(['', 'nas.local', '', '', 'k', '', 'n', '', '', 'y'], {
       clientFactory: factory,
     });
     expect(ok).toBe(false);
@@ -209,20 +210,25 @@ describe('runInit', () => {
     expect(written()).toHaveProperty('systems');
   });
 
-  it('records allowSelfSigned and applies it during verification, then restores', async () => {
-    const before = process.env['NODE_TLS_REJECT_UNAUTHORIZED'];
-    let during: string | undefined;
+  it("records the system's allowSelfSigned and applies it to that system alone during verification", async () => {
+    const tlsBefore = process.env['NODE_TLS_REJECT_UNAUTHORIZED'];
+    const before = getGlobalDispatcher();
+    let during: { tls: string | undefined; dispatcher: unknown } | undefined;
     const factory: ClientFactory = () => {
-      during = process.env['NODE_TLS_REJECT_UNAUTHORIZED'];
+      during = { tls: process.env['NODE_TLS_REJECT_UNAUTHORIZED'], dispatcher: getGlobalDispatcher() };
       return Promise.resolve({ close: vi.fn() } as unknown as TrueNasApiClient);
     };
-    const { ok } = await run(['', 'nas.local', '', '', 'k','n', '', 'y', '', ''], {
+    const { ok, transcript } = await run(['nas1', 'nas.local', '', '', 'k', 'y', 'n', '', '', ''], {
       clientFactory: factory,
     });
     expect(ok).toBe(true);
-    expect(written()).toMatchObject({ allowSelfSigned: true });
-    expect(during).toBe('0');
-    expect(process.env['NODE_TLS_REJECT_UNAUTHORIZED']).toBe(before);
+    expect(transcript).toContain('Allow a self-signed certificate for "nas1"?');
+    expect(written()).toEqual({
+      systems: [{ name: 'nas1', host: 'nas.local', username: 'truenas_admin', apiKey: 'k', allowSelfSigned: true }],
+    });
+    expect(during?.tls).toBe(tlsBefore);
+    expect(during?.dispatcher).not.toBe(before);
+    expect(getGlobalDispatcher()).toBe(before);
   });
 
   it('closes clients created before a verification timeout', async () => {
@@ -232,7 +238,7 @@ describe('runInit', () => {
         ? Promise.resolve({ close } as unknown as TrueNasApiClient)
         : new Promise<TrueNasApiClient>(() => undefined);
     const { ok, transcript } = await run(
-      ['a1', 'h1', '', '', 'k1', 'y', 'a2', 'h2', '', '', 'k2', 'n', '', '', '', ''],
+      ['a1', 'h1', '', '', 'k1', '', 'y', 'a2', 'h2', '', '', 'k2', '', 'n', '', '', ''],
       { clientFactory: factory, verifyTimeoutMs: 50 },
     );
     expect(ok).toBe(false);
@@ -265,9 +271,9 @@ describe('runInit', () => {
     await answer('Choice', '\n');
     await answer('Username the API key', '\n');
     await answer('API key (input masked)', 'SECRETKEY\n');
+    await answer('Allow a self-signed certificate for "truenas"?', '\n');
     await answer('Add another system?', 'n\n');
     await answer('Read-only mode?', '\n');
-    await answer('Allow self-signed certificates?', '\n');
     await answer('audit log path', '\n');
     await answer('Verify connectivity', 'n\n');
     expect(await done).toBe(true);
@@ -287,7 +293,7 @@ describe('runInit', () => {
 
   it('times out instead of hanging when a system never responds', async () => {
     const factory: ClientFactory = () => new Promise<TrueNasApiClient>(() => undefined);
-    const { ok, transcript } = await run(['', 'nas.local', '', '', 'k','n', '', '', '', 'y'], {
+    const { ok, transcript } = await run(['', 'nas.local', '', '', 'k', '', 'n', '', '', 'y'], {
       clientFactory: factory,
       verifyTimeoutMs: 50,
     });
@@ -316,7 +322,7 @@ describe('runInit certificate pinning', () => {
     });
     expect(ok).toBe(true);
     expect(transcript).toContain(`SHA-256  ${FINGERPRINT}`);
-    expect(transcript).not.toContain('Allow self-signed certificates?');
+    expect(transcript).not.toContain('Allow a self-signed certificate');
     expect(written()).toEqual({
       systems: [
         {
@@ -335,28 +341,35 @@ describe('runInit certificate pinning', () => {
       readCertificate: presented(true),
     });
     expect(ok).toBe(true);
-    expect(transcript).not.toContain('Allow self-signed certificates?');
+    expect(transcript).not.toContain('Allow a self-signed certificate');
     expect(written()).toEqual({
       systems: [{ name: 'truenas', host: 'nas.local', username: 'truenas_admin', apiKey: 'k' }],
     });
   });
 
-  it('asks about self-signed certificates when the pin is declined, naming the system', async () => {
-    const { ok, transcript } = await run(['nas1', 'nas.local', 'n', '', '', 'k', 'n', '', 'y', '', 'n'], {
-      readCertificate: presented(false),
-    });
+  it('asks about a self-signed certificate when the pin is declined, for that system alone', async () => {
+    // First system: decline the pin, allow self-signed. Second: trusted, so
+    // the key's location comes before the sign-in choice.
+    const { ok, transcript } = await run(
+      ['nas1', 'nas.local', 'n', '', '', 'k', 'y', 'y', 'nas2', 'nas2.local', '', '2', '', 'k2', 'n', '', '', 'n'],
+      { readCertificate: (host) => presented(host === 'nas2.local')(host) },
+    );
     expect(ok).toBe(true);
-    expect(transcript).toContain('No certificate is pinned for nas1');
-    expect(written()).toMatchObject({ allowSelfSigned: true });
-    expect(written()).not.toHaveProperty('systems.0.tlsFingerprint');
+    expect(transcript).toContain('No certificate is pinned for "nas1"');
+    expect(transcript).not.toContain('Allow a self-signed certificate for "nas2"');
+    const { systems } = written() as { systems: Record<string, unknown>[] };
+    expect(systems[0]).toMatchObject({ name: 'nas1', allowSelfSigned: true });
+    expect(systems[0]).not.toHaveProperty('tlsFingerprint');
+    expect(systems[1]).not.toHaveProperty('allowSelfSigned');
+    expect(written()).not.toHaveProperty('allowSelfSigned');
   });
 
   it('names an unpinned self-signed certificate at verification, with the pinning hint', async () => {
     const tls = await startTlsServer('a');
     try {
-      // name, host, key in the file, username, apiKey, no more systems, not
-      // read-only, no self-signed, no audit log, verify.
-      const { ok, transcript } = await run(['', tls.host, '', '', 'k', 'n', '', '', '', 'y']);
+      // name, host, key in the file, username, apiKey, no self-signed, no more
+      // systems, not read-only, no audit log, verify.
+      const { ok, transcript } = await run(['', tls.host, '', '', 'k', '', 'n', '', '', 'y']);
       expect(ok).toBe(false);
       expect(transcript).toContain(`the TLS certificate ${tls.host} presented failed verification`);
       expect(transcript).toContain('Self-signed certificate? Re-run "init"');

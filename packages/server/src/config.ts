@@ -33,6 +33,12 @@ export interface ConfiguredSystem extends SystemSpec {
    */
   tlsFingerprint?: string;
   /**
+   * Accept whatever TLS certificate this system's hosts present. It covers
+   * only those hosts, never the rest of the process, and excludes
+   * `tlsFingerprint`.
+   */
+  allowSelfSigned?: boolean;
+  /**
    * The environment variable `apiKey` was read from, where the file names one
    * instead of holding the key.
    */
@@ -62,13 +68,6 @@ export interface ServerConfig {
    * is the host's own tool-call prompt.
    */
   requireElicitation?: boolean;
-  /**
-   * Accept any TLS certificate. Kept for configs that predate pinning: it sets
-   * NODE_TLS_REJECT_UNAUTHORIZED=0, which turns verification off for every
-   * unpinned system and anything else the process connects to. A pinned
-   * system's pin is still checked.
-   */
-  allowSelfSigned?: boolean;
 }
 
 export function defaultConfigPath(): string {
@@ -192,7 +191,18 @@ function parseSystem(value: unknown, label: string, env: KeyEnvironment): Config
   }
   rejectUnknownKeys(
     value,
-    ['name', 'host', 'hostnames', 'username', 'apiKey', 'apiKeyEnv', 'uuid', 'readOnly', 'tlsFingerprint'],
+    [
+      'name',
+      'host',
+      'hostnames',
+      'username',
+      'apiKey',
+      'apiKeyEnv',
+      'uuid',
+      'readOnly',
+      'tlsFingerprint',
+      'allowSelfSigned',
+    ],
     label,
   );
   const name = requireString(value['name'], `${label}.name`);
@@ -226,24 +236,53 @@ function parseSystem(value: unknown, label: string, env: KeyEnvironment): Config
     spec.readOnly = readOnly;
   }
   if (value['tlsFingerprint'] !== undefined) {
-    spec.tlsFingerprint = parseFingerprint(value['tlsFingerprint'], spec, label);
+    spec.tlsFingerprint = parseFingerprint(value['tlsFingerprint'], label);
+  }
+  const allowSelfSigned = optionalBoolean(value['allowSelfSigned'], `${label}.allowSelfSigned`);
+  if (allowSelfSigned !== undefined) {
+    spec.allowSelfSigned = allowSelfSigned;
+  }
+  // Refused rather than letting one silently drop the other's protection.
+  if (spec.tlsFingerprint !== undefined && spec.allowSelfSigned === true) {
+    throw new Error(
+      `${label} sets both "tlsFingerprint" and "allowSelfSigned": true. Keep "tlsFingerprint" to accept ` +
+        'only that certificate, or remove it to accept any',
+    );
+  }
+  if (spec.tlsFingerprint !== undefined || spec.allowSelfSigned === true) {
+    requirePinnableHosts(spec, label);
   }
   return spec;
 }
 
-function parseFingerprint(value: unknown, spec: ConfiguredSystem, label: string): string {
+function parseFingerprint(value: unknown, label: string): string {
   const fingerprint = normalizeFingerprint(requireString(value, `${label}.tlsFingerprint`));
   if (fingerprint === undefined) {
     throw new Error(
       `${label}.tlsFingerprint must be a SHA-256 fingerprint: 64 hex digits, colons optional`,
     );
   }
+  return fingerprint;
+}
+
+function requirePinnableHosts(spec: ConfiguredSystem, label: string): void {
   for (const host of spec.hostnames) {
     if (!URL.canParse(`https://${host}`)) {
-      throw new Error(`${label}: "${host}" is not a host[:port] a certificate can be pinned for`);
+      throw new Error(`${label}: "${host}" is not a host[:port] a certificate can be checked for`);
     }
   }
-  return fingerprint;
+}
+
+/** The process-wide switch per-system `allowSelfSigned` replaced; named rather than ignored. */
+function rejectTopLevelAllowSelfSigned(raw: Record<string, unknown>, source: string): void {
+  if (raw['allowSelfSigned'] !== undefined) {
+    throw new Error(
+      `${source}: the top-level "allowSelfSigned" is no longer supported, since it turned ` +
+        'certificate checks off for the whole process. Remove it, and set "allowSelfSigned": true ' +
+        'on each system in "systems" that needs it, or pin that system\'s certificate with ' +
+        '"tlsFingerprint" (re-run "truenas-mcp init")',
+    );
+  }
 }
 
 export function parseConfig(
@@ -262,11 +301,8 @@ export function parseConfig(
   if (!isPlainObject(raw)) {
     throw new Error(`${source} must be a JSON object`);
   }
-  rejectUnknownKeys(
-    raw,
-    ['systems', 'auditLog', 'allowSelfSigned', 'requireElicitation', 'readOnly', 'tools'],
-    source,
-  );
+  rejectTopLevelAllowSelfSigned(raw, source);
+  rejectUnknownKeys(raw, ['systems', 'auditLog', 'requireElicitation', 'readOnly', 'tools'], source);
   const systems = raw['systems'];
   if (!Array.isArray(systems) || systems.length === 0) {
     throw new Error(`${source}: "systems" must be a non-empty array`);
@@ -295,10 +331,6 @@ export function parseConfig(
   );
   if (requireElicitation !== undefined) {
     config.requireElicitation = requireElicitation;
-  }
-  const allowSelfSigned = optionalBoolean(raw['allowSelfSigned'], `${source}: allowSelfSigned`);
-  if (allowSelfSigned !== undefined) {
-    config.allowSelfSigned = allowSelfSigned;
   }
   return config;
 }
@@ -370,26 +402,6 @@ function warnIfBroadlyReadable(path: string): void {
   } catch {
     // Advisory only — never block startup on a stat failure.
   }
-}
-
-/**
- * Applies {@link ServerConfig.allowSelfSigned} to the process. Returns a
- * restore function — init's verification undoes it; the server leaves it in
- * place for its lifetime.
- */
-export function applyTlsPolicy(config: ServerConfig): () => void {
-  if (config.allowSelfSigned !== true) {
-    return () => undefined;
-  }
-  const previous = process.env['NODE_TLS_REJECT_UNAUTHORIZED'];
-  process.env['NODE_TLS_REJECT_UNAUTHORIZED'] = '0';
-  return () => {
-    if (previous === undefined) {
-      delete process.env['NODE_TLS_REJECT_UNAUTHORIZED'];
-    } else {
-      process.env['NODE_TLS_REJECT_UNAUTHORIZED'] = previous;
-    }
-  };
 }
 
 /** Read-only where the config or the system's own entry says so; Full otherwise. */

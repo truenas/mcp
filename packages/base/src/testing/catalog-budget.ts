@@ -85,7 +85,7 @@ export const OVER_BUDGET: Readonly<Record<string, number>> = {
   vm_create: 2_292,
   vm_devices: 5_993,
   vm_restart: 6_379,
-  vm_start: 3_944,
+  vm_start: 3_937,
   vm_stop: 5_704,
   vms_list: 3_673,
 };
@@ -96,7 +96,7 @@ export const OVER_BUDGET: Readonly<Record<string, number>> = {
  * A change that grows the list raises this number in the same diff, so growth
  * shows in review.
  */
-export const TOOLS_LIST_CHARS = 473_578;
+export const TOOLS_LIST_CHARS = 474_006;
 
 /**
  * How far the list may fall below {@link TOOLS_LIST_CHARS} before the number

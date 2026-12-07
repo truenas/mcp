@@ -242,8 +242,10 @@ const KEPT_OUTPUT_GUIDANCE =
   '(`keep`) rather than a fresh attach; every field after it is null otherwise, except `keeping`, which ' +
   'says whether the console is still kept after this call. Kept output is addressed by byte position ' +
   'since keeping began: `output_from` is where `output` starts and `next_since` is the `since` to pass ' +
-  'next. A read of kept output answers at once where any is kept past `since`, and listens for ' +
-  '`wait_seconds` only where none is. `dropped_bytes` counts output between `since` and `output_from` ' +
+  'next. Without `since`, a read starts where the latest attach began: where keeping started, or where ' +
+  '`keep: true` attached again after the console ended, so output from before the VM stopped is not ' +
+  'returned; `since: 0` reads from the oldest kept. A read of kept output answers at once where any is kept past `since`, and listens for ' +
+  '`wait_seconds` only where none is. `dropped_bytes` counts output between `since` (or that start) and `output_from` ' +
   'that was dropped as the kept buffer filled: where it is above 0, the start of what was asked for is ' +
   'lost and `output` is not the whole history. `more_kept_bytes` is output already kept past ' +
   '`next_since` that `max_bytes` left out, and `truncated` is true where it is above 0; read on from ' +
@@ -262,7 +264,7 @@ export const vmConsoleRead: ReadOnlyTool = {
     '65536) have arrived, then detaches, and output printed between calls is lost. `keep: true` instead ' +
     'leaves the console attached in the background, keeping its last 65536 bytes until the console ends, ' +
     'a call with `keep: false`, or the server exits; each read then returns kept output from `since` (the ' +
-    '`next_since` a previous read returned; omitted, the oldest kept), so a long step can be waited through ' +
+    '`next_since` a previous read returned; omitted, from the latest attach), so a long step can be waited through ' +
     'and a screen already drawn read again. Whether a kept attach blocks or displaces the web UI\'s console ' +
     'or another attach is not established: release it with `keep: false` when a person needs the console. ' +
     'It sends nothing but the attach — no key, not even Enter — so a prompt already on screen shows only ' +
@@ -302,7 +304,8 @@ export const vmConsoleRead: ReadOnlyTool = {
       since: {
         type: 'integer',
         minimum: 0,
-        description: 'Where to read kept output from: the `next_since` a previous read returned. Omitted, the oldest kept.',
+        description:
+          'Where to read kept output from: the `next_since` a previous read returned. Omitted, where the latest attach began.',
       },
     },
     required: ['vm'],

@@ -3,8 +3,9 @@
  * credential. The credential is an API key pasted in, or one created on the
  * user's behalf after logging in with their password, which is never stored.
  * The entry holds the key, or names the environment variable the server reads
- * it from, in which case the key is never written. Every question goes through the {@link EnrollIo} callbacks, so a runtime
- * tool that adds a system can share these steps with `init`.
+ * it from, in which case the key is never written. Every question goes through
+ * the {@link EnrollIo} callbacks, so a runtime tool that adds a system can
+ * share these steps with `init`.
  */
 
 import { hostname } from 'node:os';
@@ -45,6 +46,7 @@ export interface SystemEntry {
   apiKey?: string;
   apiKeyEnv?: string;
   tlsFingerprint?: string;
+  allowSelfSigned?: boolean;
 }
 
 /** A system as connected to, with its pin. */
