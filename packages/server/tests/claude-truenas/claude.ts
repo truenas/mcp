@@ -152,6 +152,27 @@ export async function askClaude(options: {
 }
 
 /**
+ * Moves the approval dialog's focus to Accept. The focus key toggles between
+ * the two buttons and releases differ in which they focus first, so the row
+ * on screen is read before each press, and a retry never toggles it away.
+ */
+async function focusAccept(tui: Tui): Promise<void> {
+  const focus = claudeCode.acceptFocus;
+  if (focus === undefined) {
+    return;
+  }
+  const focused = (): boolean => {
+    const rows = tui.screenText().split('\n').filter((line) => focus.row.test(line));
+    return focus.focused.test(rows[rows.length - 1] ?? '');
+  };
+  for (let attempt = 0; attempt < KEY_ATTEMPTS && !focused(); attempt++) {
+    await press(tui.pty, [focus.key]);
+    await until(focused, KEY_RETRY_MS);
+  }
+  expect(focused(), `Claude Code's approval dialog never focused Accept\n${tui.screenText()}`).toBe(true);
+}
+
+/**
  * Waits for Claude Code's approval dialog, answers it with the adapter's keys,
  * and waits for the server's answer to the call. Returns that answer's text,
  * which is what the model is given back, and how long the call took from the
@@ -171,6 +192,9 @@ export async function answer(
   const replied = (): boolean =>
     elicitationAnswers(readTrace(session.tracePath)).length > 0 || answered() !== undefined;
   for (let attempt = 0; attempt < KEY_ATTEMPTS && !replied(); attempt++) {
+    if (action === 'accept') {
+      await focusAccept(session.tui);
+    }
     await press(session.tui.pty, keys ?? []);
     await until(replied, KEY_RETRY_MS);
   }
