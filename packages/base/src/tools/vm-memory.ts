@@ -152,8 +152,6 @@ function availablePhrase(available: number | null): string {
 }
 
 function withOvercommitSentence(fit: VmMemoryFit, overcommit: boolean): string {
-  const arc =
-    fit.arc_to_shrink_bytes === null ? '' : ` by ${bytesText(fit.arc_to_shrink_bytes)}`;
   if (!overcommit) {
     if (fit.fits_with_overcommit === false) {
       return ' It does not fit with overcommit either.';
@@ -164,7 +162,14 @@ function withOvercommitSentence(fit: VmMemoryFit, overcommit: boolean): string {
     fit.fits_with_overcommit === false
       ? ' EVEN THEN THE MEMORY IS SHORT OF WHAT IT ASKS, and the middleware starts it anyway (unconfirmed).'
       : '';
-  return ` Overcommit is on, so the middleware lowers the ZFS ARC limit${arc} to make room.${short}`;
+  return ` Overcommit is on, so ${arcSentence(fit.arc_to_shrink_bytes)}${short}`;
+}
+
+/** Zero is an ARC limit already at its minimum: the shrink is capped there. */
+function arcSentence(shrink: number | null): string {
+  if (shrink === null) return 'the middleware lowers the ZFS ARC limit to make room.';
+  if (shrink === 0) return 'the middleware would lower the ZFS ARC limit, but it is already at its minimum.';
+  return `the middleware lowers the ZFS ARC limit by ${bytesText(shrink)} to make room.`;
 }
 
 /**

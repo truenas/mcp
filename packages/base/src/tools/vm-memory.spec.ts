@@ -205,6 +205,17 @@ describe("vm_start's memory sentence", () => {
       true,
     );
     expect(text).toContain('EVEN THEN THE MEMORY IS SHORT OF WHAT IT ASKS');
+    // arc_to_shrink 0 there: the limit is at its minimum, not lowered by nothing.
+    expect(text).toContain('but it is already at its minimum');
+    expect(text).not.toContain('by 0 bytes');
+  });
+
+  it('names no amount where the ARC shrink is unread', async () => {
+    const text = await sentence(
+      { ...readable, info: { value: info({ overcommit_required: true, arc_to_shrink: null }) } },
+      true,
+    );
+    expect(text).toContain('Overcommit is on, so the middleware lowers the ZFS ARC limit to make room.');
   });
 
   it('states a failed read rather than refusing', async () => {
