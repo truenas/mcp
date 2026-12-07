@@ -183,6 +183,7 @@ describe('createDefaultCatalog', () => {
       'vm_logs',
       'vm_console_read',
       'vm_devices',
+      'vm_memory',
       'iso_download_status',
       'container_list',
       'alerts_list',

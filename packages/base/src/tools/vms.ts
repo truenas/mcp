@@ -28,6 +28,7 @@ import {
   watchJob,
   requiredId,
 } from '@/tools/common';
+import { readVmMemoryFit, vmMemoryFitSentence } from '@/tools/vm-memory';
 
 /*
  * `vm.*` is the libvirt stack, the current one on every supported version.
@@ -1092,11 +1093,11 @@ function vmStartEffectSentence(reading: VmPowerReading): string {
 function overcommitSentence(overcommit: boolean): string {
   return overcommit
     ? 'OVERCOMMIT IS ON FOR THIS CALL: the VM is started even where this system does not have ' +
-        'enough free memory to hold every VM configured on it at once, so the memory this one ' +
+        'its memory free beside what the running VMs may still claim, so the memory this one ' +
         'is given is OVERSUBSCRIBED against the rest. That is a choice about the system and ' +
         'not a way of retrying a failed start.'
-    : 'Overcommit is off, so the middleware starts this VM only where the memory for every ' +
-        'VM configured on this system is available; short of that the call fails with an ' +
+    : 'Overcommit is off, so the middleware starts this VM only where its memory is free ' +
+        'beside what the running VMs may still claim; short of that the call fails with an ' +
         'out-of-memory error rather than starting the VM.';
 }
 
@@ -1126,10 +1127,10 @@ export const vmStart: MutatingTool = {
     'could not be READ is not refused, because an unreadable state is not a ' +
     'state that was read as running. `overcommit` DOES NOT RETRY A FAILED ' +
     'START AND IS NOT AN ERROR-SUPPRESSING FLAG: without it the middleware ' +
-    'starts the VM only where this system has enough free memory to hold every ' +
-    'VM configured on it, and fails out-of-memory short of that; with it the VM ' +
-    'is started anyway and the memory is OVERSUBSCRIBED against the other VMs ' +
-    'on the system. Default false. THE RESULT REPORTS THE STATE BEFORE AND ' +
+    'starts the VM only where its memory is free beside what running VMs may ' +
+    'claim, and fails out-of-memory short of that; with it the VM ' +
+    'is started anyway and the memory is OVERSUBSCRIBED against the other VMs. ' +
+    '`vm_memory` has the figures. Default false. THE RESULT REPORTS THE STATE BEFORE AND ' +
     'AFTER, READ RATHER THAN ASSUMED: `vm.start` answers nothing at all, so ' +
     'this tool reads `vm.query` immediately before the call and again ' +
     'immediately after it. `previously_state` and `resulting_state` are those ' +
@@ -1173,8 +1174,8 @@ export const vmStart: MutatingTool = {
         type: 'boolean',
         default: false,
         description:
-          'Start the VM even where this system does not have enough free ' +
-          'memory for every VM configured on it, oversubscribing the memory. ' +
+          'Start the VM even where this system does not have its memory ' +
+          'free beside what running VMs may claim, oversubscribing the memory. ' +
           'This is not a retry flag. Default false.',
       },
     },
@@ -1200,6 +1201,7 @@ export const vmStart: MutatingTool = {
     // An unreadable state refuses nothing; the middleware may well accept.
     const refusal = reading.state === null ? null : vmStartRefusal(reading.state, reading, args.id);
     if (refusal !== null) throw new Error(refusal);
+    const memory = await readVmMemoryFit(ctx, args.id);
     return [
       vmReadStep(args.id, READ_AGAIN_AFTER_CALL),
       {
@@ -1207,7 +1209,8 @@ export const vmStart: MutatingTool = {
         params: vmStartParams(args),
         description:
           `Start ${describeVm(reading, args.id)}. ${vmStateSentence(reading)} ` +
-          `${vmStartEffectSentence(reading)} ${overcommitSentence(args.overcommit)}`,
+          `${vmStartEffectSentence(reading)} ${overcommitSentence(args.overcommit)} ` +
+          vmMemoryFitSentence(memory, args.overcommit),
       },
     ];
   },

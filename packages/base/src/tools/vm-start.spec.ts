@@ -39,7 +39,7 @@ type Read = { rows: unknown[] } | { fails: unknown };
  * about. A queue shorter than the number of reads repeats its last answer, so a
  * test that does not care says `[{ rows: [vm()] }]` and stops there.
  */
-function vmSystem(options: { reads?: Read[]; callFails?: unknown } = {}): {
+function vmSystem(options: { reads?: Read[]; callFails?: unknown; memoryInfo?: unknown } = {}): {
   ctx: ToolContext;
   query: ReturnType<typeof vi.fn>;
   call: ReturnType<typeof vi.fn>;
@@ -51,9 +51,12 @@ function vmSystem(options: { reads?: Read[]; callFails?: unknown } = {}): {
     index += 1;
     return 'fails' in read ? throwError(() => read.fails) : of(read.rows);
   });
-  const call = vi.fn(() =>
-    'callFails' in options ? throwError(() => options.callFails) : of(null),
-  );
+  // The plan's memory reads answer from `memoryInfo`; vm.start with null.
+  const call = vi.fn((method: string) => {
+    if (method === 'vm.get_vm_memory_info') return of(options.memoryInfo ?? null);
+    if (method === 'vm.get_available_memory') return of(6 * 1024 ** 3);
+    return 'callFails' in options ? throwError(() => options.callFails) : of(null);
+  });
   const system = { name: 'nas', client: { api: { query, call } } } as unknown as SystemHandle;
   return { ctx: { system }, query, call };
 }
@@ -268,8 +271,28 @@ describe('vm_start', () => {
 
     it('states the memory the middleware checks where overcommit is off', async () => {
       expect(await planText([vm()])).toContain(
-        'the middleware starts this VM only where the memory for every VM configured',
+        'the middleware starts this VM only where its memory is free beside what the running VMs may still claim',
       );
+    });
+
+    it("states the middleware's own verdict on whether the VM fits", async () => {
+      const { ctx, call } = vmSystem({
+        memoryInfo: {
+          minimum_memory_requested: null,
+          overcommit_required: true,
+          memory_req_fulfilled_after_overcommit: true,
+          arc_to_shrink: 1024 ** 3,
+          actual_vm_requested_memory: 8 * 1024 ** 3,
+        },
+      });
+      const [, start] = await planSteps(ctx);
+      expect(start.description).toContain('It asks for its `memory` of 8589934592 bytes (8 GiB)');
+      expect(start.description).toContain('IT DOES NOT FIT: THE MIDDLEWARE WILL REFUSE THIS START');
+      expect(call).toHaveBeenCalledWith('vm.get_vm_memory_info', [4]);
+    });
+
+    it('does not fail the plan where the memory could not be read', async () => {
+      expect(await planText([vm()])).toContain('Whether it fits in the memory available could not be read');
     });
 
     it('lets a plan-time read failure fail the plan', async () => {
@@ -291,6 +314,7 @@ describe('vm_start', () => {
     it('calls vm.start with the params the plan named, and only vm.start', async () => {
       const { ctx, call } = vmSystem();
       await vmStart.execute(ctx, { id: 4 });
+      // The memory reads are plan-time only.
       expect(call.mock.calls).toEqual([['vm.start', [4, { overcommit: false }]]]);
     });
 

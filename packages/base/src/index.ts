@@ -144,6 +144,7 @@ export {
   vmLogs,
   vmConsoleRead,
   vmDevices,
+  vmMemory,
   containerList,
   alertsList,
   alertSettings,
