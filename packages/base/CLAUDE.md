@@ -378,6 +378,11 @@ families.
   shape** between versions (a job on one, a plain call or a client-side
   composition on another) or exists only on newer directories
   (`containers.ts`, `smb.ts`'s `smbStatus`). Do not migrate existing calls.
+- A read only newer directories have, with no `ops` member for it, is typed
+  against the first directory that declares it (`ApiDirectoryByVersion`) in
+  that call alone, and an older system's answer is read through
+  `isMissingMethod` as a status the result reports, never an error
+  (`vm-guest-addresses.ts`). `ApiSurface` stays as it is.
 - What `ops` normalizes but no version fills is reported: results carry
   `api_version`, and the guidance says which fields each version leaves null.
   Nothing branches on the version.
