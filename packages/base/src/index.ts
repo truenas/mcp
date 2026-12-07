@@ -69,6 +69,7 @@ export type {
   SystemTarget,
   UnavailableSystem,
   ResolvedSystem,
+  Reconnect,
 } from '@/registry/system-registry';
 
 // ── Bounded file content ─────────────────────────────────────────────────────

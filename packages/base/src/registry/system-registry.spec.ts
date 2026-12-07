@@ -28,6 +28,14 @@ const spec = (name: string): SystemSpec => ({
   apiKey: 'key',
 });
 
+/** An unavailable entry; `retries` is whether anything can reconnect it. */
+const down = (name: string, reason: unknown, retries = true) => ({
+  name,
+  reason,
+  triedAt: expect.any(Number) as unknown,
+  retryAt: retries ? (expect.any(Number) as unknown) : null,
+});
+
 describe('SystemRegistry', () => {
   it('reserves "all" as a system name', () => {
     const registry = new SystemRegistry();
@@ -139,9 +147,9 @@ describe('SystemRegistry', () => {
     registry.add(handle('a'));
     registry.addUnavailable({ name: 'b', reason: 'connect ETIMEDOUT' });
     expect(registry.names()).toEqual(['a', 'b']);
-    expect(registry.unavailable()).toEqual([{ name: 'b', reason: 'connect ETIMEDOUT' }]);
+    expect(registry.unavailable()).toEqual([down('b', 'connect ETIMEDOUT', false)]);
     expect(registry.resolve('all').map((s) => s.name)).toEqual(['a', 'b']);
-    expect(registry.resolve('b')).toEqual([{ name: 'b', reason: 'connect ETIMEDOUT' }]);
+    expect(registry.resolve('b')).toEqual([down('b', 'connect ETIMEDOUT', false)]);
     expect(() => registry.get('b')).toThrow(/"b" is not connected: connect ETIMEDOUT/);
   });
 
@@ -382,7 +390,7 @@ describe('connectSystems', () => {
         throw new Error('no console here');
       },
     );
-    expect(unavailable).toEqual([{ name: 'a', reason: expect.stringContaining('no console here') as unknown }]);
+    expect(unavailable).toEqual([down('a', expect.stringContaining('no console here'))]);
     expect(connected.close).toHaveBeenCalled();
   });
 
@@ -451,10 +459,7 @@ describe('connectAvailableSystems', () => {
       failOn({ b: new Error('connect ECONNREFUSED'), c: 'timed out' }),
     );
     expect(registry.names()).toEqual(['a', 'b', 'c']);
-    expect(unavailable).toEqual([
-      { name: 'b', reason: 'connect ECONNREFUSED' },
-      { name: 'c', reason: 'timed out' },
-    ]);
+    expect(unavailable).toEqual([down('b', 'connect ECONNREFUSED'), down('c', 'timed out')]);
     expect(registry.get('a').client).toBeDefined();
   });
 
@@ -479,7 +484,7 @@ describe('connectAvailableSystems', () => {
       { getSystems: async () => [{ ...spec('a'), apiKey: 's3cret' }] },
       failOn({ a: new Error('bad key s3cret') }),
     );
-    expect(unavailable).toEqual([{ name: 'a', reason: 'bad key [redacted]' }]);
+    expect(unavailable).toEqual([down('a', 'bad key [redacted]')]);
   });
 
   it('names the cause of a failure it can classify', async () => {
@@ -506,7 +511,7 @@ describe('connectAvailableSystems', () => {
       factory,
     );
     expect(unavailable).toEqual([
-      { name: 'a', reason: '"https://a.local" must be a bare host, without the URL scheme' },
+      down('a', '"https://a.local" must be a bare host, without the URL scheme'),
     ]);
     expect(factory.mock.calls.map(([s]) => s.name)).toEqual(['b']);
   });
@@ -517,7 +522,7 @@ describe('connectAvailableSystems', () => {
       { getSystems: async () => [{ ...spec('a'), apiKey: '' }] },
       failOn({ a: new Error('no key') }),
     );
-    expect(unavailable).toEqual([{ name: 'a', reason: 'no key' }]);
+    expect(unavailable).toEqual([down('a', 'no key')]);
   });
 
   it('still rejects an invalid config before connecting anything', async () => {
