@@ -29,6 +29,7 @@ confirmation UX, audit sinks) enters through injected interfaces.
   `app_engine_status`, `apps_update_summary`, `app_logs`, `app_catalog_details`,
   `app_config`,
   `vms_list`, `vm_logs`, `vm_console_read`, `vm_devices`, `vm_memory`,
+  `vm_guest_addresses`,
   `iso_download_status`, `container_list`,
   `alerts_list`, `snapshots_list`,
   `replication_status`, `replication_topology`,
