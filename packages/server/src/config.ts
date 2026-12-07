@@ -32,8 +32,9 @@ export interface ConfiguredSystem extends SystemSpec {
    */
   tlsFingerprint?: string;
   /**
-   * Accept whatever TLS certificate this system's hosts present, pinned or
-   * not. It covers only those hosts, never the rest of the process.
+   * Accept whatever TLS certificate this system's hosts present. It covers
+   * only those hosts, never the rest of the process, and excludes
+   * `tlsFingerprint`.
    */
   allowSelfSigned?: boolean;
 }
@@ -184,6 +185,13 @@ function parseSystem(value: unknown, label: string): ConfiguredSystem {
   const allowSelfSigned = optionalBoolean(value['allowSelfSigned'], `${label}.allowSelfSigned`);
   if (allowSelfSigned !== undefined) {
     spec.allowSelfSigned = allowSelfSigned;
+  }
+  // Refused rather than letting one silently drop the other's protection.
+  if (spec.tlsFingerprint !== undefined && spec.allowSelfSigned === true) {
+    throw new Error(
+      `${label} sets both "tlsFingerprint" and "allowSelfSigned": true. Keep "tlsFingerprint" to accept ` +
+        'only that certificate, or remove it to accept any',
+    );
   }
   if (spec.tlsFingerprint !== undefined || spec.allowSelfSigned === true) {
     requirePinnableHosts(spec, label);

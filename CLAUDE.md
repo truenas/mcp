@@ -189,17 +189,19 @@ Inspector), `test:hosts` and `test:claude-truenas`.
   prepared before anything serves, and `enableTracing` follows
   `server.connect` with no `await` between them.
 - **A system's `tlsFingerprint` pins its certificate, and its
-  `allowSelfSigned` accepts any** (`pinning.ts`); the latter wins where both
-  are set, and a system with neither is verified as usual. Node's fetch and
+  `allowSelfSigned` accepts any** (`pinning.ts`); a config setting both on one
+  system fails, and a system with neither is verified as usual. Node's fetch and
   WebSocket take no per-connection TLS options, so these checks go in front
   of undici's global dispatcher, which every connection the process makes
   passes through: an HTTPS request to a checked `host:port` goes to a
   dispatcher whose pools check each connection's certificate, and every other
-  request to the dispatcher that was global before. Where that one is an
-  `EnvHttpProxyAgent` (what `NODE_USE_ENV_PROXY` installs), or earlier
-  checks over one (as `new_nas` installs its own over `run.ts`'s), the checked
-  dispatcher is one too, from the same environment, so a checked host goes
-  through the proxy in a CONNECT tunnel, checked inside it.
+  request to the dispatcher that was global before. Where that one is the
+  `EnvHttpProxyAgent` Node installs for `NODE_USE_ENV_PROXY=1` or
+  `--use-env-proxy`, or earlier checks over one (as `new_nas` installs its
+  own over `run.ts`'s), the checked dispatcher is one too, from the same
+  environment, so a checked host goes through the proxy in a CONNECT tunnel,
+  checked inside it. Any dispatcher but that and a plain `Agent` is refused,
+  since the checks could not follow it.
   Nothing sets `NODE_TLS_REJECT_UNAUTHORIZED`; a top-level `allowSelfSigned`
   fails the config. undici is a dependency of the server alone, imported only
   when some system has a check of its own;

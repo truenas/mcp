@@ -4,6 +4,7 @@ import {
   Agent,
   EnvHttpProxyAgent,
   getGlobalDispatcher,
+  ProxyAgent,
   setGlobalDispatcher,
   type Dispatcher,
 } from 'undici';
@@ -221,6 +222,7 @@ describe('installPins', () => {
       for (const name of ['http_proxy', 'HTTP_PROXY', 'no_proxy', 'NO_PROXY']) {
         vi.stubEnv(name, '');
       }
+      vi.stubEnv('NODE_USE_ENV_PROXY', '1');
       before = getGlobalDispatcher();
       environment = new EnvHttpProxyAgent();
       setGlobalDispatcher(environment);
@@ -282,6 +284,40 @@ describe('installPins', () => {
         await other.close();
       }
     });
+
+    it('follows the proxy Node sets up for --use-env-proxy too', async () => {
+      vi.stubEnv('NODE_USE_ENV_PROXY', '');
+      vi.stubEnv('NODE_OPTIONS', '--max-old-space-size=512 --use-env-proxy');
+      guard = await installPins(pinned(A));
+      expect(await (await fetch(`https://${server.host}/`)).text()).toBe('ok');
+      expect(proxy.tunnels).toEqual([server.host]);
+    });
+
+    it('refuses a proxy Node was not told to build from the environment, rather than bypass it', async () => {
+      vi.stubEnv('NODE_USE_ENV_PROXY', '');
+      vi.stubEnv('NODE_OPTIONS', '');
+      await expect(installPins(pinned(A))).rejects.toThrow(
+        "The certificate checks cannot follow this process's global dispatcher (EnvHttpProxyAgent): " +
+          'they dial directly, or through the proxy Node sets up from the environment with ' +
+          'NODE_USE_ENV_PROXY=1 or --use-env-proxy, and through no other',
+      );
+      expect(getGlobalDispatcher()).toBe(environment);
+    });
+  });
+
+  it('refuses any other dispatcher, such as a ProxyAgent, rather than bypass it', async () => {
+    const before = getGlobalDispatcher();
+    const other = new ProxyAgent('http://127.0.0.1:9');
+    setGlobalDispatcher(other);
+    try {
+      await expect(installPins(pinned(A))).rejects.toThrow(
+        "The certificate checks cannot follow this process's global dispatcher (ProxyAgent)",
+      );
+      expect(getGlobalDispatcher()).toBe(other);
+    } finally {
+      setGlobalDispatcher(before);
+      await other.destroy();
+    }
   });
 
   it('puts the previous dispatcher back', async () => {

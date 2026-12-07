@@ -135,7 +135,8 @@ describe('iso_download plan', () => {
     );
     expect(put).toContain('A DOWNLOAD THAT DECLARES OR BRINGS MORE THAN IT IS STOPPED, WITH NOTHING WRITTEN');
     expect(put).toContain('LEAVES A PARTIAL FILE');
-    expect(put).toContain('`allowSelfSigned`');
+    expect(put).toContain('without verifying its certificate');
+    expect(put).not.toContain('allowSelfSigned');
     expect(call).toHaveBeenCalledWith('filesystem.statfs', ['/mnt/tank/isos']);
     expect(transfers.start).not.toHaveBeenCalled();
   });

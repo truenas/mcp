@@ -55,6 +55,21 @@ describe('parseConfig', () => {
     }
   });
 
+  it('refuses a system that both pins its certificate and allows any', () => {
+    expect(() =>
+      parseConfig(
+        JSON.stringify({ systems: [{ ...system, tlsFingerprint: 'ab'.repeat(32), allowSelfSigned: true }] }),
+      ),
+    ).toThrow(
+      'config: systems[0] sets both "tlsFingerprint" and "allowSelfSigned": true. Keep "tlsFingerprint" ' +
+        'to accept only that certificate, or remove it to accept any',
+    );
+    const config = parseConfig(
+      JSON.stringify({ systems: [{ ...system, tlsFingerprint: 'ab'.repeat(32), allowSelfSigned: false }] }),
+    );
+    expect(config.systems[0].allowSelfSigned).toBe(false);
+  });
+
   it('refuses one host pinned by one system and allowed any certificate by another', () => {
     const systems = [
       { ...system, tlsFingerprint: 'ab'.repeat(32) },

@@ -14,7 +14,8 @@
  * that one, or the one beneath earlier checks, is the proxy
  * NODE_USE_ENV_PROXY sets up, the checked hosts go
  * through the same proxy: a CONNECT tunnel, with the check applied to the
- * system's certificate inside it and the proxy's own verified as usual.
+ * system's certificate inside it and the proxy's own verified as usual. Any
+ * other dispatcher beneath, which the checks could not follow, is refused.
  * undici is imported only when some system has a check of its own.
  */
 
@@ -154,6 +155,35 @@ type Connector = BuildConnector.connector;
  */
 const underneath = new WeakMap<DispatcherType, DispatcherType>();
 
+/** Whether Node routes fetch through the proxy its environment names, as Node itself decides it. */
+function nodeUsesEnvProxy(): boolean {
+  const flags = [...process.execArgv, ...(process.env['NODE_OPTIONS'] ?? '').split(/\s+/)];
+  return process.env['NODE_USE_ENV_PROXY'] === '1' || flags.includes('--use-env-proxy');
+}
+
+/**
+ * Whether checked hosts go through the proxy, judged from the dispatcher the
+ * rest of the process ends on. Node's dispatchers are not this undici's
+ * classes, so they are known by name; an `EnvHttpProxyAgent` is followed only
+ * where Node built it from the environment, which the checked one is built
+ * from too. Any other is refused rather than bypassed, since its settings
+ * cannot be read back.
+ */
+function throughProxy(base: DispatcherType): boolean {
+  const kind = base.constructor.name;
+  if (kind === 'Agent') {
+    return false;
+  }
+  if (kind === 'EnvHttpProxyAgent' && nodeUsesEnvProxy()) {
+    return true;
+  }
+  throw new Error(
+    `The certificate checks cannot follow this process's global dispatcher (${kind}): ` +
+      'they dial directly, or through the proxy Node sets up from the environment with ' +
+      'NODE_USE_ENV_PROXY=1 or --use-env-proxy, and through no other',
+  );
+}
+
 /**
  * Wraps a connector, direct or through a proxy's tunnel, so the socket it
  * opens is handed on only if its certificate satisfies the host's pin.
@@ -226,9 +256,7 @@ export async function installPins(
   };
   const previous = getGlobalDispatcher();
   const base = underneath.get(previous) ?? previous;
-  // The same proxy, from the same environment, as the rest of the process.
-  const proxied = base.constructor.name === 'EnvHttpProxyAgent';
-  const checked = proxied ? new EnvHttpProxyAgent(options) : new Agent(options);
+  const checked = throughProxy(base) ? new EnvHttpProxyAgent(options) : new Agent(options);
   // Only a checked origin goes to the checks; the rest keeps the dispatcher
   // it had.
   class PinRouter extends Dispatcher {
