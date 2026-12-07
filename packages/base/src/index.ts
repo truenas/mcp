@@ -69,6 +69,7 @@ export type {
   SystemTarget,
   UnavailableSystem,
   ResolvedSystem,
+  Reconnect,
 } from '@/registry/system-registry';
 
 // ── Bounded file content ─────────────────────────────────────────────────────
@@ -143,6 +144,7 @@ export {
   vmLogs,
   vmConsoleRead,
   vmDevices,
+  vmMemory,
   containerList,
   alertsList,
   alertSettings,

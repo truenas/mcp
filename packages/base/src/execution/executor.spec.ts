@@ -1,13 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 import { TrueNasApiClient } from '@truenas/api-client';
-import { lastValueFrom, of, switchMap } from 'rxjs';
+import { BehaviorSubject, lastValueFrom, of, switchMap } from 'rxjs';
 import { ToolCatalog } from '@/catalog/catalog';
 import { MutatingTool, ReadOnlyTool, SystemHandle } from '@/catalog/tool';
 import { ConfirmationError, ConfirmationService, planKey } from '@/execution/confirmation';
 import { ToolExecutor } from '@/execution/executor';
 import { CALL_CEILING_MS } from '@/execution/system-deadline';
 import { AuditEvent, Role } from '@/interfaces';
-import { SystemRegistry } from '@/registry/system-registry';
+import { RECONNECT_INTERVAL_MS, RECONNECT_TIMEOUT_MS } from '@/registry/reconnect';
+import { Reconnect, SystemRegistry } from '@/registry/system-registry';
 
 function setup(
   options: {
@@ -84,7 +85,7 @@ function setup(
         }
       : {}),
   });
-  return { executor, confirmations, events, executeSpy };
+  return { executor, registry, confirmations, events, executeSpy };
 }
 
 describe('ToolExecutor — read-only tools', () => {
@@ -516,9 +517,9 @@ describe('ToolExecutor — unavailable systems', () => {
   const notConnected = {
     status: 'ERROR',
     error: {
-      message:
-        'System "c" is not connected: connect ECONNREFUSED. ' +
-        'It is not retried; fix the cause and restart the server.',
+      message: expect.stringMatching(
+        /^System "c" is not connected: connect ECONNREFUSED\. Nothing was sent to it\. Connecting it was last tried at /,
+      ) as unknown,
       errname: null,
       errno: null,
     },
@@ -566,6 +567,108 @@ describe('ToolExecutor — unavailable systems', () => {
       tool: 'snap_create',
       results: [{ system: 'c', ...notConnected }],
     });
+  });
+
+  it('reconnects a system before the call once the retry window has passed', async () => {
+    vi.useFakeTimers();
+    try {
+      const { executor, registry } = setup({ systems: ['a'] });
+      const reconnect = vi
+        .fn<Reconnect>()
+        .mockResolvedValue({ name: 'c', client: {} as TrueNasApiClient } as SystemHandle);
+      registry.addUnavailable({ name: 'c', reason: 'connect ECONNREFUSED' }, reconnect);
+
+      const before = await executor.execute('pool_status', { systems: 'all' });
+      expect(before.type === 'RESULTS' && before.results[1]).toEqual({ system: 'c', ...notConnected });
+      expect(reconnect).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(RECONNECT_INTERVAL_MS);
+      const after = await executor.execute('pool_status', { systems: 'all' });
+      expect(after.type === 'RESULTS' && after.results).toEqual([
+        { system: 'a', status: 'SUCCESS', value: 'a-healthy' },
+        { system: 'c', status: 'SUCCESS', value: 'c-healthy' },
+      ]);
+      expect(reconnect).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not let a system that reconnects after the plan join its confirmation', async () => {
+    vi.useFakeTimers();
+    try {
+      const { executor, registry, confirmations, executeSpy } = setup({ systems: ['a'] });
+      const reconnect = vi
+        .fn<Reconnect>()
+        .mockResolvedValue({ name: 'c', client: {} as TrueNasApiClient } as SystemHandle);
+      registry.addUnavailable({ name: 'c', reason: 'connect ECONNREFUSED' }, reconnect);
+      const plan = await executor.execute('snap_create', { systems: ['a', 'c'], dataset: 'tank' });
+      if (plan.type !== 'PLAN') throw new Error('expected a plan');
+
+      await vi.advanceTimersByTimeAsync(RECONNECT_INTERVAL_MS);
+      await expect(
+        executor.execute('snap_create', {
+          systems: ['a', 'c'],
+          dataset: 'tank',
+          confirmation_token: confirmations.mint(plan.key),
+        }),
+      ).rejects.toThrow(ConfirmationError);
+      expect(reconnect).toHaveBeenCalledTimes(1);
+      expect(executeSpy).not.toHaveBeenCalled();
+
+      await executor.execute('snap_create', {
+        systems: ['a'],
+        dataset: 'tank',
+        confirmation_token: confirmations.mint(plan.key),
+      });
+      expect(executeSpy.mock.calls.map(([{ system }]) => system.name)).toEqual(['a']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('fails a confirmed change for a system that went down after the plan, sending it nowhere', async () => {
+    vi.useFakeTimers();
+    try {
+      const { executor, registry, confirmations, executeSpy } = setup({ systems: [] });
+      const client = {
+        authenticated: true,
+        authenticator: { authenticated$: new BehaviorSubject(true) },
+        connection: { opened: new BehaviorSubject(true), lastErrorMessage: new BehaviorSubject(null) },
+      };
+      registry.add({ name: 'c', client: client as unknown as TrueNasApiClient });
+      const plan = await executor.execute('snap_create', { systems: 'c', dataset: 'tank' });
+      if (plan.type !== 'PLAN') throw new Error('expected a plan');
+
+      client.connection.opened.next(false);
+      const pending = executor.execute('snap_create', {
+        systems: 'c',
+        dataset: 'tank',
+        confirmation_token: confirmations.mint(plan.key),
+      });
+      await vi.advanceTimersByTimeAsync(RECONNECT_TIMEOUT_MS);
+      const outcome = await pending;
+      expect(outcome).toEqual({
+        type: 'RESULTS',
+        tool: 'snap_create',
+        results: [
+          {
+            system: 'c',
+            status: 'ERROR',
+            error: {
+              message: expect.stringMatching(
+                /^System "c" is not connected: the connection was lost .*\. Nothing was sent to it\./,
+              ) as unknown,
+              errname: null,
+              errno: null,
+            },
+          },
+        ],
+      });
+      expect(executeSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

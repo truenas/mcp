@@ -28,8 +28,8 @@ confirmation UX, audit sinks) enters through injected interfaces.
   `disks_list`, `disks_temperature`, `apps_list`,
   `app_engine_status`, `apps_update_summary`, `app_logs`, `app_catalog_details`,
   `app_config`,
-  `vms_list`, `vm_logs`, `vm_console_read`, `vm_devices`, `iso_download_status`,
-  `container_list`,
+  `vms_list`, `vm_logs`, `vm_console_read`, `vm_devices`, `vm_memory`,
+  `iso_download_status`, `container_list`,
   `alerts_list`, `snapshots_list`,
   `replication_status`, `replication_topology`,
   `snapshot_tasks_list`, `cloudsync_tasks_list`, `automated_tasks_list`,
@@ -562,7 +562,12 @@ confirmation UX, audit sinks) enters through injected interfaces.
   what to check: a host that does not resolve, a refused or unanswered
   connection, a certificate that fails verification, a rejected API key, or a
   host value that is not a bare host[:port] (`hostProblem`, which is checked
-  before connecting).
+  before connecting). `SystemRegistry.reconnect`, which the executor runs
+  before every call, tries a system that is not connected again (one that
+  failed to connect, or whose client lost its session) at most once every 30
+  seconds and for at most 10, reading a connected one's state from its client
+  without a request; in between, the call answers with the last reason and
+  when connecting was last tried.
 - **Multi-system fan-out** — concurrent per-system execution with structured
   per-system results; partial failure is data, not an exception.
 - **Plan/confirm** — mutating tools are two-phase: phase one returns a plan
