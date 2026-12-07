@@ -79,7 +79,7 @@ class KeptBuffer {
 
 interface Keeping {
   buffer: KeptBuffer;
-  /** Where the latest attach began, after the console ended: a read with no cursor starts here. */
+  /** Where the latest attach began, at the start or again after the console ended: a read with no cursor starts here. */
   attachedAt: number;
   /** The attach being collected, or null while none is (ended, or stepped aside). */
   session: ConsoleSession | null;
