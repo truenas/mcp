@@ -184,6 +184,7 @@ describe('createDefaultCatalog', () => {
       'vm_console_read',
       'vm_devices',
       'vm_memory',
+      'vm_guest_addresses',
       'iso_download_status',
       'container_list',
       'alerts_list',
