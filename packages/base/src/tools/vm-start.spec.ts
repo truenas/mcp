@@ -291,7 +291,7 @@ describe('vm_start', () => {
       expect(call).toHaveBeenCalledWith('vm.get_vm_memory_info', [4]);
     });
 
-    it('does not fail the plan where the memory could not be read', async () => {
+    it('does not fail the plan where the memory answer is not one it can read', async () => {
       expect(await planText([vm()])).toContain('Whether it fits in the memory available could not be read');
     });
 

@@ -184,7 +184,7 @@ describe("vm_start's memory sentence", () => {
       ...readable,
       info: { value: info({ overcommit_required: true, memory_req_fulfilled_after_overcommit: false }) },
     });
-    expect(text).toContain('It does not fit with overcommit either.');
+    expect(text).toContain('It does not fit with overcommit either, though with it the middleware starts it anyway');
   });
 
   it('states the ARC shrink where overcommit is on and needed', async () => {

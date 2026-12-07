@@ -154,7 +154,7 @@ function availablePhrase(available: number | null): string {
 function withOvercommitSentence(fit: VmMemoryFit, overcommit: boolean): string {
   if (!overcommit) {
     if (fit.fits_with_overcommit === false) {
-      return ' It does not fit with overcommit either.';
+      return ' It does not fit with overcommit either, though with it the middleware starts it anyway (unconfirmed).';
     }
     return fit.fits_with_overcommit === true ? ' With overcommit it would fit, by shrinking the ZFS ARC.' : '';
   }
