@@ -77,7 +77,7 @@ function jobSystem(
 /** The two steps the plan returns, typed. */
 const planSteps = async (
   ctx: ToolContext,
-  args: Record<string, unknown> = { id: 4 },
+  args: Record<string, unknown> = { vm: 4 },
 ): Promise<PlanStep[]> => {
   const steps = await vmStop.plan(ctx, args);
   expect(steps).toHaveLength(2);
@@ -87,7 +87,7 @@ const planSteps = async (
 /** The mutation step's description, which is what most of the plan tests read. */
 const planText = async (
   rows: unknown[],
-  args: Record<string, unknown> = { id: 4 },
+  args: Record<string, unknown> = { vm: 4 },
 ): Promise<string> => (await planSteps(jobSystem({ reads: [{ rows }] }).ctx, args))[1].description;
 
 describe('vm_stop', () => {
@@ -103,13 +103,13 @@ describe('vm_stop', () => {
     });
   });
 
-  it('takes the id and the two shutdown-path booleans', () => {
+  it('takes the vm and the two shutdown-path booleans', () => {
     const schema = vmStop.inputSchema as {
       properties: Record<string, unknown>;
       required: string[];
     };
-    expect(Object.keys(schema.properties)).toEqual(['id', 'force', 'force_after_timeout']);
-    expect(schema.required).toEqual(['id']);
+    expect(Object.keys(schema.properties)).toEqual(['vm', 'force', 'force_after_timeout']);
+    expect(schema.required).toEqual(['vm']);
   });
 
   describe('description', () => {
@@ -140,35 +140,40 @@ describe('vm_stop', () => {
 
   describe('normalizeArgs', () => {
     it('drops the executor arguments and defaults both booleans to false', () => {
-      expect(vmStop.normalizeArgs?.({ id: 4, systems: 'all' })).toEqual({
-        id: 4,
+      expect(vmStop.normalizeArgs?.({ vm: 4, systems: 'all' })).toEqual({
+        vm: 4,
         force: false,
         force_after_timeout: false,
       });
     });
 
     it('keeps the booleans the caller asked for', () => {
-      expect(vmStop.normalizeArgs?.({ id: 4, force: true, force_after_timeout: true })).toEqual({
-        id: 4,
+      expect(vmStop.normalizeArgs?.({ vm: 4, force: true, force_after_timeout: true })).toEqual({
+        vm: 4,
         force: true,
         force_after_timeout: true,
       });
     });
 
-    it.each([{}, { id: '4' }, { id: 4.5 }])('refuses an id it cannot read: %o', (args) => {
-      expect(() => vmStop.normalizeArgs?.(args)).toThrow('"id" is required');
+    it('takes `id`, the deprecated name, as `vm`, and refuses both at once', () => {
+      expect(vmStop.normalizeArgs?.({ id: 4, force: true })).toEqual(vmStop.normalizeArgs?.({ vm: 4, force: true }));
+      expect(() => vmStop.normalizeArgs?.({ vm: 4, id: 5 })).toThrow('"id" is the deprecated name of "vm"');
+    });
+
+    it.each([{}, { vm: '4' }, { vm: 4.5 }])('refuses a vm it cannot read: %o', (args) => {
+      expect(() => vmStop.normalizeArgs?.(args)).toThrow('"vm" is required');
     });
 
     it('refuses a force it cannot read rather than coercing it', () => {
       // Coercing `"false"` to true destroys a guest under an approval given for
       // a graceful shutdown, which is a different answer and not a narrower one.
-      expect(() => vmStop.normalizeArgs?.({ id: 4, force: 'false' })).toThrow(
+      expect(() => vmStop.normalizeArgs?.({ vm: 4, force: 'false' })).toThrow(
         '"force" must be a boolean',
       );
     });
 
     it('refuses a force_after_timeout it cannot read', () => {
-      expect(() => vmStop.normalizeArgs?.({ id: 4, force_after_timeout: 1 })).toThrow(
+      expect(() => vmStop.normalizeArgs?.({ vm: 4, force_after_timeout: 1 })).toThrow(
         '"force_after_timeout" must be a boolean',
       );
     });
@@ -201,7 +206,7 @@ describe('vm_stop', () => {
       // and the JS call passes the filter alone.
       const { ctx, query } = jobSystem();
       const [read] = await planSteps(ctx);
-      await vmStop.execute(ctx, { id: 4 });
+      await vmStop.execute(ctx, { vm: 4 });
       expect(read.params).toEqual([[['id', '=', 4]], {}]);
       expect(query.mock.calls).toEqual([
         ['vm.query', [['id', '=', 4]]],
@@ -212,14 +217,14 @@ describe('vm_stop', () => {
 
     it('fails naming the id where no machine has it', async () => {
       const { ctx } = jobSystem({ reads: [{ rows: [] }] });
-      await expect(vmStop.plan(ctx, { id: 4 })).rejects.toThrow(
+      await expect(vmStop.plan(ctx, { vm: 4 })).rejects.toThrow(
         'No virtual machine with id 4 on the `vm` stack',
       );
     });
 
     it('checks the id on the response rather than acting on the first row', async () => {
       const { ctx } = jobSystem({ reads: [{ rows: [vm({ id: 9 })] }] });
-      await expect(vmStop.plan(ctx, { id: 4 })).rejects.toThrow('No virtual machine with id 4');
+      await expect(vmStop.plan(ctx, { vm: 4 })).rejects.toThrow('No virtual machine with id 4');
     });
 
     it('states the graceful path and names the timeout without a unit', async () => {
@@ -236,7 +241,7 @@ describe('vm_stop', () => {
     });
 
     it('states what a forced stop destroys, and that the timeout does not apply', async () => {
-      const text = await planText([vm()], { id: 4, force: true });
+      const text = await planText([vm()], { vm: 4, force: true });
       expect(text).toContain('THIS DESTROYS THE DOMAIN IMMEDIATELY');
       expect(text).toContain('WHATEVER IT HAD NOT WRITTEN TO DISK IS LOST');
       expect(text).toContain("VM's `shutdown_timeout` does not apply");
@@ -245,13 +250,13 @@ describe('vm_stop', () => {
     it('says force_after_timeout makes no difference under force', async () => {
       // Two arguments that look like a pair, where one disables the other — the
       // approver is the one who has to know that.
-      expect(await planText([vm()], { id: 4, force: true, force_after_timeout: true })).toContain(
+      expect(await planText([vm()], { vm: 4, force: true, force_after_timeout: true })).toContain(
         '`force_after_timeout` is not reached and makes no difference here',
       );
     });
 
     it('states the forced destruction where only force_after_timeout is set', async () => {
-      expect(await planText([vm()], { id: 4, force_after_timeout: true })).toContain(
+      expect(await planText([vm()], { vm: 4, force_after_timeout: true })).toContain(
         'IF THE GUEST HAS NOT STOPPED BY THEN THE DOMAIN IS DESTROYED ANYWAY',
       );
     });
@@ -277,12 +282,12 @@ describe('vm_stop', () => {
 
     it('lets a plan-time read failure fail the plan', async () => {
       const { ctx } = jobSystem({ reads: [{ fails: new Error('middleware is down') }] });
-      await expect(vmStop.plan(ctx, { id: 4 })).rejects.toThrow('middleware is down');
+      await expect(vmStop.plan(ctx, { vm: 4 })).rejects.toThrow('middleware is down');
     });
 
     it('rejects arguments it cannot read before making any call', async () => {
       const { ctx, query } = jobSystem();
-      await expect(vmStop.plan(ctx, { id: 'four' })).rejects.toThrow('"id" is required');
+      await expect(vmStop.plan(ctx, { vm: 'four' })).rejects.toThrow('"vm" is required');
       expect(query).not.toHaveBeenCalled();
     });
   });
@@ -290,7 +295,7 @@ describe('vm_stop', () => {
   describe('execute', () => {
     it('starts the job through the job surface, with the params the plan named', async () => {
       const { ctx, start, track } = jobSystem();
-      await vmStop.execute(ctx, { id: 4 });
+      await vmStop.execute(ctx, { vm: 4 });
       expect(start).toHaveBeenCalledWith('vm.stop', [
         4,
         { force: false, force_after_timeout: false },
@@ -306,7 +311,7 @@ describe('vm_stop', () => {
           { rows: [vm({ status: { state: 'STOPPED', domain_state: 'SHUTOFF' } })] },
         ],
       });
-      expect(await vmStop.execute(ctx, { id: 4 })).toEqual({
+      expect(await vmStop.execute(ctx, { vm: 4 })).toEqual({
         vm_id: 4,
         previous_lookup: 'FOUND',
         previous_read_error: null,
@@ -332,12 +337,12 @@ describe('vm_stop', () => {
 
     it('counts FINISHED as success too', async () => {
       const { ctx } = jobSystem({ job: of(jobAt('FINISHED')) });
-      expect(await vmStop.execute(ctx, { id: 4 })).toMatchObject({ succeeded: true });
+      expect(await vmStop.execute(ctx, { vm: 4 })).toMatchObject({ succeeded: true });
     });
 
     it('reports a failed job from its state, never from a null result', async () => {
       const { ctx } = jobSystem({ job: of(jobAt('FAILED', { error: 'domain is not running' })) });
-      expect(await vmStop.execute(ctx, { id: 4 })).toMatchObject({
+      expect(await vmStop.execute(ctx, { vm: 4 })).toMatchObject({
         ended: true,
         succeeded: false,
         job_state: 'FAILED',
@@ -347,7 +352,7 @@ describe('vm_stop', () => {
 
     it('reads a terminal state this catalog does not know as ended and not a success', async () => {
       const { ctx } = jobSystem({ job: of(jobAt('SUPERSEDED')) });
-      expect(await vmStop.execute(ctx, { id: 4 })).toMatchObject({
+      expect(await vmStop.execute(ctx, { vm: 4 })).toMatchObject({
         ended: true,
         succeeded: false,
         job_state: 'SUPERSEDED',
@@ -356,7 +361,7 @@ describe('vm_stop', () => {
 
     it('reports no finish time for an ended job that recorded none it can read', async () => {
       const { ctx } = jobSystem({ job: of(jobAt('SUCCESS', { time_finished: 'yesterday' })) });
-      expect(await vmStop.execute(ctx, { id: 4 })).toMatchObject({
+      expect(await vmStop.execute(ctx, { vm: 4 })).toMatchObject({
         ended: true,
         finished_at: null,
       });
@@ -364,14 +369,14 @@ describe('vm_stop', () => {
 
     it('reports no error text where the job recorded an empty one', async () => {
       const { ctx } = jobSystem({ job: of(jobAt('FAILED', { error: '' })) });
-      expect(await vmStop.execute(ctx, { id: 4 })).toMatchObject({ error: null });
+      expect(await vmStop.execute(ctx, { vm: 4 })).toMatchObject({ error: null });
     });
 
     it('reports a stop still going when the watch runs out, and leaves it going', async () => {
       vi.useFakeTimers();
       try {
         const { ctx } = jobSystem({ job: concat(of(jobAt('RUNNING')), NEVER) });
-        const pending = vmStop.execute(ctx, { id: 4 });
+        const pending = vmStop.execute(ctx, { vm: 4 });
         await vi.advanceTimersByTimeAsync(30_000);
         expect(await pending).toMatchObject({
           job_id: 77,
@@ -395,7 +400,7 @@ describe('vm_stop', () => {
           reads: [{ rows: [vm()] }, { rows: [vm({ status: { state: 'STOPPING' } })] }],
           job: concat(of(jobAt('RUNNING')), NEVER),
         });
-        const pending = vmStop.execute(ctx, { id: 4 });
+        const pending = vmStop.execute(ctx, { vm: 4 });
         await vi.advanceTimersByTimeAsync(30_000);
         expect(await pending).toMatchObject({
           ended: false,
@@ -409,7 +414,7 @@ describe('vm_stop', () => {
 
     it('establishes nothing from a job it never saw, and does not call that a failure', async () => {
       const { ctx, track } = jobSystem({ started: EMPTY });
-      expect(await vmStop.execute(ctx, { id: 4 })).toMatchObject({
+      expect(await vmStop.execute(ctx, { vm: 4 })).toMatchObject({
         job_id: null,
         ended: false,
         succeeded: null,
@@ -420,7 +425,7 @@ describe('vm_stop', () => {
 
     it('keeps the id of a job the client named and then reported nothing about', async () => {
       const { ctx } = jobSystem({ job: EMPTY });
-      expect(await vmStop.execute(ctx, { id: 4 })).toMatchObject({
+      expect(await vmStop.execute(ctx, { vm: 4 })).toMatchObject({
         job_id: 77,
         ended: false,
         job_state: null,
@@ -429,7 +434,7 @@ describe('vm_stop', () => {
 
     it('establishes nothing from an emission carrying no readable state', async () => {
       const { ctx } = jobSystem({ job: of(jobAt('SUCCESS', { state: 42 })) });
-      expect(await vmStop.execute(ctx, { id: 4 })).toMatchObject({
+      expect(await vmStop.execute(ctx, { vm: 4 })).toMatchObject({
         job_id: 77,
         ended: false,
         succeeded: null,
@@ -439,7 +444,7 @@ describe('vm_stop', () => {
 
     it('reports no job id where the event carried none this tool can read', async () => {
       const { ctx } = jobSystem({ started: of('seventy-seven' as unknown as number) });
-      expect(await vmStop.execute(ctx, { id: 4 })).toMatchObject({
+      expect(await vmStop.execute(ctx, { vm: 4 })).toMatchObject({
         job_id: null,
         succeeded: true,
       });
@@ -447,7 +452,7 @@ describe('vm_stop', () => {
 
     it('lets a rejected call fail, since there is then no stop to report on', async () => {
       const { ctx } = jobSystem({ started: throwError(() => new Error('not authorised')) });
-      await expect(vmStop.execute(ctx, { id: 4 })).rejects.toThrow('not authorised');
+      await expect(vmStop.execute(ctx, { vm: 4 })).rejects.toThrow('not authorised');
     });
 
     it('does not fail the call when the FOLLOW-UP READ fails before reporting anything', async () => {
@@ -455,7 +460,7 @@ describe('vm_stop', () => {
       // own — after the event correlated the id, so the stop is going. Through
       // `api.job` this would reject carrying nothing.
       const { ctx } = jobSystem({ job: throwError(() => new Error('core.get_jobs failed')) });
-      expect(await vmStop.execute(ctx, { id: 4 })).toMatchObject({
+      expect(await vmStop.execute(ctx, { vm: 4 })).toMatchObject({
         job_id: 77,
         ended: false,
         job_state: null,
@@ -466,7 +471,7 @@ describe('vm_stop', () => {
       const { ctx } = jobSystem({
         job: concat(of(jobAt('RUNNING')), throwError(() => new Error('connection dropped'))),
       });
-      expect(await vmStop.execute(ctx, { id: 4 })).toMatchObject({
+      expect(await vmStop.execute(ctx, { vm: 4 })).toMatchObject({
         job_id: 77,
         ended: false,
         succeeded: null,
@@ -478,7 +483,7 @@ describe('vm_stop', () => {
       const { ctx } = jobSystem({
         job: concat(of(jobAt('SUCCESS')), throwError(() => new Error('connection dropped'))),
       });
-      expect(await vmStop.execute(ctx, { id: 4 })).toMatchObject({
+      expect(await vmStop.execute(ctx, { vm: 4 })).toMatchObject({
         job_state: 'SUCCESS',
         ended: false,
         succeeded: null,
@@ -490,7 +495,7 @@ describe('vm_stop', () => {
       const { ctx, start } = jobSystem({
         reads: [{ fails: new Error('read refused') }, { rows: [vm()] }],
       });
-      expect(await vmStop.execute(ctx, { id: 4 })).toMatchObject({
+      expect(await vmStop.execute(ctx, { vm: 4 })).toMatchObject({
         previous_lookup: 'UNREADABLE',
         previous_read_error: 'read refused',
         changed: null,
@@ -502,7 +507,7 @@ describe('vm_stop', () => {
       const { ctx } = jobSystem({
         reads: [{ rows: [vm()] }, { fails: new Error('connection dropped') }],
       });
-      expect(await vmStop.execute(ctx, { id: 4 })).toMatchObject({
+      expect(await vmStop.execute(ctx, { vm: 4 })).toMatchObject({
         resulting_lookup: 'UNREADABLE',
         resulting_read_error: 'connection dropped',
         changed: null,
@@ -513,7 +518,7 @@ describe('vm_stop', () => {
 
     it('rejects arguments it cannot read before making any call', async () => {
       const { ctx, start } = jobSystem();
-      await expect(vmStop.execute(ctx, { id: 'four' })).rejects.toThrow('"id" is required');
+      await expect(vmStop.execute(ctx, { vm: 'four' })).rejects.toThrow('"vm" is required');
       expect(start).not.toHaveBeenCalled();
     });
   });

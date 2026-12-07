@@ -26,7 +26,7 @@ needs('virtualization', 'pool').describe('vm_update on a real TrueNAS system', (
     expect(before).toMatchObject({ id, vcpus: 1, memory: VM_MEMORY_MIB });
     const { value } = await journey.actThenRead({
       tool: 'vm_update',
-      args: { id, vcpus: 2, memory: MEMORY },
+      args: { vm: id, vcpus: 2, memory: MEMORY },
       planned: async (plan) => {
         expect(plan).toContain(`- [${SYSTEM}] Change the virtual machine "${machine.name}" (id ${id}).`);
         expect(plan).toContain('`vcpus`: 1 → 2.');

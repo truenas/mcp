@@ -77,7 +77,7 @@ describe('vm_clone', () => {
   /** The two steps the plan returns, typed. */
   const planSteps = async (
     ctx: ToolContext,
-    args: Record<string, unknown> = { id: 4 },
+    args: Record<string, unknown> = { vm: 4 },
   ): Promise<PlanStep[]> => {
     const steps = await vmClone.plan(ctx, args);
     expect(steps).toHaveLength(2);
@@ -87,13 +87,13 @@ describe('vm_clone', () => {
   /** The mutation step's description, which is what most of the plan tests read. */
   const planText = async (
     options: Parameters<typeof cloneSystem>[0] = {},
-    args: Record<string, unknown> = { id: 4 },
+    args: Record<string, unknown> = { vm: 4 },
   ): Promise<string> => (await planSteps(cloneSystem(options).ctx, args))[1].description;
 
   /** One `execute` result. */
   const run = async (
     options: Parameters<typeof cloneSystem>[0] = {},
-    args: Record<string, unknown> = { id: 4 },
+    args: Record<string, unknown> = { vm: 4 },
   ): Promise<Record<string, unknown>> =>
     (await vmClone.execute(cloneSystem(options).ctx, args)) as Record<string, unknown>;
 
@@ -109,13 +109,13 @@ describe('vm_clone', () => {
     });
   });
 
-  it('takes the id and an optional name, and nothing else', () => {
+  it('takes the vm and an optional name, and nothing else', () => {
     const schema = vmClone.inputSchema as {
       properties: Record<string, unknown>;
       required: string[];
     };
-    expect(Object.keys(schema.properties)).toEqual(['id', 'name']);
-    expect(schema.required).toEqual(['id']);
+    expect(Object.keys(schema.properties)).toEqual(['vm', 'name']);
+    expect(schema.required).toEqual(['vm']);
   });
 
   describe('description', () => {
@@ -160,25 +160,30 @@ describe('vm_clone', () => {
 
   describe('normalizeArgs', () => {
     it('drops the executor arguments and carries no name as an explicit null', () => {
-      expect(vmClone.normalizeArgs?.({ id: 4, systems: 'all' })).toEqual({ id: 4, name: null });
+      expect(vmClone.normalizeArgs?.({ vm: 4, systems: 'all' })).toEqual({ vm: 4, name: null });
     });
 
     it('keeps a name the caller asked for', () => {
-      expect(vmClone.normalizeArgs?.({ id: 4, name: 'builder-copy' })).toEqual({
-        id: 4,
+      expect(vmClone.normalizeArgs?.({ vm: 4, name: 'builder-copy' })).toEqual({
+        vm: 4,
         name: 'builder-copy',
       });
     });
 
-    it.each([{}, { id: '4' }, { id: 4.5 }])('refuses an id it cannot read: %o', (args) => {
-      expect(() => vmClone.normalizeArgs?.(args)).toThrow('"id" is required');
+    it('takes `id`, the deprecated name, as `vm`, and refuses both at once', () => {
+      expect(vmClone.normalizeArgs?.({ id: 4, name: 'c' })).toEqual({ vm: 4, name: 'c' });
+      expect(() => vmClone.normalizeArgs?.({ vm: 4, id: 4 })).toThrow('"id" is the deprecated name of "vm"');
+    });
+
+    it.each([{}, { vm: '4' }, { vm: 4.5 }])('refuses a vm it cannot read: %o', (args) => {
+      expect(() => vmClone.normalizeArgs?.(args)).toThrow('"vm" is required');
     });
 
     it('names the other stack in that refusal, which is the mistake it catches', () => {
-      expect(() => vmClone.normalizeArgs?.({ id: 'incus-vm' })).toThrow('`virt_instance`');
+      expect(() => vmClone.normalizeArgs?.({ vm: 'incus-vm' })).toThrow('`virt_instance`');
     });
 
-    it.each([{ id: 4, name: 7 }, { id: 4, name: '' }])(
+    it.each([{ vm: 4, name: 7 }, { vm: 4, name: '' }])(
       'refuses a name it cannot read rather than coercing it: %o',
       (args) => {
         expect(() => vmClone.normalizeArgs?.(args)).toThrow('"name" must be a non-empty string');
@@ -194,7 +199,7 @@ describe('vm_clone', () => {
     });
 
     it('sends the name the caller chose as the second positional argument', async () => {
-      const steps = await planSteps(cloneSystem().ctx, { id: 4, name: 'builder-copy' });
+      const steps = await planSteps(cloneSystem().ctx, { vm: 4, name: 'builder-copy' });
       expect(steps[1].params).toEqual([4, 'builder-copy']);
     });
 
@@ -215,7 +220,7 @@ describe('vm_clone', () => {
       // step against itself.
       const { ctx, query } = cloneSystem();
       const [read] = await planSteps(ctx);
-      await vmClone.execute(ctx, { id: 4 });
+      await vmClone.execute(ctx, { vm: 4 });
       expect(read.params).toEqual([[], { select: ['id', 'name'] }]);
       expect(query.mock.calls.filter(([method]) => method === 'vm.query').slice(1)).toEqual([
         ['vm.query', [], { select: ['id', 'name'] }],
@@ -231,7 +236,7 @@ describe('vm_clone', () => {
     });
 
     it('fails naming the id where no machine has it', async () => {
-      await expect(vmClone.plan(cloneSystem({ reads: [{ rows: [] }] }).ctx, { id: 4 })).rejects.toThrow(
+      await expect(vmClone.plan(cloneSystem({ reads: [{ rows: [] }] }).ctx, { vm: 4 })).rejects.toThrow(
         'No virtual machine with id 4 on the `vm` stack',
       );
     });
@@ -240,12 +245,12 @@ describe('vm_clone', () => {
       // An unrecognised query parameter is dropped rather than refused, so a
       // filter that did not apply comes back as the whole table.
       const { ctx } = cloneSystem({ reads: [{ rows: [vm({ id: 9, name: 'other' })] }] });
-      await expect(vmClone.plan(ctx, { id: 4 })).rejects.toThrow('No virtual machine with id 4');
+      await expect(vmClone.plan(ctx, { vm: 4 })).rejects.toThrow('No virtual machine with id 4');
     });
 
     it('lets a plan-time state read failure fail the plan', async () => {
       const { ctx } = cloneSystem({ reads: [{ fails: new Error('middleware is down') }] });
-      await expect(vmClone.plan(ctx, { id: 4 })).rejects.toThrow('middleware is down');
+      await expect(vmClone.plan(ctx, { vm: 4 })).rejects.toThrow('middleware is down');
     });
 
     it('states what a clone copies, and that none of it is on this API', async () => {
@@ -483,7 +488,7 @@ describe('vm_clone', () => {
 
     describe('the name the clone gets', () => {
       it('names the one the caller chose and does not check it is free', async () => {
-        const text = await planText({}, { id: 4, name: 'builder-copy' });
+        const text = await planText({}, { vm: 4, name: 'builder-copy' });
         expect(text).toContain('under the name you gave, "builder-copy"');
         expect(text).toContain('THIS PLAN DOES NOT CHECK whether a virtual machine of that name');
       });
@@ -542,14 +547,14 @@ describe('vm_clone', () => {
             listed({ id: 4, name: 'builder' }, { id: 7, name: 'builder-copy' }),
           ],
         },
-        { id: 4, name: 'builder-copy' },
+        { vm: 4, name: 'builder-copy' },
       );
       expect(result).toMatchObject({ requested_name: 'builder-copy', clone_name: 'builder-copy' });
     });
 
     it('calls vm.clone with the id and an explicit null where no name was given', async () => {
       const { ctx, call } = cloneSystem();
-      await vmClone.execute(ctx, { id: 4 });
+      await vmClone.execute(ctx, { vm: 4 });
       expect(call).toHaveBeenCalledWith('vm.clone', [4, null]);
     });
 
@@ -612,13 +617,13 @@ describe('vm_clone', () => {
       // Branching on a read made at execution time is what the confirmation
       // token cannot bind, and a read that failed is not an approval withdrawn.
       const { ctx, call } = cloneSystem({ reads: [{ fails: new Error('denied') }] });
-      await vmClone.execute(ctx, { id: 4 });
+      await vmClone.execute(ctx, { vm: 4 });
       expect(call).toHaveBeenCalledTimes(1);
     });
 
     it('does not report a clone it could not describe as a failed call', async () => {
       const { ctx } = cloneSystem({ reads: [{ fails: new Error('denied') }] });
-      await expect(vmClone.execute(ctx, { id: 4 })).resolves.toBeDefined();
+      await expect(vmClone.execute(ctx, { vm: 4 })).resolves.toBeDefined();
     });
 
     it('says the source was not listed where the first listing did not name it', async () => {
@@ -649,14 +654,14 @@ describe('vm_clone', () => {
 
     it('fails the call where the clone itself was rejected', async () => {
       const { ctx } = cloneSystem({ callFails: new Error('name in use') });
-      await expect(vmClone.execute(ctx, { id: 4 })).rejects.toThrow('name in use');
+      await expect(vmClone.execute(ctx, { vm: 4 })).rejects.toThrow('name in use');
     });
 
     it('reads and clones on the seams a tool picks per verb', async () => {
       // A tool picks `call` or `query` per verb, so checking one alone would let
       // a read through the other go unnoticed.
       const { ctx, query, call } = cloneSystem();
-      await vmClone.execute(ctx, { id: 4 });
+      await vmClone.execute(ctx, { vm: 4 });
       expect(query).toHaveBeenCalledTimes(2);
       expect(call).toHaveBeenCalledTimes(1);
     });

@@ -64,7 +64,7 @@ function vmSystem(options: { reads?: Read[]; callFails?: unknown; memoryInfo?: u
 /** The two steps the plan returns, typed. */
 const planSteps = async (
   ctx: ToolContext,
-  args: Record<string, unknown> = { id: 4 },
+  args: Record<string, unknown> = { vm: 4 },
 ): Promise<PlanStep[]> => {
   const steps = await vmStart.plan(ctx, args);
   expect(steps).toHaveLength(2);
@@ -72,7 +72,7 @@ const planSteps = async (
 };
 
 /** The mutation step's description, which is what most of the plan tests read. */
-const planText = async (rows: unknown[], args: Record<string, unknown> = { id: 4 }): Promise<string> =>
+const planText = async (rows: unknown[], args: Record<string, unknown> = { vm: 4 }): Promise<string> =>
   (await planSteps(vmSystem({ reads: [{ rows }] }).ctx, args))[1].description;
 
 describe('vm_start', () => {
@@ -88,13 +88,13 @@ describe('vm_start', () => {
     });
   });
 
-  it('takes the id and an optional overcommit, and nothing else', () => {
+  it('takes the vm and an optional overcommit, and nothing else', () => {
     const schema = vmStart.inputSchema as {
       properties: Record<string, unknown>;
       required: string[];
     };
-    expect(Object.keys(schema.properties)).toEqual(['id', 'overcommit']);
-    expect(schema.required).toEqual(['id']);
+    expect(Object.keys(schema.properties)).toEqual(['vm', 'overcommit']);
+    expect(schema.required).toEqual(['vm']);
   });
 
   describe('description', () => {
@@ -126,32 +126,41 @@ describe('vm_start', () => {
 
   describe('normalizeArgs', () => {
     it('drops the executor arguments and defaults overcommit to false', () => {
-      expect(vmStart.normalizeArgs?.({ id: 4, systems: 'all' })).toEqual({
-        id: 4,
+      expect(vmStart.normalizeArgs?.({ vm: 4, systems: 'all' })).toEqual({
+        vm: 4,
         overcommit: false,
       });
     });
 
     it('keeps an overcommit the caller asked for', () => {
-      expect(vmStart.normalizeArgs?.({ id: 4, overcommit: true })).toEqual({
-        id: 4,
+      expect(vmStart.normalizeArgs?.({ vm: 4, overcommit: true })).toEqual({
+        vm: 4,
         overcommit: true,
       });
     });
 
-    it.each([{}, { id: '4' }, { id: 4.5 }])('refuses an id it cannot read: %o', (args) => {
-      expect(() => vmStart.normalizeArgs?.(args)).toThrow('"id" is required');
+    it('takes `id`, the deprecated name, as `vm`, so either binds the same token', () => {
+      expect(vmStart.normalizeArgs?.({ id: 4 })).toEqual(vmStart.normalizeArgs?.({ vm: 4 }));
+      expect(vmStart.normalizeArgs?.({ vm: 4, id: null })).toEqual({ vm: 4, overcommit: false });
+    });
+
+    it('refuses both names at once rather than choosing one', () => {
+      expect(() => vmStart.normalizeArgs?.({ vm: 4, id: 4 })).toThrow('"id" is the deprecated name of "vm"');
+    });
+
+    it.each([{}, { vm: '4' }, { vm: 4.5 }, { id: '4' }])('refuses a vm it cannot read: %o', (args) => {
+      expect(() => vmStart.normalizeArgs?.(args)).toThrow('"vm" is required');
     });
 
     it('names the other stack in that refusal, which is the mistake it catches', () => {
       // A `virt_instance` row's id is a string, so a caller holding one reaches
       // exactly this error — and "must be a whole number" alone would not say
       // why the id they are reading off `vms_list` is not one.
-      expect(() => vmStart.normalizeArgs?.({ id: 'incus-vm' })).toThrow('`virt_instance`');
+      expect(() => vmStart.normalizeArgs?.({ vm: 'incus-vm' })).toThrow('`virt_instance`');
     });
 
     it('refuses an overcommit it cannot read rather than coercing it', () => {
-      expect(() => vmStart.normalizeArgs?.({ id: 4, overcommit: 'true' })).toThrow(
+      expect(() => vmStart.normalizeArgs?.({ vm: 4, overcommit: 'true' })).toThrow(
         '"overcommit" must be a boolean',
       );
     });
@@ -184,7 +193,7 @@ describe('vm_start', () => {
       // shorter list.
       const { ctx, query } = vmSystem();
       const [read] = await planSteps(ctx);
-      await vmStart.execute(ctx, { id: 4 });
+      await vmStart.execute(ctx, { vm: 4 });
       expect(read.params).toEqual([[['id', '=', 4]], {}]);
       expect(query.mock.calls).toEqual([
         ['vm.query', [['id', '=', 4]]],
@@ -214,7 +223,7 @@ describe('vm_start', () => {
 
     it('fails naming the id where no machine has it', async () => {
       const { ctx } = vmSystem({ reads: [{ rows: [] }] });
-      await expect(vmStart.plan(ctx, { id: 4 })).rejects.toThrow(
+      await expect(vmStart.plan(ctx, { vm: 4 })).rejects.toThrow(
         'No virtual machine with id 4 on the `vm` stack',
       );
     });
@@ -224,26 +233,26 @@ describe('vm_start', () => {
       // filter that did not apply comes back as the whole table — and the first
       // row of that is a different machine.
       const { ctx } = vmSystem({ reads: [{ rows: [vm({ id: 9, name: 'other' })] }] });
-      await expect(vmStart.plan(ctx, { id: 4 })).rejects.toThrow('No virtual machine with id 4');
+      await expect(vmStart.plan(ctx, { vm: 4 })).rejects.toThrow('No virtual machine with id 4');
     });
 
     it('fails naming the state where the machine is already running', async () => {
       const { ctx } = vmSystem({ reads: [{ rows: [vm({ status: { state: 'RUNNING' } })] }] });
-      await expect(vmStart.plan(ctx, { id: 4 })).rejects.toThrow(
+      await expect(vmStart.plan(ctx, { vm: 4 })).rejects.toThrow(
         'is already in state `RUNNING` on this system',
       );
     });
 
     it('fails a suspended machine, saying what the middleware would claim instead', async () => {
       const { ctx } = vmSystem({ reads: [{ rows: [vm({ status: { state: 'SUSPENDED' } })] }] });
-      await expect(vmStart.plan(ctx, { id: 4 })).rejects.toThrow(
+      await expect(vmStart.plan(ctx, { vm: 4 })).rejects.toThrow(
         'THE MESSAGE IT REFUSES WITH SAYS THE VM IS ALREADY RUNNING, WHICH IT IS NOT',
       );
     });
 
     it('names vm.resume as the absent tool for a suspended machine', async () => {
       const { ctx } = vmSystem({ reads: [{ rows: [vm({ status: { state: 'SUSPENDED' } })] }] });
-      await expect(vmStart.plan(ctx, { id: 4 })).rejects.toThrow(
+      await expect(vmStart.plan(ctx, { vm: 4 })).rejects.toThrow(
         'THERE IS NO TOOL IN THIS CATALOG THAT RESUMES ONE',
       );
     });
@@ -261,7 +270,7 @@ describe('vm_start', () => {
     });
 
     it('states what overcommit does to the system rather than to the error', async () => {
-      const on = await planText([vm()], { id: 4, overcommit: true });
+      const on = await planText([vm()], { vm: 4, overcommit: true });
       expect(on).toContain('OVERCOMMIT IS ON FOR THIS CALL');
       expect(on).toContain('OVERSUBSCRIBED against the rest');
       // And says outright what it is not, since "start it anyway" is exactly
@@ -300,12 +309,12 @@ describe('vm_start', () => {
       // evidence the machine is absent, and an approval must be about a machine
       // that was seen.
       const { ctx } = vmSystem({ reads: [{ fails: new Error('middleware is down') }] });
-      await expect(vmStart.plan(ctx, { id: 4 })).rejects.toThrow('middleware is down');
+      await expect(vmStart.plan(ctx, { vm: 4 })).rejects.toThrow('middleware is down');
     });
 
     it('rejects arguments it cannot read before making any call', async () => {
       const { ctx, query } = vmSystem();
-      await expect(vmStart.plan(ctx, { id: 'four' })).rejects.toThrow('"id" is required');
+      await expect(vmStart.plan(ctx, { vm: 'four' })).rejects.toThrow('"vm" is required');
       expect(query).not.toHaveBeenCalled();
     });
   });
@@ -313,7 +322,7 @@ describe('vm_start', () => {
   describe('execute', () => {
     it('calls vm.start with the params the plan named, and only vm.start', async () => {
       const { ctx, call } = vmSystem();
-      await vmStart.execute(ctx, { id: 4 });
+      await vmStart.execute(ctx, { vm: 4 });
       // The memory reads are plan-time only.
       expect(call.mock.calls).toEqual([['vm.start', [4, { overcommit: false }]]]);
     });
@@ -324,7 +333,7 @@ describe('vm_start', () => {
       // the caller passed nothing — a second argument that appeared only
       // sometimes would be showing two different call shapes for one tool.
       const { ctx, call } = vmSystem();
-      await vmStart.execute(ctx, { id: 4, overcommit: true });
+      await vmStart.execute(ctx, { vm: 4, overcommit: true });
       expect(call).toHaveBeenCalledWith('vm.start', [4, { overcommit: true }]);
     });
 
@@ -335,7 +344,7 @@ describe('vm_start', () => {
           { rows: [vm({ status: { state: 'RUNNING', domain_state: 'RUNNING' } })] },
         ],
       });
-      expect(await vmStart.execute(ctx, { id: 4 })).toEqual({
+      expect(await vmStart.execute(ctx, { vm: 4 })).toEqual({
         vm_id: 4,
         previous_lookup: 'FOUND',
         previous_read_error: null,
@@ -360,7 +369,7 @@ describe('vm_start', () => {
           { rows: [vm({ status: { state: 'STOPPED', domain_state: 'CRASHED' } })] },
         ],
       });
-      expect(await vmStart.execute(ctx, { id: 4 })).toMatchObject({
+      expect(await vmStart.execute(ctx, { vm: 4 })).toMatchObject({
         changed: false,
         previously_domain_state: 'SHUTOFF',
         resulting_domain_state: 'CRASHED',
@@ -371,7 +380,7 @@ describe('vm_start', () => {
       // The plan refuses that; `execute` does not re-check it. Branching on
       // state read at execution time is what the confirmation token cannot bind.
       const { ctx, call } = vmSystem({ reads: [{ rows: [vm({ status: { state: 'RUNNING' } })] }] });
-      await vmStart.execute(ctx, { id: 4 });
+      await vmStart.execute(ctx, { vm: 4 });
       expect(call).toHaveBeenCalledTimes(1);
     });
 
@@ -379,7 +388,7 @@ describe('vm_start', () => {
       const { ctx, call } = vmSystem({
         reads: [{ fails: new Error('read refused') }, { rows: [vm()] }],
       });
-      expect(await vmStart.execute(ctx, { id: 4 })).toMatchObject({
+      expect(await vmStart.execute(ctx, { vm: 4 })).toMatchObject({
         previous_lookup: 'UNREADABLE',
         previous_read_error: 'read refused',
         previously_state: null,
@@ -394,7 +403,7 @@ describe('vm_start', () => {
       const { ctx } = vmSystem({
         reads: [{ rows: [vm()] }, { fails: new Error('connection dropped') }],
       });
-      expect(await vmStart.execute(ctx, { id: 4 })).toMatchObject({
+      expect(await vmStart.execute(ctx, { vm: 4 })).toMatchObject({
         resulting_lookup: 'UNREADABLE',
         resulting_read_error: 'connection dropped',
         resulting_state: null,
@@ -404,7 +413,7 @@ describe('vm_start', () => {
 
     it('reports a read that completed and listed no such machine as NOT_FOUND', async () => {
       const { ctx } = vmSystem({ reads: [{ rows: [] }] });
-      expect(await vmStart.execute(ctx, { id: 4 })).toMatchObject({
+      expect(await vmStart.execute(ctx, { vm: 4 })).toMatchObject({
         previous_lookup: 'NOT_FOUND',
         previous_read_error: null,
         previously_state: null,
@@ -416,7 +425,7 @@ describe('vm_start', () => {
     it('reports FOUND beside a null state where the machine named no state', async () => {
       // The fourth case the three lookup words do not separate.
       const { ctx } = vmSystem({ reads: [{ rows: [vm({ status: {} })] }] });
-      expect(await vmStart.execute(ctx, { id: 4 })).toMatchObject({
+      expect(await vmStart.execute(ctx, { vm: 4 })).toMatchObject({
         previous_lookup: 'FOUND',
         previously_state: null,
         changed: null,
@@ -425,12 +434,12 @@ describe('vm_start', () => {
 
     it('lets a rejected call fail, since the machine was not started', async () => {
       const { ctx } = vmSystem({ callFails: new Error('not authorised') });
-      await expect(vmStart.execute(ctx, { id: 4 })).rejects.toThrow('not authorised');
+      await expect(vmStart.execute(ctx, { vm: 4 })).rejects.toThrow('not authorised');
     });
 
     it('rejects arguments it cannot read before making any call', async () => {
       const { ctx, call } = vmSystem();
-      await expect(vmStart.execute(ctx, { id: 'four' })).rejects.toThrow('"id" is required');
+      await expect(vmStart.execute(ctx, { vm: 'four' })).rejects.toThrow('"vm" is required');
       expect(call).not.toHaveBeenCalled();
     });
   });

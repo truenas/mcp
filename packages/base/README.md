@@ -132,6 +132,11 @@ confirmation UX, audit sinks) enters through injected interfaces.
   deletes nothing, and takes effect at the machine's next start. Its plan names
   the device by kind and path as well as id, its order now and requested, and
   the machine's whole resulting sequence.
+  Every tool that takes one virtual machine names it `vm`. The power tools,
+  `vm_clone` and `vm_update` still accept `id`, their former name for it, as a
+  deprecated alias for one release, and refuse a call that passes both;
+  `vm_device_order_set`'s `id` is a device's, not a machine's, and keeps its
+  name.
   `vm_disk_image_import` converts a qcow2, qed, raw, vdi, vhdx or vmdk image
   already on the system into a new zvol. The middleware converts only into a
   zvol that exists, so the tool makes it first with `pool.dataset.create` and
