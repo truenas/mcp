@@ -126,6 +126,7 @@ async function serve(
       onRefused,
       audit,
     }),
+    hasSystems: () => registry.names().length > 0,
   });
 
   const shutdown = createShutdown({

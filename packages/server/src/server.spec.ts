@@ -43,6 +43,8 @@ interface SetupOptions {
   toolAllowlist?: string[];
   roleMapper?: RoleMapper;
   newNas?: NewNas;
+  /** The systems registered; default a and b. */
+  systems?: string[];
 }
 
 // Guidance text deliberately contains brackets and braces: the JSON block
@@ -59,7 +61,7 @@ async function connectPair(server: Server, client: Client): Promise<void> {
 
 async function setup(options: SetupOptions = {}) {
   const registry = new SystemRegistry();
-  for (const name of ['a', 'b']) {
+  for (const name of options.systems ?? ['a', 'b']) {
     registry.add({ name, client: {} as TrueNasApiClient } as SystemHandle);
   }
 
@@ -139,6 +141,7 @@ async function setup(options: SetupOptions = {}) {
     ...(options.listRole !== undefined ? { listRole: options.listRole } : {}),
     ...(options.toolAllowlist !== undefined ? { toolAllowlist: options.toolAllowlist } : {}),
     ...(options.newNas !== undefined ? { newNas: options.newNas } : {}),
+    hasSystems: () => registry.names().length > 0,
   });
 
   const elicitations: string[] = [];
@@ -155,7 +158,7 @@ async function setup(options: SetupOptions = {}) {
   }
 
   await connectPair(server, client);
-  return { client, executeSpy, elicitations, auditEvents, mintSpy };
+  return { client, executeSpy, elicitations, auditEvents, mintSpy, registry };
 }
 
 function text(result: unknown): string {
@@ -474,6 +477,39 @@ describe('new_nas', () => {
     const result = await client.callTool({ name: 'new_nas', arguments: {} });
     expect((result as CallToolResult).isError).toBe(true);
     expect(text(result)).toBe('no port');
+  });
+
+  it('with no system configured, answers a catalog tool by pointing at itself', async () => {
+    const newNas = stub();
+    const { client, executeSpy, registry } = await setup({ newNas, systems: [] });
+    expect(await listed(client)).toEqual(['new_nas', 'pool_status', 'snap_create']);
+    for (const name of ['pool_status', 'snap_create']) {
+      const result = await client.callTool({ name, arguments: { dataset: 'tank/x' } });
+      expect((result as CallToolResult).isError).toBe(true);
+      expect(text(result)).toMatch(/^No TrueNAS system is configured yet .* "new_nas" tool/);
+    }
+    expect(executeSpy).not.toHaveBeenCalled();
+
+    registry.add({ name: 'a', client: {} as TrueNasApiClient } as SystemHandle);
+    const read = await client.callTool({ name: 'pool_status', arguments: {} });
+    expect(parseResults(text(read))).toEqual([{ system: 'a', status: 'SUCCESS', value: 'a-healthy' }]);
+  });
+
+  it('with no system configured and new_nas not offered, points at the config file', async () => {
+    const { client } = await setup({ newNas: stub(), systems: [], listRole: Role.ReadOnly });
+    const result = await client.callTool({ name: 'pool_status', arguments: {} });
+    expect((result as CallToolResult).isError).toBe(true);
+    expect(text(result)).toMatch(/^No TrueNAS system is configured .* "systems" in the config file/);
+    expect(text(result)).not.toMatch(/new_nas/);
+  });
+
+  it('with no system configured and no new_nas given to it, points at the config file', async () => {
+    const { client } = await setup({ systems: [] });
+    expect(await listed(client)).toEqual(['pool_status', 'snap_create']);
+    const result = await client.callTool({ name: 'pool_status', arguments: {} });
+    expect((result as CallToolResult).isError).toBe(true);
+    expect(text(result)).toMatch(/^No TrueNAS system is configured .* "systems" in the config file/);
+    expect(text(result)).not.toMatch(/new_nas/);
   });
 });
 

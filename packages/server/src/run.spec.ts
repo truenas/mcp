@@ -3,7 +3,7 @@ import type { TrueNasApiClient } from '@truenas/api-client';
 import { Role, type ClientFactory } from '@truenas/mcp-base';
 import { getGlobalDispatcher, setGlobalDispatcher } from 'undici';
 import { describe, expect, it, vi } from 'vitest';
-import type { ServerConfig } from '@/config';
+import { parseConfig, type ServerConfig } from '@/config';
 import { runServer } from '@/run';
 import type { ServerDeps } from '@/server';
 import { fixtureFingerprint, startTlsServer } from '../tests/helpers/tls-server';
@@ -108,6 +108,17 @@ describe('runServer — config to createServer wire', () => {
   });
 });
 
+describe('runServer — no systems configured', () => {
+  it('starts, lists for Full so new_nas is offered, and reports that it has no systems', async () => {
+    const stderr: string[] = [];
+    const deps = await run({ systems: [] }, healthyFactory, stderr);
+    expect(deps.listRole).toBe(Role.Full);
+    expect(deps.newNas).toBeDefined();
+    expect(deps.hasSystems?.()).toBe(false);
+    expect(stderr.join('\n')).toMatch(/serving no systems/);
+  });
+});
+
 describe('runServer — a system that cannot connect', () => {
   const twoSystems: ServerConfig = {
     systems: [
@@ -139,6 +150,34 @@ describe('runServer — a system that cannot connect', () => {
     expect(message).not.toMatch(/k-bad/);
     expect(stderr.join('\n')).not.toMatch(/k-bad/);
     expect(stderr.join('\n')).toMatch(/bad.*ECONNREFUSED/);
+  });
+
+  it('connects with a key read from the environment, and redacts it from the reason like a configured one', async () => {
+    const fromEnv = parseConfig(
+      JSON.stringify({
+        systems: [
+          { name: 'good', host: '192.0.2.1', username: 'u', apiKeyEnv: 'GOOD_KEY' },
+          { name: 'bad', host: '192.0.2.2', username: 'u', apiKeyEnv: 'BAD_KEY' },
+        ],
+      }),
+      'config',
+      { GOOD_KEY: 'env-good', BAD_KEY: 'env-bad' },
+    );
+    const factory = vi.fn<ClientFactory>((spec) =>
+      spec.name === 'bad'
+        ? Promise.reject(new Error(`connect ECONNREFUSED 192.0.2.2:443 (key ${spec.apiKey})`))
+        : healthyFactory(spec),
+    );
+    const stderr: string[] = [];
+    const deps = await run(fromEnv, factory, stderr);
+    expect(factory).toHaveBeenCalledWith(expect.objectContaining({ name: 'good', apiKey: 'env-good' }));
+    const outcome = await deps.executor.execute('systems_connection_status', { systems: ['bad'] });
+    const [bad] = outcome.type === 'RESULTS' ? outcome.results : [];
+    const message = bad?.status === 'ERROR' ? bad.error.message : '';
+    expect(message).toMatch(/ECONNREFUSED/);
+    expect(message).not.toMatch(/env-bad/);
+    expect(stderr.join('\n')).toMatch(/bad.*ECONNREFUSED/);
+    expect(stderr.join('\n')).not.toMatch(/env-bad/);
   });
 
   it("gives a system its pin's refusal as the reason, not the client's network error", async () => {
