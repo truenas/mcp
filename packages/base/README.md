@@ -134,7 +134,9 @@ confirmation UX, audit sinks) enters through injected interfaces.
   the machine's whole resulting sequence.
   Every tool that takes one virtual machine names it `vm`. The power tools,
   `vm_clone` and `vm_update` still accept `id`, their former name for it, as a
-  deprecated alias for one release, and refuse a call that passes both;
+  deprecated alias for one release, and refuse a call that passes both; their
+  schemas advertise only `vm`, so a host that validates arguments against the
+  schema refuses `id` before the tool sees it;
   `vm_device_order_set`'s `id` is a device's, not a machine's, and keeps its
   name.
   `vm_disk_image_import` converts a qcow2, qed, raw, vdi, vhdx or vmdk image
