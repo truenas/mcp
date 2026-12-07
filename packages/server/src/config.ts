@@ -4,7 +4,8 @@
  *
  *   {
  *     "systems": [
- *       { "name": "nas-a", "host": "nas-a.local", "username": "admin", "apiKey": "..." }
+ *       { "name": "nas-a", "host": "nas-a.local", "username": "admin", "apiKey": "..." },
+ *       { "name": "nas-b", "host": "nas-b.local", "username": "admin", "apiKeyEnv": "NAS_B_API_KEY" }
  *     ],
  *     "auditLog": "~/.local/state/truenas-mcp/audit.jsonl"
  *   }
@@ -37,7 +38,18 @@ export interface ConfiguredSystem extends SystemSpec {
    * `tlsFingerprint`.
    */
   allowSelfSigned?: boolean;
+  /**
+   * The environment variable `apiKey` was read from, where the file names one
+   * instead of holding the key.
+   */
+  apiKeyEnv?: string;
 }
+
+/**
+ * Where `apiKeyEnv` is read from. `false` checks only the file's shape and
+ * leaves such a system's `apiKey` empty, for a caller that connects nothing.
+ */
+export type KeyEnvironment = Record<string, string | undefined> | false;
 
 export interface ServerConfig {
   systems: ConfiguredSystem[];
@@ -130,7 +142,50 @@ function parseToolAllowlist(value: unknown, label: string): string[] {
   return names;
 }
 
-function parseSystem(value: unknown, label: string): ConfiguredSystem {
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/** Why `name` cannot name an environment variable; never quotes it, since it may be a key. */
+export function envNameProblem(name: string): string | undefined {
+  return ENV_NAME.test(name)
+    ? undefined
+    : 'an environment variable name is letters, digits and "_", and does not start with a digit';
+}
+
+/** The system's key, from the file or from the variable it names; an error never quotes a value. */
+function parseKey(
+  value: Record<string, unknown>,
+  name: string,
+  label: string,
+  env: KeyEnvironment,
+): { apiKey: string; apiKeyEnv?: string } {
+  if ((value['apiKey'] === undefined) === (value['apiKeyEnv'] === undefined)) {
+    throw new Error(
+      `${label} must have exactly one of "apiKey" (the key) or "apiKeyEnv" ` +
+        '(the name of the environment variable that holds it)',
+    );
+  }
+  if (value['apiKey'] !== undefined) {
+    return { apiKey: requireString(value['apiKey'], `${label}.apiKey`) };
+  }
+  const apiKeyEnv = requireString(value['apiKeyEnv'], `${label}.apiKeyEnv`);
+  const problem = envNameProblem(apiKeyEnv);
+  if (problem !== undefined) {
+    throw new Error(`${label}.apiKeyEnv must be an environment variable name: ${problem}`);
+  }
+  if (env === false) {
+    return { apiKey: '', apiKeyEnv };
+  }
+  const apiKey = env[apiKeyEnv];
+  if (apiKey === undefined || apiKey === '') {
+    throw new Error(
+      `${label}: the API key of "${name}" is read from the environment variable ${apiKeyEnv}, ` +
+        "which is unset or empty — set it in the server's environment",
+    );
+  }
+  return { apiKey, apiKeyEnv };
+}
+
+function parseSystem(value: unknown, label: string, env: KeyEnvironment): ConfiguredSystem {
   if (!isPlainObject(value)) {
     throw new Error(`${label} must be an object`);
   }
@@ -142,6 +197,7 @@ function parseSystem(value: unknown, label: string): ConfiguredSystem {
       'hostnames',
       'username',
       'apiKey',
+      'apiKeyEnv',
       'uuid',
       'readOnly',
       'tlsFingerprint',
@@ -170,7 +226,7 @@ function parseSystem(value: unknown, label: string): ConfiguredSystem {
     name,
     hostnames: resolvedHostnames,
     username: requireString(value['username'], `${label}.username`),
-    apiKey: requireString(value['apiKey'], `${label}.apiKey`),
+    ...parseKey(value, name, label, env),
   };
   if (value['uuid'] !== undefined) {
     spec.uuid = requireString(value['uuid'], `${label}.uuid`);
@@ -229,7 +285,11 @@ function rejectTopLevelAllowSelfSigned(raw: Record<string, unknown>, source: str
   }
 }
 
-export function parseConfig(text: string, source = 'config'): ServerConfig {
+export function parseConfig(
+  text: string,
+  source = 'config',
+  env: KeyEnvironment = process.env,
+): ServerConfig {
   let raw: unknown;
   try {
     raw = JSON.parse(text);
@@ -249,7 +309,7 @@ export function parseConfig(text: string, source = 'config'): ServerConfig {
     throw new Error(`${source}: "systems" must be an array`);
   }
   const config: ServerConfig = {
-    systems: systems.map((entry, i) => parseSystem(entry, `${source}: systems[${i}]`)),
+    systems: systems.map((entry, i) => parseSystem(entry, `${source}: systems[${i}]`, env)),
   };
   try {
     pinsByHost(config.systems);
@@ -276,7 +336,8 @@ export function parseConfig(text: string, source = 'config'): ServerConfig {
   return config;
 }
 
-export function loadConfig(path: string): ServerConfig {
+/** Reads each `apiKeyEnv` from `env`, the process's own environment unless given. */
+export function loadConfig(path: string, env: KeyEnvironment = process.env): ServerConfig {
   let text: string;
   try {
     text = readFileSync(path, 'utf8');
@@ -290,12 +351,16 @@ export function loadConfig(path: string): ServerConfig {
     throw error;
   }
   warnIfBroadlyReadable(path);
-  return parseConfig(text, path);
+  return parseConfig(text, path, env);
 }
 
-/** The names of the systems in the config file at `path`, as it is on disk now. */
-export function systemNamesInFile(path: string): string[] {
-  return parseConfig(readFileSync(path, 'utf8'), path).systems.map((system) => system.name);
+/** The systems' names, and the variables their keys are read from, in the config file at `path` as it is on disk now. */
+export function systemsInFile(path: string): { names: string[]; keyEnvs: string[] } {
+  const { systems } = parseConfig(readFileSync(path, 'utf8'), path, false);
+  return {
+    names: systems.map((system) => system.name),
+    keyEnvs: systems.flatMap((system) => (system.apiKeyEnv === undefined ? [] : [system.apiKeyEnv])),
+  };
 }
 
 /**
@@ -306,13 +371,13 @@ export function systemNamesInFile(path: string): string[] {
 export function appendSystemToFile(path: string, entry: { name: string }): void {
   const target = realpathSync(path);
   const text = readFileSync(target, 'utf8');
-  const current = parseConfig(text, path);
+  const current = parseConfig(text, path, false);
   if (current.systems.some((system) => system.name === entry.name)) {
     throw new Error(`${path} already has a system named "${entry.name}"`);
   }
   const raw = JSON.parse(text) as { systems: unknown[] };
   const next = `${JSON.stringify({ ...raw, systems: [...raw.systems, entry] }, null, 2)}\n`;
-  parseConfig(next, path);
+  parseConfig(next, path, false);
   const temporary = `${target}.${randomBytes(6).toString('hex')}.tmp`;
   try {
     writeFileSync(temporary, next, { mode: 0o600, flag: 'wx' });
