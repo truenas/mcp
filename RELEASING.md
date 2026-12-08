@@ -8,7 +8,8 @@ releases whatever its commits call for.
 ## What decides the version
 
 Pull requests are squash-merged, with the PR title as the commit subject and
-the PR description as its body. After CI's `verify` jobs pass on `main`, the
+the PR description as its body. Once every test tier has passed on the
+pushed commit (see [What gates a release](#what-gates-a-release)), the
 `release` job in `.github/workflows/ci.yml` runs semantic-release
 (`.releaserc.json`), which reads the type of every commit since the last `v*`
 tag:
@@ -28,6 +29,43 @@ carries one only when the title has `!`. The title is checked by
 `pr-title.yml`, and `packages/server/tests/release/release-config.spec.ts`
 checks that
 `.releaserc.json` parses titles with the same pattern.
+
+## What gates a release
+
+On a push to `main`, `ci.yml` runs, against the pushed commit:
+
+| Job | Tiers | Workflow | Usually takes |
+|---|---|---|---|
+| `verify` | 0–2, on Node 22 and 24 | `ci.yml` | 3 minutes |
+| `hosts` | 3, Claude Code against the tier-2 fixture | `nightly-hosts.yml` | a few minutes (timeout 140) |
+| `appliance` | 4 and 5, each on a TrueNAS appliance of its own | `truenas-appliance.yml` | 12–18 minutes with the boot (timeouts 60 and 100) |
+
+`hosts` and `appliance` start once `verify` has passed and run side by side.
+`release` runs only when all three have passed; any of them failed,
+cancelled or skipped means no release. The gate fails closed: called as it
+(`release_gate`), tiers 3 and 5 fail without a Claude credential instead of
+skipping, tier 4's `TN_REQUIRE` fails without the appliance, and a job no
+`truenas-appliance` runner picks up waits for one and fails when GitHub
+stops queuing it. A healthy release lands about 20 minutes after the merge,
+and the timeouts allow about two and a half hours, plus any wait for a
+runner.
+
+Runs on `main` are never cancelled once started, so pushes are tested and
+released one at a time, in order. GitHub keeps one run waiting: a newer push
+replaces it, and its release takes in the replaced run's commits. A run
+releases its own commit or nothing: checkout takes the pushed commit, and
+semantic-release releases nothing from a commit `main` has moved past (it
+logs that the local branch is behind the remote one), leaving the newer
+push's run to release it. Under a steady stream of merges, then, a release
+waits for a gap long enough for one run to finish.
+
+To release after a failure, fix it and push, or re-run the failed jobs of
+the latest run on `main`; re-running an older run releases nothing.
+
+The nightlies (`truenas-appliance.yml` at 05:00 UTC and `nightly-hosts.yml`
+at 06:17) stay: they run against the day's TrueNAS nightly image and Claude
+Code release whether or not anything was merged, so they catch a change on
+either side that no push would.
 
 ## What a release does
 

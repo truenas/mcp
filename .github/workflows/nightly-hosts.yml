@@ -1,8 +1,9 @@
 name: Nightly hosts (tier 3)
 
 # Tier 3 of the testing plan: real MCP hosts against the tier-2 fixture.
-# Nightly and non-blocking by design — a model-driven step can fail for
-# reasons unrelated to the code.
+# Nightly, and from ci.yml on every push to main, with `release_gate`,
+# where the release waits for it. Never a pull request check — a
+# model-driven step can fail for reasons unrelated to the code.
 #
 # Two hosts: claude-code when one of its dedicated credential secrets is
 # configured (pinned to haiku — a few cents of model spend per run), and
@@ -11,7 +12,8 @@ name: Nightly hosts (tier 3)
 # call in time with the ~67k-token catalog prompt. The Ollama install and
 # pull are skipped with it. Without a claude secret the claude install is
 # skipped and those rows skip. The job does not fail for a host that was
-# not asked to run.
+# not asked to run, except on the release gate, where claude-code always is:
+# there a missing credential fails the job.
 #
 # The job runs on GitHub-hosted ubuntu-latest, a fresh machine per job. The
 # claude-code half needs no lab hardware: Node, a C++ toolchain for node-pty
@@ -45,6 +47,23 @@ on:
         required: false
         default: qwen3:4b-instruct
         type: string
+  # From ci.yml on a push to main. Goose stays off there: github.event is
+  # the push, which has no inputs.
+  workflow_call:
+    inputs:
+      release_gate:
+        description: >-
+          The release waits on this run, so claude-code fails, rather than
+          skips, without a Claude credential.
+        type: boolean
+        default: false
+    secrets:
+      TEST_HOSTS_CLAUDE_API_KEY:
+        required: false
+      TEST_HOSTS_CLAUDE_OAUTH_TOKEN:
+        required: false
+      UX_CLAUDE_CODE_OAUTH_TOKEN:
+        required: false
 
 permissions:
   contents: read
@@ -66,7 +85,7 @@ jobs:
     timeout-minutes: 140
     env:
       # A boolean input arrives as the string true or false. Absent on a
-      # schedule, so the scheduled run stays off. adapters.ts treats false
+      # schedule and a call, so those runs stay off. adapters.ts treats false
       # as a skip and leaves an unset flag alone, so a local test:hosts
       # still runs goose when ollama is up.
       TNMCP_GOOSE_ENABLED: ${{ github.event.inputs.goose_enabled == 'true' && 'true' || 'false' }}
@@ -96,6 +115,13 @@ jobs:
       # as it does today.
       HAS_CLAUDE_AUTH: ${{ secrets.TEST_HOSTS_CLAUDE_API_KEY != '' || secrets.TEST_HOSTS_CLAUDE_OAUTH_TOKEN != '' || secrets.UX_CLAUDE_CODE_OAUTH_TOKEN != '' }}
     steps:
+      # A skipped adapter reads as a pass, so where the release waits on
+      # this run, a missing credential fails it before anything installs.
+      - name: No Claude credential
+        if: inputs.release_gate && env.HAS_CLAUDE_AUTH != 'true'
+        run: |
+          echo "::error::tier 3 gates this release and cannot run claude-code: none of TEST_HOSTS_CLAUDE_API_KEY, TEST_HOSTS_CLAUDE_OAUTH_TOKEN or UX_CLAUDE_CODE_OAUTH_TOKEN is available to this run"
+          exit 1
       - uses: actions/checkout@v4
       # The image is not assumed to have Node. setup-node's yarn cache
       # shells out to `yarn --version`, and `corepack enable` with no
@@ -303,4 +329,9 @@ jobs:
             echo "goose: disabled — llama3.2:1b on CPU (run 38602359949) never makes the tool call in time with the ~67k-token catalog prompt. Dispatch with goose_enabled to turn it back on; goose_model still selects the tag."
           fi
           echo "claude-code: ${HAS_CLAUDE_AUTH}"
+          # The install pipes curl into bash, which hides a failed download,
+          # and the claude rows skip without the binary: fail here instead.
+          if [ "$HAS_CLAUDE_AUTH" = "true" ]; then
+            claude --version
+          fi
           yarn workspace @truenas/mcp run test:hosts

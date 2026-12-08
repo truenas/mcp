@@ -42,7 +42,7 @@ repositories' as `truenas-connect/truenas-mcp-base#N` and
 package.json              the root scripts; each runs across both workspaces
 .releaserc.json           semantic-release: release rules, header patterns, the two-package publish
 scripts/release.mjs       `yarn release`: the starting tag and the npm token check, then semantic-release
-.github/workflows/        ci.yml (the gate; after it, tiers 4–5 on a PR and the release job on main), truenas-appliance.yml (tiers 4–5), pr-title.yml, claude.yml (review), nightly-hosts.yml
+.github/workflows/        ci.yml (verify; after it, tiers 4–5 on a PR, and tiers 3–5 then the release on a push to main), truenas-appliance.yml (tiers 4–5), pr-title.yml, claude.yml (review), nightly-hosts.yml (tier 3)
 .claude/review-prompt.md  what the Claude Review check is told to look for, per package
 RELEASING.md              how a commit title becomes a release, and the NPM_TOKEN it waits for
 packages/base/            the core; see its CLAUDE.md
@@ -85,7 +85,8 @@ Inspector), `test:hosts` and `test:claude-truenas`.
   tiers 0–1: units, and a real MCP `Client` against the server in process.
   `yarn test:dist` is tier 2: the built `dist/cli.js` and a real stdio session,
   so it needs `yarn build` first. `test:hosts` is tier 3, real MCP hosts driven
-  by a model: nightly, non-blocking, needs credentials and is never a PR check.
+  by a model: nightly and on every push to `main`, where it gates the
+  release; it needs credentials and is never a PR check.
   `test:truenas` is tier 4, `dist/cli.js` against a real TrueNAS named by
   `TN_HOST`, `TN_USERNAME` and `TN_API_KEY` (`TN_ALLOW_SELF_SIGNED=1` for a
   self-signed certificate, which sets the system's `allowSelfSigned`; the
@@ -112,7 +113,8 @@ Inspector), `test:hosts` and `test:claude-truenas`.
   `older-app-version.py` run on the system); `TN_REQUIRE` lists what a run requires, and a required
   capability that is missing fails the run. It is not in `verify`:
   `.github/workflows/truenas-appliance.yml` runs it nightly on an appliance runner, and `ci.yml`
-  calls that on a PR that changes the suites, only once `verify` has passed. Given a password instead
+  calls that once `verify` has passed: on a PR that changes the suites, and
+  on every push to `main`, where it gates the release. Given a password instead
   (`TN_PASSWORD`, as an appliance gives), `yarn workspace @truenas/mcp run
   truenas:key` mints the key first, and `--delete` removes it after
   (`docs/testing-plan.md`, tier 4).
@@ -143,8 +145,8 @@ Inspector), `test:hosts` and `test:claude-truenas`.
   elicitation. It reuses tier 4's setup and `useJourney` and tier 3's
   adapter and `tui.ts`, needs the `TN_*` system, `claude` on `PATH` and
   `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`, and skips without them.
-  The `tier5` job of `truenas-appliance.yml` runs it nightly beside tier 4,
-  on an appliance of its own.
+  The `tier5` job of `truenas-appliance.yml` runs it beside tier 4, whenever
+  that runs, on an appliance of its own.
 - **Coverage floors are in each package's `vitest.config.ts`**: a global
   branches and statements floor, and per-file floors on the safety-model files.
   They are raised by hand in the pull request that raises the coverage and
@@ -169,6 +171,20 @@ Inspector), `test:hosts` and `test:claude-truenas`.
     footer alone releases a minor.
   - Commits on a branch follow the same form. Squash-merge keeps them off
     `main`, but they keep the branch readable.
+- **A release waits for every test tier** (`RELEASING.md`). On a push to
+  `main`, `ci.yml` runs `verify` (tiers 0–2), then `hosts` (tier 3,
+  `nightly-hosts.yml`) and `appliance` (tiers 4–5, `truenas-appliance.yml`)
+  against the pushed commit, and `release` runs only once all three have
+  passed. Any of them failed, cancelled or skipped means no release. The
+  gate fails closed: called with `release_gate`, tiers 3 and 5 fail rather
+  than skip without a Claude credential, tier 4's `TN_REQUIRE` fails without
+  the appliance, and a job whose `truenas-appliance` runner never comes fails
+  when GitHub gives up on it after 24 hours. Runs on `main` go one at a
+  time, in push order, and a release is always of the commit its tiers ran
+  on. A healthy release lands about 20 minutes after the merge: tier 4, the
+  slowest, takes 12–18 minutes with its boot. The tiers' timeouts allow up
+  to about two and a half hours (tier 3's 140 minutes), plus any wait for an
+  appliance runner. Keep `release`'s `if` naming each result it needs.
 - **`.claude/review-prompt.md` steers the review check.** When a package's
   responsibilities or safety rules change, keep its section in step.
 

@@ -4,8 +4,8 @@ name: TrueNAS appliance (tiers 4 and 5)
 # attached to its runner (packages/server/docs/testing-plan.md): tier 4 is
 # `yarn test:truenas`, tier 5 `yarn test:claude-truenas`, with Claude Code as
 # the MCP host. Each is a job of its own on an appliance of its own.
-# Non-blocking: no branch protection requires either until it has been
-# reliably green.
+# No branch protection requires either, so no pull request waits on them;
+# on a push to main both gate the release.
 #
 # The runner comes from the truenas organization's GARM scale set, selected
 # by the `truenas-appliance` label alone. Each job gets a fresh machine with a
@@ -14,10 +14,12 @@ name: TrueNAS appliance (tiers 4 and 5)
 # job that sits queued with no runner means this repository is not in that
 # scale set's `e2e-appliances` runner group, which an org admin grants.
 #
-# Runs nightly and on demand. On a pull request that changes the suites or
-# the workflows that run them, ci.yml's `appliance` job calls it once every
-# verify leg has passed, so a PR that fails the gate boots no appliance.
-# Never on a fork's pull request: the runner has hypervisor access.
+# Runs nightly and on demand. ci.yml's `appliance` job calls it once every
+# verify leg has passed, so a commit that fails verify boots no appliance:
+# on a pull request that changes the suites or the workflows that run them,
+# and on every push to main, with `release_gate`, where the release waits
+# for both tiers. Never on a fork's pull request: the runner has hypervisor
+# access.
 
 on:
   schedule:
@@ -25,9 +27,16 @@ on:
     # load on the scale set; before the tier-3 hosts nightly (06:17).
     - cron: '0 5 * * *'
   workflow_dispatch:
-  # From ci.yml, on a pull request. Only the three secrets tier 5 reads are
-  # passed in; on a nightly or on-demand run it reads them directly.
+  # From ci.yml. Only the three secrets tier 5 reads are passed in; on a
+  # nightly or on-demand run it reads them directly.
   workflow_call:
+    inputs:
+      release_gate:
+        description: >-
+          The release waits on this run, so tier 5 fails, rather than skips,
+          without a Claude credential.
+        type: boolean
+        default: false
     secrets:
       TEST_HOSTS_CLAUDE_API_KEY:
         required: false
@@ -40,9 +49,12 @@ permissions:
   contents: read
 
 # A name of its own, not github.workflow: called from ci.yml that is `CI`,
-# and a group equal to the caller's cancels the run as a deadlock.
+# and a group equal to the caller's cancels the run as a deadlock. The
+# release gate has a group of its own, so it neither waits behind a nightly
+# on main nor is replaced there, pending, by a dispatch; ci.yml already runs
+# one gate at a time.
 concurrency:
-  group: truenas-appliance-${{ github.ref }}
+  group: truenas-appliance-${{ inputs.release_gate && 'release-' || '' }}${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -154,9 +166,19 @@ jobs:
       # three secrets, in the same order.
       HAS_CLAUDE_AUTH: ${{ secrets.TEST_HOSTS_CLAUDE_API_KEY != '' || secrets.TEST_HOSTS_CLAUDE_OAUTH_TOKEN != '' || secrets.UX_CLAUDE_CODE_OAUTH_TOKEN != '' }}
     steps:
+      # A skipped tier 5 reads as a pass, so where the release waits on it,
+      # a missing credential fails the job instead.
       - name: No Claude credential
         if: env.HAS_CLAUDE_AUTH != 'true'
-        run: echo "tier 5 skipped — none of TEST_HOSTS_CLAUDE_API_KEY, TEST_HOSTS_CLAUDE_OAUTH_TOKEN or UX_CLAUDE_CODE_OAUTH_TOKEN is available to this run"
+        env:
+          RELEASE_GATE: ${{ inputs.release_gate }}
+        run: |
+          why="none of TEST_HOSTS_CLAUDE_API_KEY, TEST_HOSTS_CLAUDE_OAUTH_TOKEN or UX_CLAUDE_CODE_OAUTH_TOKEN is available to this run"
+          if [ "$RELEASE_GATE" = 'true' ]; then
+            echo "::error::tier 5 gates this release and cannot run: $why"
+            exit 1
+          fi
+          echo "tier 5 skipped — $why"
       - uses: actions/checkout@v4
         if: env.HAS_CLAUDE_AUTH == 'true'
       # Also compiles node-pty, which the suite drives Claude Code through.
