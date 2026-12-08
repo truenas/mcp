@@ -5,16 +5,21 @@ Protocol](https://modelcontextprotocol.io) server you run locally with any MCP
 host (Claude Desktop, MCP Inspector, ...), configured with your own TrueNAS
 host(s) and API key(s). Fully functional air-gapped — no cloud account.
 
-> **Status:** prototype. This is the stdio adapter over
-> [`@truenas/mcp-base`](../base), the workspace package beside it, which
-> holds the tool catalog, system registry, multi-system fan-out, and the
-> plan/confirm safety model. See its README for the overall design.
+> **Early alpha** (0.x): a minor release may change the config or the tools
+> in ways that break what worked before, so pin the version your host runs
+> (see [Installing](#installing)).
+
+This is the stdio adapter over
+[`@truenas/mcp-base`](https://github.com/truenas/mcp/tree/main/packages/base#readme),
+which holds the tool catalog, system registry, multi-system fan-out, and the
+plan/confirm safety model. See its README for the overall design and the
+full list of tools.
 
 ## What works
 
-- **Tools** (the base sketch's catalog): `system_info`, `storage_pool_status`,
-  `storage_list_datasets` (read-only) and `snapshots_create` (mutating,
-  two-phase plan/confirm).
+- **Tools**: over 100, read-only and mutating, across storage, datasets and
+  snapshots, shares, apps, VMs, accounts, tasks, alerts and system settings.
+  Mutating tools are two-phase (plan/confirm).
 - **Multi-system**: register several systems in the config; every tool takes a
   `systems` argument (name, list, or `"all"`, defaulting when one system is
   registered) and returns structured per-system results.
@@ -26,6 +31,42 @@ host(s) and API key(s). Fully functional air-gapped — no cloud account.
 ## Setup
 
 Requires Node.js ≥ 22.
+
+### Installing
+
+`npx` runs the server without a separate install, which is how the examples
+below start it:
+
+```bash
+npx -y @truenas/mcp --help
+```
+
+`npx -y @truenas/mcp` runs whichever release is newest when the host starts
+it, so a new release reaches your host without you choosing it. To choose,
+name the version, here and in your MCP host's config. `0.1.8` below is an
+example; `npm view @truenas/mcp version` prints the newest.
+
+```bash
+npx -y @truenas/mcp@0.1.8 --help
+```
+
+```json
+"args": ["-y", "@truenas/mcp@0.1.8"]
+```
+
+Or install it, which puts the `truenas-mcp` command in place of
+`npx -y @truenas/mcp` and stays at the version installed until you update it:
+
+```bash
+npm install -g @truenas/mcp@0.1.8   # truenas-mcp on your PATH
+truenas-mcp --help
+```
+
+Installed into a project folder instead (`npm install @truenas/mcp@0.1.8`),
+the command is `node_modules/.bin/truenas-mcp` there; give an MCP host its
+full path.
+
+### Creating the config file
 
 The quickest way to create the config file is the interactive helper — it
 prompts for each system, writes the file with `chmod 600`, and offers to
@@ -232,13 +273,40 @@ entry kept, mode 600) and usable straight away. If a step after the key was
 created fails, the key is deleted again.
 
 `new_nas` needs a host that supports URL-mode elicitation; with any other it
-refuses, and the system has to go into the config file by hand. The call
-lasts as long as you take on the page: a host that cancels it, or gives up
-waiting on a tool call after a time limit, while you are still on the page
-ends it, and nothing is added. It is not
-offered in read-only mode (top level, or every system), and like any tool it
-can be left out with `tools`. Rewriting the file drops any formatting of your
-own.
+refuses, saying so, and the system has to go into the config file with
+`init` or by hand. URL-mode elicitation is newer than the form elicitation
+that approves changes, and this project has not yet confirmed a host that
+supports it; Claude Code, as last checked here, advertised form elicitation
+only. Trying is harmless: a host without it gets the refusal, and nothing
+changes.
+
+**The page has 10 minutes.** The time starts when `new_nas` opens the page,
+at the start of the call, and nothing on the page extends it; after that the call ends with "The page was not
+completed in time; nothing was added." Have the system's address and a
+password or API key at hand before asking. A host that cancels the call, or
+gives up waiting on a tool call after a shorter limit of its own, while you
+are still on the page ends it the same way. It is not offered in read-only
+mode (top level, or every system), and like any tool it can be left out with
+`tools`. Rewriting the file drops any formatting of your own.
+
+#### Adding your first system from the browser
+
+Instead of running `init`, you can start with no systems and add the first
+one this way:
+
+1. Write a config file with no systems, `chmod 600` it, at
+   `~/.config/truenas-mcp/config.json` or the path you pass with `--config`:
+
+   ```json
+   { "systems": [] }
+   ```
+
+2. Point your MCP host at the server (see [Claude Desktop](#claude-desktop)).
+   Until a system is added, every tool but `new_nas` answers that none is
+   configured.
+3. Ask the model to add your NAS, e.g. "add my TrueNAS at nas.local". It
+   calls `new_nas`, and your host opens the page, where you answer the
+   questions within the 10 minutes.
 
 ### Claude Desktop
 
@@ -275,12 +343,19 @@ The `env` here holds a reference to the secret, which `op run` resolves at
 launch, never the key itself (see
 [Keeping keys out of the config file](#keeping-keys-out-of-the-config-file)).
 
+The server reads its config file when it starts, so create it first, with
+`init` or as above. To pin the version, name it in `args` (see
+[Installing](#installing)).
+
 ### MCP Inspector (quick test)
 
 ```bash
-yarn build                                  # at the repository root
-yarn workspace @truenas/mcp run inspect     # the Inspector UI against tsx src/cli.ts
+npx @modelcontextprotocol/inspector npx -y @truenas/mcp
 ```
+
+From a checkout of the repository, `yarn build` at its root and then
+`yarn workspace @truenas/mcp run inspect` runs the Inspector against the
+source instead.
 
 List the tools, call `system_info`, then try `snapshots_create` to see the
 plan/confirm flow end to end (the Inspector supports elicitation).
@@ -356,7 +431,8 @@ connected, and a change aimed at one that is not is never sent anywhere else.
 
 ## Development
 
-From the repository root:
+This needs a checkout of [the repository](https://github.com/truenas/mcp),
+not the npm package. From its root:
 
 ```bash
 corepack enable          # once, to enable Yarn 4
@@ -388,7 +464,7 @@ with `node`, using the full path to the checkout:
 }
 ```
 
-## Known limitations (prototype)
+## Known limitations
 
 - A system's role comes only from the config's `readOnly`: otherwise every
   credential is treated as Full access, whatever its TrueNAS role. Real role
