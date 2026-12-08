@@ -5,9 +5,14 @@ Protocol](https://modelcontextprotocol.io) server you run locally with any MCP
 host (Claude Desktop, MCP Inspector, ...), configured with your own TrueNAS
 host(s) and API key(s). Fully functional air-gapped — no cloud account.
 
-> **Early alpha** (0.x): a minor release may change the config or the tools
-> in ways that break what worked before, so pin the version your host runs
-> (see [Installing](#installing)).
+> **Early access.** truenas-mcp is in early access: do not connect it to
+> production systems. Use it only with test or lab systems whose data you can
+> afford to lose. Its tools change the systems they are connected to
+> (`pool_create` erases disks, `system_update_apply` and `system_reboot` take a
+> system down), and a 0.x minor release may change the config or the tools in
+> ways that break what worked before.
+>
+> Pin the version your host runs (see [Installing](#installing)).
 
 This is the stdio adapter over
 [`@truenas/mcp-base`](https://github.com/truenas/mcp/tree/main/packages/base#readme),
@@ -475,7 +480,7 @@ with `node`, using the full path to the checkout:
 }
 ```
 
-## Known limitations
+## Known limitations (early access)
 
 - A system's role comes only from the config's `readOnly`: otherwise every
   credential is treated as Full access, whatever its TrueNAS role. Real role
