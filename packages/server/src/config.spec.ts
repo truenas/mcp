@@ -367,6 +367,9 @@ describe('loadConfig', () => {
   it('explains a missing file', () => {
     dir = mkdtempSync(join(tmpdir(), 'tnmcp-'));
     expect(() => loadConfig(join(dir, 'nope.json'))).toThrow(/Config file not found at .*nope\.json/);
+    // It names both ways to create one: init, and an empty config for new_nas.
+    expect(() => loadConfig(join(dir, 'nope.json'))).toThrow(/"truenas-mcp init"/);
+    expect(() => loadConfig(join(dir, 'nope.json'))).toThrow('{ "systems": [] }');
   });
 
   it('warns when the file is readable by other users, and only then', () => {

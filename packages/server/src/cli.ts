@@ -6,7 +6,7 @@
  */
 
 import { parseArgs } from 'node:util';
-import { defaultConfigPath, expandTilde, loadConfig, resolveConfigPath } from '@/config';
+import { README_URL, defaultConfigPath, expandTilde, loadConfig, resolveConfigPath } from '@/config';
 import { runInit } from '@/init';
 import { installSocksProxy, socksNote } from '@/proxy';
 import { runServer } from '@/run';
@@ -26,7 +26,8 @@ Options:
   -h, --help           Show this help
   -v, --version        Show the version
 
-The config file format and MCP host wiring are documented in the README.`;
+The config file format and MCP host wiring are documented in the README:
+${README_URL}`;
 
 async function main(): Promise<void> {
   const { values, positionals } = parseArgs({

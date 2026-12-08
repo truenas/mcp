@@ -123,6 +123,9 @@ function optionalBoolean(value: unknown, label: string): boolean | undefined {
 /** The tool the server offers besides the catalog's: adding a system at runtime (`new-nas.ts`). */
 export const NEW_NAS = 'new_nas';
 
+/** This package's README, absolute so it resolves from npm and a terminal alike. */
+export const README_URL = 'https://github.com/truenas/mcp/tree/main/packages/server#readme';
+
 /** Rejects a name no tool has, so a typo does not silently offer nothing. */
 function parseToolAllowlist(value: unknown, label: string): string[] {
   if (!Array.isArray(value) || value.length === 0) {
@@ -344,8 +347,9 @@ export function loadConfig(path: string, env: KeyEnvironment = process.env): Ser
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
       throw new Error(
-        `Config file not found at ${path} — create it (see the README for the format) ` +
-          'or point at one with --config / TRUENAS_MCP_CONFIG',
+        `Config file not found at ${path} — create it with "truenas-mcp init", or write ` +
+          '{ "systems": [] } there to start with none and add them with the new_nas tool ' +
+          `(${README_URL}), or point at another file with --config / TRUENAS_MCP_CONFIG`,
       );
     }
     throw error;
