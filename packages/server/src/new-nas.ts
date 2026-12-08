@@ -181,12 +181,16 @@ function summary(enrolled: Enrolled, deps: NewNasDeps): string {
       ? ''
       : ` The config file names the environment variable ${entry.apiKeyEnv} for its key rather than ` +
         "holding it, so the server's environment must set it before the server next starts.";
+  const offered =
+    deps.config.tools === undefined
+      ? ' Every tool is offered for it, including those that change it. To limit that, set'
+      : ' Every tool the top-level "tools" names is offered for it, including any that change it. ' +
+        'To limit that, set';
   const tools =
-    entry.readOnly === true
+    entry.readOnly === true || deps.config.readOnly === true
       ? ' It is read-only: every tool that would change it is refused.'
-      : ' Every tool is offered for it, including those that change it. To limit that, set ' +
-        `"readOnly": true on its entry in the config file, or list the only tools to offer in the ` +
-        'top-level "tools", and restart the server.';
+      : `${offered} "readOnly": true on its entry in the config file, or list the only tools to ` +
+        'offer in the top-level "tools", and restart the server.';
   return (
     `Added "${entry.name}" (${hosts}) with ${certificate} and ${key}. It is connected now, ` +
     `and saved to ${deps.configPath}; address it as "${entry.name}" in "systems".${keyEnv}${tools}`

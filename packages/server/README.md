@@ -176,7 +176,8 @@ with `--config` / `TRUENAS_MCP_CONFIG`):
   set it on each system that needs it instead. Any other value never had an
   effect, so only the line needs deleting.
 - `readOnly` (optional, top level or on a system; `init` asks about the top
-  level, `new_nas` about the system it adds): offer no tool that changes anything. At the top level, or on every
+  level, `new_nas` about the system it adds): offer no tool that changes
+  anything. At the top level, or on every
   system, mutating tools are left out of the tool list and refused if called.
   On some systems only, mutating tools stay listed for the others, and a call
   aimed at a read-only system is refused before anything is planned.
@@ -267,8 +268,8 @@ whether the system is read-only, which writes `readOnly: true` on its entry,
 and says that the key still carries every permission of its user, so for
 least privilege you log in as a less-privileged user or paste such a user's
 key, and that a config file other users or agent sessions can read should
-name a variable for the key rather than hold it. Then you answer
-the same questions `init` asks for one system: its name and host, whether to
+name a variable for the key rather than hold it. Then you answer the same
+questions `init` asks for one system: its name and host, whether to
 pin its certificate, whether the config holds the key or names a variable for
 it, and either a username and password (and two-factor code) for a new API
 key, or an API key to paste. Passwords, codes and keys go from

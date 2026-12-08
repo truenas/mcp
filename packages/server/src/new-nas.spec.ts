@@ -245,6 +245,14 @@ describe('new_nas', () => {
     expect(parseConfig(readFileSync(path, 'utf8'), path).systems[1]?.readOnly).toBe(true);
   });
 
+  it('says the config\'s "tools" bounds what an added system is offered', async () => {
+    writeFileSync(path, JSON.stringify({ ...EXISTING, tools: ['system_info', 'new_nas'] }));
+    const { callTool } = await setup({ answers: [...LOGIN, CREATE] });
+    const { text } = await callTool();
+    expect(text).toContain('Every tool the top-level "tools" names is offered for it, including any that change it.');
+    expect(text).not.toContain('Every tool is offered for it');
+  });
+
   it('pins a certificate the user accepts, and keeps the pin', async () => {
     const { callTool } = await setup({
       answers: [WRITABLE, [/Name/, ''], [/Host/, ''], [/Pin this certificate/, 'yes'], [/Choice/, '1'], [/Choice/, '1'], [/Username/, ''], [/Password/, PASSWORD], CREATE],
