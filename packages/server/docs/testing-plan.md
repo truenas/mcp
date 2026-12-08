@@ -86,7 +86,9 @@ two suites under `tests/`, both run by `yarn test:dist` after `yarn build`:
 
 - `tests/dist.spec.ts` (Phase 3) — the artifact smoke: `dist/cli.js` spawned
   directly, plus shebang survival, `bin` mapping, `files: ["dist"]` /
-  exports-map completeness.
+  exports-map completeness, and a system reached through a local SOCKS5
+  proxy from `ALL_PROXY` or `HTTPS_PROXY`: its pin checked inside the
+  tunnel, the startup notes, and an unsupported SOCKS proxy failing closed.
 - `tests/stdio.spec.ts` (Phase 4) — the session e2e: a fixture running the
   exported `runServer` from `dist/` with a substituted `ClientFactory`
   (the Phase 2 seam), driven by the MCP SDK `Client`, plus a raw-pipe test

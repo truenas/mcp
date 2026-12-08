@@ -116,17 +116,11 @@ with `--config` / `TRUENAS_MCP_CONFIG`):
   to a pinned host is checked, downloads included, and a different
   certificate is refused with an error saying it changed. After renewing or
   replacing the certificate on purpose, re-pin it by re-running `init` or
-  editing this field. Where Node is configured to use a proxy
-  (`NODE_USE_ENV_PROXY=1` or `--use-env-proxy`, with `HTTPS_PROXY`), a pinned
-  host is reached through it, in a CONNECT tunnel: the pin is checked against
-  the system's own certificate inside the tunnel, and the proxy's
-  certificate, if it has one, is verified as usual. `init` and `new_nas` read
-  the certificate to pin through the same proxy. Only an `http://` or
-  `https://` proxy is supported: with a SOCKS proxy (`socks5://…`) in
-  `HTTPS_PROXY` or `HTTP_PROXY`, a server with a pinned system fails to start
-  rather than skip the pin. A program that embeds the
-  server and sets some other global dispatcher of its own fails to start with
-  a pinned system, rather than have the pin bypass its dispatcher.
+  editing this field. Through a proxy (see [Through a proxy](#through-a-proxy)),
+  the pin is checked against the system's own certificate inside the tunnel.
+  A program that embeds the server and sets some other global dispatcher of
+  its own fails to start with a pinned system, rather than have the pin
+  bypass its dispatcher.
 - `allowSelfSigned` (optional, per system): accept whatever certificate that
   system's hosts present. It covers only that system — its API socket,
   downloads and consoles — and goes through a proxy as a pin does; every
@@ -149,6 +143,41 @@ with `--config` / `TRUENAS_MCP_CONFIG`):
   tool list and refused if called. A name that is not a tool fails the config
   when it is loaded. Combined with `readOnly`, a mutating tool on the list is
   still not offered.
+
+### Through a proxy
+
+The server reaches the systems through a proxy named in the environment. Two
+kinds are supported:
+
+- **A SOCKS5 proxy**, such as `ssh -D 1080` or Tailscale's userspace
+  networking: `socks5://host:port` or `socks5h://host:port`, optionally with
+  `user:password@`, in `HTTPS_PROXY` or, where that is unset, `ALL_PROXY`.
+  With `socks5h://` the proxy resolves the systems' names, so a name that
+  resolves only on the far side works; with `socks5://` this machine resolves
+  them. Leave `NODE_USE_ENV_PROXY` and `--use-env-proxy` unset, so the server
+  goes through the proxy itself: Node takes no SOCKS proxy, and with either
+  set and a SOCKS proxy in `HTTPS_PROXY` it exits before the server can say
+  why. At startup the server says on stderr which proxy it uses and
+  which variable named it, since `ALL_PROXY` may be set for other tools.
+- **An HTTP(S) proxy**, `http://…` or `https://…` in `HTTPS_PROXY` (or
+  `HTTP_PROXY`), with `NODE_USE_ENV_PROXY=1` or `--use-env-proxy`, which make
+  Node itself send connections through it in a CONNECT tunnel. The proxy's
+  own certificate, if it has one, is verified as usual.
+
+Either way, every connection the server makes to a system goes through the
+proxy, except to the hosts `NO_PROXY` names, and `init` and `new_nas` read
+the certificate to pin through it. Certificates are checked inside the
+tunnel, against the system's own certificate, as without a proxy: a pin, a
+trusted CA, or `allowSelfSigned`. Any other SOCKS proxy (`socks4://`,
+`socks://`), or a SOCKS proxy beside `NODE_USE_ENV_PROXY`, stops the server at
+startup with an error. None of the server's messages quotes a proxy's
+credentials.
+
+**Pin, or use a certificate a CA vouches for, with any proxy.** Then
+whoever runs the proxy sees only encrypted traffic. `allowSelfSigned` through
+a proxy trusts the proxy: it accepts whatever certificate comes back through
+the tunnel, so whoever runs the proxy could present their own and read the
+API key. The server warns at startup about each such system.
 
 ### Keeping keys out of the config file
 

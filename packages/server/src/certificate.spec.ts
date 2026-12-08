@@ -2,6 +2,7 @@ import { createServer, type AddressInfo, type Server } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { askPin, readCertificate, type PresentedCertificate } from '@/certificate';
 import { startConnectProxy, type ConnectProxy } from '../tests/helpers/connect-proxy';
+import { startSocksProxy, type SocksServer } from '../tests/helpers/socks-proxy';
 import { fixtureFingerprint, startTlsServer, type TlsServer } from '../tests/helpers/tls-server';
 
 const A = fixtureFingerprint('a');
@@ -90,11 +91,62 @@ describe('readCertificate', () => {
       await expect(readCertificate(`127.0.0.1:${port}`, 200)).rejects.toThrow('no TLS answer within 0.2s');
     });
 
-    it('refuses a proxy that is not HTTP(S)', async () => {
+    it('refuses a SOCKS proxy, which Node would not take', async () => {
       vi.stubEnv('https_proxy', 'socks5://127.0.0.1:1080');
       await expect(readCertificate('nas.local')).rejects.toThrow(
-        'The certificate checks cannot go through the proxy "socks5://…"',
+        'https_proxy names a SOCKS proxy, which NODE_USE_ENV_PROXY=1 and --use-env-proxy do not take',
       );
+    });
+
+    it('refuses a proxy that is not a URL', async () => {
+      vi.stubEnv('https_proxy', 'not a url');
+      await expect(readCertificate('nas.local')).rejects.toThrow(
+        'The certificate checks cannot go through the proxy set in HTTPS_PROXY or HTTP_PROXY',
+      );
+    });
+  });
+
+  describe('behind a SOCKS proxy in the environment', () => {
+    let proxy: SocksServer;
+
+    beforeEach(async () => {
+      proxy = await startSocksProxy();
+      for (const name of ['https_proxy', 'HTTPS_PROXY', 'all_proxy', 'no_proxy', 'NO_PROXY', 'NODE_USE_ENV_PROXY']) {
+        vi.stubEnv(name, undefined);
+      }
+      vi.stubEnv('NODE_OPTIONS', '');
+      vi.stubEnv('ALL_PROXY', `socks5h://${proxy.address}`);
+    });
+
+    afterEach(async () => {
+      vi.unstubAllEnvs();
+      await proxy.close();
+    });
+
+    it('reads the certificate inside the tunnel, as the server would reach the host', async () => {
+      server = await startTlsServer('a');
+      await expect(readCertificate(server.host)).resolves.toMatchObject({ fingerprint: A, trusted: false });
+      expect(proxy.tunnels).toEqual([server.host]);
+    });
+
+    it('dials a host NO_PROXY names directly', async () => {
+      server = await startTlsServer('b');
+      vi.stubEnv('NO_PROXY', '127.0.0.1');
+      await expect(readCertificate(server.host)).resolves.toMatchObject({ fingerprint: B });
+      expect(proxy.tunnels).toEqual([]);
+    });
+
+    it('fails when the proxy cannot reach the host', async () => {
+      server = await startTlsServer('a');
+      const { host } = server;
+      await server.close();
+      server = undefined;
+      await expect(readCertificate(host)).rejects.toThrow('the host refused the connection');
+    });
+
+    it('fails closed on a SOCKS proxy that is not SOCKS5', async () => {
+      vi.stubEnv('ALL_PROXY', 'socks4://127.0.0.1:1080');
+      await expect(readCertificate('nas.local')).rejects.toThrow('The proxy in ALL_PROXY ("socks4://…") is not supported');
     });
   });
 });
