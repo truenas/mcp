@@ -275,10 +275,10 @@ created fails, the key is deleted again.
 `new_nas` needs a host that supports URL-mode elicitation; with any other it
 refuses, saying so, and the system has to go into the config file with
 `init` or by hand. URL-mode elicitation is newer than the form elicitation
-that approves changes, and this project has not yet confirmed a host that
-supports it; Claude Code, as last checked here, advertised form elicitation
-only. Trying is harmless: a host without it gets the refusal, and nothing
-changes.
+that approves changes. [Claude Code](#claude-code) supports it: version
+2.1.334 was checked by hand, declaring URL-mode elicitation, opening the page
+and using the system it added. Other hosts are untried here. Trying is
+harmless: a host without it gets the refusal, and nothing changes.
 
 **The page has 10 minutes.** The time starts when `new_nas` opens the page,
 at the start of the call, and nothing on the page extends it; after that the call ends with "The page was not
@@ -301,7 +301,8 @@ one this way:
    { "systems": [] }
    ```
 
-2. Point your MCP host at the server (see [Claude Desktop](#claude-desktop)).
+2. Point your MCP host at the server (see [Claude Code](#claude-code), which
+   supports the page, or [Claude Desktop](#claude-desktop)).
    Until a system is added, every tool but `new_nas` answers that none is
    configured.
 3. Ask the model to add your NAS, e.g. "add my TrueNAS at nas.local". It
@@ -346,6 +347,16 @@ launch, never the key itself (see
 The server reads its config file when it starts, so create it first, with
 `init` or as above. To pin the version, name it in `args` (see
 [Installing](#installing)).
+
+### Claude Code
+
+```bash
+claude mcp add truenas -- npx -y @truenas/mcp
+```
+
+Add `--scope user` to have it in every project, not only the current one. To
+pin the version, name it after `npx -y` (see [Installing](#installing)). As
+with Claude Desktop, create the config file first.
 
 ### MCP Inspector (quick test)
 
