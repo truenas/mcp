@@ -7,7 +7,7 @@ import type { ClientFactory, SystemSpec } from '@truenas/mcp-base';
 import { of, throwError } from 'rxjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CertificateReader, PresentedCertificate } from '@/certificate';
-import { chooseKey } from '@/enrollment';
+import { chooseKey, otherKeys } from '@/enrollment';
 import { runInit, type InitOptions } from '@/init';
 import type { LoginAnswer, PasswordSession, SessionOpener } from '@/password-session';
 
@@ -204,6 +204,45 @@ describe('init with a password', () => {
     expect(session.create).not.toHaveBeenCalled();
     expect(transcript).toContain(`The API key "${KEY_NAME}" on "truenas" will be replaced`);
     expect(written()).toMatchObject({ systems: [{ apiKey: RESET_KEY }] });
+  });
+
+  it("offers to delete the user's keys left under another host name, keeping each by default", async () => {
+    const { session, open } = fakeSession({
+      keys: [
+        { id: 4, name: 'truenas-mcp (old-laptop)', username: 'truenas_admin' },
+        { id: 5, name: 'truenas-mcp (desktop) #2', username: 'truenas_admin' },
+        { id: 6, name: 'truenas-mcp (other)', username: 'alice' },
+        { id: 8, name: 'backup script', username: 'truenas_admin' },
+      ],
+    });
+    const { factory } = fakeFactory();
+    // Create the key, delete the first, keep the second by default.
+    const { ok, transcript } = await run([...LOGIN, '', 'y', '', ...REST], { openSession: open, clientFactory: factory });
+    expect(ok).toBe(true);
+    expect(transcript).toContain('"truenas_admin" also has these keys from truenas-mcp on "truenas"');
+    expect(transcript).toContain('"truenas-mcp (old-laptop)" (id 4)');
+    expect(transcript).not.toContain('truenas-mcp (other)');
+    expect(transcript).not.toContain('backup script');
+    expect(transcript).toContain('✓ Deleted "truenas-mcp (old-laptop)"');
+    expect(session.remove.mock.calls).toEqual([[4]]);
+    expect(session.create).toHaveBeenCalledWith(KEY_NAME, 'truenas_admin');
+  });
+
+  it('creates the key when deleting an old one fails, naming the one to delete by hand', async () => {
+    const { session, open } = fakeSession({ keys: [{ id: 4, name: 'truenas-mcp (old-laptop)', username: 'truenas_admin' }] });
+    session.remove.mockRejectedValue(new Error('not allowed'));
+    const { factory } = fakeFactory();
+    const { ok, transcript } = await run([...LOGIN, '', 'y', ...REST], { openSession: open, clientFactory: factory });
+    expect(ok).toBe(true);
+    expect(transcript).toContain(`✗ Could not delete "truenas-mcp (old-laptop)" (not allowed); delete it on the system's API Keys page`);
+    expect(written()).toMatchObject({ systems: [{ apiKey: NEW_KEY }] });
+  });
+
+  it('offers no key for deletion when the user declines to create one', async () => {
+    const { session, open } = fakeSession({ keys: [{ id: 4, name: 'truenas-mcp (old-laptop)', username: 'truenas_admin' }] });
+    const { transcript } = await run([...LOGIN, 'n', '', 'pasted', ...REST], { openSession: open });
+    expect(transcript).not.toContain('also has');
+    expect(session.remove).not.toHaveBeenCalled();
   });
 
   const SECOND = ['nas2', '10.0.0.5', '', '', '', PASSWORD, ''];
@@ -428,6 +467,22 @@ describe('init keeping the key in an environment variable', () => {
     expect(transcript).toContain('an environment variable name is letters, digits and "_"');
     expect(transcript).toContain("Another system's key is already read from NAS_KEY");
     expect(written()).toMatchObject({ systems: [{ apiKeyEnv: 'NAS_KEY' }, { apiKeyEnv: 'NAS2_KEY' }] });
+  });
+});
+
+describe('otherKeys', () => {
+  it("lists the user's other keys named as ours, but not the new key's name or one kept", () => {
+    const rows = [
+      { id: 1, name: KEY_NAME, username: 'bob' },
+      { id: 2, name: 'truenas-mcp (old)', username: 'bob', keyhash: 'h2' },
+      { id: 3, name: 'truenas-mcp (old) #3', username: 'bob' },
+      { id: 4, name: 'truenas-mcp (old)x', username: 'bob' },
+      { id: 5, name: 'truenas-mcp (gone)', username: 'bob', keyhash: 'h5' },
+    ];
+    expect(otherKeys(rows, KEY_NAME, 'bob', [{ id: 5, name: 'truenas-mcp (gone)', keyhash: 'h5' }])).toEqual([
+      { id: 2, name: 'truenas-mcp (old)' },
+      { id: 3, name: 'truenas-mcp (old) #3' },
+    ]);
   });
 });
 

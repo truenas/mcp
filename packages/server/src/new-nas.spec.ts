@@ -229,6 +229,19 @@ describe('new_nas', () => {
     expect(JSON.stringify(audit)).not.toContain(NEW_KEY);
   });
 
+  it("offers on the page to delete the user's key left under another host name", async () => {
+    const { callTool, session } = await setup({
+      answers: [...LOGIN, CREATE, [/Delete "truenas-mcp \(old-laptop\)"\?/, 'yes']],
+      beforeWalk: () => session.keys.mockResolvedValue([{ id: 4, name: 'truenas-mcp (old-laptop)', username: 'bob' }]),
+    });
+    const { result, page } = await callTool();
+    expect(result.isError).toBeUndefined();
+    expect(page?.html).toContain('"bob" also has this key from truenas-mcp on "nas2"');
+    expect(page?.html).toContain('Deleted "truenas-mcp (old-laptop)"');
+    expect(session.remove).toHaveBeenCalledWith(4);
+    expect(session.create).toHaveBeenCalledWith(KEY_NAME, 'bob');
+  });
+
   it('adds a system read-only when the user asks, saving and enforcing it', async () => {
     const { callTool, config } = await setup({
       answers: [[/Make this system read-only\?/, 'yes'], ...LOGIN.slice(1), CREATE],
