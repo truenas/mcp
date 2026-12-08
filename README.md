@@ -10,10 +10,14 @@ as two npm packages built from this repository:
 
 The server is one consumer of the base; the TrueNAS Connect UI is another.
 
-## Installation
+> **Early access.** truenas-mcp is in early access: do not connect it to
+> production systems. Use it only with test or lab systems whose data you can
+> afford to lose. Its tools change the systems they are connected to
+> (`pool_create` erases disks, `system_update_apply` and `system_reboot` take a
+> system down), and a 0.x minor release may change the config or the tools in
+> ways that break what worked before.
 
-> **Early alpha** (0.x): a minor release may change the config or the tools
-> in ways that break what worked before.
+## Installation
 
 You need Node.js 22 or later. The server is published to npm as
 `@truenas/mcp`, and `npx` runs it without a separate install.

@@ -1,7 +1,7 @@
 {
   "name": "@truenas/mcp",
   "version": "0.0.0",
-  "description": "Standalone TrueNAS MCP server: stdio adapter over @truenas/mcp-base for self-hosted use with any MCP client",
+  "description": "Early access: do not connect to production systems. Standalone TrueNAS MCP server: stdio adapter over @truenas/mcp-base for self-hosted use with any MCP client",
   "license": "AGPL-3.0-only",
   "type": "module",
   "main": "./dist/index.cjs",

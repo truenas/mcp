@@ -4,13 +4,18 @@ Shared core library for TrueNAS MCP: the tool catalog, system registry, safety
 model, and multi-system fan-out used by both the standalone community server
 and the TrueNAS Connect browser adapter.
 
-> **Status:** prototype sketch.
+> **Early access.** truenas-mcp is in early access: do not connect it to
+> production systems. Use it only with test or lab systems whose data you can
+> afford to lose. Its tools change the systems they are connected to
+> (`pool_create` erases disks, `system_update_apply` and `system_reboot` take a
+> system down), and a 0.x minor release may change the config or the tools in
+> ways that break what worked before.
 
 The core is a plain TypeScript library with no environment assumptions — no
 filesystem, no process, no DOM. Everything environment-specific (credentials,
 confirmation UX, audit sinks) enters through injected interfaces.
 
-## What the sketch implements
+## What it implements
 
 - **Tool catalog** — curated tools with role metadata; a tool that composes an
   operation nothing takes back is rejected at registration by policy, save the

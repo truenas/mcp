@@ -100,6 +100,7 @@ describe('dist/cli.js', () => {
     expect(code).toBe(0);
     expect(stdout).toContain('Usage:');
     expect(stdout).toContain('truenas-mcp init');
+    expect(stdout).toContain('Early access: do not connect to production systems');
   }, 30_000);
 
   it('serve fails cleanly when the config file is missing', async () => {

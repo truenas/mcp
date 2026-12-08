@@ -27,7 +27,9 @@ Options:
   -v, --version        Show the version
 
 The config file format and MCP host wiring are documented in the README:
-${README_URL}`;
+${README_URL}
+
+Early access: do not connect to production systems, only test or lab systems whose data you can afford to lose.`;
 
 async function main(): Promise<void> {
   const { values, positionals } = parseArgs({

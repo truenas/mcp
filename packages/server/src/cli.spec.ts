@@ -66,6 +66,7 @@ describe('cli', () => {
     expect(stdout).toContain('Usage:');
     expect(stdout).toContain('truenas-mcp init');
     expect(stdout).toContain('https://github.com/truenas/mcp/tree/main/packages/server#readme');
+    expect(stdout.trimEnd()).toMatch(/Early access: do not connect to production systems[^\n]*$/);
   }, 30_000);
 
   it('prints the version on --version', async () => {
