@@ -222,6 +222,19 @@ describe('new_nas', () => {
     expect(JSON.stringify(audit)).not.toContain(NEW_KEY);
   });
 
+  it("offers on the page to delete the user's key left under another host name", async () => {
+    const { callTool, session } = await setup({
+      answers: [...LOGIN, CREATE, [/Delete "truenas-mcp \(old-laptop\)"\?/, 'yes']],
+      beforeWalk: () => session.keys.mockResolvedValue([{ id: 4, name: 'truenas-mcp (old-laptop)', username: 'bob' }]),
+    });
+    const { result, page } = await callTool();
+    expect(result.isError).toBeUndefined();
+    expect(page?.html).toContain('"bob" also has this key from truenas-mcp on "nas2"');
+    expect(page?.html).toContain('Deleted "truenas-mcp (old-laptop)"');
+    expect(session.remove).toHaveBeenCalledWith(4);
+    expect(session.create).toHaveBeenCalledWith(KEY_NAME, 'bob');
+  });
+
   it('pins a certificate the user accepts, and keeps the pin', async () => {
     const { callTool } = await setup({
       answers: [[/Name/, ''], [/Host/, ''], [/Pin this certificate/, 'yes'], [/Choice/, '1'], [/Choice/, '1'], [/Username/, ''], [/Password/, PASSWORD], CREATE],

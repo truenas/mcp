@@ -312,6 +312,19 @@ function isKept(row: KeyRow, keep: readonly KeptKey[]): boolean {
   );
 }
 
+function keyRows(rows: unknown): KeyRow[] {
+  if (!Array.isArray(rows)) {
+    throw new EnrollmentFailure('the list of API keys could not be read');
+  }
+  return (rows as unknown[]).filter(
+    (row): row is KeyRow =>
+      typeof row === 'object' &&
+      row !== null &&
+      typeof (row as { id?: unknown }).id === 'number' &&
+      typeof (row as { name?: unknown }).name === 'string',
+  );
+}
+
 /**
  * The name the new key takes, and the key it replaces: this user's key under
  * the first name that is free or theirs. Middleware refuses a taken name. A
@@ -323,16 +336,7 @@ export function chooseKey(
   username: string,
   keep: readonly KeptKey[] = [],
 ): { name: string; replace?: number } {
-  if (!Array.isArray(rows)) {
-    throw new EnrollmentFailure('the list of API keys could not be read');
-  }
-  const keys = (rows as unknown[]).filter(
-    (row): row is KeyRow =>
-      typeof row === 'object' &&
-      row !== null &&
-      typeof (row as { id?: unknown }).id === 'number' &&
-      typeof (row as { name?: unknown }).name === 'string',
-  );
+  const keys = keyRows(rows);
   for (let n = 1; ; n++) {
     const name = n === 1 ? base : `${base} #${n}`;
     const row = keys.find((key) => key.name === name);
@@ -341,6 +345,58 @@ export function chooseKey(
     }
     if (row.username === username && !isKept(row, keep)) {
       return { name, replace: row.id };
+    }
+  }
+}
+
+/** A name {@link keyName} gives, with or without {@link chooseKey}'s suffix. */
+const OUR_KEY = /^truenas-mcp \(.*\)( #\d+)?$/;
+
+/**
+ * This user's other keys named as ours: left by setup on a machine since
+ * renamed, by another machine, or for another system by another host name.
+ * Nothing here can tell which of them are still in use.
+ */
+export function otherKeys(
+  rows: unknown,
+  name: string,
+  username: string,
+  keep: readonly KeptKey[] = [],
+): { id: number; name: string }[] {
+  return keyRows(rows)
+    .filter((row) => row.username === username && row.name !== name && OUR_KEY.test(row.name) && !isKept(row, keep))
+    .map(({ id, name: other }) => ({ id, name: other }));
+}
+
+/**
+ * Lists the user's other keys and offers to delete each, keeping it unless
+ * told otherwise. A deletion that fails is reported and passed over.
+ */
+async function offerOtherKeys(
+  io: EnrollIo,
+  session: PasswordSession,
+  system: string,
+  username: string,
+  others: readonly { id: number; name: string }[],
+): Promise<void> {
+  if (others.length === 0) {
+    return;
+  }
+  io.write(
+    `  "${username}" also has ${others.length === 1 ? 'this key' : 'these keys'} from truenas-mcp on "${system}":\n` +
+      others.map((key) => `    "${key.name}" (id ${key.id})\n`).join('') +
+      '  A machine renamed since, or another machine, may have left it. Delete only a key\n' +
+      '  nothing uses: a truenas-mcp that still does, here or elsewhere, stops working.\n',
+  );
+  for (const key of others) {
+    if (!(await io.confirm(`  Delete "${key.name}"?`, false))) {
+      continue;
+    }
+    try {
+      await session.remove(key.id);
+      io.write(`  ✓ Deleted "${key.name}".\n`);
+    } catch (error) {
+      io.write(`  ✗ Could not delete "${key.name}" (${messageOf(error)}); delete it on the system's API Keys page.\n`);
     }
   }
 }
@@ -397,16 +453,14 @@ async function mintKey(
       return undefined;
     }
     const open = session;
-    const plan = chooseKey(
-      await net(() => open.keys()),
-      keyName(options.localHostname ?? hostname()),
-      username,
-      options.keepKeys,
-    );
+    const rows = await net(() => open.keys());
+    const plan = chooseKey(rows, keyName(options.localHostname ?? hostname()), username, options.keepKeys);
     io.write(keyNotice(target.name, plan, username, keyEnv));
     if (!(await io.confirm('  Create the key?', true))) {
       return undefined;
     }
+    // Before the create, so nothing asked here can strand a key just made.
+    await offerOtherKeys(io, open, target.name, username, otherKeys(rows, plan.name, username, options.keepKeys));
     const answer = await net(() => (plan.replace === undefined ? open.create(plan.name, username) : open.reset(plan.replace)));
     const { id, key, keyhash } = keyOf(answer, plan.name);
     secrets.push(key);
