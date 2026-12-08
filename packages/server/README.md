@@ -130,9 +130,10 @@ with `--config` / `TRUENAS_MCP_CONFIG`):
   neither. `init` asks about it only for a system left without
   a pin or a trusted certificate; prefer pinning. A system with neither is
   verified as usual, which suits a certificate a CA vouches for. The
-  top-level `allowSelfSigned` of older configs, which turned verification
-  off for the whole process, is refused when the config is loaded: set it on
-  each system that needs it instead.
+  top-level `allowSelfSigned` of older configs is refused when the config is
+  loaded. Set to `true`, it turned verification off for the whole process:
+  set it on each system that needs it instead. Any other value never had an
+  effect, so only the line needs deleting.
 - `readOnly` (optional, top level or on a system; `init` asks about the top
   level): offer no tool that changes anything. At the top level, or on every
   system, mutating tools are left out of the tool list and refused if called.
