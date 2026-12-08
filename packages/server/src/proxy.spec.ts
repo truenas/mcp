@@ -111,9 +111,13 @@ describe('socksProxy', () => {
     );
   });
 
-  it('leaves an HTTP proxy beside NODE_USE_ENV_PROXY to Node', () => {
+  it('leaves an HTTP proxy beside NODE_USE_ENV_PROXY to Node, whatever ALL_PROXY, which Node never reads, says', () => {
     vi.stubEnv('NODE_USE_ENV_PROXY', '1');
     vi.stubEnv('HTTPS_PROXY', 'http://127.0.0.1:3128');
+    vi.stubEnv('ALL_PROXY', 'socks5://127.0.0.1:1080');
+    expect(socksProxy()).toBeUndefined();
+    vi.stubEnv('HTTPS_PROXY', undefined);
+    vi.stubEnv('http_proxy', 'http://127.0.0.1:3128');
     expect(socksProxy()).toBeUndefined();
   });
 });

@@ -31,10 +31,27 @@ export function nodeUsesEnvProxy(): boolean {
   return process.env['NODE_USE_ENV_PROXY'] === '1' || flags.includes('--use-env-proxy');
 }
 
+/**
+ * The variable a proxy is read from, as undici reads one: of each name in
+ * turn, the lower-case variable where it is set, else the upper-case one,
+ * passing on to the next name where that is empty.
+ */
+function proxyVariable(...names: string[]): string | undefined {
+  const env = process.env;
+  for (const name of names) {
+    const lower = name.toLowerCase();
+    const variable = env[lower] !== undefined ? lower : name;
+    if ((env[variable] ?? '') !== '') {
+      return variable;
+    }
+  }
+  return undefined;
+}
+
 /** The proxy undici's `EnvHttpProxyAgent` sends HTTPS requests to, read as it reads it. */
 function envHttpsProxy(): string | undefined {
-  const env = process.env;
-  return (env['https_proxy'] ?? env['HTTPS_PROXY']) || (env['http_proxy'] ?? env['HTTP_PROXY']) || undefined;
+  const variable = proxyVariable('HTTPS_PROXY', 'HTTP_PROXY');
+  return variable === undefined ? undefined : process.env[variable];
 }
 
 /** A proxy URL for a message: its scheme, host and port, with any credentials masked. */
@@ -63,7 +80,11 @@ export function usesEnvProxy(): boolean {
   return true;
 }
 
-/** Whether NO_PROXY sends `hostname` (bracketed where IPv6) and `port` direct, as undici decides it. */
+/**
+ * Whether NO_PROXY sends `hostname` (bracketed where IPv6) and `port` direct,
+ * as the `EnvHttpProxyAgent` of undici 7, Node's own included, decides it: an
+ * entry covers its subdomains too, with or without a leading `.` or `*.`.
+ */
 export function bypassesProxy(hostname: string, port: number): boolean {
   const value = process.env['no_proxy'] ?? process.env['NO_PROXY'] ?? '';
   if (value === '*') {
@@ -128,15 +149,15 @@ function parseSocks(variable: string, value: string): EnvSocksProxy {
  * The SOCKS proxy the server goes through itself: the one in HTTPS_PROXY, or
  * where that is unset, ALL_PROXY. Undefined where there is none, or where
  * the one named is not SOCKS. Throws for a SOCKS proxy that is not SOCKS5,
- * and for any SOCKS proxy beside NODE_USE_ENV_PROXY, which Node would not take.
+ * and, beside NODE_USE_ENV_PROXY, for a SOCKS proxy where Node would look
+ * for its HTTPS proxy, or in ALL_PROXY where Node finds none, since Node
+ * takes no SOCKS proxy and would dial directly.
  */
 export function socksProxy(): EnvSocksProxy | undefined {
   const env = process.env;
   if (nodeUsesEnvProxy()) {
-    const named = ['https_proxy', 'HTTPS_PROXY', 'http_proxy', 'HTTP_PROXY', 'all_proxy', 'ALL_PROXY'].find(
-      (name) => isSocks(env[name]),
-    );
-    if (named !== undefined) {
+    const named = proxyVariable('HTTPS_PROXY', 'HTTP_PROXY') ?? proxyVariable('ALL_PROXY');
+    if (named !== undefined && isSocks(env[named])) {
       throw new Error(
         `${named} names a SOCKS proxy, which NODE_USE_ENV_PROXY=1 and --use-env-proxy do not take: ` +
           'set neither, and the server goes through the socks5:// or socks5h:// proxy in HTTPS_PROXY or ALL_PROXY itself',
@@ -144,11 +165,7 @@ export function socksProxy(): EnvSocksProxy | undefined {
     }
     return undefined;
   }
-  const pick = (lower: string, upper: string): string | undefined =>
-    env[lower] !== undefined ? lower : env[upper] !== undefined ? upper : undefined;
-  const https = pick('https_proxy', 'HTTPS_PROXY');
-  const all = pick('all_proxy', 'ALL_PROXY');
-  const variable = https !== undefined && env[https] !== '' ? https : all;
+  const variable = proxyVariable('HTTPS_PROXY', 'ALL_PROXY');
   const value = variable === undefined ? undefined : env[variable];
   return variable !== undefined && isSocks(value) ? parseSocks(variable, value) : undefined;
 }
