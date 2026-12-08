@@ -71,6 +71,15 @@ describe('ConfirmationService', () => {
     expect(() => service.consume(token, key)).toThrow(/expired/i);
   });
 
+  it('reports when a pending token expires, and refuses a consumed or unknown one', () => {
+    const service = new ConfirmationService({ ttlMs: 1000, now: () => 5000 });
+    const token = service.mint(key);
+    expect(service.expiresAt(token)).toBe(6000);
+    expect(() => service.expiresAt('nope')).toThrow(ConfirmationError);
+    service.consume(token, key);
+    expect(() => service.expiresAt(token)).toThrow(/unknown confirmation token/i);
+  });
+
   it('evicts the oldest pending token when maxPending is exceeded', () => {
     let id = 0;
     const service = new ConfirmationService({

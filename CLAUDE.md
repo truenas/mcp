@@ -181,8 +181,11 @@ Inspector), `test:hosts` and `test:claude-truenas`.
   elicitation (a bare `elicitation: {}` counts; URL-mode alone does not), the
   user approves the plan in the host UI (`gate.ts`) and the token never reaches
   the model. Without it, a mutating call is refused unless the config sets
-  `requireElicitation: false`, which returns the plan and a token to the model.
-  The default stays `true`, and no safety decision is left to the model.
+  `requireElicitation: false`, which returns the plan and a token to the model,
+  in the text and in `structuredContent`. No tool declares an `outputSchema`:
+  the SDK client then requires `structuredContent` on every non-error result
+  of that tool. The default stays `true`, and no safety decision is left to
+  the model.
 - **`runServer` (`run.ts`) is the whole production path**, connect and serve,
   exported so the tier-2 fixture drives exactly what the binary does. The
   client factory is its only injectable, and there is deliberately no
