@@ -1048,14 +1048,19 @@ of it the boot.
 
 **What was settled, and how** (truenas-mcp#174):
 
-1. **Enter sends accept.** Claude Code's approval dialog renders
-   `❯ Accept    Decline` with Accept highlighted, and Enter confirms the
-   highlighted row (`acceptKeys` in `adapters.ts`). The suite asserts the
-   answer in the trace is `accept`, and the three accepted journeys passed on
-   the first appliance run. On the second, Enter was dropped in two of them
-   and the gate waited out its five minutes, so `answer` (`claude.ts`) now
-   sends the dialog's keys again, every five seconds and up to five times,
-   until the trace holds Claude Code's answer.
+1. **Focus Accept, then Enter.** Enter confirms the focused button of
+   Claude Code's approval dialog (`acceptKeys` in `adapters.ts`), and which
+   button is focused first changed between releases: up to 2.1.337 the
+   dialog opened as `❯ Accept    Decline`, and from 2.1.339 it opens as
+   `Accept  ❯ Decline`, so Enter alone declined (truenas/mcp#43). Left
+   toggles the focus, so `focusAccept` (`claude.ts`) reads the button row on
+   screen and presses Left only until it shows Accept focused
+   (`acceptFocus` in `adapters.ts`), then sends Enter. The suite asserts the
+   answer in the trace is `accept`. On the second appliance run Enter was
+   dropped in two journeys and the gate waited out its five minutes, so
+   `answer` sends the keys again, every five seconds and up to five times,
+   until the trace holds Claude Code's answer; the row is read again before
+   each attempt, so a retry never toggles Accept away.
 2. **Long calls.** Claude Code reads `MCP_TOOL_TIMEOUT` for an MCP tool call,
    whose documented default is about 28 hours. The suite sets it to ten
    minutes, above the gate's five-minute wait for the answer plus any watch,

@@ -30,8 +30,13 @@ export interface HostAdapter {
   readyPattern?: RegExp;
   /** Keystrokes declining the rendered elicitation, sent in order. */
   declineKeys?: string[];
-  /** Keystrokes accepting it, as tier 5 sends them in a person's place. */
+  /** Keystrokes accepting it once Accept has focus, as tier 5 sends them in
+   * a person's place. */
   acceptKeys?: string[];
+  /** The dialog's button row, how it reads with Accept focused, and the key
+   * that moves focus. Tier 5 presses `key` until the last `row` on screen
+   * matches `focused`, then sends acceptKeys. */
+  acceptFocus?: { row: RegExp; focused: RegExp; key: string };
   /** On screen while the host asks for the answer to an elicitation. */
   approvalPattern?: RegExp;
   /**
@@ -95,9 +100,13 @@ export const claudeCode: HostAdapter = {
   startupDialogs: [{ pattern: /trust this folder/i, response: '\x1b[B\r' }],
   readyPattern: /\? for shortcuts/,
   declineKeys: ['\x1b'],
-  // The approval dialog renders `❯ Accept    Decline` with Accept
-  // highlighted, and Enter confirms the highlighted row.
+  // Claude Code 2.1.339 opens the approval dialog as `Accept  ❯ Decline`,
+  // Decline focused; Left toggles it to `❯ Accept    Decline`, and Enter
+  // confirms the focused button. Releases up to 2.1.337 focused Accept
+  // first, so the suite reads the row before pressing Left rather than
+  // assuming either.
   acceptKeys: ['\r'],
+  acceptFocus: { row: /Accept +(?:❯ )?Decline/, focused: /❯ Accept +Decline/, key: '\x1b[D' },
   approvalPattern: /Accept[\s\S]*Decline/,
   expectsElicitation: true,
   deterministicUnattendedShape: true,

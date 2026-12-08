@@ -124,6 +124,7 @@ import {
 } from '@/tools/tasks';
 import { vmConsoleRead, vmConsoleWrite } from '@/tools/vm-console';
 import { vmDeviceOrderSet } from '@/tools/vm-device-order';
+import { vmGuestAddresses } from '@/tools/vm-guest-addresses';
 import { vmMemory } from '@/tools/vm-memory';
 import {
   vmClone,
@@ -174,6 +175,7 @@ export function createDefaultCatalog(): ToolCatalog {
   catalog.register(vmConsoleRead);
   catalog.register(vmDevices);
   catalog.register(vmMemory);
+  catalog.register(vmGuestAddresses);
   catalog.register(isoDownloadStatus);
   catalog.register(containerList);
   catalog.register(alertsList);
@@ -400,6 +402,7 @@ export {
   vmDeviceOrderSet,
   vmDevices,
   vmDiskImageImport,
+  vmGuestAddresses,
   vmLogs,
   vmMemory,
   vmRestart,

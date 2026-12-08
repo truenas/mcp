@@ -33,6 +33,8 @@ export interface ServerDeps {
   toolAllowlist?: readonly string[];
   /** `new_nas`, offered where `listRole` is Full and the allowlist names it. */
   newNas?: NewNas;
+  /** Whether any system is registered, connected or not; default always. */
+  hasSystems?: () => boolean;
 }
 
 type PlanOutcome = Extract<ExecutionOutcome, { type: 'PLAN' }>;
@@ -100,6 +102,7 @@ export function createServer({
   listRole = Role.Full,
   toolAllowlist,
   newNas,
+  hasSystems = () => true,
 }: ServerDeps): Server {
   const server = new Server(
     { name: 'truenas-mcp', version: VERSION },
@@ -135,6 +138,15 @@ export function createServer({
     );
   }
 
+  /** A config may start with no systems, so the first can be added with `new_nas`. */
+  function noSystems(): string {
+    return newNasOffered
+      ? 'No TrueNAS system is configured yet — nothing was executed. Add one with the ' +
+          '"new_nas" tool, and it can be used straight away.'
+      : 'No TrueNAS system is configured — nothing was executed. Add one to "systems" in the ' +
+          'config file ("truenas-mcp init" writes one), then restart the server.';
+  }
+
   server.setRequestHandler(ListToolsRequestSchema, () => ({
     tools: [...offered().map(toMcpTool), ...(newNas !== undefined && newNasOffered ? [newNas.tool] : [])],
   }));
@@ -151,6 +163,9 @@ export function createServer({
       // the host opens, accepts the certificate and the key's creation.
       if (name === NEW_NAS && newNas !== undefined) {
         return await newNas.call(server, args, extra.signal);
+      }
+      if (!hasSystems() && catalog.list(Role.Full).some((tool) => tool.name === name)) {
+        return textResult(noSystems(), true);
       }
       const outcome = await executor.execute(name, args);
       if (outcome.type === 'RESULTS') {

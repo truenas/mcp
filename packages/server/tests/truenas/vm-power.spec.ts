@@ -39,7 +39,7 @@ needs('virtualization', 'pool').describe('vm_start, vm_restart and vm_stop on a 
     const id = machine.id();
     const { value } = await journey.actThenRead({
       tool: 'vm_start',
-      args: { id },
+      args: { vm: id },
       planned: async (plan) => {
         expect(plan).toContain(`- [${SYSTEM}] Start the virtual machine "${machine.name}" (id ${id}).`);
         expect(plan).toContain('Its state read as `STOPPED`');
@@ -162,7 +162,7 @@ needs('virtualization', 'pool').describe('vm_start, vm_restart and vm_stop on a 
     expect(before).toMatchObject({ state: 'RUNNING', pid: expect.any(Number) });
     const { value } = await journey.actThenRead({
       tool: 'vm_restart',
-      args: { id },
+      args: { vm: id },
       planned: async (plan) => {
         expect(plan).toContain(`- [${SYSTEM}] Restart the virtual machine "${machine.name}" (id ${id}).`);
         expect(plan).toContain('THE STOP HALF FORCES AFTER THE TIMEOUT');
@@ -188,7 +188,7 @@ needs('virtualization', 'pool').describe('vm_start, vm_restart and vm_stop on a 
     const id = machine.id();
     const before = await admin.vm(machine.name);
     expect(before).toMatchObject({ state: 'RUNNING', pid: expect.any(Number) });
-    const planned = await journey.planOnly('vm_stop', { id, force: false, force_after_timeout: false });
+    const planned = await journey.planOnly('vm_stop', { vm: id, force: false, force_after_timeout: false });
 
     expect(planned).toHaveProperty('plan');
     const plan = 'plan' in planned ? planned.plan : '';
@@ -202,7 +202,7 @@ needs('virtualization', 'pool').describe('vm_start, vm_restart and vm_stop on a 
     const id = machine.id();
     const { value } = await journey.actThenRead({
       tool: 'vm_stop',
-      args: { id, force_after_timeout: true },
+      args: { vm: id, force_after_timeout: true },
       planned: async (plan) => {
         expect(plan).toContain(`- [${SYSTEM}] Stop the virtual machine "${machine.name}" (id ${id}).`);
         expect(plan).toContain(`${GRACEFUL} IF THE GUEST HAS NOT STOPPED BY THEN THE DOMAIN IS DESTROYED ANYWAY`);
@@ -230,7 +230,7 @@ needs('virtualization', 'pool').describe('vm_start, vm_restart and vm_stop on a 
     await admin.startVm(id);
     const { value } = await journey.actThenRead({
       tool: 'vm_stop',
-      args: { id, force: true },
+      args: { vm: id, force: true },
       planned: async (plan) => {
         expect(plan).toContain(`- [${SYSTEM}] Stop the virtual machine "${machine.name}" (id ${id}).`);
         expect(plan).toContain('THIS DESTROYS THE DOMAIN IMMEDIATELY');

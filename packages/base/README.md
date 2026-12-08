@@ -29,6 +29,7 @@ confirmation UX, audit sinks) enters through injected interfaces.
   `app_engine_status`, `apps_update_summary`, `app_logs`, `app_catalog_details`,
   `app_config`,
   `vms_list`, `vm_logs`, `vm_console_read`, `vm_devices`, `vm_memory`,
+  `vm_guest_addresses`,
   `iso_download_status`, `container_list`,
   `alerts_list`, `snapshots_list`,
   `replication_status`, `replication_topology`,
@@ -115,7 +116,11 @@ confirmation UX, audit sinks) enters through injected interfaces.
   states the zvol's size against the pool's free space. A device that fails
   after the machine is made is reported, with `complete` false, rather than
   thrown or rolled back, since nothing here deletes a VM or a zvol. The NIC's
-  MAC is read back off the answer.
+  MAC is read back off the answer. It takes the disk's bus (AHCI unless
+  asked for VIRTIO), the NIC's model (E1000 unless asked for VIRTIO) and MAC,
+  and with an ISO which of the CD-ROM and the disk boots first, sent as each
+  device's `order`; a name with anything but letters, digits and `_` fails
+  the plan, as TrueNAS would refuse it.
   `vm_update` changes one machine's virtual sockets, cores, threads, memory or
   autostart, sending only the fields named. Its plan states each one as it is
   now and as it will be, and the vCPU total the machine sees before and after.
@@ -131,6 +136,13 @@ confirmation UX, audit sinks) enters through injected interfaces.
   deletes nothing, and takes effect at the machine's next start. Its plan names
   the device by kind and path as well as id, its order now and requested, and
   the machine's whole resulting sequence.
+  Every tool that takes one virtual machine names it `vm`. The power tools,
+  `vm_clone` and `vm_update` still accept `id`, their former name for it, as a
+  deprecated alias for one release, and refuse a call that passes both; their
+  schemas advertise only `vm`, so a host that validates arguments against the
+  schema refuses `id` before the tool sees it;
+  `vm_device_order_set`'s `id` is a device's, not a machine's, and keeps its
+  name.
   `vm_disk_image_import` converts a qcow2, qed, raw, vdi, vhdx or vmdk image
   already on the system into a new zvol. The middleware converts only into a
   zvol that exists, so the tool makes it first with `pool.dataset.create` and

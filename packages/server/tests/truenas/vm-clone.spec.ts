@@ -31,7 +31,7 @@ needs('virtualization', 'pool').describe('vm_clone on a real TrueNAS system', ()
     expect(await admin.vmDiskPaths(id)).toEqual(sourceDisks);
     const { value } = await journey.actThenRead({
       tool: 'vm_clone',
-      args: { id, name: cloneName },
+      args: { vm: id, name: cloneName },
       planned: async (plan) => {
         expect(plan).toContain(
           `- [${SYSTEM}] Clone the virtual machine "${machine.name}" (id ${id}), which is READ AND COPIED AND NOT CHANGED.`,
