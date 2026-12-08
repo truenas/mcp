@@ -42,7 +42,7 @@ repositories' as `truenas-connect/truenas-mcp-base#N` and
 package.json              the root scripts; each runs across both workspaces
 .releaserc.json           semantic-release: release rules, header patterns, the two-package publish
 scripts/release.mjs       `yarn release`: the starting tag and the npm token check, then semantic-release
-.github/workflows/        ci.yml (verify; after it, tiers 4–5 on a PR, and tiers 3–5 then the release on a push to main), truenas-appliance.yml (tiers 4–5), pr-title.yml, claude.yml (review), nightly-hosts.yml (tier 3)
+.github/workflows/        ci.yml (verify; after it, tier 4 on a PR, tier 5 too where it changes the suites, and tiers 3–5 then the release on a push to main), truenas-appliance.yml (tiers 4–5), pr-title.yml, claude.yml (review), nightly-hosts.yml (tier 3)
 .claude/review-prompt.md  what the Claude Review check is told to look for, per package
 RELEASING.md              how a commit title becomes a release, and the NPM_TOKEN it waits for
 packages/base/            the core; see its CLAUDE.md
@@ -113,8 +113,9 @@ Inspector), `test:hosts` and `test:claude-truenas`.
   `older-app-version.py` run on the system); `TN_REQUIRE` lists what a run requires, and a required
   capability that is missing fails the run. It is not in `verify`:
   `.github/workflows/truenas-appliance.yml` runs it nightly on an appliance runner, and `ci.yml`
-  calls that once `verify` has passed: on a PR that changes the suites, and
-  on every push to `main`, where it gates the release. Given a password instead
+  calls that once `verify` has passed: on every same-repository PR that
+  changes more than Markdown, which no PR is required to pass, and on every
+  push to `main`, where it gates the release. Given a password instead
   (`TN_PASSWORD`, as an appliance gives), `yarn workspace @truenas/mcp run
   truenas:key` mints the key first, and `--delete` removes it after
   (`docs/testing-plan.md`, tier 4).
@@ -145,8 +146,10 @@ Inspector), `test:hosts` and `test:claude-truenas`.
   elicitation. It reuses tier 4's setup and `useJourney` and tier 3's
   adapter and `tui.ts`, needs the `TN_*` system, `claude` on `PATH` and
   `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`, and skips without them.
-  The `tier5` job of `truenas-appliance.yml` runs it beside tier 4, whenever
-  that runs, on an appliance of its own.
+  The `tier5` job of `truenas-appliance.yml` runs it beside tier 4, on an
+  appliance of its own: nightly, on every push to `main`, and on a PR only
+  where it changes the suites or the workflows that run them, since it
+  spends model credit.
 - **Coverage floors are in each package's `vitest.config.ts`**: a global
   branches and statements floor, and per-file floors on the safety-model files.
   They are raised by hand in the pull request that raises the coverage and

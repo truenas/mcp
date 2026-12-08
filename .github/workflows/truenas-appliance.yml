@@ -16,10 +16,12 @@ name: TrueNAS appliance (tiers 4 and 5)
 #
 # Runs nightly and on demand. ci.yml's `appliance` job calls it once every
 # verify leg has passed, so a commit that fails verify boots no appliance:
-# on a pull request that changes the suites or the workflows that run them,
-# and on every push to main, with `release_gate`, where the release waits
-# for both tiers. Never on a fork's pull request: the runner has hypervisor
-# access.
+# on every push to main, with `release_gate`, where the release waits for
+# both tiers, and on a pull request that changes more than Markdown. There
+# tier 4 runs, and tier 5 too only where the pull request changes the suites
+# or the workflows that run them (`tier4_only` otherwise), since tier 5
+# spends model credit. Never on a fork's pull request: the runner has
+# hypervisor access.
 
 on:
   schedule:
@@ -35,6 +37,12 @@ on:
         description: >-
           The release waits on this run, so tier 5 fails, rather than skips,
           without a Claude credential.
+        type: boolean
+        default: false
+      # Off by default, as on a schedule or dispatch, where `inputs` is
+      # empty: a `tier5` input would read as false there.
+      tier4_only:
+        description: Run tier 4 alone, for a pull request that changes neither suite.
         type: boolean
         default: false
     secrets:
@@ -153,7 +161,7 @@ jobs:
 
   tier5:
     name: tier 5 (Claude Code on a TrueNAS appliance)
-    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    if: ${{ !inputs.tier4_only && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: truenas-appliance
     # Four tests, each bounded by the suite's 20-minute testTimeout and run in
     # sequence (vitest.claude-truenas.config.ts), plus the boot and the two

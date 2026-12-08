@@ -50,13 +50,15 @@ scope. Each covers something the others structurally cannot.
 | 1 | MCP protocol semantics, in-process | GitHub Actions, every PR | yes |
 | 2 | Real MCP session over real stdio, against the built artifact | GitHub Actions, every PR | yes |
 | 3 | Real MCP clients (Claude Code CLI, goose/Ollama-backed) | GitHub Actions, nightly and on every push to `main` | no PR waits on it; it gates the release |
-| 4 | Real TrueNAS | GitHub Actions, nightly, on every push to `main` and on PRs that change the suites, on a runner-attached TrueNAS appliance; and locally | no PR waits on it; it gates the release |
-| 5 | A real host approving changes to a real TrueNAS: Claude Code, by elicitation | GitHub Actions, as tier 4, on an appliance of its own; and locally | no PR waits on it; it gates the release |
+| 4 | Real TrueNAS | GitHub Actions, nightly, on every push to `main` and on every PR that changes more than Markdown, on a runner-attached TrueNAS appliance; and locally | no PR waits on it; it gates the release |
+| 5 | A real host approving changes to a real TrueNAS: Claude Code, by elicitation | GitHub Actions, nightly, on every push to `main` and on PRs that change the suites, on an appliance of its own; and locally | no PR waits on it; it gates the release |
 
 Tiers 0–2 need no secrets, no network egress and no lab access, which is what
 makes them safe as required checks on every PR. Tier 3 needs model
 credentials, tier 4 a TrueNAS system and tier 5 both, so none is a required
-PR check. On a push to `main` all three run against the pushed commit, and
+PR check. Tier 4 spends no model credit, so it runs on pull requests
+anyway; tiers 3 and 5 do, so tier 5 runs only on those that change it and
+tier 3 on none. On a push to `main` all three run against the pushed commit, and
 the release waits for them (`RELEASING.md`, What gates a release).
 
 ## What exists today
@@ -939,11 +941,12 @@ so on your own VM each spec's own teardown is the only cleanup.
 `.github/workflows/truenas-appliance.yml`, on GitHub Actions: nightly at
 05:00 UTC, on demand, and on every push to `main`, where `ci.yml`'s
 `appliance` job calls it once `verify` has passed and the release waits for
-it. On a pull request that changes `tests/truenas/`,
-`tests/claude-truenas/`, `tests/hosts/`, either suite's vitest config or
-the workflows that run them, `ci.yml`'s `appliance` job calls it once both
-`verify` legs have passed, so a pull request that fails the gate boots no
-appliance. Never from a fork, since the runner has hypervisor access. No
+it. It also calls it on every pull request that changes more than
+Markdown, once both `verify` legs have passed, so a pull request that fails
+the gate boots no appliance. Tier 4 runs there alone (`tier4_only`) unless
+the pull request changes `tests/truenas/`, `tests/claude-truenas/`,
+`tests/hosts/`, either suite's vitest config or the workflows that run
+them. Never from a fork, since the runner has hypervisor access. No
 pull request waits on it.
 
 The job runs on `runs-on: truenas-appliance`, the label of the truenas
@@ -1091,9 +1094,10 @@ of it the boot.
    model can call; tier 3 is unchanged (truenas/mcp#7).
 
 **Where it runs in CI.** The `tier5` job of
-`.github/workflows/truenas-appliance.yml`, wherever tier 4 runs: nightly, on
-demand, on every push to `main`, where it gates the release, and on the pull
-requests that change either suite once `verify` has passed, on an appliance of its
+`.github/workflows/truenas-appliance.yml`, beside tier 4: nightly, on
+demand, on every push to `main`, where it gates the release, and on only
+those pull requests that change either suite or the workflows that run
+them, since it spends model credit, on an appliance of its
 own, so neither tier's failure or reverts affect the other. It boots and keys the
 appliance as tier 4 does, checks it reaches Anthropic, installs Claude
 Code, and runs with `TN_REQUIRE=appliance,virtualization`. Without any of
