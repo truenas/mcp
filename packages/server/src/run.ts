@@ -20,6 +20,7 @@ import { shellConsoleFactory } from '@/console';
 import { downloadReaderFactory } from '@/content';
 import { newNasTool } from '@/new-nas';
 import { installPins, type CertificateChangedError } from '@/pinning';
+import { installSocksProxy, proxyNotes } from '@/proxy';
 import { createServer } from '@/server';
 import { fileTransfererFactory } from '@/transfers';
 import { createShutdown } from '@/shutdown';
@@ -57,9 +58,11 @@ export async function runServer(config: ServerConfig, options: RunServerOptions)
       console.error(`Warning: ${refusal.message}`);
     }
   };
+  // Never restored either; the pins go through the proxy it installs.
+  const socks = await installSocksProxy();
   const pins = await installPins(config.systems, onRefused);
-  for (const system of config.systems.filter((entry) => entry.allowSelfSigned === true)) {
-    console.error(`Note: "${system.name}" accepts any TLS certificate ("allowSelfSigned")`);
+  for (const note of proxyNotes(config.systems, socks?.proxy)) {
+    console.error(note);
   }
   const registry = new SystemRegistry();
   const unavailable = await connectAvailableSystems(

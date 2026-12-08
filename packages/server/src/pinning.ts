@@ -13,14 +13,16 @@
  * and every other request on to the dispatcher that was there before. Where
  * that one, or the one beneath earlier checks, is the proxy NODE_USE_ENV_PROXY
  * sets up, the checked hosts go through it in a CONNECT tunnel, checked inside
- * it, and the proxy's own certificate is verified as usual. Any other
- * dispatcher beneath, or a proxy that is not HTTP(S), is refused, since the
- * checks could not follow it. undici is imported only when needed.
+ * it, and the proxy's own certificate is verified as usual; where it is the
+ * SOCKS proxy `proxy.ts` sets up, they go through that proxy's tunnel, checked
+ * inside it. Any other dispatcher beneath is refused, since the checks could
+ * not follow it. undici is imported only when needed.
  */
 
 import type { TLSSocket } from 'node:tls';
 import type { ClientFactory } from '@truenas/mcp-base';
 import type { buildConnector as BuildConnector, Dispatcher as DispatcherType } from 'undici';
+import { proxiedConnector, socksProxyOf, usesEnvProxy, type EnvSocksProxy } from '@/proxy';
 
 /** What a host's check needs from a system's config entry. */
 export interface PinnedSystem {
@@ -175,58 +177,31 @@ type Connector = BuildConnector.connector;
  */
 const underneath = new WeakMap<DispatcherType, DispatcherType>();
 
-/** Whether Node routes fetch through the proxy its environment names, as Node itself decides it. */
-function nodeUsesEnvProxy(): boolean {
-  const flags = [...process.execArgv, ...(process.env['NODE_OPTIONS'] ?? '').split(/\s+/)];
-  return process.env['NODE_USE_ENV_PROXY'] === '1' || flags.includes('--use-env-proxy');
-}
-
-/** The proxy undici's `EnvHttpProxyAgent` sends HTTPS requests to, read as it reads it. */
-function envHttpsProxy(): string | undefined {
-  const env = process.env;
-  return (env['https_proxy'] ?? env['HTTPS_PROXY']) || (env['http_proxy'] ?? env['HTTP_PROXY']) || undefined;
-}
-
 /**
- * Whether HTTPS requests go through the proxy Node's environment names. Throws
- * where that proxy is not an HTTP(S) one: undici dials a SOCKS proxy's tunnel
- * itself, past the connector that checks the certificate inside it.
+ * How checked hosts are reached, judged from the dispatcher the rest of the
+ * process ends on: the SOCKS proxy `proxy.ts` installed, directly, or through
+ * the proxy Node builds from the environment. Node's dispatchers are not this
+ * undici's classes, so they are known by name; an `EnvHttpProxyAgent` is
+ * followed only where Node built it from the environment, which the checked
+ * one is built from too. Any other is refused rather than bypassed, since its
+ * settings cannot be read back.
  */
-export function usesEnvProxy(): boolean {
-  if (!nodeUsesEnvProxy()) {
-    return false;
-  }
-  const proxy = envHttpsProxy();
-  const scheme = proxy !== undefined && URL.canParse(proxy) ? new URL(proxy).protocol : undefined;
-  if (proxy !== undefined && scheme !== 'http:' && scheme !== 'https:') {
-    throw new Error(
-      `The certificate checks cannot go through the proxy ${scheme === undefined ? 'set' : `"${scheme}//…"`} ` +
-        'in HTTPS_PROXY or HTTP_PROXY: they tunnel only through an http:// or https:// proxy',
-    );
-  }
-  return true;
-}
-
-/**
- * Whether checked hosts go through the proxy, judged from the dispatcher the
- * rest of the process ends on. Node's dispatchers are not this undici's
- * classes, so they are known by name; an `EnvHttpProxyAgent` is followed only
- * where Node built it from the environment, which the checked one is built
- * from too. Any other is refused rather than bypassed, since its settings
- * cannot be read back.
- */
-function throughProxy(base: DispatcherType): boolean {
+function routeOf(base: DispatcherType): 'direct' | 'env' | EnvSocksProxy {
+  const socks = socksProxyOf(base);
   const kind = base.constructor.name;
+  if (socks !== undefined) {
+    return socks;
+  }
   if (kind === 'Agent') {
-    return false;
+    return 'direct';
   }
   if (kind === 'EnvHttpProxyAgent' && usesEnvProxy()) {
-    return true;
+    return 'env';
   }
   throw new Error(
     `The certificate checks cannot follow this process's global dispatcher (${kind}): ` +
-      'they dial directly, or through the proxy Node sets up from the environment with ' +
-      'NODE_USE_ENV_PROXY=1 or --use-env-proxy, and through no other',
+      'they dial directly, through the SOCKS proxy the server sets up from the environment, or ' +
+      'through the proxy Node sets up with NODE_USE_ENV_PROXY=1 or --use-env-proxy, and through no other',
   );
 }
 
@@ -302,7 +277,13 @@ export async function installPins(
   };
   const previous = getGlobalDispatcher();
   const base = underneath.get(previous) ?? previous;
-  const checked = throughProxy(base) ? new EnvHttpProxyAgent(options) : new Agent(options);
+  const route = routeOf(base);
+  const checked =
+    route === 'direct'
+      ? new Agent(options)
+      : route === 'env'
+        ? new EnvHttpProxyAgent(options)
+        : new Agent({ ...options, connect: proxiedConnector(route, unchecked, options.connect) });
   // Only a checked origin goes to the checks; the rest keeps the dispatcher
   // it had.
   class PinRouter extends Dispatcher {

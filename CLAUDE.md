@@ -46,7 +46,7 @@ scripts/release.mjs       `yarn release`: the starting tag and the npm token che
 .claude/review-prompt.md  what the Claude Review check is told to look for, per package
 RELEASING.md              how a commit title becomes a release, and the NPM_TOKEN it waits for
 packages/base/            the core; see its CLAUDE.md
-packages/server/src/      cli, config, init, enrollment and password-session (init's per-system questions and its password path), new-nas and web-prompt (the runtime tool adding a system, and the loopback page it asks on), run (connect and serve), server (MCP wiring), gate (elicitation), content (file downloads), transfers (files put onto a system from a URL), console (VM serial consoles), pinning and certificate (TLS pins), audit, trace, shutdown
+packages/server/src/      cli, config, init, enrollment and password-session (init's per-system questions and its password path), new-nas and web-prompt (the runtime tool adding a system, and the loopback page it asks on), run (connect and serve), server (MCP wiring), gate (elicitation), content (file downloads), transfers (files put onto a system from a URL), console (VM serial consoles), pinning and certificate (TLS pins), proxy and socks (the proxy from the environment, and the SOCKS5 client), audit, trace, shutdown
 packages/server/tests/    tier 2 (dist.spec.ts, stdio.spec.ts, fixtures/), tier 3 (hosts/), tier 4 (truenas/), tier 5 (claude-truenas/), helpers/, release/ (.releaserc.json)
 packages/server/docs/testing-plan.md  the test tiers and the coverage policy
 ```
@@ -225,23 +225,34 @@ Inspector), `test:hosts` and `test:claude-truenas`.
   `--use-env-proxy`, or earlier checks over one (as `new_nas` installs its
   own over `run.ts`'s), the checked dispatcher is one too, from the same
   environment, so a checked host goes through the proxy in a CONNECT tunnel,
-  checked inside it. Any dispatcher but that and a plain `Agent` is refused,
-  since the checks could not follow it, and so is a proxy whose URL is not
-  `http:` or `https:` (`usesEnvProxy`): undici dials a SOCKS proxy's tunnel
-  itself, past the connector that applies the check.
+  checked inside it. Node takes no SOCKS proxy, so a `socks5://` or
+  `socks5h://` proxy in `HTTPS_PROXY` or `ALL_PROXY`, without either switch,
+  is the server's own (`proxy.ts`): `runServer`, and `cli.ts` before `init`,
+  install an undici `Agent` whose connector opens a tunnel with the SOCKS5
+  client in `socks.ts` (except to hosts `NO_PROXY` names), and the checked
+  dispatcher over it uses the same connector, so the check runs on the TLS
+  session inside the tunnel. undici's own `Socks5ProxyAgent` is never used:
+  it does the TLS handshake itself, past the checking connector. Any
+  dispatcher but these and a plain `Agent` is refused, since the checks could
+  not follow it; so is a SOCKS proxy that is not SOCKS5, or one beside
+  either switch. No message quotes a proxy URL's credentials
+  (`maskProxyUrl`), and the startup notes (`proxyNotes`) name the SOCKS proxy
+  and its variable and warn of each `allowSelfSigned` system a proxy reaches.
   Nothing sets `NODE_TLS_REJECT_UNAUTHORIZED`; a top-level `allowSelfSigned`
   fails the config. undici is a dependency of the server alone, imported only
-  when some system has a check of its own, or to read a certificate through
-  the proxy;
-  `tests/helpers/connect-proxy.ts` is a CONNECT proxy for the specs.
+  when some system has a check of its own, to read a certificate through
+  the proxy, or for a SOCKS proxy;
+  `tests/helpers/connect-proxy.ts` is a CONNECT proxy for the specs, and
+  `tests/helpers/socks-proxy.ts` a SOCKS5 one and a scripted, misbehaving one.
   The client reports a refused connection as a bare network error, so
   `PinGuard.wrap` puts the pin's own message back as the connect failure.
   `init` reads each system's certificate (`certificate.ts`), through the
-  environment's proxy where the checks would go through it, and offers the
-  pin; `tests/fixtures/tls/` holds two self-signed test certificates and
+  environment's proxy, HTTP or SOCKS, where the checks would go through it,
+  and offers the pin; `tests/fixtures/tls/` holds two self-signed test certificates and
   `tests/helpers/tls-server.ts` serves them.
-- **`runServer` never restores the checks it installs**, so a test that
-  installs them itself puts the previous dispatcher back.
+- **`runServer` never restores the checks or the SOCKS dispatcher it
+  installs**, so a test that installs them itself puts the previous
+  dispatcher back.
 - **Every connected system gets a file content reader** (`content.ts`), so a
   tool that reads a file (`vm_logs`) works. It downloads with the global
   `fetch`, which the system's check covers, from the scheme and

@@ -17,7 +17,9 @@ import {
   pinsByHost,
   type PinGuard,
 } from '@/pinning';
+import { installSocksProxy, type SocksInstall } from '@/proxy';
 import { startConnectProxy, type ConnectProxy } from '../tests/helpers/connect-proxy';
+import { startSocksProxy, type SocksServer } from '../tests/helpers/socks-proxy';
 import {
   fixtureFingerprint,
   openWebSocket,
@@ -305,13 +307,25 @@ describe('installPins', () => {
       vi.stubEnv('NODE_OPTIONS', '');
       await expect(installPins(pinned(A))).rejects.toThrow(
         "The certificate checks cannot follow this process's global dispatcher (EnvHttpProxyAgent): " +
-          'they dial directly, or through the proxy Node sets up from the environment with ' +
-          'NODE_USE_ENV_PROXY=1 or --use-env-proxy, and through no other',
+          'they dial directly, through the SOCKS proxy the server sets up from the environment, or ' +
+          'through the proxy Node sets up with NODE_USE_ENV_PROXY=1 or --use-env-proxy, and through no other',
       );
       expect(getGlobalDispatcher()).toBe(environment);
     });
 
-    // undici dials a SOCKS proxy's tunnel past the checking connector, so a pin would accept anything.
+    // The path a SOCKS proxy took past the pins before the server set up its own: undici's
+    // Socks5ProxyAgent, under an EnvHttpProxyAgent an embedder built, never calls the checking connector.
+    it('refuses an EnvHttpProxyAgent of the process own over a SOCKS proxy, rather than bypass it', async () => {
+      vi.stubEnv('NODE_USE_ENV_PROXY', '');
+      vi.stubEnv('NODE_OPTIONS', '');
+      vi.stubEnv('https_proxy', 'socks5://127.0.0.1:1080');
+      await expect(installPins(pinned(B))).rejects.toThrow(
+        "The certificate checks cannot follow this process's global dispatcher (EnvHttpProxyAgent)",
+      );
+      expect(getGlobalDispatcher()).toBe(environment);
+    });
+
+    // Node takes no SOCKS proxy for NODE_USE_ENV_PROXY; were it to, its tunnel would pass the checks by.
     it.each([
       ['HTTPS_PROXY', 'socks5://127.0.0.1:1080', '"socks5://…"'],
       ['https_proxy', 'socks://user:secret@127.0.0.1:1080', '"socks://…"'],
@@ -325,10 +339,91 @@ describe('installPins', () => {
       const failure = await installPins(pinned(B)).catch((error: unknown) => error);
       expect((failure as Error).message).toBe(
         `The certificate checks cannot go through the proxy ${named} in HTTPS_PROXY or HTTP_PROXY: ` +
-          'they tunnel only through an http:// or https:// proxy',
+          'with NODE_USE_ENV_PROXY=1 or --use-env-proxy they tunnel only through an http:// or https:// ' +
+          'proxy. For a SOCKS proxy, set neither, and the server reads it from HTTPS_PROXY or ALL_PROXY itself',
       );
       expect((failure as Error).message).not.toContain('secret');
       expect(getGlobalDispatcher()).toBe(environment);
+    });
+  });
+
+  describe('behind the SOCKS proxy the server sets up from the environment', () => {
+    let proxy: SocksServer;
+    let socks: SocksInstall | undefined;
+
+    beforeEach(async () => {
+      proxy = await startSocksProxy({ credentials: { username: 'user', password: 'secret' } });
+      for (const name of ['https_proxy', 'HTTPS_PROXY', 'all_proxy', 'no_proxy', 'NO_PROXY', 'NODE_USE_ENV_PROXY']) {
+        vi.stubEnv(name, undefined);
+      }
+      vi.stubEnv('NODE_OPTIONS', '');
+      vi.stubEnv('ALL_PROXY', `socks5h://user:secret@${proxy.address}`);
+      socks = await installSocksProxy();
+    });
+
+    afterEach(async () => {
+      await guard?.restore();
+      guard = undefined;
+      await socks?.restore();
+      vi.unstubAllEnvs();
+      await proxy.close();
+    });
+
+    it('tunnels to a pinned system and accepts its certificate over fetch and WebSocket', async () => {
+      guard = await installPins(pinned(A));
+      expect(await (await fetch(`https://${server.host}/`)).text()).toBe('ok');
+      expect(await openWebSocket(`wss://${server.host}/websocket`)).toBe('open');
+      expect(proxy.tunnels).toEqual([server.host, server.host]);
+    });
+
+    it('refuses a different certificate inside the tunnel, and says so', async () => {
+      const onRefused = vi.fn();
+      guard = await installPins(pinned(B), onRefused);
+      const failure = await fetch(`https://${server.host}/`).catch((error: unknown) => error);
+      expect((failure as Error).cause).toBeInstanceOf(CertificateChangedError);
+      expect(proxy.tunnels).toEqual([server.host]);
+      expect(onRefused).toHaveBeenCalledOnce();
+    });
+
+    it('tunnels to a system that allows self-signed certificates, and verifies the rest', async () => {
+      const other = await startTlsServer('b');
+      try {
+        guard = await installPins([
+          { name: 'nas', hostnames: [server.host], allowSelfSigned: true },
+          { name: 'verified', hostnames: [other.host] },
+        ]);
+        server.present('b');
+        expect((await fetch(`https://${server.host}/`)).status).toBe(200);
+        const failure = await fetch(`https://${other.host}/`).catch((error: unknown) => error);
+        expect(String((failure as Error).cause)).toMatch(/self[- ]signed/);
+        expect(proxy.tunnels).toEqual([server.host, other.host]);
+      } finally {
+        await other.close();
+      }
+    });
+
+    it('tunnels from checks installed over other checks, as new_nas does', async () => {
+      const other = await startTlsServer('b');
+      const outer = await installPins([{ name: 'other', hostnames: [other.host], allowSelfSigned: true }]);
+      try {
+        guard = await installPins(pinned(A));
+        expect(await (await fetch(`https://${server.host}/`)).text()).toBe('ok');
+        expect((await fetch(`https://${other.host}/`)).status).toBe(200);
+        expect(proxy.tunnels).toEqual([server.host, other.host]);
+      } finally {
+        await guard?.restore();
+        guard = undefined;
+        await outer.restore();
+        await other.close();
+      }
+    });
+
+    it('dials a pinned host NO_PROXY names directly, still checked', async () => {
+      vi.stubEnv('NO_PROXY', '127.0.0.1');
+      guard = await installPins(pinned(B));
+      const failure = await fetch(`https://${server.host}/`).catch((error: unknown) => error);
+      expect((failure as Error).cause).toBeInstanceOf(CertificateChangedError);
+      expect(proxy.tunnels).toEqual([]);
     });
   });
 

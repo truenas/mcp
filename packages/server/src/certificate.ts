@@ -6,7 +6,9 @@
 import { isIP } from 'node:net';
 import { checkServerIdentity, connect, type TLSSocket } from 'node:tls';
 import type { buildConnector as BuildConnector } from 'undici';
-import { hostKey, usesEnvProxy } from '@/pinning';
+import { hostKey } from '@/pinning';
+import { bypassesProxy, socksProxy, usesEnvProxy, type EnvSocksProxy } from '@/proxy';
+import { tunnelConnector } from '@/socks';
 
 export interface PresentedCertificate {
   /** SHA-256, as `AB:CD:…`. */
@@ -48,11 +50,17 @@ export function readCertificate(host: string, timeoutMs = 10_000): Promise<Prese
   const key = hostKey(host);
   const at = key.lastIndexOf(':');
   const hostname = key.slice(0, at);
+  let socks: EnvSocksProxy | undefined;
   let proxied: boolean;
   try {
-    proxied = usesEnvProxy();
+    socks = socksProxy();
+    proxied = socks === undefined && usesEnvProxy();
   } catch (error) {
     return Promise.reject(error as Error);
+  }
+  const port = Number(key.slice(at + 1));
+  if (socks !== undefined && !bypassesProxy(new URL(`https://${host}`).hostname, port)) {
+    return readThroughSocks(socks, hostname, port, timeoutMs);
   }
   if (proxied) {
     return readThroughProxy(host, hostname, timeoutMs);
@@ -60,7 +68,7 @@ export function readCertificate(host: string, timeoutMs = 10_000): Promise<Prese
   return new Promise((resolve, reject) => {
     const socket = connect({
       host: hostname,
-      port: Number(key.slice(at + 1)),
+      port,
       ...(isIP(hostname) === 0 ? { servername: hostname } : {}),
       rejectUnauthorized: false,
     });
@@ -74,6 +82,32 @@ export function readCertificate(host: string, timeoutMs = 10_000): Promise<Prese
         resolve(presentedBy(socket, hostname));
       } catch (error) {
         reject(error as Error);
+      }
+    });
+  });
+}
+
+/** Reads the certificate inside the SOCKS proxy's tunnel, and closes it before any request. */
+function readThroughSocks(
+  proxy: EnvSocksProxy,
+  hostname: string,
+  port: number,
+  timeoutMs: number,
+): Promise<PresentedCertificate> {
+  const connect = tunnelConnector(proxy, { rejectUnauthorized: false }, timeoutMs);
+  const options = { hostname, host: `${hostname}:${port}`, port: String(port), protocol: 'https:' };
+  return new Promise((resolve, reject) => {
+    connect(options, (error, socket) => {
+      if (error !== null) {
+        reject(error);
+        return;
+      }
+      try {
+        resolve(presentedBy(socket as TLSSocket, hostname));
+      } catch (failure) {
+        reject(failure as Error);
+      } finally {
+        socket.destroy();
       }
     });
   });

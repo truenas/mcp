@@ -8,6 +8,7 @@
 import { parseArgs } from 'node:util';
 import { defaultConfigPath, expandTilde, loadConfig, resolveConfigPath } from '@/config';
 import { runInit } from '@/init';
+import { installSocksProxy, socksNote } from '@/proxy';
 import { runServer } from '@/run';
 import { VERSION } from '@/version';
 
@@ -53,6 +54,11 @@ async function main(): Promise<void> {
 
   const configPath = resolveConfigPath(values.config);
   if (command === 'init') {
+    // init's connections go through the SOCKS proxy the server would take.
+    const socks = await installSocksProxy();
+    if (socks !== undefined) {
+      console.error(socksNote(socks.proxy));
+    }
     const ok = await runInit({ path: configPath, force: values.force });
     // Exit explicitly: an abandoned connect's retrying sockets would keep the
     // event loop alive. Flush stdout first, since process.exit can drop pipe writes.
