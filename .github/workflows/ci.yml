@@ -10,8 +10,14 @@ on:
 permissions:
   contents: read
 
+# A run on main is never cancelled once it starts, so pushes there are tested
+# and released one at a time, in order. GitHub keeps one run pending per
+# group, and a newer push replaces it; that push's release takes in the
+# replaced one's commits. The event is in the group so that a dispatch on
+# main cannot replace a pending push, whose release would then wait for the
+# next push.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -39,10 +45,13 @@ jobs:
       # The server's tier 2 runs against dist/, so it must come after build.
       - run: yarn test:dist
 
-  # Tiers 4 and 5 on a pull request, through truenas-appliance.yml. Each
-  # takes a runner-attached appliance for up to an hour or more, so they
-  # start only after every verify leg passes, and only when the PR changes
-  # what they run: `changes` decides that while verify runs.
+  # Tiers 4 and 5, through truenas-appliance.yml. Each takes a
+  # runner-attached appliance for up to an hour or more, so they start only
+  # after every verify leg passes. On every push to main both run and gate
+  # the release. On a pull request `changes` decides, while verify runs:
+  # tier 4, which spends no model credit, runs unless the PR changes only
+  # Markdown; tier 5 joins it only where the PR changes the suites or the
+  # workflows that run them.
   changes:
     name: changes
     if: github.event_name == 'pull_request'
@@ -53,13 +62,24 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
-      appliance: ${{ steps.filter.outputs.appliance }}
+      code: ${{ steps.code.outputs.code }}
+      suites: ${{ steps.suites.outputs.suites }}
     steps:
+      # A file counts only if it matches every pattern, so: anything but
+      # Markdown. The quantifier covers every filter in its step, hence two.
       - uses: dorny/paths-filter@v3
-        id: filter
+        id: code
+        with:
+          predicate-quantifier: every
+          filters: |
+            code:
+              - '**'
+              - '!**/*.md'
+      - uses: dorny/paths-filter@v3
+        id: suites
         with:
           filters: |
-            appliance:
+            suites:
               - .github/workflows/ci.yml
               - .github/workflows/truenas-appliance.yml
               - packages/server/tests/truenas/**
@@ -68,15 +88,36 @@ jobs:
               - packages/server/vitest.truenas.config.ts
               - packages/server/vitest.claude-truenas.config.ts
 
-  # Never from a fork: the runner has hypervisor access. `needs` skips it
-  # when either verify leg fails.
+  # Never from a fork: the runner has hypervisor access. `changes` is skipped
+  # on a push, and a skipped need skips the job unless its `if` calls a
+  # status function; this one calls !cancelled() and checks verify itself.
   appliance:
     name: appliance
     needs: [verify, changes]
     if: >-
-      github.event.pull_request.head.repo.full_name == github.repository
-      && needs.changes.outputs.appliance == 'true'
+      !cancelled() && needs.verify.result == 'success'
+      && (github.event_name == 'push'
+      || (github.event.pull_request.head.repo.full_name == github.repository
+      && needs.changes.outputs.code == 'true'))
     uses: ./.github/workflows/truenas-appliance.yml
+    with:
+      release_gate: ${{ github.event_name == 'push' }}
+      tier4_only: ${{ github.event_name == 'pull_request' && needs.changes.outputs.suites != 'true' }}
+    secrets:
+      TEST_HOSTS_CLAUDE_API_KEY: ${{ secrets.TEST_HOSTS_CLAUDE_API_KEY }}
+      TEST_HOSTS_CLAUDE_OAUTH_TOKEN: ${{ secrets.TEST_HOSTS_CLAUDE_OAUTH_TOKEN }}
+      UX_CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.UX_CLAUDE_CODE_OAUTH_TOKEN }}
+
+  # Tier 3, through nightly-hosts.yml, on every push to main, where it gates
+  # the release. Never on a pull request: it spends model credit and can fail
+  # for reasons unrelated to the code (packages/server/docs/testing-plan.md).
+  hosts:
+    name: hosts
+    needs: verify
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/nightly-hosts.yml
+    with:
+      release_gate: true
     secrets:
       TEST_HOSTS_CLAUDE_API_KEY: ${{ secrets.TEST_HOSTS_CLAUDE_API_KEY }}
       TEST_HOSTS_CLAUDE_OAUTH_TOKEN: ${{ secrets.TEST_HOSTS_CLAUDE_OAUTH_TOKEN }}
@@ -84,10 +125,15 @@ jobs:
 
   # semantic-release cuts the release from the Conventional Commit subjects
   # merged since the last tag (squash-merge makes each one a PR title), with
-  # its config and `yarn release`. It runs only on a push to main, after
-  # every verify leg passes. The concurrency above never cancels a release in
-  # progress there; a queued one gives way to a newer push, which releases
-  # its commits too.
+  # its config and `yarn release`. It runs only on a push to main, and only
+  # once every test tier has passed against the pushed commit: verify (tiers
+  # 0-2), hosts (3) and appliance (4-5). A failed, cancelled or skipped one
+  # means no release. The `if` names each result rather than leaning on an
+  # implicit success(), so whether that also counts `changes`, a need of
+  # `appliance` that is skipped on a push, never decides it. checkout takes
+  # the pushed commit, not main's tip, and semantic-release releases nothing
+  # from a commit main has moved past, so the release is always of the
+  # commit the tiers ran on; the newer push's run releases it with its own.
   #
   # Until a semantic-release config exists (.releaserc.json, or any other
   # form semantic-release reads) it does nothing. Until the NPM_TOKEN secret
@@ -99,8 +145,13 @@ jobs:
   # `if:`, hence the HAS_NPM_TOKEN env.
   release:
     name: release
-    needs: verify
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [verify, hosts, appliance]
+    if: >-
+      !cancelled()
+      && github.event_name == 'push' && github.ref == 'refs/heads/main'
+      && needs.verify.result == 'success'
+      && needs.hosts.result == 'success'
+      && needs.appliance.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       # The tag and the GitHub release.

@@ -1,6 +1,6 @@
 # Testing plan — tiers 0–5
 
-**Status:** working document, last updated 2026-12-02. Temporary. It exists so
+**Status:** working document, last updated 2026-12-08. Temporary. It exists so
 the tier model and the phase breakdown are reviewable in one place; fold it into
 permanent documentation once tier 4 runs in CI.
 
@@ -49,13 +49,17 @@ scope. Each covers something the others structurally cannot.
 | 0 | Unit / component | GitHub Actions, every PR | yes |
 | 1 | MCP protocol semantics, in-process | GitHub Actions, every PR | yes |
 | 2 | Real MCP session over real stdio, against the built artifact | GitHub Actions, every PR | yes |
-| 3 | Real MCP clients (Claude Code CLI, goose/Ollama-backed) | GitHub Actions, nightly | no |
-| 4 | Real TrueNAS | GitHub Actions, nightly, on a runner-attached TrueNAS appliance; and locally | no, until reliably green |
-| 5 | A real host approving changes to a real TrueNAS: Claude Code, by elicitation | GitHub Actions, nightly, on an appliance of its own; and locally | no |
+| 3 | Real MCP clients (Claude Code CLI, goose/Ollama-backed) | GitHub Actions, nightly and on every push to `main` | no PR waits on it; it gates the release |
+| 4 | Real TrueNAS | GitHub Actions, nightly, on every push to `main` and on every PR that changes more than Markdown, on a runner-attached TrueNAS appliance; and locally | no PR waits on it; it gates the release |
+| 5 | A real host approving changes to a real TrueNAS: Claude Code, by elicitation | GitHub Actions, nightly, on every push to `main` and on PRs that change the suites, on an appliance of its own; and locally | no PR waits on it; it gates the release |
 
 Tiers 0–2 need no secrets, no network egress and no lab access, which is what
 makes them safe as required checks on every PR. Tier 3 needs model
-credentials, tier 4 a TrueNAS system and tier 5 both, so none is a PR check.
+credentials, tier 4 a TrueNAS system and tier 5 both, so none is a required
+PR check. Tier 4 spends no model credit, so it runs on pull requests
+anyway; tiers 3 and 5 do, so tier 5 runs only on those that change it and
+tier 3 on none. On a push to `main` all three run against the pushed commit, and
+the release waits for them (`RELEASING.md`, What gates a release).
 
 ## What exists today
 
@@ -94,8 +98,8 @@ two suites under `tests/`, both run by `yarn test:dist` after `yarn build`:
 
 ### Tier 3 — suite complete; nightly passing for Claude Code only
 
-`tests/hosts/` (Phase 5), run by `yarn test:hosts`, nightly and
-non-blocking: a host-agnostic core (`harness.ts`) plus thin per-host adapters
+`tests/hosts/` (Phase 5), run by `yarn test:hosts`, nightly and on every
+push to `main`, where it gates the release: a host-agnostic core (`harness.ts`) plus thin per-host adapters
 (`adapters.ts`), with `headless.spec.ts` and `interactive.spec.ts` asserting
 against our own `--trace` and audit JSONL. It drives the tier-2 fixture's two
 fake systems, never a TrueNAS.
@@ -935,12 +939,15 @@ so on your own VM each spec's own teardown is the only cleanup.
 #### Where it runs in CI
 
 `.github/workflows/truenas-appliance.yml`, on GitHub Actions: nightly at
-05:00 UTC and on demand. On a pull request that changes `tests/truenas/`,
-`tests/claude-truenas/`, `tests/hosts/`, either suite's vitest config or
-the workflows that run them, `ci.yml`'s `appliance` job calls it once both
-`verify` legs have passed, so a pull request that fails the gate boots no
-appliance. Never from a fork, since the runner has hypervisor access. It
-stays non-blocking until it has been reliably green.
+05:00 UTC, on demand, and on every push to `main`, where `ci.yml`'s
+`appliance` job calls it once `verify` has passed and the release waits for
+it. It also calls it on every pull request that changes more than
+Markdown, once both `verify` legs have passed, so a pull request that fails
+the gate boots no appliance. Tier 4 runs there alone (`tier4_only`) unless
+the pull request changes `tests/truenas/`, `tests/claude-truenas/`,
+`tests/hosts/`, either suite's vitest config or the workflows that run
+them. Never from a fork, since the runner has hypervisor access. No
+pull request waits on it.
 
 The job runs on `runs-on: truenas-appliance`, the label of the truenas
 organization's GARM scale set. A repository gets a runner from it only once
@@ -1087,14 +1094,15 @@ of it the boot.
    model can call; tier 3 is unchanged (truenas/mcp#7).
 
 **Where it runs in CI.** The `tier5` job of
-`.github/workflows/truenas-appliance.yml`, nightly with tier 4, on demand,
-and on the pull requests that change either suite once `verify` has passed
-(as tier 4), on an appliance of its
+`.github/workflows/truenas-appliance.yml`, beside tier 4: nightly, on
+demand, on every push to `main`, where it gates the release, and on only
+those pull requests that change either suite or the workflows that run
+them, since it spends model credit, on an appliance of its
 own, so neither tier's failure or reverts affect the other. It boots and keys the
 appliance as tier 4 does, checks it reaches Anthropic, installs Claude
 Code, and runs with `TN_REQUIRE=appliance,virtualization`. Without any of
-the tier-3 nightly's three Claude secrets it boots nothing and says so. It
-is non-blocking.
+the tier-3 nightly's three Claude secrets it boots nothing and says so, or,
+on the release gate, fails. No pull request waits on it.
 
 ## Coverage policy
 
@@ -1581,7 +1589,7 @@ node-pty 1.1.0    installs in ~8s, spawns a real PTY (/dev/pts/0)
 it about as proven as this category gets. It is a native dependency, so it
 needs a prebuild or a toolchain — it resolved cleanly here — and it is the one
 part of this suite plausibly broken by a Node major bump. That is an argument
-for tier 3 staying non-blocking, not against the library.
+for keeping tier 3 off pull requests, not against the library.
 
 `@xterm/headless` is what makes the assertion honest. Feeding PTY output to a
 real terminal emulator and reading its screen buffer beats regex-stripping ANSI
@@ -1671,7 +1679,8 @@ The probe that fills a row is the same three steps each time: point the host at
 the fixture, run one prompt, read the initialize frame. Roughly ten minutes per
 client, and it must be run before a row claims anything.
 
-**Where it runs.** Nightly, non-blocking, not on PRs — it needs model
+**Where it runs.** Nightly and on every push to `main`, where it gates the
+release; never on PRs — it needs model
 credentials, and a model-driven step is the one part of the suite that can fail
 for reasons unrelated to the code. The Ollama-backed path, once a host is
 installed, is the only LLM-driven option with no per-run cost.
@@ -1695,7 +1704,9 @@ dedicated secret is set today, so this is the one the nightly signs in with.
 The job exports exactly one, in that order, so the CLI never sees an
 ambiguous auth environment. Without any of them the install step is skipped
 and the claude rows skip.
-The job does not fail for a host that was not asked to run. The adapter pins the
+The job does not fail for a host that was not asked to run, except on the
+release gate (`release_gate`, from `ci.yml`), where claude-code always is and
+a missing credential fails the job. The adapter pins the
 cheapest current model (`claude-haiku-4-5`, $1/$5 per MTok vs the default
 tier's $10/$50; override via `TNMCP_CLAUDE_MODEL`) — the assertions are
 trace-based and model-agnostic, and the session is two explicitly-prompted
