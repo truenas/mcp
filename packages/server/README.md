@@ -27,26 +27,18 @@ host(s) and API key(s). Fully functional air-gapped — no cloud account.
 
 Requires Node.js ≥ 22.
 
-Nothing is published to npm yet, so install from a checkout of this
-repository first, as the [root README](../../README.md#installation) shows:
-clone, `corepack enable`, `yarn install` and `yarn build`.
-
 The quickest way to create the config file is the interactive helper — it
 prompts for each system, writes the file with `chmod 600`, and offers to
-verify connectivity right away. From the checkout's root, after `yarn build`
-(it runs from source, against the base's `dist/`):
+verify connectivity right away:
 
 ```bash
-yarn workspace @truenas/mcp run init
+npx -y @truenas/mcp init
 ```
 
 It writes `~/.config/truenas-mcp/config.json` unless `--config <path>` or
 `TRUENAS_MCP_CONFIG` names another file, and asks before replacing one that
 exists. For a second install beside an existing one, pass `--config` here
 and to the server.
-
-Once the first release is on npm, `npx -y @truenas/mcp init` will do the same
-without a checkout.
 
 For each system, `init` offers two ways to get the API key it needs:
 
@@ -181,7 +173,7 @@ who types it, decides which:
 
 - Have the vault inject the variable into the **MCP server's** environment
   when it starts: a wrapper that fetches the key from the vault at launch,
-  such as `op run -- node …/cli.js` (see [Claude Desktop](#claude-desktop)),
+  such as `op run -- npx -y @truenas/mcp` (see [Claude Desktop](#claude-desktop)),
   or a reference your MCP host expands from a secret store. Never paste the
   key itself into the `env` of the server's entry in your MCP host's config:
   `claude_desktop_config.json`, `.mcp.json` and the like are ordinary files,
@@ -221,22 +213,18 @@ own.
 
 ### Claude Desktop
 
-From a local checkout, after `yarn build` at its root, run the built server
-with `node`, using the full path to the checkout:
+Add the server to `claude_desktop_config.json`, run through `npx`:
 
 ```json
 {
   "mcpServers": {
     "truenas": {
-      "command": "node",
-      "args": ["/path/to/truenas-mcp/packages/server/dist/cli.js"]
+      "command": "npx",
+      "args": ["-y", "@truenas/mcp"]
     }
   }
 }
 ```
-
-Once the first release is on npm, `"command": "npx"` with
-`"args": ["-y", "@truenas/mcp"]` will run it without a checkout.
 
 For a system with `apiKeyEnv`, start the server through your vault's
 launcher, so the variable is set in the server's environment alone. With
@@ -247,7 +235,7 @@ launcher, so the variable is set in the server's environment alone. With
   "mcpServers": {
     "truenas": {
       "command": "op",
-      "args": ["run", "--", "node", "/path/to/truenas-mcp/packages/server/dist/cli.js"],
+      "args": ["run", "--", "npx", "-y", "@truenas/mcp"],
       "env": { "NAS_B_API_KEY": "op://Private/nas-b/credential" }
     }
   }
@@ -347,6 +335,22 @@ yarn test:dist           # this package's tier 2, against dist/
 This package depends on `@truenas/mcp-base` through `workspace:*`, so it always
 builds against the base beside it. Rebuild the base after changing it; this
 package reads its `dist/`.
+
+To run the server from the checkout instead of npm, after `yarn build`,
+create the config with `yarn workspace @truenas/mcp run init` (it runs from
+source, against the base's `dist/`) and point the host at the built server
+with `node`, using the full path to the checkout:
+
+```json
+{
+  "mcpServers": {
+    "truenas": {
+      "command": "node",
+      "args": ["/path/to/truenas-mcp/packages/server/dist/cli.js"]
+    }
+  }
+}
+```
 
 ## Known limitations (prototype)
 

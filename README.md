@@ -12,26 +12,17 @@ The server is one consumer of the base; the TrueNAS Connect UI is another.
 
 ## Installation
 
-> **Early alpha.** Neither package is published to npm yet, so you install
-> the server from a checkout of this repository.
+> **Early alpha** (0.x): a minor release may change the config or the tools
+> in ways that break what worked before.
 
-You need Node.js 22 or later, with Corepack enabled so it provides Yarn 4.
+You need Node.js 22 or later. The server is published to npm as
+`@truenas/mcp`, and `npx` runs it without a separate install.
 
-1. Clone the repository, then build it:
-
-   ```bash
-   git clone https://github.com/truenas/mcp.git truenas-mcp
-   cd truenas-mcp
-   corepack enable          # once, to enable Yarn 4
-   yarn install
-   yarn build               # the base first, then the server, to dist/
-   ```
-
-2. Create the config file, which names your TrueNAS systems and holds their
+1. Create the config file, which names your TrueNAS systems and holds their
    API keys:
 
    ```bash
-   yarn workspace @truenas/mcp run init
+   npx -y @truenas/mcp init
    ```
 
    It asks for each system, writes `~/.config/truenas-mcp/config.json` with
@@ -40,27 +31,24 @@ You need Node.js 22 or later, with Corepack enabled so it provides Yarn 4.
    [server README](packages/server/README.md#setup) describes the file and
    each setting, if you would rather write it yourself.
 
-3. Point your MCP host at the built server with `node`. For Claude Desktop,
-   add it to `claude_desktop_config.json`, using the full path to your
-   checkout:
+2. Point your MCP host at the server with `npx`. For Claude Desktop, add it
+   to `claude_desktop_config.json`:
 
    ```json
    {
      "mcpServers": {
        "truenas": {
-         "command": "node",
-         "args": ["/path/to/truenas-mcp/packages/server/dist/cli.js"]
+         "command": "npx",
+         "args": ["-y", "@truenas/mcp"]
        }
      }
    }
    ```
 
-   Restart the host after editing its config. After pulling changes, run
-   `yarn install` and `yarn build` again.
+   Restart the host after editing its config.
 
-Once the first release is on npm, `npx -y @truenas/mcp` will replace the
-checkout: `npx -y @truenas/mcp init` for the config, and `"command": "npx"`,
-`"args": ["-y", "@truenas/mcp"]` in the host. These do not work yet.
+To run the server from a checkout of this repository instead, see
+[Development](#development).
 
 ## Development
 
@@ -76,6 +64,23 @@ yarn verify              # everything CI runs
 
 Run a script in one package with `yarn workspace <name> run <script>`, for
 example `yarn workspace @truenas/mcp run inspect`.
+
+To run the server from this checkout in an MCP host, after `yarn build`,
+create the config with `yarn workspace @truenas/mcp run init` and point the
+host at the built server with `node`, using the full path to the checkout:
+
+```json
+{
+  "mcpServers": {
+    "truenas": {
+      "command": "node",
+      "args": ["/path/to/truenas-mcp/packages/server/dist/cli.js"]
+    }
+  }
+}
+```
+
+After pulling changes, run `yarn install` and `yarn build` again.
 
 ## Releasing
 
