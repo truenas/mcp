@@ -181,6 +181,7 @@ function summary(enrolled: Enrolled, deps: NewNasDeps): string {
       ? ''
       : ` The config file names the environment variable ${entry.apiKeyEnv} for its key rather than ` +
         "holding it, so the server's environment must set it before the server next starts.";
+  // Mutating tools are listed: createServer offers new_nas only where it lists for Full.
   const offered =
     deps.config.tools === undefined
       ? ' Every tool is offered for it, including those that change it. To limit that, set'
@@ -203,7 +204,7 @@ function summary(enrolled: Enrolled, deps: NewNasDeps): string {
  */
 async function askReadOnly(prompt: WebPrompt): Promise<boolean> {
   prompt.write(
-    '  Read-only mode offers this system only the tools that change nothing on it.\n' +
+    '  Read-only mode refuses every tool that would change this system.\n' +
       '  Whatever truenas-mcp offers, the API key carries every permission of the user\n' +
       '  it belongs to. For least privilege, log in below as a user with fewer rights,\n' +
       '  or paste a key that belongs to one.\n' +
