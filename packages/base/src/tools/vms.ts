@@ -2161,6 +2161,24 @@ type VmBootloader = NonNullable<VmCreateFields['bootloader']>;
 
 const VM_BOOTLOADERS: Record<VmBootloader, true> = { UEFI: true, UEFI_CSM: true };
 
+type VmDiskBus = NonNullable<Extract<VmDeviceCreateFields['attributes'], { dtype: 'DISK' }>['type']>;
+
+const VM_DISK_BUSES: Record<VmDiskBus, true> = { AHCI: true, VIRTIO: true };
+
+type VmNicType = NonNullable<Extract<VmDeviceCreateFields['attributes'], { dtype: 'NIC' }>['type']>;
+
+const VM_NIC_TYPES: Record<VmNicType, true> = { E1000: true, VIRTIO: true };
+
+type VmBootOrder = 'disk_first' | 'cdrom_first';
+
+const VM_BOOT_ORDERS: Record<VmBootOrder, true> = { disk_first: true, cdrom_first: true };
+
+// The middleware's `RE_NAME` (`plugins/vm/crud.py`), which `vm.create` checks.
+const VM_NAME = /^[A-Za-z0-9_]+$/;
+
+// The middleware's pattern for a NIC's `mac`.
+const VM_NIC_MAC = /^([0-9A-Fa-f]{2}[:-]?){5}[0-9A-Fa-f]{2}$/;
+
 // A warning threshold, not a ZFS limit.
 const ZVOL_FREE_FLOOR = 0.2;
 
@@ -2180,6 +2198,20 @@ interface VmCreateArgs {
   zvolVolsize: number;
   nicAttach: string;
   isoPath: string | null;
+  diskBus: VmDiskBus;
+  nicType: VmNicType;
+  nicMac: string | null;
+  /** Null where there is no CD-ROM to order the disk against. */
+  bootOrder: VmBootOrder | null;
+}
+
+function choiceArg<T extends string>(args: Record<string, unknown>, key: string, choices: Record<T, true>, fallback: T): T {
+  const value = args[key];
+  if (value == null) return fallback;
+  if (typeof value !== 'string' || !Object.hasOwn(choices, value)) {
+    throw new Error(`"${key}" must be one of ${Object.keys(choices).join(', ')}`);
+  }
+  return value as T;
 }
 
 function countArg(args: Record<string, unknown>, key: string, fallback: number | null): number {
@@ -2229,6 +2261,12 @@ function parseVmCreateArgs(args: Record<string, unknown>): VmCreateArgs {
       'file as a disk, a display device and passthrough are not',
   );
   const name = textArg(args, 'name', true) as string;
+  if (!VM_NAME.test(name)) {
+    throw new Error(
+      `"name" may hold only letters, digits and "_": TrueNAS refuses any other character in a virtual ` +
+        `machine's name, such as "-" or a space, so "${name}" would be refused when the machine is made`,
+    );
+  }
   const description = textArg(args, 'description', false);
   const zvolName = textArg(args, 'zvol_name', true) as string;
   checkNewDatasetName(zvolName, 'zvol', 'tank/vms/runner-disk');
@@ -2238,6 +2276,13 @@ function parseVmCreateArgs(args: Record<string, unknown>): VmCreateArgs {
   }
   const rawIsoPath = textArg(args, 'iso_path', false);
   const isoPath = rawIsoPath === null ? null : plainPathArg(rawIsoPath, 'iso_path', '/mnt/tank/isos/installer.iso');
+  if (isoPath === null && args['boot_order'] != null) {
+    throw new Error('"boot_order" orders the disk against the CD-ROM, and no "iso_path" was given, so there is none');
+  }
+  const nicMac = textArg(args, 'nic_mac', false);
+  if (nicMac !== null && !VM_NIC_MAC.test(nicMac)) {
+    throw new Error(`"nic_mac" must be six two-digit hex bytes, such as "00:a0:98:11:22:33"; "${nicMac}" is not`);
+  }
   return {
     name,
     description,
@@ -2250,6 +2295,10 @@ function parseVmCreateArgs(args: Record<string, unknown>): VmCreateArgs {
     zvolVolsize: countArg(args, 'zvol_volsize', null),
     nicAttach: textArg(args, 'nic_attach', true) as string,
     isoPath,
+    diskBus: choiceArg(args, 'disk_bus', VM_DISK_BUSES, 'AHCI'),
+    nicType: choiceArg(args, 'nic_type', VM_NIC_TYPES, 'E1000'),
+    nicMac,
+    bootOrder: isoPath === null ? null : choiceArg(args, 'boot_order', VM_BOOT_ORDERS, 'cdrom_first'),
   };
 }
 
@@ -2266,6 +2315,10 @@ function vmCreateRequested(args: VmCreateArgs): Record<string, unknown> {
     zvol_volsize: args.zvolVolsize,
     nic_attach: args.nicAttach,
     iso_path: args.isoPath,
+    disk_bus: args.diskBus,
+    nic_type: args.nicType,
+    nic_mac: args.nicMac,
+    boot_order: args.bootOrder,
   };
 }
 
@@ -2291,22 +2344,49 @@ type NewDeviceKind = 'DISK' | 'NIC' | 'CDROM';
 interface NewDevice {
   kind: NewDeviceKind;
   attributes: VmDeviceCreateFields['attributes'];
+  order: number;
+}
+
+/**
+ * Without `boot_order` these are the orders the middleware gives a device sent
+ * without one (`vm_device_crud.py`): CD-ROM 1000, disk 1001, anything else 1002.
+ */
+function deviceOrder(kind: NewDeviceKind, bootOrder: VmBootOrder | null): number {
+  if (kind === 'NIC') return 1002;
+  const first: NewDeviceKind = bootOrder === 'disk_first' ? 'DISK' : 'CDROM';
+  return kind === first ? 1000 : 1001;
 }
 
 function newDevices(args: VmCreateArgs): NewDevice[] {
+  const disk = {
+    dtype: 'DISK',
+    type: args.diskBus,
+    create_zvol: true,
+    zvol_name: args.zvolName,
+    zvol_volsize: args.zvolVolsize,
+  } as const;
+  const nic = {
+    dtype: 'NIC',
+    type: args.nicType,
+    nic_attach: args.nicAttach,
+    ...(args.nicMac === null ? {} : { mac: args.nicMac }),
+  } as const;
   const devices: NewDevice[] = [
-    {
-      kind: 'DISK',
-      attributes: { dtype: 'DISK', create_zvol: true, zvol_name: args.zvolName, zvol_volsize: args.zvolVolsize },
-    },
-    { kind: 'NIC', attributes: { dtype: 'NIC', nic_attach: args.nicAttach } },
+    { kind: 'DISK', attributes: disk, order: deviceOrder('DISK', args.bootOrder) },
+    { kind: 'NIC', attributes: nic, order: deviceOrder('NIC', args.bootOrder) },
   ];
-  if (args.isoPath !== null) devices.push({ kind: 'CDROM', attributes: { dtype: 'CDROM', path: args.isoPath } });
+  if (args.isoPath !== null) {
+    devices.push({
+      kind: 'CDROM',
+      attributes: { dtype: 'CDROM', path: args.isoPath },
+      order: deviceOrder('CDROM', args.bootOrder),
+    });
+  }
   return devices;
 }
 
 function deviceParams(vm: number, device: NewDevice): CallParams<ApiSurface, 'vm.device.create'> {
-  return [{ vm, attributes: device.attributes }];
+  return [{ vm, attributes: device.attributes, order: device.order }];
 }
 
 // Stands in for the machine id in a device step's params; it does not exist at plan time.
@@ -2489,6 +2569,42 @@ function vmBootloaderSentence(bootloader: VmBootloader | null): string {
     : `\`bootloader\` ${bootloader}.`;
 }
 
+function diskBusSentence(bus: VmDiskBus): string {
+  return bus === 'VIRTIO'
+    ? '`type` VIRTIO, a paravirtual disk: THE GUEST SEES IT ONLY WITH A VIRTIO DRIVER, which an installer ' +
+        "without one (Windows's, for one) does not have; `disk_bus` AHCI is an emulated SATA controller instead."
+    : '`type` AHCI, an emulated SATA controller.';
+}
+
+function nicSentence(args: VmCreateArgs): string {
+  const model =
+    args.nicType === 'VIRTIO'
+      ? '`type` VIRTIO, a paravirtual card the guest needs a virtio driver for.'
+      : '`type` E1000, an emulated Intel card.';
+  const mac =
+    args.nicMac === null
+      ? 'Its MAC address is generated by the middleware and read back off the answer, not predicted here.'
+      : `Its MAC address is ${args.nicMac}, as given; whether anything else on the network already uses it is ` +
+        'NOT checked.';
+  return `${model} ${mac}`;
+}
+
+function bootOrderSentence(bootOrder: VmBootOrder): string {
+  const [first, second] = bootOrder === 'disk_first' ? ['disk', 'CD-ROM'] : ['CD-ROM', 'disk'];
+  const after =
+    bootOrder === 'disk_first'
+      ? 'Under UEFI the firmware usually passes over a disk with nothing bootable on it, so a new machine still ' +
+        'reaches the CD-ROM (unconfirmed on a live system).'
+      : 'THE MACHINE TRIES THE CD-ROM FIRST ON EVERY START, after the guest is installed too, until the order ' +
+        'is changed.';
+  return (
+    `\`boot_order\` ${bootOrder} puts the ${first} before the ${second}. TrueNAS builds the machine from its ` +
+    'stored devices, lowest `order` first, each time it starts, so this holds from its first `vm_start` and ' +
+    'after a `vm_restart`, which stops and starts it (read from the TrueNAS implementation, unconfirmed on a ' +
+    `live system); \`vm_device_order_set\` changes it later. ${after}`
+  );
+}
+
 const VM_CREATE_PARTIAL =
   'THIS IS THE FIRST OF SEVERAL CALLS AND NOTHING IS ROLLED BACK: once it has answered the machine exists, and ' +
   'a device call below that fails leaves it with fewer devices than this plan names. That is reported, with ' +
@@ -2502,21 +2618,27 @@ const NO_VM_ID =
   'not attempted: `vm.create` answered without an id this tool could read, so there was no machine to add it ' +
   'to. The machine may still exist — `vms_list` is how to check';
 
-// The NIC's MAC is generated by the middleware: read off the answer, never predicted.
+// Everything is read off the answer, never what was sent: a MAC left out is the middleware's to generate.
 function createdDevice(kind: NewDeviceKind, answered: unknown): Record<string, unknown> {
   const row = recordOrNull(answered);
   const held = recordOrNull(row?.['attributes']) ?? {};
-  const base = { kind, device_id: numberOrNull(row?.['id']) };
+  const base = { kind, device_id: numberOrNull(row?.['id']), order: numberOrNull(row?.['order']) };
   switch (kind) {
     case 'DISK':
       return {
         ...base,
+        disk_bus: textOrNull(held['type']),
         zvol_name: textOrNull(held['zvol_name']),
         zvol_volsize: numberOrNull(held['zvol_volsize']),
         path: textOrNull(held['path']),
       };
     case 'NIC':
-      return { ...base, nic_attach: textOrNull(held['nic_attach']), mac: textOrNull(held['mac']) };
+      return {
+        ...base,
+        nic_type: textOrNull(held['type']),
+        nic_attach: textOrNull(held['nic_attach']),
+        mac: textOrNull(held['mac']),
+      };
     case 'CDROM':
       return { ...base, path: textOrNull(held['path']) };
   }
@@ -2527,9 +2649,10 @@ const VM_CREATE_GUIDANCE =
   'entry, whose `source` is `vm` — and `vm_name` and `autostart` are read off that same answer, each null ' +
   "where it carried none this tool could read. `requested` is exactly what was asked for, under the arguments' " +
   'own names. `created_devices` lists every device call that was answered, each with its `kind` (`DISK`, ' +
-  '`NIC` or `CDROM`) and the `device_id` the answer named; a `DISK` also carries `zvol_name`, `zvol_volsize` ' +
-  'and `path`, a `NIC` `nic_attach` and `mac` — THE MAC THE MIDDLEWARE GENERATED, read off the answer and ' +
-  'never predicted — and a `CDROM` `path`, each null where the answer carried none. `failed_devices` lists ' +
+  '`NIC` or `CDROM`), the `device_id` and the `order` the answer named; a `DISK` also carries `disk_bus`, ' +
+  '`zvol_name`, `zvol_volsize` and `path`, a `NIC` `nic_type`, `nic_attach` and `mac` — the MAC the device ' +
+  'got, which the middleware generated where `nic_mac` was not given — and a `CDROM` `path`, each read off ' +
+  'the answer, never copied from what was sent, and null where the answer carried none. `failed_devices` lists ' +
   'every device that was not made, with its `kind` and the `error` that stopped it. `complete` is true only ' +
   'where the id was read and every device was made. WHERE `complete` IS FALSE THE MACHINE STILL EXISTS, with ' +
   'fewer devices than were asked for: nothing is rolled back, and no tool in this catalog deletes a virtual ' +
@@ -2539,34 +2662,36 @@ const VM_CREATE_GUIDANCE =
 export const vmCreate: MutatingTool = {
   name: 'vm_create',
   description:
-    'Creates one new virtual machine on the libvirt-backed `vm` stack of a TrueNAS system — the stack ' +
-    '`vms_list` reports with `source` `vm` — with one disk on a NEW zvol, one network interface and optionally ' +
-    'one CDROM holding an installer ISO, and LEAVES IT STOPPED. Two-phase: called without a confirmation_token ' +
-    'it returns a plan for user approval; called with one it makes the machine. `vcpus`, `cores` and `threads` ' +
-    'are virtual sockets, cores per socket and threads per core, and the machine sees their product; `cores` ' +
-    'and `threads` default to 1. `memory` CARRIES NO UNIT ON THIS API: `vms_list` reads the field as MiB, ' +
-    "which is TrueNAS's documented unit and is (unconfirmed) here, and the number is sent as given. " +
-    '`bootloader` is UEFI or UEFI_CSM; omitted, the system\'s default is used, which this API does not state. ' +
-    '`zvol_name` is the new zvol\'s full name, such as "tank/vms/runner-disk": ITS PARENT DATASET MUST EXIST ' +
-    'AND THE NAME MUST NOT, and either failing fails the plan, naming it. `zvol_volsize` is its size in bytes, ' +
-    `and THE PLAN STATES IT AGAINST THE POOL'S FREE SPACE, saying where it would leave under ` +
-    `${ZVOL_FREE_FLOOR_PERCENT} of the pool free or would not fit. \`nic_attach\` is the host interface the ` +
-    'NIC is attached to, and must be one `network_interfaces` reports by `name`. `iso_path` must be a file ' +
-    '`filesystem.stat` can read. Every one of those checks is made when the plan is made and NOT AGAIN. ' +
-    '`autostart` AND `ensure_display_device` ARE ALWAYS SENT AS false and are not arguments: the machine does ' +
-    'not start now or when the system boots (`vm_start` starts it), and no display device — which would carry ' +
-    'a console password — is asked for. An existing zvol or file as a disk, a display device, passthrough, CPU ' +
-    'mode or pinning, extra command-line arguments, secure boot and TPM are not taken, and passing one is an ' +
-    'error naming it. THIS IS TWO TO FOUR CALLS — `vm.create`, then one `vm.device.create` per device — AND A ' +
-    'DEVICE CALL THAT FAILS AFTER THE MACHINE WAS CREATED DOES NOT FAIL THE TOOL AND IS NOT ROLLED BACK: the ' +
-    'result names what was made and what was not. `destructiveness` is `reversible` because nothing is deleted ' +
-    'or changed, and that MUST NOT be read as "this catalog can undo it": undoing this means deleting a ' +
-    'virtual machine and a zvol, and NO TOOL HERE DOES EITHER.',
+    'Creates one new virtual machine on the libvirt-backed `vm` stack of a TrueNAS system (`source` `vm` in ' +
+    '`vms_list`) with one disk on a NEW zvol, one network interface and optionally one CD-ROM holding an ' +
+    'installer ISO, and LEAVES IT STOPPED. Two-phase: without a confirmation_token it returns a plan for user ' +
+    'approval; with one it makes the machine. `name` takes letters, digits and _ only, as TrueNAS requires. ' +
+    '`vcpus`, `cores` and `threads` are sockets, cores per socket and threads per core; the machine sees their ' +
+    'product. `memory` CARRIES NO UNIT ON THIS API: `vms_list` reads it as MiB (unconfirmed), and it is sent ' +
+    "as given. `bootloader` omitted is the system's default, which this API does not state. `zvol_name`'s " +
+    'PARENT DATASET MUST EXIST AND THE NAME MUST NOT. `zvol_volsize` is bytes, and THE PLAN STATES IT AGAINST ' +
+    "THE POOL'S FREE SPACE. `disk_bus` defaults to AHCI, emulated SATA; VIRTIO, which needs a virtio driver, " +
+    'suits a Linux guest, TrueNAS included. `nic_type` defaults to E1000; `nic_mac` omitted is ' +
+    'generated. `boot_order`, with `iso_path`, puts the CD-ROM (the default) or the disk first, from the first ' +
+    'start on. `nic_attach` must be an interface `network_interfaces` names, and `iso_path` a file ' +
+    '`filesystem.stat` reads. Every check is made at plan time and NOT AGAIN. `autostart` AND ' +
+    '`ensure_display_device` ARE ALWAYS SENT AS false: the machine does not start now or at boot (`vm_start` ' +
+    'starts it), and no display device, which would carry a console password, is made. An existing disk, a ' +
+    'display, passthrough, CPU mode or pinning, command-line arguments, secure boot and TPM are refused by ' +
+    'name. THIS IS TWO TO FOUR CALLS — `vm.create`, then one `vm.device.create` per device — AND A DEVICE ' +
+    'CALL THAT FAILS AFTER THE MACHINE EXISTS DOES NOT FAIL THE TOOL AND IS NOT ROLLED BACK; the result says ' +
+    'what was made. `destructiveness` is `reversible` because nothing is deleted or changed, which MUST NOT be ' +
+    'read as "this catalog can undo it": that means deleting a virtual machine and a zvol, and NO TOOL HERE ' +
+    'DOES EITHER.',
   resultGuidance: VM_CREATE_GUIDANCE,
   inputSchema: {
     type: 'object',
     properties: {
-      name: { type: 'string', minLength: 1, description: 'The name of the new virtual machine.' },
+      name: {
+        type: 'string',
+        pattern: VM_NAME.source,
+        description: 'The name of the new virtual machine: letters, digits and _ only.',
+      },
       description: { type: 'string', minLength: 1, description: 'A description stored on the machine.' },
       vcpus: { type: 'integer', minimum: 1, description: 'Virtual sockets.' },
       cores: { type: 'integer', minimum: 1, default: 1, description: 'Cores per socket. Default 1.' },
@@ -2598,6 +2723,28 @@ export const vmCreate: MutatingTool = {
         minLength: 1,
         description: 'An installer ISO on the system, e.g. "/mnt/tank/isos/installer.iso", added as a CDROM.',
       },
+      disk_bus: {
+        type: 'string',
+        enum: Object.keys(VM_DISK_BUSES),
+        default: 'AHCI',
+        description: "The disk's controller. Default AHCI; VIRTIO for a Linux guest, TrueNAS included.",
+      },
+      nic_type: {
+        type: 'string',
+        enum: Object.keys(VM_NIC_TYPES),
+        default: 'E1000',
+        description: "The NIC's model. Default E1000.",
+      },
+      nic_mac: {
+        type: 'string',
+        pattern: VM_NIC_MAC.source,
+        description: "The NIC's MAC address, e.g. \"00:a0:98:11:22:33\". Omitted, the system generates one.",
+      },
+      boot_order: {
+        type: 'string',
+        enum: Object.keys(VM_BOOT_ORDERS),
+        description: 'Which of the CD-ROM and the disk the machine tries first; only with `iso_path`. Default cdrom_first.',
+      },
     },
     required: ['name', 'vcpus', 'memory', 'zvol_name', 'zvol_volsize', 'nic_attach'],
   },
@@ -2624,6 +2771,7 @@ export const vmCreate: MutatingTool = {
       DISK:
         `Add a disk on a NEW zvol "${args.zvolName}", which this call creates, ${ON_THE_NEW_MACHINE}. Its parent ` +
         `"${parent}" exists and no dataset named "${args.zvolName}" does, as read when this plan was made. ` +
+        `${diskBusSentence(args.diskBus)} ` +
         zvolSpaceSentence(
           pool,
           args.zvolVolsize,
@@ -2632,14 +2780,11 @@ export const vmCreate: MutatingTool = {
         ),
       NIC:
         `Add a network interface attached to host interface "${args.nicAttach}", which \`network_interfaces\` ` +
-        `listed when this plan was made, ${ON_THE_NEW_MACHINE}. Its MAC address is generated by the middleware ` +
-        'and read back off the answer, not predicted here. No `type` is sent, so the system\'s default NIC model ' +
-        'is used; this API surface does not state which.',
+        `listed when this plan was made, ${ON_THE_NEW_MACHINE}. ${nicSentence(args)}`,
       CDROM:
         `Add a CDROM device holding "${args.isoPath}", which \`filesystem.stat\` read ` +
         `${isoType === null ? 'without stating its type' : `as \`${isoType}\``} when this plan was made, ` +
-        `${ON_THE_NEW_MACHINE}. No \`order\` is sent for any device, so which one the machine boots from first ` +
-        'is left to the middleware and is (unconfirmed) here.',
+        `${ON_THE_NEW_MACHINE}.${args.bootOrder === null ? '' : ` ${bootOrderSentence(args.bootOrder)}`}`,
     };
     return [
       {
@@ -2654,8 +2799,8 @@ export const vmCreate: MutatingTool = {
       },
       ...devices.map((device) => ({
         method: 'vm.device.create',
-        params: [{ vm: VM_ID_PENDING, attributes: device.attributes }],
-        description: describe[device.kind],
+        params: [{ vm: VM_ID_PENDING, attributes: device.attributes, order: device.order }],
+        description: `${describe[device.kind]} It is sent with \`order\` ${device.order}.`,
       })),
     ];
   },

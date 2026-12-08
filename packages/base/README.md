@@ -116,7 +116,11 @@ confirmation UX, audit sinks) enters through injected interfaces.
   states the zvol's size against the pool's free space. A device that fails
   after the machine is made is reported, with `complete` false, rather than
   thrown or rolled back, since nothing here deletes a VM or a zvol. The NIC's
-  MAC is read back off the answer.
+  MAC is read back off the answer. It takes the disk's bus (AHCI unless
+  asked for VIRTIO), the NIC's model (E1000 unless asked for VIRTIO) and MAC,
+  and with an ISO which of the CD-ROM and the disk boots first, sent as each
+  device's `order`; a name with anything but letters, digits and `_` fails
+  the plan, as TrueNAS would refuse it.
   `vm_update` changes one machine's virtual sockets, cores, threads, memory or
   autostart, sending only the fields named. Its plan states each one as it is
   now and as it will be, and the vCPU total the machine sees before and after.

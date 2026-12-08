@@ -201,8 +201,9 @@ export const vmDeviceOrderSet: MutatingTool = {
     'with one it sends the change. Its use: after a guest is installed from a CD-ROM, give the CD-ROM a higher ' +
     '`order` than the disk, so the machine boots the installed disk and the image stays attached for a later ' +
     'reinstall. `id` is the DEVICE\'S `id` as `vm_devices` reports it, NOT the machine\'s; only libvirt-backed ' +
-    'machines have devices there. TrueNAS tries devices lowest `order` first; a machine `vm_create` made has ' +
-    'read 1000 for its CD-ROM, 1001 for its disk and 1002 for its NIC, so it boots the CD-ROM first. The plan names the device by kind and ' +
+    'machines have devices there. TrueNAS tries devices lowest `order` first; `vm_create` gives its NIC 1002 ' +
+    'and its disk 1001, except that with a CD-ROM, whichever of the two its `boot_order` puts first (the CD-ROM ' +
+    'unless asked) gets 1000. The plan names the device by kind and ' +
     "path as well as id, states its order now and as requested, and lists the machine's whole resulting " +
     'sequence. ONLY `order` IS SENT: nothing is attached, detached or deleted, and no other setting changes. ' +
     'THE MACHINE IS NOT STARTED, STOPPED OR RESTARTED: the new order takes effect the next time it starts, so ' +

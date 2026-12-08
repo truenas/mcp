@@ -65,13 +65,26 @@ needs('virtualization', 'pool').describe('vm_create on a real TrueNAS system', (
     expect(id).toEqual(expect.any(Number));
 
     const { devices } = (await journey.read('vm_devices', {})) as {
-      devices: { vm: number | null; dtype: string | null; attributes: Record<string, unknown> | null }[];
+      devices: {
+        vm: number | null;
+        dtype: string | null;
+        order: number | null;
+        attributes: Record<string, unknown> | null;
+      }[];
     };
     const own = devices.filter((device) => device.vm === id);
     expect(own).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ dtype: 'DISK', attributes: expect.objectContaining({ path: `/dev/zvol/${zvol}` }) }),
-        expect.objectContaining({ dtype: 'NIC', attributes: expect.objectContaining({ nic_attach: nic }) }),
+        expect.objectContaining({
+          dtype: 'DISK',
+          order: 1001,
+          attributes: expect.objectContaining({ path: `/dev/zvol/${zvol}`, type: 'AHCI' }),
+        }),
+        expect.objectContaining({
+          dtype: 'NIC',
+          order: 1002,
+          attributes: expect.objectContaining({ nic_attach: nic, type: 'E1000' }),
+        }),
       ]),
     );
     expect(own).toHaveLength(2);
