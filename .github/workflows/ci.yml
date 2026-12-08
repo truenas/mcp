@@ -114,8 +114,9 @@ jobs:
   # its config and `yarn release`. It runs only on a push to main, and only
   # once every test tier has passed against the pushed commit: verify (tiers
   # 0-2), hosts (3) and appliance (4-5). A failed, cancelled or skipped one
-  # means no release, and the `if` names each result, since an implicit
-  # success() would also read `changes`, skipped on a push. checkout takes
+  # means no release. The `if` names each result rather than leaning on an
+  # implicit success(), so whether that also counts `changes`, a need of
+  # `appliance` that is skipped on a push, never decides it. checkout takes
   # the pushed commit, not main's tip, and semantic-release releases nothing
   # from a commit main has moved past, so the release is always of the
   # commit the tiers ran on; the newer push's run releases it with its own.
