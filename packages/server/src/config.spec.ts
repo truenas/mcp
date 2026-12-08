@@ -45,12 +45,25 @@ describe('parseConfig', () => {
     expect(config.systems.map((entry) => entry.allowSelfSigned)).toEqual([true, undefined]);
   });
 
-  it('refuses the top-level allowSelfSigned, saying to set it on each system', () => {
-    for (const value of [true, false]) {
-      expect(() => parseConfig(JSON.stringify({ systems: [system], allowSelfSigned: value }))).toThrow(
-        'config: the top-level "allowSelfSigned" is no longer supported, since it turned certificate ' +
-          'checks off for the whole process. Remove it, and set "allowSelfSigned": true on each system ' +
-          'in "systems" that needs it',
+  it('refuses the top-level allowSelfSigned: true, saying to set it on each system', () => {
+    expect(() => parseConfig(JSON.stringify({ systems: [system], allowSelfSigned: true }))).toThrow(
+      'config: the top-level "allowSelfSigned" is no longer supported, since it turned certificate ' +
+        'checks off for the whole process. Remove it, and set "allowSelfSigned": true on each system ' +
+        'in "systems" that needs it',
+    );
+  });
+
+  it('refuses any other top-level allowSelfSigned, saying only to delete it', () => {
+    for (const value of [false, 'yes', null]) {
+      let message = '';
+      try {
+        parseConfig(JSON.stringify({ systems: [], allowSelfSigned: value }));
+      } catch (error) {
+        message = (error as Error).message;
+      }
+      expect(message).toBe(
+        'config: the top-level "allowSelfSigned" is no longer supported, and only true ever had an ' +
+          'effect, so this one changed nothing. Delete the line',
       );
     }
   });

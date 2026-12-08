@@ -276,16 +276,27 @@ function requirePinnableHosts(spec: ConfiguredSystem, label: string): void {
   }
 }
 
-/** The process-wide switch per-system `allowSelfSigned` replaced; named rather than ignored. */
+/**
+ * The process-wide switch per-system `allowSelfSigned` replaced; named rather than ignored. Only
+ * `true` ever turned checks off, so any other value is told just to delete the line.
+ */
 function rejectTopLevelAllowSelfSigned(raw: Record<string, unknown>, source: string): void {
-  if (raw['allowSelfSigned'] !== undefined) {
+  const value = raw['allowSelfSigned'];
+  if (value === undefined) {
+    return;
+  }
+  if (value !== true) {
     throw new Error(
-      `${source}: the top-level "allowSelfSigned" is no longer supported, since it turned ` +
-        'certificate checks off for the whole process. Remove it, and set "allowSelfSigned": true ' +
-        'on each system in "systems" that needs it, or pin that system\'s certificate with ' +
-        '"tlsFingerprint" (re-run "truenas-mcp init")',
+      `${source}: the top-level "allowSelfSigned" is no longer supported, and only true ever had an ` +
+        'effect, so this one changed nothing. Delete the line',
     );
   }
+  throw new Error(
+    `${source}: the top-level "allowSelfSigned" is no longer supported, since it turned ` +
+      'certificate checks off for the whole process. Remove it, and set "allowSelfSigned": true ' +
+      'on each system in "systems" that needs it, or pin that system\'s certificate with ' +
+      '"tlsFingerprint" (re-run "truenas-mcp init")',
+  );
 }
 
 export function parseConfig(
