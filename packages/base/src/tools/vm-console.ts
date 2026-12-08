@@ -1,6 +1,6 @@
 import { firstValueFrom } from 'rxjs';
 import { Role } from '@/interfaces';
-import type { ConsoleCapture, KeptConsoles, KeptOutput, VmConsoleAttacher } from '@/interfaces';
+import type { ConsoleCapture, ConsoleSession, KeptConsoles, KeptOutput, VmConsoleAttacher } from '@/interfaces';
 import type { MutatingTool, PlanStep, ReadOnlyTool, SystemHandle } from '@/catalog/tool';
 import { SHELL_TOKEN_PARAMS } from '@/console/shell-token';
 import { errorText } from '@/tools/common';
@@ -64,11 +64,24 @@ function escapeEnd(text: string, at: number): number {
 }
 
 /**
+ * The marker standing for a complete SGR sequence (`ESC [ params m`, no
+ * private prefix or intermediates) from `at` to `end`, or null for any other
+ * sequence. Empty parameters are the reset, `0`, as ECMA-48 defaults them.
+ */
+function sgrMarker(text: string, at: number, end: number): string | null {
+  if (text[at + 1] !== '[' || text[end - 1] !== 'm') return null;
+  const params = text.slice(at + 2, end - 1);
+  if (!/^[0-9;:]*$/.test(params)) return null;
+  return `[[sgr ${params === '' ? '0' : params}]]`;
+}
+
+/**
  * The console's bytes as text: UTF-8 decoded, `\r\n` read as a newline, and
  * every escape sequence and other control character removed and counted.
- * Newlines and tabs are kept.
+ * Newlines and tabs are kept. With `attributes`, each SGR sequence (colour,
+ * reverse video, bold) is kept as a `[[sgr …]]` marker instead, uncounted.
  */
-export function consoleText(bytes: Uint8Array): { text: string; removed: number } {
+export function consoleText(bytes: Uint8Array, attributes = false): { text: string; removed: number } {
   const input = new TextDecoder().decode(bytes);
   let text = '';
   let removed = 0;
@@ -76,8 +89,11 @@ export function consoleText(bytes: Uint8Array): { text: string; removed: number 
   while (at < input.length) {
     const code = input.charCodeAt(at);
     if (code === ESC) {
-      at = escapeEnd(input, at);
-      removed++;
+      const end = escapeEnd(input, at);
+      const marker = attributes ? sgrMarker(input, at, end) : null;
+      if (marker === null) removed++;
+      else text += marker;
+      at = end;
     } else if (code === 0x0d && input[at + 1] === '\n') {
       at++;
     } else if (code === 0x0a || code === 0x09 || !isControl(code)) {
@@ -152,8 +168,8 @@ async function usableConsoleVm(
 }
 
 /** What one collect read, as both console tools report it. */
-function captureFields(capture: ConsoleCapture): Record<string, unknown> {
-  const { text, removed } = consoleText(capture.bytes);
+function captureFields(capture: ConsoleCapture, attributes: boolean): Record<string, unknown> {
+  const { text, removed } = consoleText(capture.bytes, attributes);
   return {
     output: text,
     bytes_read: capture.bytes.length,
@@ -183,6 +199,19 @@ function keepArg(raw: unknown): boolean | null {
   return raw;
 }
 
+function attributesArg(raw: unknown): boolean {
+  if (raw == null) return false;
+  if (typeof raw !== 'boolean') throw new Error('"attributes" must be true or false');
+  return raw;
+}
+
+const ATTRIBUTES_SCHEMA = {
+  type: 'boolean',
+  description:
+    'true: keep each display-attribute sequence (reverse video, colour, bold) in `output` as a ' +
+    '`[[sgr …]]` marker, so a highlighted menu item can be told from the rest. Omitted, false.',
+};
+
 function sinceArg(raw: unknown): number | null {
   if (raw == null) return null;
   if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 0) {
@@ -196,6 +225,7 @@ interface ReadArgs {
   maxBytes: number;
   keep: boolean | null;
   since: number | null;
+  attributes: boolean;
 }
 
 /** Reads the kept output of VM `id`, starting to keep it first where `keep` asks; null where none is kept. */
@@ -224,6 +254,16 @@ async function readKept(
   return output;
 }
 
+const ATTRIBUTE_MARKER_GUIDANCE =
+  'With `attributes: true`, each display-attribute (SGR) sequence is kept in `output` where it arrived, ' +
+  'as `[[sgr P]]` with P its parameters as sent, and is not counted as removed: `0` resets every ' +
+  'attribute, `7` starts reverse video and `27` ends it, `1` is bold, `30`-`37` and `40`-`47` set the ' +
+  'foreground and background colour. An attribute holds until a later marker resets or changes it. A ' +
+  'menu highlights its selected item with markers that differ from the other items\', reverse video or ' +
+  'a colour pair. Cursor movement is still removed, so `output` is in the order the console sent it, ' +
+  'not where it landed on the screen, and where the cursor ends is not reported. A `[[` the guest ' +
+  'printed itself is not escaped.';
+
 const VM_CONSOLE_READ_GUIDANCE =
   '`output` is what the console sent while attached, as text: `\\r\\n` is read as a newline, and escape ' +
   'sequences (colour, cursor movement, screen clears) and other control characters are removed, ' +
@@ -235,7 +275,8 @@ const VM_CONSOLE_READ_GUIDANCE =
   'during the wait — the VM stopping, or the system ending the session; any `error:` line in `output` is ' +
   "the system's own account of why. A fresh attach may begin with a line the system's console client " +
   'prints itself, such as `Connected to domain` (unconfirmed). `wait_seconds` and `max_bytes` are the ' +
-  'bounds applied; the wait ends early at the byte bound or when the console ends.';
+  'bounds applied; the wait ends early at the byte bound or when the console ends. ' +
+  ATTRIBUTE_MARKER_GUIDANCE;
 
 const KEPT_OUTPUT_GUIDANCE =
   '`from_kept_output` is true where `output` came from what the server keeps attached in the background ' +
@@ -273,7 +314,8 @@ export const vmConsoleRead: ReadOnlyTool = {
     'a VM made by `vm_create` has no display device, and an installer drawing on a graphical display shows ' +
     'nothing here until the guest writes to its serial port. An attach must stay up a few seconds; one that ' +
     'ends sooner is tried again a few times, then reported as an error quoting what the system printed. ' +
-    'Recorded log output is `vm_logs`.',
+    'Display attributes are removed from `output` unless `attributes: true` keeps them as markers, which ' +
+    'is how a menu\'s highlighted item shows. Recorded log output is `vm_logs`.',
   resultGuidance: VM_CONSOLE_READ_GUIDANCE + ' ' + KEPT_OUTPUT_GUIDANCE,
   inputSchema: {
     type: 'object',
@@ -307,6 +349,7 @@ export const vmConsoleRead: ReadOnlyTool = {
         description:
           'Where to read kept output from: the `next_since` a previous read returned. Omitted, where the latest attach began.',
       },
+      attributes: ATTRIBUTES_SCHEMA,
     },
     required: ['vm'],
   },
@@ -318,6 +361,7 @@ export const vmConsoleRead: ReadOnlyTool = {
       maxBytes: boundedInteger(rawArgs['max_bytes'], 'max_bytes', DEFAULT_MAX_BYTES, MAX_MAX_BYTES),
       keep: keepArg(rawArgs['keep']),
       since: sinceArg(rawArgs['since']),
+      attributes: attributesArg(rawArgs['attributes']),
     };
     const selector = requestedVm(rawArgs['vm']);
     const consoles = consoleSeam(system, 'read', 'vm_console_read');
@@ -336,14 +380,15 @@ export const vmConsoleRead: ReadOnlyTool = {
     const output = kept === undefined ? null : await readKept(system, kept, found, selector, args);
     if (output !== null) {
       const capture = { bytes: output.bytes, truncated: output.remaining > 0, ended: output.ended };
-      return { ...header, ...captureFields(capture), ...keptFields(output, kept?.state(found.id) === 'KEEPING') };
+      const keeping = kept?.state(found.id) === 'KEEPING';
+      return { ...header, ...captureFields(capture, args.attributes), ...keptFields(output, keeping) };
     }
 
     await usableConsoleVm(system, found, selector);
     const session = await consoles.attach(found.id, args.maxBytes);
     try {
       const capture = await session.collect(args.waitSeconds * 1000);
-      return { ...header, ...captureFields(capture), ...keptFields(null, false) };
+      return { ...header, ...captureFields(capture, args.attributes), ...keptFields(null, false) };
     } finally {
       session.close();
     }
@@ -353,11 +398,14 @@ export const vmConsoleRead: ReadOnlyTool = {
 /*
  * vm_console_write: text and named keys typed into a libvirt VM's serial
  * console, then what the console printed for a bounded time. It attaches,
- * sends one frame, listens and detaches, through the same seam as the read.
+ * sends one frame (or, paced, one per key), listens and detaches, through the
+ * same seam as the read.
  */
 
 const MAX_TEXT_CHARS = 1024;
 const MAX_KEYS = 32;
+// 32 keys at this pause, the longest wait and the attach retries stay under the call ceiling.
+const MAX_KEY_DELAY_MS = 500;
 
 /** Each named key and what it sends, as an xterm-style terminal sends it. */
 export const CONSOLE_KEYS: Readonly<Record<string, string>> = {
@@ -401,8 +449,10 @@ interface VmConsoleWriteArgs {
   vm: number;
   text: string;
   keys: string[];
+  keyDelayMs: number | null;
   waitSeconds: number;
   maxBytes: number;
+  attributes: boolean;
 }
 
 /**
@@ -486,14 +536,29 @@ function parseVmConsoleWriteArgs(args: Record<string, unknown>): VmConsoleWriteA
     vm: consoleVmIdArg(args['vm']),
     text,
     keys,
+    keyDelayMs: args['key_delay_ms'] == null ? null : boundedInteger(args['key_delay_ms'], 'key_delay_ms', 0, MAX_KEY_DELAY_MS),
     waitSeconds: boundedInteger(args['wait_seconds'], 'wait_seconds', DEFAULT_WAIT_SECONDS, MAX_WAIT_SECONDS),
     maxBytes: boundedInteger(args['max_bytes'], 'max_bytes', DEFAULT_MAX_BYTES, MAX_MAX_BYTES),
+    attributes: attributesArg(args['attributes']),
   };
 }
 
-/** The one frame sent: the text, then each key's bytes in order. */
+/** Everything sent: the text, then each key's bytes in order. */
 export function consoleInput(text: string, keys: readonly string[]): string {
   return text + keys.map((key) => CONSOLE_KEYS[key]).join('');
+}
+
+/**
+ * The frames sent: the whole input as one, or, where keys are paced, the text
+ * as one and then each key as its own, so an Escape never joins the next key.
+ */
+export function consoleFrames(text: string, keys: readonly string[], paced: boolean): string[] {
+  if (!paced) return [consoleInput(text, keys)];
+  return [...(text.length === 0 ? [] : [text]), ...keys.map((key) => CONSOLE_KEYS[key])];
+}
+
+function pause(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 /** Text then keys, in the person's terms: `type "root", then press Enter`. */
@@ -515,7 +580,8 @@ function writeSteps(args: VmConsoleWriteArgs, id: number, row: VmRow): PlanStep[
       ? 'Its state could not be read when this plan was made.'
       : `Its state read as \`${row.state}\` when this plan was made.`;
   const phrase = inputPhrase(args);
-  const bytes = byteLength(input);
+  const paced = args.keyDelayMs !== null;
+  const frames = consoleFrames(args.text, args.keys, paced);
   return [
     {
       method: 'vm.query',
@@ -544,12 +610,11 @@ function writeSteps(args: VmConsoleWriteArgs, id: number, row: VmRow): PlanStep[
     },
     {
       method: '/websocket/shell/',
-      params: { vm_id: id, input },
+      params: { vm_id: id, input, ...(paced ? { frames, key_delay_ms: args.keyDelayMs } : {}) },
       description:
         `Attach to the serial console of ${vm} and wait a few seconds for the attach to hold, attaching again ` +
         'a few times and sending nothing where it keeps ending; then ' +
-        `${phrase} — sent as one frame of ${bytes} ` +
-        `${bytes === 1 ? 'byte' : 'bytes'}, exactly ${JSON.stringify(input)} as UTF-8 — then listen for up to ${args.waitSeconds} ` +
+        `${phrase} — ${framesSentence(frames, args.keyDelayMs)} — then listen for up to ${args.waitSeconds} ` +
         `seconds or ${args.maxBytes} bytes, and detach. Where \`vm_console_read\` keeps this console, ` +
         'the keeping detaches first and keeps the attach afterwards, sending nothing through it.',
       summary: `On the console of ${vm}, ${phrase}`,
@@ -565,11 +630,29 @@ function byteLength(input: string): number {
   return new TextEncoder().encode(input).length;
 }
 
+function bytesText(count: number): string {
+  return `${count} ${count === 1 ? 'byte' : 'bytes'}`;
+}
+
+/** How the input goes out, every byte quoted: one frame, or frames a pause apart. */
+function framesSentence(frames: readonly string[], keyDelayMs: number | null): string {
+  const total = bytesText(byteLength(frames.join('')));
+  if (keyDelayMs === null || frames.length === 1) {
+    return `sent as one frame of ${total}, exactly ${JSON.stringify(frames[0])} as UTF-8`;
+  }
+  return (
+    `sent as ${frames.length} frames ${keyDelayMs} ms apart, ${total} in all, exactly ` +
+    `${frames.map((frame) => JSON.stringify(frame)).join(', ')} as UTF-8`
+  );
+}
+
 const VM_CONSOLE_WRITE_GUIDANCE =
-  '`bytes_sent` is the bytes written to the console in one frame; that they were sent does not establish ' +
-  'what the guest did with them. The output fields read as `vm_console_read` reports them, over what the ' +
+  '`bytes_sent` and `frames_sent` are what was written to the console; that they were sent does not ' +
+  'establish what the guest did with them. `complete` is false where the console ended part-way through ' +
+  'paced keys: the frames before it were sent, the rest were not, and `send_error` says why; it is null ' +
+  'otherwise. The output fields read as `vm_console_read` reports them, over what the ' +
   'console printed from the attach until the wait ended, so they can begin with output from before the ' +
-  'input arrived and include its echo.';
+  'input arrived and include its echo, and with `key_delay_ms` they include what it printed between keys.';
 
 export const vmConsoleWrite: MutatingTool = {
   name: 'vm_console_write',
@@ -586,8 +669,10 @@ export const vmConsoleWrite: MutatingTool = {
     'or the system names no serial console for it; both are checked again before sending. EVERYTHING SENT ' +
     'IS SHOWN IN THE PLAN AND RECORDED VERBATIM IN THE AUDIT TRAIL, and its echo comes back in the result: ' +
     'nothing is masked, so never type a password that must stay secret — have the person type it at the ' +
-    'web UI\'s console, or set a temporary one they change. Escape followed by other keys in one call may ' +
-    'reach the guest as one sequence; send it alone. Each call needs its own approval and attaches fresh; ' +
+    'web UI\'s console, or set a temporary one they change. Keys go in the same frame as the text unless ' +
+    '`key_delay_ms` sends each as its own frame that long after the last: a menu that drops keys sent at ' +
+    'once, or reads Escape and the next key as one sequence, takes a whole path in one call that way. ' +
+    '`attributes` shows a highlighted item as `vm_console_read` does. Each call needs its own approval and attaches fresh; ' +
     'where `vm_console_read` keeps the console, the keeping steps aside for the call and resumes on its ' +
     'attach, keeping what it printed.',
   resultGuidance: VM_CONSOLE_WRITE_GUIDANCE + ' ' + VM_CONSOLE_READ_GUIDANCE,
@@ -610,6 +695,14 @@ export const vmConsoleWrite: MutatingTool = {
         items: { type: 'string', enum: Object.keys(CONSOLE_KEYS) },
         description: 'Named keys to press after the text, in order.',
       },
+      key_delay_ms: {
+        type: 'integer',
+        minimum: 1,
+        maximum: MAX_KEY_DELAY_MS,
+        description:
+          'Milliseconds between frames, the text going as one frame and each key as its own. ' +
+          'Omitted, the text and keys go as one frame.',
+      },
       wait_seconds: {
         type: 'integer',
         minimum: 1,
@@ -622,6 +715,7 @@ export const vmConsoleWrite: MutatingTool = {
         maximum: MAX_MAX_BYTES,
         description: `The most console bytes to keep; reading stops there. Omitted, ${DEFAULT_MAX_BYTES}.`,
       },
+      attributes: ATTRIBUTES_SCHEMA,
     },
     required: ['vm'],
   },
@@ -638,8 +732,10 @@ export const vmConsoleWrite: MutatingTool = {
       vm: args.vm,
       text: args.text,
       keys: args.keys,
+      key_delay_ms: args.keyDelayMs,
       wait_seconds: args.waitSeconds,
       max_bytes: args.maxBytes,
+      attributes: args.attributes,
     };
   },
   async plan({ system }, rawArgs) {
@@ -653,22 +749,47 @@ export const vmConsoleWrite: MutatingTool = {
     const consoles = consoleSeam(system, 'written to', 'vm_console_write');
     // Read again and refused on, never branched on: the token binds the arguments.
     const { id, row } = await consoleVmById(system, args.vm);
-    const input = consoleInput(args.text, args.keys);
     const session = await consoles.attach(id, args.maxBytes);
     try {
-      session.send(input);
+      const sent = await sendFrames(session, consoleFrames(args.text, args.keys, args.keyDelayMs !== null), args.keyDelayMs);
       const capture = await session.collect(args.waitSeconds * 1000);
       return {
         source: 'vm',
         id,
         name: row.name,
-        bytes_sent: byteLength(input),
+        ...sent,
         wait_seconds: args.waitSeconds,
         max_bytes: args.maxBytes,
-        ...captureFields(capture),
+        ...captureFields(capture, args.attributes),
       };
     } finally {
       session.close();
     }
   },
 };
+
+/**
+ * Sends each frame, pausing before every one after the first. Only the first
+ * send's failure throws; after it, the input has reached the guest, so a
+ * failure stops the sending and is reported.
+ */
+async function sendFrames(
+  session: ConsoleSession,
+  frames: readonly string[],
+  keyDelayMs: number | null,
+): Promise<{ bytes_sent: number; frames_sent: number; complete: boolean; send_error: string | null }> {
+  let bytesSent = 0;
+  let framesSent = 0;
+  for (const frame of frames) {
+    if (framesSent > 0 && keyDelayMs !== null) await pause(keyDelayMs);
+    try {
+      session.send(frame);
+    } catch (reason) {
+      if (framesSent === 0) throw reason;
+      return { bytes_sent: bytesSent, frames_sent: framesSent, complete: false, send_error: errorText(reason) };
+    }
+    bytesSent += byteLength(frame);
+    framesSent++;
+  }
+  return { bytes_sent: bytesSent, frames_sent: framesSent, complete: true, send_error: null };
+}

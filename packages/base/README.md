@@ -611,7 +611,8 @@ confirmation UX, audit sinks) enters through injected interfaces.
   byte bound is enforced on this side, and the token never reaches a tool.
   Absent unless `connectSystems` is given a `ConsoleFactory`, and
   `vm_console_read` and `vm_console_write` report that. `vm_console_write`
-  sends printable text and named keys as one binary frame over the same attach;
+  sends printable text and named keys as one binary frame over the same attach,
+  or, with `key_delay_ms`, one frame per key that far apart;
   its plan states the exact bytes, and since a tool's arguments are recorded
   verbatim in the audit trail, its description says never to type a password
   that must stay secret through it. `keepConsoles` wraps a seam so

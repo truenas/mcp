@@ -548,7 +548,15 @@ families.
   format characters and line separators (`INVISIBLE`), which the plan's JSON
   quoting would leave invisible. Its arguments are recorded verbatim in the
   audit trail and nothing is masked; the description says never to type a
-  secret through it.
+  secret through it. With `key_delay_ms` it sends the text as one frame and
+  each key as its own, that long apart, so a menu that drops keys sent at
+  once takes a path in one approval; the plan quotes every frame. A send that
+  fails after the first frame went out is data (`complete: false`), not an
+  error.
+- Both console tools take `attributes`, which keeps each SGR sequence in
+  `output` as a `[[sgr …]]` marker (`consoleText`) instead of removing it,
+  so a highlighted menu item can be told apart; every other sequence is still
+  removed.
 - Event sources are reachable through `api.events(name, params)` (`app_logs`).
   A follow never ends, so the tool reads until quiet or a ceiling and releases
   it; nothing arriving is `NOTHING_ARRIVED`, not an empty read.

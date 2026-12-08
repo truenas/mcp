@@ -40,8 +40,10 @@ describe('vm_console_write', () => {
         vm: 1,
         text: '',
         keys: ['Enter'],
+        key_delay_ms: null,
         wait_seconds: 3,
         max_bytes: 16384,
+        attributes: false,
       });
     });
 
@@ -107,12 +109,29 @@ describe('vm_console_write', () => {
       );
     });
 
+    it('takes a key pause and attributes, and refuses values it cannot read', () => {
+      expect(vmConsoleWrite.normalizeArgs?.({ vm: 1, keys: ['Down'], key_delay_ms: 200, attributes: true })).toMatchObject({
+        key_delay_ms: 200,
+        attributes: true,
+      });
+      for (const key_delay_ms of [0, 501, 1.5, '100']) {
+        expect(() => vmConsoleWrite.normalizeArgs?.({ vm: 1, keys: ['Down'], key_delay_ms })).toThrow(
+          /"key_delay_ms" must be a whole number between 1 and 500/,
+        );
+      }
+      expect(() => vmConsoleWrite.normalizeArgs?.({ vm: 1, keys: ['Down'], attributes: 1 })).toThrow(
+        '"attributes" must be true or false',
+      );
+    });
+
     it('advertises exactly the keys it can send, and the bounds it applies', () => {
       expect(vmConsoleWrite.inputSchema).toMatchObject({
         required: ['vm'],
         properties: {
           text: { maxLength: 1024 },
           keys: { maxItems: 32, items: { enum: Object.keys(CONSOLE_KEYS) } },
+          key_delay_ms: { minimum: 1, maximum: 500 },
+          attributes: { type: 'boolean' },
           wait_seconds: { minimum: 1, maximum: 20 },
           max_bytes: { minimum: 1, maximum: 65536 },
         },
@@ -171,6 +190,22 @@ describe('vm_console_write', () => {
       const steps = await vmConsoleWrite.plan(ctx, { vm: 1, keys: ['Down', 'Enter'] });
       expect(steps[3]?.summary).toBe('On the console of "installer" (id 1), press Down, Enter');
       expect(steps[3]?.description).toContain('exactly "\\u001b[B\\r" as UTF-8');
+    });
+
+    it('states each paced frame and the pause between them', async () => {
+      const { ctx } = wired();
+      const steps = await vmConsoleWrite.plan(ctx, { vm: 1, text: '1', keys: ['Escape', 'Down', 'Enter'], key_delay_ms: 250 });
+      expect(steps[3]?.params).toEqual({
+        vm_id: 1,
+        input: `1${ESC}${ESC}[B\r`,
+        frames: ['1', ESC, `${ESC}[B`, '\r'],
+        key_delay_ms: 250,
+      });
+      expect(steps[3]?.description).toContain(
+        'sent as 4 frames 250 ms apart, 6 bytes in all, exactly "1", "\\u001b", "\\u001b[B", "\\r" as UTF-8',
+      );
+      const one = await vmConsoleWrite.plan(ctx, { vm: 1, keys: ['Enter'], key_delay_ms: 50 });
+      expect(one[3]?.description).toContain('sent as one frame of 1 byte, exactly "\\r" as UTF-8');
     });
 
     it('counts bytes, not characters, for text outside ASCII', async () => {
@@ -254,12 +289,61 @@ describe('vm_console_write', () => {
         id: 1,
         name: 'installer',
         bytes_sent: 5,
+        frames_sent: 1,
+        complete: true,
+        send_error: null,
         wait_seconds: 5,
         max_bytes: 16384,
         output: 'root\nPassword: ',
         bytes_read: 16,
         truncated: false,
         console_ended: false,
+        control_sequences_removed: 0,
+      });
+    });
+
+    it('sends paced keys one frame each, pausing before every frame after the first', async () => {
+      vi.useFakeTimers();
+      try {
+        const { ctx, session } = wired();
+        const pending = vmConsoleWrite.execute(ctx, { vm: 1, text: 'a', keys: ['Escape', 'Down'], key_delay_ms: 100 });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(session.send).toHaveBeenCalledTimes(1);
+        expect(session.send).toHaveBeenLastCalledWith('a');
+        await vi.advanceTimersByTimeAsync(100);
+        expect(session.send).toHaveBeenLastCalledWith(ESC);
+        expect(session.collect).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(100);
+        expect(session.send).toHaveBeenLastCalledWith(`${ESC}[B`);
+        expect(await pending).toMatchObject({ bytes_sent: 5, frames_sent: 3, complete: true, send_error: null });
+        expect(session.collect).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('reports, rather than throws, a console that ended part-way through paced keys', async () => {
+      const { ctx, session } = wired();
+      let sends = 0;
+      session.send = vi.fn(() => {
+        if (++sends === 2) throw new SerialConsoleError('CLOSED', 1, 'The console of VM 1 has closed');
+      });
+      const answer = await vmConsoleWrite.execute(ctx, { vm: 1, keys: ['Down', 'Down', 'Enter'], key_delay_ms: 1 });
+      expect(answer).toMatchObject({
+        bytes_sent: 3,
+        frames_sent: 1,
+        complete: false,
+        send_error: 'The console of VM 1 has closed',
+      });
+      expect(session.send).toHaveBeenCalledTimes(2);
+      expect(session.collect).toHaveBeenCalled();
+      expect(session.close).toHaveBeenCalled();
+    });
+
+    it('keeps display attributes in the output where asked', async () => {
+      const { ctx } = wired(RUNNING, { bytes: new TextEncoder().encode(`${ESC}[7mOK${ESC}[0m`), truncated: false, ended: false });
+      expect(await vmConsoleWrite.execute(ctx, { vm: 1, keys: ['Down'], attributes: true })).toMatchObject({
+        output: '[[sgr 7]]OK[[sgr 0]]',
         control_sequences_removed: 0,
       });
     });
@@ -295,6 +379,9 @@ describe('vm_console_write', () => {
         'id',
         'name',
         'bytes_sent',
+        'frames_sent',
+        'complete',
+        'send_error',
         'wait_seconds',
         'max_bytes',
         'output',
