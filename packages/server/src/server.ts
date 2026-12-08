@@ -86,7 +86,7 @@ function resultsText(outcome: ResultsOutcome, prefix?: string): string {
 /**
  * Wires the core to a stdio-hosted MCP server. A mutating tool is confirmed:
  *
- * - by elicitation where the client supports it: the user approves the plan in
+ * - by form elicitation where the client supports it: the user approves the plan in
  *   the host UI within the same call, and the token never reaches the LLM;
  * - otherwise it is refused, unless `requireElicitation` is explicitly false;
  * - in that fallback the plan and a token go to the LLM to re-call after the
@@ -171,15 +171,17 @@ export function createServer({
       if (outcome.type === 'RESULTS') {
         return resultsResult(outcome);
       }
-      if (server.getClientCapabilities()?.elicitation) {
+      // The plan is approved through a form, which a client declaring only URL
+      // elicitation cannot show. The SDK reads a bare `elicitation: {}` as form.
+      if (server.getClientCapabilities()?.elicitation?.form) {
         return await approveAndExecute(outcome);
       }
       if (requireElicitation !== false) {
         return textResult(
-          `Mutating tools are disabled for this client: it does not support elicitation, so ` +
+          `Mutating tools are disabled for this client: it does not support form elicitation, so ` +
             `no plan could be approved by the user in the host UI. Nothing was executed. ` +
             `Read-only tools remain available. To run mutating tools, connect with an ` +
-            `elicitation-capable MCP host, or set "requireElicitation": false in the server ` +
+            `MCP host that supports form elicitation, or set "requireElicitation": false in the server ` +
             `config to allow the weaker in-chat approval flow.`,
           true,
         );
@@ -190,7 +192,7 @@ export function createServer({
           `Confirmation token (single-use, expires): ${token}\n` +
           'Present this plan to the user verbatim, and call the tool again with ' +
           'confirmation_token ONLY after they explicitly approve.\n' +
-          '(Operator note: this client does not support elicitation, so the ' +
+          '(Operator note: this client does not support form elicitation, so the ' +
           'human gate is your host prompting per tool call — if tool calls are ' +
           'auto-approved, the in-chat approval above is the only safeguard.)',
       );

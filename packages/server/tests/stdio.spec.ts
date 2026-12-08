@@ -216,7 +216,7 @@ describe('stdio session (SDK-driven)', () => {
       });
       expect((refused as CallToolResult).isError).toBe(true);
       const refusal = ((refused as CallToolResult).content[0] as { text: string }).text;
-      expect(refusal).toContain('does not support elicitation');
+      expect(refusal).toContain('does not support form elicitation');
       expect(refusal).not.toContain('Confirmation token');
 
       // The startup banner went to stderr, never stdout.

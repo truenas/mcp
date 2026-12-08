@@ -103,7 +103,7 @@ with `--config` / `TRUENAS_MCP_CONFIG`):
   otherwise).
 - `auditLog` is optional; without it audit events go to stderr.
 - `requireElicitation` (optional, **defaults to `true`**): refuse mutating
-  tools when the connected MCP client does not support elicitation. Set it to
+  tools when the connected MCP client does not support form elicitation. Set it to
   `false` to opt into the weaker in-chat plan+token fallback instead (see
   [Confirmation flow](#confirmation-flow)). Read-only tools keep working
   either way.
@@ -261,14 +261,16 @@ plan/confirm flow end to end (the Inspector supports elicitation).
 Mutating tools are two-phase (the core enforces this; the server cannot skip
 it). How the user approval happens depends on the MCP client:
 
-- **Client supports elicitation** — on a mutating call the server asks the
+- **Client supports form elicitation** — on a mutating call the server asks the
   client to prompt you with the exact plan (per-system API calls); accepting
   executes within the same call. Each call leads with its one-line summary and
   any caution where the tool gives one, with the full description and the exact
-  call below. The confirmation token never enters the LLM's context.
-- **Client does not support elicitation** — mutating calls are refused, and
-  nothing is executed. Read-only tools still work. This is the default; the
-  server would rather stop than approve a mutation it cannot show you.
+  call below. The confirmation token never enters the LLM's context. A client
+  declaring a bare `elicitation: {}` supports form elicitation.
+- **Client does not support form elicitation** — mutating calls are refused,
+  and nothing is executed. Read-only tools still work. This is the default; the
+  server would rather stop than approve a mutation it cannot show you. A client
+  declaring only URL-mode elicitation, which `new_nas` needs, is one of these.
 - **Fallback, opt-in via `"requireElicitation": false`** — the server returns
   the plan *and* a single-use, expiring token to the LLM, instructing it to
   present the plan and re-call with the token only after you approve in chat.

@@ -177,7 +177,8 @@ Inspector), `test:hosts` and `test:claude-truenas`.
 - **stdout is the MCP channel.** Nothing but JSON-RPC frames may be written to
   it — no `console.log`, no banner, no progress. Everything human-facing goes
   to stderr (`console.error`). `tests/stdio.spec.ts` audits the raw pipe.
-- **A confirmation token is minted only after approval.** With elicitation, the
+- **A confirmation token is minted only after approval.** With form
+  elicitation (a bare `elicitation: {}` counts; URL-mode alone does not), the
   user approves the plan in the host UI (`gate.ts`) and the token never reaches
   the model. Without it, a mutating call is refused unless the config sets
   `requireElicitation: false`, which returns the plan and a token to the model.

@@ -4,6 +4,7 @@ import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import {
   ElicitRequestSchema,
   type CallToolResult,
+  type ClientCapabilities,
   type ElicitResult,
 } from '@modelcontextprotocol/sdk/types.js';
 import type { TrueNasApiClient } from '@truenas/api-client';
@@ -31,6 +32,8 @@ import { createServer } from '@/server';
 interface SetupOptions {
   /** Undefined → client without elicitation capability (the fallback path). */
   onElicit?: (message: string) => ElicitResult | Promise<ElicitResult>;
+  /** The elicitation capability the client declares with `onElicit`; default `{}`. */
+  elicitation?: ClientCapabilities['elicitation'];
   /** System names whose plan phase fails. */
   planFailsOn?: string[];
   /** System names whose execute phase fails. */
@@ -147,7 +150,7 @@ async function setup(options: SetupOptions = {}) {
   const elicitations: string[] = [];
   const client = new Client(
     { name: 'test-client', version: '0.0.0' },
-    options.onElicit ? { capabilities: { elicitation: {} } } : {},
+    options.onElicit ? { capabilities: { elicitation: options.elicitation ?? {} } } : {},
   );
   if (options.onElicit) {
     const onElicit = options.onElicit;
@@ -672,7 +675,7 @@ describe('conformance matrix — {elicitation, none} × {requireElicitation unse
       });
       expect((result as CallToolResult).isError).toBe(true);
       const body = text(result);
-      expect(body).toContain('does not support elicitation');
+      expect(body).toContain('does not support form elicitation');
       expect(body).not.toContain('Confirmation token');
       expect(mintSpy).not.toHaveBeenCalled();
       expect(executeSpy).not.toHaveBeenCalled();
@@ -689,7 +692,7 @@ describe('conformance matrix — {elicitation, none} × {requireElicitation unse
       });
       expect((result as CallToolResult).isError).toBe(true);
       const body = text(result);
-      expect(body).toContain('does not support elicitation');
+      expect(body).toContain('does not support form elicitation');
       expect(body).not.toContain('Confirmation token');
       expect(mintSpy).not.toHaveBeenCalled();
       expect(executeSpy).not.toHaveBeenCalled();
@@ -745,6 +748,53 @@ describe('conformance matrix — {elicitation, none} × {requireElicitation unse
       expect(elicitations).toHaveLength(0);
       expect(mintSpy).not.toHaveBeenCalled();
     });
+  });
+});
+
+describe('elicitation modes — the plan is approved only through form elicitation', () => {
+  const accept = (): ElicitResult => ({ action: 'accept' });
+  const call = { name: 'snap_create', arguments: { dataset: 'tank/x', systems: 'all' } };
+
+  it.each([
+    ['bare {}', {}],
+    ['form only', { form: {} }],
+    ['form and url', { form: {}, url: {} }],
+  ])('%s: approved in the host UI', async (_mode, elicitation) => {
+    const { client, executeSpy, elicitations } = await setup({ onElicit: accept, elicitation });
+    const result = await client.callTool(call);
+    expect(elicitations).toHaveLength(1);
+    expect(executeSpy).toHaveBeenCalledTimes(2);
+    expect((result as CallToolResult).isError).toBeUndefined();
+    expect(text(result)).not.toContain('Confirmation token');
+  });
+
+  it('url only × unset: refused without a form request — no token minted, nothing executed', async () => {
+    const { client, executeSpy, elicitations, mintSpy } = await setup({
+      onElicit: accept,
+      elicitation: { url: {} },
+    });
+    const result = await client.callTool(call);
+    expect(elicitations).toEqual([]);
+    expect((result as CallToolResult).isError).toBe(true);
+    expect(text(result)).toContain('does not support form elicitation');
+    expect(mintSpy).not.toHaveBeenCalled();
+    expect(executeSpy).not.toHaveBeenCalled();
+  });
+
+  it('url only × false: plan+token fallback, executes only on the confirmed call', async () => {
+    const { client, executeSpy, elicitations } = await setup({
+      onElicit: accept,
+      elicitation: { url: {} },
+      requireElicitation: false,
+    });
+    const body = text(await client.callTool(call));
+    expect(elicitations).toEqual([]);
+    expect(executeSpy).not.toHaveBeenCalled();
+    const token = /Confirmation token \(single-use, expires\): (\S+)/.exec(body)?.[1];
+    expect(token).toBeTruthy();
+
+    await client.callTool({ ...call, arguments: { ...call.arguments, confirmation_token: token } });
+    expect(executeSpy).toHaveBeenCalledTimes(2);
   });
 });
 
