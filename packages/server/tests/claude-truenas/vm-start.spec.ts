@@ -24,8 +24,8 @@ describe.skipIf(claudeMissing() !== null)('tier 5: Claude Code approves a job', 
     it('vm_start, accepted in Claude Code, starts the machine in the same call', async () => {
       const admin = journey.admin();
       const id = machine.id();
-      const session = await claude.ask(['vm_start'], promptFor('vm_start', { id }));
-      expect(session.call).toMatchObject({ name: 'vm_start', arguments: { id } });
+      const session = await claude.ask(['vm_start'], promptFor('vm_start', { vm: id }));
+      expect(session.call).toMatchObject({ name: 'vm_start', arguments: { vm: id } });
       expect(session.plan).toContain(`- [${SYSTEM}] Start the virtual machine "${machine.name}" (id ${id}).`);
       expect(await admin.vm(machine.name)).toMatchObject({ state: 'STOPPED' });
 

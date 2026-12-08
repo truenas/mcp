@@ -75,7 +75,7 @@ function jobSystem(
 /** The two steps the plan returns, typed. */
 const planSteps = async (
   ctx: ToolContext,
-  args: Record<string, unknown> = { id: 4 },
+  args: Record<string, unknown> = { vm: 4 },
 ): Promise<PlanStep[]> => {
   const steps = await vmRestart.plan(ctx, args);
   expect(steps).toHaveLength(2);
@@ -96,13 +96,13 @@ describe('vm_restart', () => {
     });
   });
 
-  it('takes the id and nothing else, because the method does', () => {
+  it('takes the vm and nothing else, because the method does', () => {
     const schema = vmRestart.inputSchema as {
       properties: Record<string, unknown>;
       required: string[];
     };
-    expect(Object.keys(schema.properties)).toEqual(['id']);
-    expect(schema.required).toEqual(['id']);
+    expect(Object.keys(schema.properties)).toEqual(['vm']);
+    expect(schema.required).toEqual(['vm']);
   });
 
   describe('description', () => {
@@ -154,12 +154,17 @@ describe('vm_restart', () => {
   });
 
   describe('normalizeArgs', () => {
-    it('drops the executor arguments and keeps the id', () => {
-      expect(vmRestart.normalizeArgs?.({ id: 4, systems: 'all' })).toEqual({ id: 4 });
+    it('drops the executor arguments and keeps the vm', () => {
+      expect(vmRestart.normalizeArgs?.({ vm: 4, systems: 'all' })).toEqual({ vm: 4 });
     });
 
-    it.each([{}, { id: '4' }, { id: 4.5 }])('refuses an id it cannot read: %o', (args) => {
-      expect(() => vmRestart.normalizeArgs?.(args)).toThrow('"id" is required');
+    it('takes `id`, the deprecated name, as `vm`, and refuses both at once', () => {
+      expect(vmRestart.normalizeArgs?.({ id: 4 })).toEqual({ vm: 4 });
+      expect(() => vmRestart.normalizeArgs?.({ vm: 4, id: 4 })).toThrow('"id" is the deprecated name of "vm"');
+    });
+
+    it.each([{}, { vm: '4' }, { vm: 4.5 }])('refuses a vm it cannot read: %o', (args) => {
+      expect(() => vmRestart.normalizeArgs?.(args)).toThrow('"vm" is required');
     });
   });
 
@@ -189,7 +194,7 @@ describe('vm_restart', () => {
       // and the JS call passes the filter alone.
       const { ctx, query } = jobSystem();
       const [read] = await planSteps(ctx);
-      await vmRestart.execute(ctx, { id: 4 });
+      await vmRestart.execute(ctx, { vm: 4 });
       expect(read.params).toEqual([[['id', '=', 4]], {}]);
       expect(query.mock.calls).toEqual([
         ['vm.query', [['id', '=', 4]]],
@@ -200,14 +205,14 @@ describe('vm_restart', () => {
 
     it('fails naming the id where no machine has it', async () => {
       const { ctx } = jobSystem({ reads: [{ rows: [] }] });
-      await expect(vmRestart.plan(ctx, { id: 4 })).rejects.toThrow(
+      await expect(vmRestart.plan(ctx, { vm: 4 })).rejects.toThrow(
         'No virtual machine with id 4 on the `vm` stack',
       );
     });
 
     it('checks the id on the response rather than acting on the first row', async () => {
       const { ctx } = jobSystem({ reads: [{ rows: [vm({ id: 9 })] }] });
-      await expect(vmRestart.plan(ctx, { id: 4 })).rejects.toThrow('No virtual machine with id 4');
+      await expect(vmRestart.plan(ctx, { vm: 4 })).rejects.toThrow('No virtual machine with id 4');
     });
 
     it('names the machine and the state it read', async () => {
@@ -264,12 +269,12 @@ describe('vm_restart', () => {
 
     it('lets a plan-time read failure fail the plan', async () => {
       const { ctx } = jobSystem({ reads: [{ fails: new Error('middleware is down') }] });
-      await expect(vmRestart.plan(ctx, { id: 4 })).rejects.toThrow('middleware is down');
+      await expect(vmRestart.plan(ctx, { vm: 4 })).rejects.toThrow('middleware is down');
     });
 
     it('rejects arguments it cannot read before making any call', async () => {
       const { ctx, query } = jobSystem();
-      await expect(vmRestart.plan(ctx, { id: 'four' })).rejects.toThrow('"id" is required');
+      await expect(vmRestart.plan(ctx, { vm: 'four' })).rejects.toThrow('"vm" is required');
       expect(query).not.toHaveBeenCalled();
     });
   });
@@ -277,14 +282,14 @@ describe('vm_restart', () => {
   describe('execute', () => {
     it('starts the job through the job surface, with the one param the method takes', async () => {
       const { ctx, start, track } = jobSystem();
-      await vmRestart.execute(ctx, { id: 4 });
+      await vmRestart.execute(ctx, { vm: 4 });
       expect(start).toHaveBeenCalledWith('vm.restart', [4]);
       expect(track).toHaveBeenCalledWith(77);
     });
 
     it('reports the job, the two readings and the bound that applied', async () => {
       const { ctx } = jobSystem();
-      expect(await vmRestart.execute(ctx, { id: 4 })).toEqual({
+      expect(await vmRestart.execute(ctx, { vm: 4 })).toEqual({
         vm_id: 4,
         previous_lookup: 'FOUND',
         previous_read_error: null,
@@ -310,14 +315,14 @@ describe('vm_restart', () => {
 
     it('counts FINISHED as success too', async () => {
       const { ctx } = jobSystem({ job: of(jobAt('FINISHED')) });
-      expect(await vmRestart.execute(ctx, { id: 4 })).toMatchObject({ succeeded: true });
+      expect(await vmRestart.execute(ctx, { vm: 4 })).toMatchObject({ succeeded: true });
     });
 
     it('reports a failed job from its state, never from a null result', async () => {
       const { ctx } = jobSystem({
         job: of(jobAt('FAILED', { error: 'Failed to stop builder vm' })),
       });
-      expect(await vmRestart.execute(ctx, { id: 4 })).toMatchObject({
+      expect(await vmRestart.execute(ctx, { vm: 4 })).toMatchObject({
         ended: true,
         succeeded: false,
         job_state: 'FAILED',
@@ -327,7 +332,7 @@ describe('vm_restart', () => {
 
     it('reads a terminal state this catalog does not know as ended and not a success', async () => {
       const { ctx } = jobSystem({ job: of(jobAt('SUPERSEDED')) });
-      expect(await vmRestart.execute(ctx, { id: 4 })).toMatchObject({
+      expect(await vmRestart.execute(ctx, { vm: 4 })).toMatchObject({
         ended: true,
         succeeded: false,
         job_state: 'SUPERSEDED',
@@ -336,12 +341,12 @@ describe('vm_restart', () => {
 
     it('reports no finish time for an ended job that recorded none it can read', async () => {
       const { ctx } = jobSystem({ job: of(jobAt('SUCCESS', { time_finished: 'yesterday' })) });
-      expect(await vmRestart.execute(ctx, { id: 4 })).toMatchObject({ finished_at: null });
+      expect(await vmRestart.execute(ctx, { vm: 4 })).toMatchObject({ finished_at: null });
     });
 
     it('reports no error text where the job recorded an empty one', async () => {
       const { ctx } = jobSystem({ job: of(jobAt('FAILED', { error: '' })) });
-      expect(await vmRestart.execute(ctx, { id: 4 })).toMatchObject({ error: null });
+      expect(await vmRestart.execute(ctx, { vm: 4 })).toMatchObject({ error: null });
     });
 
     it('reports a machine part-way through as stopped, without calling the restart failed', async () => {
@@ -353,7 +358,7 @@ describe('vm_restart', () => {
           reads: [{ rows: [vm()] }, { rows: [vm({ status: { state: 'STOPPED' } })] }],
           job: concat(of(jobAt('RUNNING')), NEVER),
         });
-        const pending = vmRestart.execute(ctx, { id: 4 });
+        const pending = vmRestart.execute(ctx, { vm: 4 });
         await vi.advanceTimersByTimeAsync(30_000);
         expect(await pending).toMatchObject({
           ended: false,
@@ -368,7 +373,7 @@ describe('vm_restart', () => {
 
     it('establishes nothing from a job it never saw, and does not call that a failure', async () => {
       const { ctx, track } = jobSystem({ started: EMPTY });
-      expect(await vmRestart.execute(ctx, { id: 4 })).toMatchObject({
+      expect(await vmRestart.execute(ctx, { vm: 4 })).toMatchObject({
         job_id: null,
         ended: false,
         succeeded: null,
@@ -379,7 +384,7 @@ describe('vm_restart', () => {
 
     it('keeps the id of a job the client named and then reported nothing about', async () => {
       const { ctx } = jobSystem({ job: EMPTY });
-      expect(await vmRestart.execute(ctx, { id: 4 })).toMatchObject({
+      expect(await vmRestart.execute(ctx, { vm: 4 })).toMatchObject({
         job_id: 77,
         ended: false,
         job_state: null,
@@ -388,7 +393,7 @@ describe('vm_restart', () => {
 
     it('establishes nothing from an emission carrying no readable state', async () => {
       const { ctx } = jobSystem({ job: of(jobAt('SUCCESS', { state: 42 })) });
-      expect(await vmRestart.execute(ctx, { id: 4 })).toMatchObject({
+      expect(await vmRestart.execute(ctx, { vm: 4 })).toMatchObject({
         ended: false,
         succeeded: null,
         job_state: null,
@@ -397,7 +402,7 @@ describe('vm_restart', () => {
 
     it('reports no job id where the event carried none this tool can read', async () => {
       const { ctx } = jobSystem({ started: of('seventy-seven' as unknown as number) });
-      expect(await vmRestart.execute(ctx, { id: 4 })).toMatchObject({
+      expect(await vmRestart.execute(ctx, { vm: 4 })).toMatchObject({
         job_id: null,
         succeeded: true,
       });
@@ -405,12 +410,12 @@ describe('vm_restart', () => {
 
     it('lets a rejected call fail, since there is then no restart to report on', async () => {
       const { ctx } = jobSystem({ started: throwError(() => new Error('not authorised')) });
-      await expect(vmRestart.execute(ctx, { id: 4 })).rejects.toThrow('not authorised');
+      await expect(vmRestart.execute(ctx, { vm: 4 })).rejects.toThrow('not authorised');
     });
 
     it('does not fail the call when the FOLLOW-UP READ fails before reporting anything', async () => {
       const { ctx } = jobSystem({ job: throwError(() => new Error('core.get_jobs failed')) });
-      expect(await vmRestart.execute(ctx, { id: 4 })).toMatchObject({
+      expect(await vmRestart.execute(ctx, { vm: 4 })).toMatchObject({
         job_id: 77,
         ended: false,
         job_state: null,
@@ -421,7 +426,7 @@ describe('vm_restart', () => {
       const { ctx } = jobSystem({
         job: concat(of(jobAt('RUNNING')), throwError(() => new Error('connection dropped'))),
       });
-      expect(await vmRestart.execute(ctx, { id: 4 })).toMatchObject({
+      expect(await vmRestart.execute(ctx, { vm: 4 })).toMatchObject({
         job_id: 77,
         ended: false,
         job_state: 'RUNNING',
@@ -432,7 +437,7 @@ describe('vm_restart', () => {
       const { ctx } = jobSystem({
         job: concat(of(jobAt('SUCCESS')), throwError(() => new Error('connection dropped'))),
       });
-      expect(await vmRestart.execute(ctx, { id: 4 })).toMatchObject({
+      expect(await vmRestart.execute(ctx, { vm: 4 })).toMatchObject({
         job_state: 'SUCCESS',
         ended: false,
         succeeded: null,
@@ -444,7 +449,7 @@ describe('vm_restart', () => {
       const { ctx, start } = jobSystem({
         reads: [{ fails: new Error('read refused') }, { rows: [vm()] }],
       });
-      expect(await vmRestart.execute(ctx, { id: 4 })).toMatchObject({
+      expect(await vmRestart.execute(ctx, { vm: 4 })).toMatchObject({
         previous_lookup: 'UNREADABLE',
         previous_read_error: 'read refused',
         changed: null,
@@ -456,7 +461,7 @@ describe('vm_restart', () => {
       const { ctx } = jobSystem({
         reads: [{ rows: [vm()] }, { fails: new Error('connection dropped') }],
       });
-      expect(await vmRestart.execute(ctx, { id: 4 })).toMatchObject({
+      expect(await vmRestart.execute(ctx, { vm: 4 })).toMatchObject({
         resulting_lookup: 'UNREADABLE',
         resulting_read_error: 'connection dropped',
         changed: null,
@@ -466,7 +471,7 @@ describe('vm_restart', () => {
 
     it('reports a read that completed and listed no such machine as NOT_FOUND', async () => {
       const { ctx } = jobSystem({ reads: [{ rows: [] }] });
-      expect(await vmRestart.execute(ctx, { id: 4 })).toMatchObject({
+      expect(await vmRestart.execute(ctx, { vm: 4 })).toMatchObject({
         previous_lookup: 'NOT_FOUND',
         resulting_lookup: 'NOT_FOUND',
         changed: null,
@@ -475,7 +480,7 @@ describe('vm_restart', () => {
 
     it('rejects arguments it cannot read before making any call', async () => {
       const { ctx, start } = jobSystem();
-      await expect(vmRestart.execute(ctx, { id: 'four' })).rejects.toThrow('"id" is required');
+      await expect(vmRestart.execute(ctx, { vm: 'four' })).rejects.toThrow('"vm" is required');
       expect(start).not.toHaveBeenCalled();
     });
   });

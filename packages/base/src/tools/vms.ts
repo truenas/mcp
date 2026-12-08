@@ -26,7 +26,6 @@ import {
   textOrNull,
   WATCH_ERROR_GUIDANCE,
   watchJob,
-  requiredId,
 } from '@/tools/common';
 import { readVmMemoryFit, vmMemoryFitSentence } from '@/tools/vm-memory';
 
@@ -862,17 +861,27 @@ const VM_IDS_FROM =
   'the ids these tools take come from `vms_list`, from an entry whose `source` is `vm`';
 
 /**
- * Strict integer: `"4"` or `4.5` names no VM. The message names the string ids
- * a caller might pass instead: a legacy incus VM's and a container's.
+ * The `vm` argument, with `id`, its former name, accepted as a deprecated alias
+ * for one release. Strict integer: `"4"` or `4.5` names no VM. The
+ * message names the string ids a caller might pass instead: a legacy incus
+ * VM's and a container's.
  */
 function parseVmId(args: Record<string, unknown>): number {
-  return requiredId(
-    args['id'],
-    ' — the numeric `id` `vms_list` reports for an entry whose `source` is `vm`. An entry whose ' +
-      '`source` is `virt_instance` carries a STRING id and is a legacy incus VM, which these ' +
-      'tools cannot reach at all, and a container is powered by `container_start`, ' +
-      '`container_stop` and `container_restart`.',
-  );
+  const vm = args['vm'] ?? null;
+  const alias = args['id'] ?? null;
+  if (vm !== null && alias !== null) {
+    throw new Error('"id" is the deprecated name of "vm"; pass the machine\'s id as "vm" alone');
+  }
+  const raw = vm ?? alias;
+  if (typeof raw !== 'number' || !Number.isInteger(raw)) {
+    throw new Error(
+      '"vm" is required and must be a whole number — the numeric `id` `vms_list` reports for an entry ' +
+        'whose `source` is `vm`. An entry whose `source` is `virt_instance` carries a STRING id and is a ' +
+        'legacy incus VM, which these tools cannot reach at all, and a container is powered by ' +
+        '`container_start`, `container_stop` and `container_restart`.',
+    );
+  }
+  return raw;
 }
 
 interface VmPowerReading {
@@ -1107,7 +1116,7 @@ export const vmStart: MutatingTool = {
     'Powers on one virtual machine on a TrueNAS system. Two-phase: called ' +
     'without a confirmation_token it returns a plan for user approval; called ' +
     'with one it starts the VM. ONLY THE LIBVIRT-BACKED VMs CAN BE ' +
-    'STARTED HERE — the ones `vms_list` reports with `source` `vm`. `id` is ' +
+    'STARTED HERE — the ones `vms_list` reports with `source` `vm`. `vm` is ' +
     "that entry's numeric `id` on the system being targeted; AN ENTRY WHOSE " +
     '`source` IS `virt_instance` HAS A STRING id AND IS A DIFFERENT STACK THIS ' +
     'TOOL CANNOT REACH, and passing one is an error saying so. PLANNING ' +
@@ -1164,7 +1173,7 @@ export const vmStart: MutatingTool = {
   inputSchema: {
     type: 'object',
     properties: {
-      id: {
+      vm: {
         type: 'integer',
         description:
           "The virtual machine's numeric `id` as `vms_list` reports it for an " +
@@ -1179,7 +1188,7 @@ export const vmStart: MutatingTool = {
           'This is not a retry flag. Default false.',
       },
     },
-    required: ['id'],
+    required: ['vm'],
   },
   requiredRole: Role.Full,
   mutating: true,
@@ -1188,7 +1197,7 @@ export const vmStart: MutatingTool = {
   singleSystem: true,
   normalizeArgs(rawArgs) {
     const args = parseVmStartArgs(rawArgs);
-    return { id: args.id, overcommit: args.overcommit };
+    return { vm: args.id, overcommit: args.overcommit };
   },
   async plan(ctx, rawArgs): Promise<PlanStep[]> {
     const args = parseVmStartArgs(rawArgs);
@@ -1314,7 +1323,7 @@ export const vmStop: MutatingTool = {
     'got. Two-phase: called without a confirmation_token it returns a plan for ' +
     'user approval; called with one it starts the stop. ONLY THE ' +
     'LIBVIRT-BACKED VMs CAN BE STOPPED HERE — the ones `vms_list` reports with ' +
-    "`source` `vm`. `id` is that entry's numeric `id` on the system being " +
+    "`source` `vm`. `vm` is that entry's numeric `id` on the system being " +
     'targeted; AN ENTRY WHOSE `source` IS `virt_instance` HAS A STRING id AND ' +
     'IS A DIFFERENT STACK THIS TOOL CANNOT REACH. PLANNING AGAINST AN id NO ' +
     'VIRTUAL MACHINE HAS FAILS naming that id. WHICH OF TWO SHUTDOWN PATHS ' +
@@ -1395,7 +1404,7 @@ export const vmStop: MutatingTool = {
   inputSchema: {
     type: 'object',
     properties: {
-      id: {
+      vm: {
         type: 'integer',
         description:
           "The virtual machine's numeric `id` as `vms_list` reports it for an " +
@@ -1418,7 +1427,7 @@ export const vmStop: MutatingTool = {
           'destroys it at once. Default false.',
       },
     },
-    required: ['id'],
+    required: ['vm'],
   },
   requiredRole: Role.Full,
   mutating: true,
@@ -1429,7 +1438,7 @@ export const vmStop: MutatingTool = {
   singleSystem: true,
   normalizeArgs(rawArgs) {
     const args = parseVmStopArgs(rawArgs);
-    return { id: args.id, force: args.force, force_after_timeout: args.forceAfterTimeout };
+    return { vm: args.id, force: args.force, force_after_timeout: args.forceAfterTimeout };
   },
   async plan(ctx, rawArgs): Promise<PlanStep[]> {
     const args = parseVmStopArgs(rawArgs);
@@ -1509,7 +1518,7 @@ export const vmRestart: MutatingTool = {
     'starting it again — and reports how far it got. Two-phase: called ' +
     'without a confirmation_token it returns a plan for user approval; called ' +
     'with one it starts the restart. ONLY THE LIBVIRT-BACKED VMs CAN BE ' +
-    'RESTARTED HERE — the ones `vms_list` reports with `source` `vm`. `id` is ' +
+    'RESTARTED HERE — the ones `vms_list` reports with `source` `vm`. `vm` is ' +
     "that entry's numeric `id` on the system being targeted; AN ENTRY WHOSE " +
     '`source` IS `virt_instance` HAS A STRING id AND IS A DIFFERENT STACK THIS ' +
     'TOOL CANNOT REACH. It takes no other argument. PLANNING AGAINST AN id NO ' +
@@ -1599,14 +1608,14 @@ export const vmRestart: MutatingTool = {
   inputSchema: {
     type: 'object',
     properties: {
-      id: {
+      vm: {
         type: 'integer',
         description:
           "The virtual machine's numeric `id` as `vms_list` reports it for an " +
           'entry whose `source` is `vm`, on the system being targeted.',
       },
     },
-    required: ['id'],
+    required: ['vm'],
   },
   requiredRole: Role.Full,
   mutating: true,
@@ -1615,7 +1624,7 @@ export const vmRestart: MutatingTool = {
   // An id means a different VM on every system.
   singleSystem: true,
   normalizeArgs(rawArgs) {
-    return { id: parseVmId(rawArgs) };
+    return { vm: parseVmId(rawArgs) };
   },
   async plan(ctx, rawArgs): Promise<PlanStep[]> {
     const id = parseVmId(rawArgs);
@@ -1995,7 +2004,7 @@ export const vmClone: MutatingTool = {
     'Two-phase: called without a confirmation_token it returns a plan for user ' +
     'approval; called with one it makes the copy. ONLY THE ' +
     'LIBVIRT-BACKED VMs CAN BE CLONED HERE — the ones `vms_list` reports with ' +
-    "`source` `vm`. `id` is that entry's numeric `id` on the system being " +
+    "`source` `vm`. `vm` is that entry's numeric `id` on the system being " +
     'targeted, AND IT NAMES THE MACHINE THAT IS COPIED, which this tool does ' +
     'not change; AN ENTRY WHOSE `source` IS `virt_instance` HAS A STRING id AND ' +
     'IS A DIFFERENT STACK THIS TOOL CANNOT REACH, and passing one is an error ' +
@@ -2057,7 +2066,7 @@ export const vmClone: MutatingTool = {
   inputSchema: {
     type: 'object',
     properties: {
-      id: {
+      vm: {
         type: 'integer',
         description:
           "The virtual machine to copy, by its numeric `id` as `vms_list` " +
@@ -2073,7 +2082,7 @@ export const vmClone: MutatingTool = {
           '`clone_name` in the result is the name it actually got.',
       },
     },
-    required: ['id'],
+    required: ['vm'],
   },
   requiredRole: Role.Full,
   mutating: true,
@@ -2083,7 +2092,7 @@ export const vmClone: MutatingTool = {
   singleSystem: true,
   normalizeArgs(rawArgs) {
     const args = parseVmCloneArgs(rawArgs);
-    return { id: args.id, name: args.name };
+    return { vm: args.id, name: args.name };
   },
   async plan(ctx, rawArgs): Promise<PlanStep[]> {
     const args = parseVmCloneArgs(rawArgs);
@@ -3147,7 +3156,7 @@ function optionalCountArg(args: Record<string, unknown>, key: string): number | 
   return value;
 }
 
-const VM_UPDATE_ARGS: readonly string[] = ['id', ...VM_CPU_FIELDS, 'memory', 'autostart', ...RESERVED_ARGS];
+const VM_UPDATE_ARGS: readonly string[] = ['vm', 'id', ...VM_CPU_FIELDS, 'memory', 'autostart', ...RESERVED_ARGS];
 
 /** Any other key is refused by allowlist, so none is silently dropped. */
 function parseVmUpdateArgs(args: Record<string, unknown>): VmUpdateArgs {
@@ -3380,7 +3389,7 @@ export const vmUpdate: MutatingTool = {
     "Changes one virtual machine's vCPU allocation, memory or autostart on a TrueNAS system. Two-phase: " +
     'called without a confirmation_token it returns a plan for user approval; called with one it sends the ' +
     'change. ONLY THE LIBVIRT-BACKED VMs CAN BE CHANGED HERE — the ones `vms_list` reports with `source` ' +
-    "`vm`; `id` is that entry's numeric `id`. At least one of `vcpus`, `cores`, `threads`, `memory` and " +
+    "`vm`; `vm` is that entry's numeric `id`. At least one of `vcpus`, `cores`, `threads`, `memory` and " +
     '`autostart` is required, and ONLY THE FIELDS NAMED ARE SENT; every other field stays as it is. `vcpus`, ' +
     '`cores` and `threads` are virtual sockets, cores per socket and threads per core, as `vm_create` takes ' +
     'them, and the machine sees their product — so `vcpus` alone is NOT the total `vms_list` reports, and the ' +
@@ -3394,14 +3403,14 @@ export const vmUpdate: MutatingTool = {
     'an id no machine on the `vm` stack has, for a `memory` below the memory floor (`min_memory`) the machine ' +
     'has, and for a machine pinned to host CPUs whose count the new vCPU total would not match, since the ' +
     'middleware refuses both; those checks are made only where the values were read, and only when the plan ' +
-    'is made. Any argument other than `id` and those five is refused, including the name, description, ' +
+    'is made. Any argument other than `vm` and those five is refused, including the name, description, ' +
     'memory floor, CPU mode and pinning, bootloader and secure boot. `destructiveness` is `reversible`: the same call with the earlier values puts them ' +
     'back.',
   resultGuidance: VM_UPDATE_GUIDANCE,
   inputSchema: {
     type: 'object',
     properties: {
-      id: {
+      vm: {
         type: 'integer',
         description:
           "The virtual machine's numeric `id` as `vms_list` reports it for an entry whose `source` is `vm`, on " +
@@ -3420,7 +3429,7 @@ export const vmUpdate: MutatingTool = {
         description: 'Optional; whether the machine is started when the system boots.',
       },
     },
-    required: ['id'],
+    required: ['vm'],
   },
   requiredRole: Role.Full,
   mutating: true,
@@ -3428,7 +3437,8 @@ export const vmUpdate: MutatingTool = {
   // An id means a different VM on every system.
   singleSystem: true,
   normalizeArgs(rawArgs) {
-    return { ...parseVmUpdateArgs(rawArgs) };
+    const { id, ...fields } = parseVmUpdateArgs(rawArgs);
+    return { vm: id, ...fields };
   },
   async plan(ctx, rawArgs): Promise<PlanStep[]> {
     const args = parseVmUpdateArgs(rawArgs);
