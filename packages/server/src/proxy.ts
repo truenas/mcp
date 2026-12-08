@@ -82,8 +82,8 @@ export function usesEnvProxy(): boolean {
 
 /**
  * Whether NO_PROXY sends `hostname` (bracketed where IPv6) and `port` direct,
- * as the `EnvHttpProxyAgent` of undici 7, Node's own included, decides it: an
- * entry covers its subdomains too, with or without a leading `.` or `*.`.
+ * as undici's `EnvHttpProxyAgent` decides it: an entry covers its subdomains
+ * too, with or without a leading `.` or `*.`.
  */
 export function bypassesProxy(hostname: string, port: number): boolean {
   const value = process.env['no_proxy'] ?? process.env['NO_PROXY'] ?? '';

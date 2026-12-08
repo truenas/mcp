@@ -159,7 +159,7 @@ describe('bypassesProxy', () => {
     ['.0.0.1', true],
     ['*.0.0.1', true],
     ['27.0.0.1', false],
-  ])('decides NO_PROXY=%s as the EnvHttpProxyAgent of the undici Node bundles does', async (entry, direct) => {
+  ])('decides NO_PROXY=%s as undici EnvHttpProxyAgent does', async (entry, direct) => {
     const connectProxy = await startConnectProxy();
     const tls = await startTlsServer('a');
     const unchecked = { rejectUnauthorized: false };
