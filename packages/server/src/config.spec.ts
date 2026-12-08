@@ -329,6 +329,13 @@ describe('configRoleMapper and listingRole', () => {
     expect(listingRole(two({}, true))).toBe(Role.Full);
   });
 
+  it('makes a read-only system added after it was built read-only, as new_nas adds one', async () => {
+    const config: ServerConfig = { systems: [] };
+    const mapper = configRoleMapper(config);
+    config.systems.push({ name: 'c', hostnames: ['c'], username: 'u', apiKey: 'k', readOnly: true });
+    expect(await mapper.roleFor('c')).toBe(Role.ReadOnly);
+  });
+
   it('lists for ReadOnly when every system is read-only on its own', () => {
     const config = two({}, true);
     config.systems[0].readOnly = true;
