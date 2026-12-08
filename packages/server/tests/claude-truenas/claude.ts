@@ -97,25 +97,29 @@ export interface ClaudeSession {
   tui: Tui;
   tracePath: string;
   auditPath: string;
+  configPath: string;
   startedAt: number;
   /** The call the model made, which the server planned and asks about. */
   call: ToolCall;
   /** The elicitation's message: the plan as the person is shown it. */
   plan: string;
+  /** The elicitation's params: a URL-mode one's `url` is the page it asks the person to open. */
+  elicitation: Record<string, unknown>;
 }
 
 /**
- * Starts Claude Code on `dir` with only `tools` allowed, types `prompt`, and
- * waits for the server to ask for approval of the call the prompt names.
+ * Starts Claude Code on `dir` with only `tools` allowed and the server's
+ * config from `writeServerConfig`, types `prompt`, and waits for the server's
+ * first elicitation in the call the prompt names.
  */
-export async function askClaude(options: {
+async function startClaude(options: {
   dir: string;
-  target: TrueNasTarget;
+  writeServerConfig: (configPath: string, auditPath: string) => void;
   tools: string[];
   prompt: string;
   onSpawn: (pty: IPty) => void;
 }): Promise<ClaudeSession> {
-  const { dir, target } = options;
+  const { dir } = options;
   const configPath = join(dir, 'config.json');
   const fixture: FixturePaths = {
     mcpConfigPath: join(dir, 'mcp.json'),
@@ -123,7 +127,7 @@ export async function askClaude(options: {
     auditPath: join(dir, 'audit.jsonl'),
     serverCommand: '',
   };
-  writeConfig(configPath, target, fixture.auditPath);
+  options.writeServerConfig(configPath, fixture.auditPath);
   const args = [distCli, '--config', configPath, '--trace', fixture.tracePath];
   writeFileSync(
     fixture.mcpConfigPath,
@@ -141,14 +145,42 @@ export async function askClaude(options: {
   const elicited = (): boolean =>
     readTrace(fixture.tracePath).some((f) => f.dir === 'send' && f.message.method === 'elicitation/create');
   await until(elicited, TO_PLAN_MS);
-  expect(elicited(), `the server never asked for approval\n${tui.screenText()}`).toBe(true);
+  expect(elicited(), `the server never asked the person anything\n${tui.screenText()}`).toBe(true);
   const frames = readTrace(fixture.tracePath);
   const call = callBeforeElicitation(frames);
   expect(call, 'the trace has no tools/call before the elicitation').toBeDefined();
-  const elicit = frames.find((f) => f.dir === 'send' && f.message.method === 'elicitation/create');
-  const plan = String(elicit?.message.params?.['message'] ?? '');
-  expect(plan).toContain(`Target systems: ${SYSTEM}`);
-  return { tui, tracePath: fixture.tracePath, auditPath: fixture.auditPath, startedAt, call: call as ToolCall, plan };
+  const elicitation = frames.find((f) => f.dir === 'send' && f.message.method === 'elicitation/create')?.message
+    .params ?? {};
+  return {
+    tui,
+    tracePath: fixture.tracePath,
+    auditPath: fixture.auditPath,
+    configPath,
+    startedAt,
+    call: call as ToolCall,
+    plan: String(elicitation['message'] ?? ''),
+    elicitation,
+  };
+}
+
+/**
+ * Starts Claude Code with the tier-4 system as the config's one system, and
+ * waits for the server to ask for approval of the call `prompt` names.
+ */
+export async function askClaude(options: {
+  dir: string;
+  target: TrueNasTarget;
+  tools: string[];
+  prompt: string;
+  onSpawn: (pty: IPty) => void;
+}): Promise<ClaudeSession> {
+  const { target, ...rest } = options;
+  const session = await startClaude({
+    ...rest,
+    writeServerConfig: (configPath, auditPath) => writeConfig(configPath, target, auditPath),
+  });
+  expect(session.plan).toContain(`Target systems: ${SYSTEM}`);
+  return session;
 }
 
 /**
@@ -215,11 +247,53 @@ export async function answer(
 }
 
 /**
+ * Claude Code's URL prompt, titled `MCP server “truenas” wants to open a URL`.
+ * Its buttons read `Accept  Decline`, or `Open in browser  I'm done, continue
+ * Decline` where it has the person say when the page is done; `❯` marks the
+ * focused one. Right moves the focus on, wrapping, in both.
+ */
+const URL_PROMPT = /wants to open a URL/;
+const URL_BUTTONS = /(?:Accept|I'm done, continue) +(?:❯ )?Decline/;
+const URL_ACCEPT_FOCUSED = /❯ (?:Accept|I'm done, continue) +Decline/;
+const RIGHT = '\x1b[C';
+
+/**
+ * Waits for the URL prompt of the session's elicitation and accepts it, as a
+ * person would before opening the page, and checks that Claude Code answered
+ * `accept`. Claude Code may also try to open a browser, which a runner lacks.
+ */
+export async function acceptUrl(session: ClaudeSession): Promise<void> {
+  const { tui } = session;
+  const shown = (): boolean => URL_PROMPT.test(tui.screenText());
+  await until(shown, 120_000);
+  expect(shown(), `Claude Code never showed its URL prompt\n${tui.screenText()}`).toBe(true);
+  const focused = (): boolean => {
+    const rows = tui.screenText().split('\n').filter((line) => URL_BUTTONS.test(line));
+    return URL_ACCEPT_FOCUSED.test(rows[rows.length - 1] ?? '');
+  };
+  const replied = (): boolean => elicitationAnswers(readTrace(session.tracePath)).length > 0;
+  for (let attempt = 0; attempt < KEY_ATTEMPTS && !replied(); attempt++) {
+    // Up to two moves: from Decline, Right may pass Open in browser first.
+    for (let move = 0; move < 2 && !focused(); move++) {
+      await press(tui.pty, [RIGHT]);
+      await until(focused, KEY_RETRY_MS);
+    }
+    await press(tui.pty, ['\r']);
+    await until(replied, KEY_RETRY_MS);
+  }
+  expect(elicitationAnswers(readTrace(session.tracePath)), tui.screenText()).toEqual(['accept']);
+}
+
+/**
  * Registers, in the calling describe, a fresh directory for each test's
  * session and the end of that session after it. `ask` starts one with the
- * tier-4 system as its one target (`askClaude`).
+ * tier-4 system as its one target (`askClaude`); `start` starts one with
+ * `config` as the server's config file, written mode 0600.
  */
-export function useClaude(): { ask(tools: string[], prompt: string): Promise<ClaudeSession> } {
+export function useClaude(): {
+  ask(tools: string[], prompt: string): Promise<ClaudeSession>;
+  start(tools: string[], prompt: string, config: Record<string, unknown>): Promise<ClaudeSession>;
+} {
   let dir: string | undefined;
   let child: IPty | undefined;
   beforeEach(() => {
@@ -232,21 +306,24 @@ export function useClaude(): { ask(tools: string[], prompt: string): Promise<Cla
       rmSync(dir, { recursive: true, force: true });
     }
   });
+  const onSpawn = (pty: IPty): void => {
+    child = pty;
+  };
   return {
     ask(tools, prompt) {
       const read = readTarget();
       if (!('target' in read) || dir === undefined) {
         throw new Error('unreachable: the describe skips without a target, and beforeEach made the directory');
       }
-      return askClaude({
-        dir,
-        target: read.target,
-        tools,
-        prompt,
-        onSpawn: (pty) => {
-          child = pty;
-        },
-      });
+      return askClaude({ dir, target: read.target, tools, prompt, onSpawn });
+    },
+    start(tools, prompt, config) {
+      if (dir === undefined) {
+        throw new Error('unreachable: beforeEach made the directory');
+      }
+      const writeServerConfig = (configPath: string): void =>
+        writeFileSync(configPath, JSON.stringify(config), { mode: 0o600 });
+      return startClaude({ dir, writeServerConfig, tools, prompt, onSpawn });
     },
   };
 }
@@ -258,7 +335,7 @@ const projects = join(process.env['CLAUDE_CONFIG_DIR'] ?? join(homedir(), '.clau
  * `projects/` written since the session started, by a session run in the
  * session's directory. Empty where there is none yet.
  */
-function transcriptOf(session: ClaudeSession): Record<string, unknown>[] {
+function transcriptFiles(session: ClaudeSession): string[] {
   const cwd = `"cwd":${JSON.stringify(session.tui.cwd)}`;
   const files = existsSync(projects)
     ? readdirSync(projects, { recursive: true, encoding: 'utf8' })
@@ -266,10 +343,33 @@ function transcriptOf(session: ClaudeSession): Record<string, unknown>[] {
         .map((name) => join(projects, name))
         .filter((path) => statSync(path).mtimeMs >= session.startedAt)
     : [];
-  return files
-    .map((path) => readFileSync(path, 'utf8'))
-    .filter((text) => text.includes(cwd))
-    .flatMap(parseTranscript);
+  return files.map((path) => readFileSync(path, 'utf8')).filter((text) => text.includes(cwd));
+}
+
+function transcriptOf(session: ClaudeSession): Record<string, unknown>[] {
+  return transcriptFiles(session).flatMap(parseTranscript);
+}
+
+/**
+ * Waits for the session's transcript to hold `text`, which a tool's answer
+ * puts there, so a transcript not yet written cannot pass a check for what it
+ * lacks. Returns the transcript's raw text.
+ */
+export async function transcriptHolding(session: ClaudeSession, text: string): Promise<string> {
+  const raw = (): string => transcriptFiles(session).join('\n');
+  await until(() => raw().includes(text), 60_000);
+  expect(raw().includes(text), `no transcript under ${projects} from ${session.tui.cwd} holds: ${text}`).toBe(true);
+  return raw();
+}
+
+/** Prints the session's time and tokens, and what they cost at Haiku's list prices, which is how a run records them. */
+export function recordUsage(session: ClaudeSession, title: string): void {
+  const usage = usageOf(transcriptOf(session));
+  const seconds = Math.round((Date.now() - session.startedAt) / 1000);
+  console.log(
+    `tier 5: ${title}: ${seconds}s; tokens in ${usage.input}, out ${usage.output}, cache write ` +
+      `${usage.cacheWrite}, cache read ${usage.cacheRead}; about $${haikuCost(usage).toFixed(4)} at Haiku 4.5 prices`,
+  );
 }
 
 /**
@@ -293,12 +393,6 @@ export async function expectNoTokenAndRecord(session: ClaudeSession, title: stri
     holdsAnswer(),
     `no transcript under ${projects} from ${session.tui.cwd} holds the call's answer: ${firstLine}`,
   ).toBe(true);
-  const entries = transcriptOf(session);
-  expect(firstTokenLeak(userContent(entries))).toBeNull();
-  const usage = usageOf(entries);
-  const seconds = Math.round((Date.now() - session.startedAt) / 1000);
-  console.log(
-    `tier 5: ${title}: ${seconds}s; tokens in ${usage.input}, out ${usage.output}, cache write ` +
-      `${usage.cacheWrite}, cache read ${usage.cacheRead}; about $${haikuCost(usage).toFixed(4)} at Haiku 4.5 prices`,
-  );
+  expect(firstTokenLeak(userContent(transcriptOf(session)))).toBeNull();
+  recordUsage(session, title);
 }
