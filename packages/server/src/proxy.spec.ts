@@ -1,6 +1,6 @@
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { getGlobalDispatcher, ProxyAgent, setGlobalDispatcher } from 'undici';
+import { EnvHttpProxyAgent, getGlobalDispatcher, ProxyAgent, setGlobalDispatcher } from 'undici';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   bypassesProxy,
@@ -11,6 +11,7 @@ import {
   socksProxyOf,
   type SocksInstall,
 } from '@/proxy';
+import { startConnectProxy } from '../tests/helpers/connect-proxy';
 import { startSocksProxy, type SocksServer } from '../tests/helpers/socks-proxy';
 import { startTlsServer, type TlsServer } from '../tests/helpers/tls-server';
 
@@ -149,6 +150,30 @@ describe('bypassesProxy', () => {
     expect(bypassesProxy('10.0.0.5', 443)).toBe(false);
     expect(bypassesProxy('[::1]', 443)).toBe(true);
     expect(bypassesProxy('ignored.invalid', 443)).toBe(false);
+  });
+
+  // An address stands in for a name, whose subdomains a spec cannot resolve.
+  it.each([
+    ['127.0.0.1', true],
+    ['0.0.1', true],
+    ['.0.0.1', true],
+    ['*.0.0.1', true],
+    ['27.0.0.1', false],
+  ])('decides NO_PROXY=%s as the EnvHttpProxyAgent of the undici Node bundles does', async (entry, direct) => {
+    const connectProxy = await startConnectProxy();
+    const tls = await startTlsServer('a');
+    const unchecked = { rejectUnauthorized: false };
+    const agent = new EnvHttpProxyAgent({ httpsProxy: connectProxy.url, connect: unchecked, requestTls: unchecked });
+    try {
+      vi.stubEnv('NO_PROXY', entry);
+      await (await agent.request({ origin: `https://${tls.host}`, path: '/', method: 'GET' })).body.dump();
+      expect(connectProxy.tunnels.length === 0).toBe(direct);
+      expect(bypassesProxy('127.0.0.1', Number(tls.host.split(':')[1]))).toBe(direct);
+    } finally {
+      await agent.destroy();
+      await tls.close();
+      await connectProxy.close();
+    }
   });
 });
 
