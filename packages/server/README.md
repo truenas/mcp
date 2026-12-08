@@ -176,7 +176,7 @@ with `--config` / `TRUENAS_MCP_CONFIG`):
   set it on each system that needs it instead. Any other value never had an
   effect, so only the line needs deleting.
 - `readOnly` (optional, top level or on a system; `init` asks about the top
-  level): offer no tool that changes anything. At the top level, or on every
+  level, `new_nas` about the system it adds): offer no tool that changes anything. At the top level, or on every
   system, mutating tools are left out of the tool list and refused if called.
   On some systems only, mutating tools stay listed for the others, and a call
   aimed at a read-only system is refused before anything is planned.
@@ -262,7 +262,12 @@ who types it, decides which:
 
 The `new_nas` tool adds a system to the running server and appends it to the
 config file, so the model can offer to onboard a NAS you mention. Your MCP
-host opens a page that truenas-mcp serves on `127.0.0.1`, and on it you answer
+host opens a page that truenas-mcp serves on `127.0.0.1`. It first asks
+whether the system is read-only, which writes `readOnly: true` on its entry,
+and says that the key still carries every permission of its user, so for
+least privilege you log in as a less-privileged user or paste such a user's
+key, and that a config file other users or agent sessions can read should
+name a variable for the key rather than hold it. Then you answer
 the same questions `init` asks for one system: its name and host, whether to
 pin its certificate, whether the config holds the key or names a variable for
 it, and either a username and password (and two-factor code) for a new API
@@ -271,7 +276,9 @@ your browser to the server only, never through the model. A system whose
 certificate is neither trusted nor pinned is refused. Once the key is
 verified, the system is connected, written into the config file (every other
 entry kept, mode 600) and usable straight away. If a step after the key was
-created fails, the key is deleted again.
+created fails, the key is deleted again. The tool's result tells the model
+whether the system is read-only, and if not, that `readOnly` on its entry or
+a `tools` list limits it after a restart.
 
 `new_nas` needs a host that supports URL-mode elicitation; with any other it
 refuses, saying so, and the system has to go into the config file with

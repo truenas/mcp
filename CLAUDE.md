@@ -279,7 +279,8 @@ Inspector), `test:hosts` and `test:claude-truenas`.
   for its specs, since Node ships no server.
 - **What the server offers comes from the config.** `readOnly` (top level or
   per system) becomes each system's role through `configRoleMapper`, which the
-  executor enforces, and `listingRole` lists for `ReadOnly` only when every
+  executor enforces and which reads `systems` on each call, so it covers a
+  system `new_nas` adds; `listingRole`, fixed at startup, lists for `ReadOnly` only when every
   system is read-only or the top-level `readOnly` is set. `systems` may be
   empty, so a first system can be added with `new_nas`; until one is,
   `createServer` answers every catalog tool that none is configured
@@ -307,8 +308,8 @@ Inspector), `test:hosts` and `test:claude-truenas`.
   or printing the password, and deleting the key again when the config is
   not written. Every file the server writes (the config from `init` and
   `new_nas`, the audit log, the trace) is created mode `0600`.
-- **`new_nas` adds a system at runtime** (`new-nas.ts`): enrollment's
-  questions, asked on a page served on `127.0.0.1` at a random path
+- **`new_nas` adds a system at runtime** (`new-nas.ts`): whether it is
+  read-only, then enrollment's questions, asked on a page served on `127.0.0.1` at a random path
   (`web-prompt.ts`) that the host opens through URL-mode elicitation, so no
   credential is a tool argument, a form field or a result. It takes no
   confirmation token: the user's answers on the page are the approval, and
