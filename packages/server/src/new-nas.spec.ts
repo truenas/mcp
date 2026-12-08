@@ -13,6 +13,7 @@ import {
 import type { TrueNasApiClient } from '@truenas/api-client';
 import {
   ConfirmationService,
+  Role,
   SystemRegistry,
   ToolCatalog,
   ToolExecutor,
@@ -25,7 +26,7 @@ import { getGlobalDispatcher, setGlobalDispatcher } from 'undici';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { walk, type Answer, type PageView } from '../tests/helpers/web-page';
 import type { CertificateReader, PresentedCertificate } from '@/certificate';
-import { parseConfig } from '@/config';
+import { configRoleMapper, parseConfig } from '@/config';
 import { newNasTool, type NewNasDeps } from '@/new-nas';
 import type { PasswordSession, SessionOpener } from '@/password-session';
 import { createServer } from '@/server';
@@ -170,10 +171,12 @@ async function setup(options: Setup = {}) {
   return { callTool, registry, config, session, open, factory, call, audit, completed, elicited, client };
 }
 
+const WRITABLE: Answer = [/Make this system read-only\?/, 'no'];
+
 // Trusted certificate, the suggested name and host, the key in the config
 // file, the password path.
 const LOGIN: Answer[] = [
-  [/Name/, ''],
+  WRITABLE, [/Name/, ''],
   [/Host/, ''],
   [/Choice/, '1'],
   [/Choice/, '1'],
@@ -213,7 +216,11 @@ describe('new_nas', () => {
       expect(statSync(path).mode & 0o777).toBe(0o600);
     }
     expect(page?.html).toContain('carries every permission');
+    expect(page?.html).toContain('For least privilege, log in below as a user with fewer rights');
+    expect(page?.html).toContain('keep the key in an environment variable rather than in the file');
     expect(page?.html).toContain('✓ Added "nas2"');
+    expect(text).toContain('Every tool is offered for it, including those that change it');
+    expect(text).toContain('"readOnly": true on its entry');
     expect(page?.html).not.toContain(PASSWORD);
     expect(completed).toHaveLength(1);
     expect(audit).toEqual([
@@ -235,9 +242,33 @@ describe('new_nas', () => {
     expect(session.create).toHaveBeenCalledWith(KEY_NAME, 'bob');
   });
 
+  it('adds a system read-only when the user asks, saving and enforcing it', async () => {
+    const { callTool, config } = await setup({
+      answers: [[/Make this system read-only\?/, 'yes'], ...LOGIN.slice(1), CREATE],
+    });
+    // Built before the system is added, as run.ts builds the executor's.
+    const mapper = configRoleMapper(config);
+    const { result, text } = await callTool();
+    expect(result.isError).toBeUndefined();
+    expect(text).toContain('It is read-only: every tool that would change it is refused.');
+    expect(text).not.toContain('"readOnly": true on its entry');
+    expect(onDisk().systems[1]).toEqual({ name: 'nas2', host: 'nas2.local', username: 'bob', apiKey: NEW_KEY, readOnly: true });
+    expect(config.systems[1]).toMatchObject({ name: 'nas2', readOnly: true });
+    expect(await mapper.roleFor('nas2')).toBe(Role.ReadOnly);
+    expect(parseConfig(readFileSync(path, 'utf8'), path).systems[1]?.readOnly).toBe(true);
+  });
+
+  it('says the config\'s "tools" bounds what an added system is offered', async () => {
+    writeFileSync(path, JSON.stringify({ ...EXISTING, tools: ['system_info', 'new_nas'] }));
+    const { callTool } = await setup({ answers: [...LOGIN, CREATE] });
+    const { text } = await callTool();
+    expect(text).toContain('Every tool the top-level "tools" names is offered for it, including any that change it.');
+    expect(text).not.toContain('Every tool is offered for it');
+  });
+
   it('pins a certificate the user accepts, and keeps the pin', async () => {
     const { callTool } = await setup({
-      answers: [[/Name/, ''], [/Host/, ''], [/Pin this certificate/, 'yes'], [/Choice/, '1'], [/Choice/, '1'], [/Username/, ''], [/Password/, PASSWORD], CREATE],
+      answers: [WRITABLE, [/Name/, ''], [/Host/, ''], [/Pin this certificate/, 'yes'], [/Choice/, '1'], [/Choice/, '1'], [/Username/, ''], [/Password/, PASSWORD], CREATE],
       deps: { readCertificate: presented(false) },
     });
     const { result, text } = await callTool();
@@ -248,7 +279,7 @@ describe('new_nas', () => {
 
   it('adds a system with a pasted key, which the model never sees', async () => {
     const { callTool, open, factory } = await setup({
-      answers: [[/Name/, 'pasted'], [/Host/, 'a.local, b.local'], [/Choice/, '1'], [/Choice/, '2'], [/Username/, 'alice'], [/API key/, PASTED]],
+      answers: [WRITABLE, [/Name/, 'pasted'], [/Host/, 'a.local, b.local'], [/Choice/, '1'], [/Choice/, '2'], [/Username/, 'alice'], [/API key/, PASTED]],
     });
     const { result, text } = await callTool({});
     expect(result.isError).toBeUndefined();
@@ -267,7 +298,7 @@ describe('new_nas', () => {
   it('names a variable for the key in the config, showing a created key only on the page', async () => {
     const { callTool, registry, config, factory, audit } = await setup({
       answers: [
-        [/Name/, ''], [/Host/, ''], [/Choice/, '2'], [/Environment variable name/, 'NAS2_KEY'], [/Choice/, '1'],
+        WRITABLE, [/Name/, ''], [/Host/, ''], [/Choice/, '2'], [/Environment variable name/, 'NAS2_KEY'], [/Choice/, '1'],
         [/Username/, 'bob'], [/Password/, PASSWORD], CREATE, STORED,
       ],
     });
@@ -292,7 +323,7 @@ describe('new_nas', () => {
     const { factory, call } = fakeFactory();
     const { callTool, registry } = await setup({
       answers: [
-        [/Name/, ''], [/Host/, ''], [/Choice/, '2'], [/Environment variable name/, ''], [/Choice/, '1'],
+        WRITABLE, [/Name/, ''], [/Host/, ''], [/Choice/, '2'], [/Environment variable name/, ''], [/Choice/, '1'],
         [/Username/, 'bob'], [/Password/, PASSWORD], CREATE, [/Have you stored the key/, 'no'],
       ],
       deps: { clientFactory: factory },
@@ -310,7 +341,7 @@ describe('new_nas', () => {
     const { factory, call } = fakeFactory({ 2: () => Promise.reject(new Error('connection refused')) });
     const { callTool } = await setup({
       answers: [
-        [/Name/, ''], [/Host/, ''], [/Choice/, '2'], [/Environment variable name/, ''], [/Choice/, '1'],
+        WRITABLE, [/Name/, ''], [/Host/, ''], [/Choice/, '2'], [/Environment variable name/, ''], [/Choice/, '1'],
         [/Username/, 'bob'], [/Password/, PASSWORD], CREATE, STORED,
       ],
       deps: { clientFactory: factory },
@@ -326,7 +357,7 @@ describe('new_nas', () => {
 
   it('rejects a variable a system added to the config file since startup reads its key from', async () => {
     const { callTool } = await setup({
-      answers: [[/Name/, ''], [/Host/, ''], [/Choice/, '2'], [/Environment variable name/, 'FILED_KEY'], [/Environment variable name/, 'cancel']],
+      answers: [WRITABLE, [/Name/, ''], [/Host/, ''], [/Choice/, '2'], [/Environment variable name/, 'FILED_KEY'], [/Environment variable name/, 'cancel']],
     });
     const config = { ...EXISTING, systems: [...EXISTING.systems, { name: 'filed', host: 'f.local', username: 'a', apiKeyEnv: 'FILED_KEY' }] };
     writeFileSync(path, JSON.stringify(config));
@@ -340,7 +371,7 @@ describe('new_nas', () => {
     const config = { ...EXISTING, systems: [...EXISTING.systems, { name: 'filed', host: 'f.local', username: 'a', apiKey: 'k' }] };
     writeFileSync(path, JSON.stringify(config));
     const { callTool, session } = await setup({
-      answers: [[/Name/, 'old'], [/Name/, 'filed'], [/Name/, 'all'], [/Name/, 'cancel']],
+      answers: [WRITABLE, [/Name/, 'old'], [/Name/, 'filed'], [/Name/, 'all'], [/Name/, 'cancel']],
     });
     const { result, text, page } = await callTool({ name: 'old' });
     expect(result.isError).toBe(true);
@@ -353,8 +384,8 @@ describe('new_nas', () => {
   });
 
   it.each([
-    ['the user declines to pin it', presented(false), [[/Name/, ''], [/Host/, ''], [/Pin this/, 'no']] as Answer[]],
-    ['it cannot be read', (() => Promise.reject(new Error('unreachable'))) as CertificateReader, [[/Name/, ''], [/Host/, '']] as Answer[]],
+    ['the user declines to pin it', presented(false), [WRITABLE, [/Name/, ''], [/Host/, ''], [/Pin this/, 'no']] as Answer[]],
+    ['it cannot be read', (() => Promise.reject(new Error('unreachable'))) as CertificateReader, [WRITABLE, [/Name/, ''], [/Host/, '']] as Answer[]],
   ])('refuses a certificate nothing verifies, when %s, before any credential', async (_case, readCertificate, answers) => {
     const { callTool, open, registry } = await setup({ answers, deps: { readCertificate } });
     const { result, text } = await callTool();
@@ -429,7 +460,7 @@ describe('new_nas', () => {
   it('refuses a pin that conflicts with one the config has, deleting the key', async () => {
     writeFileSync(path, JSON.stringify({ systems: [{ ...EXISTING.systems[0], host: 'nas2.local', tlsFingerprint: OTHER_FINGERPRINT }] }));
     const { callTool, call } = await setup({
-      answers: [[/Name/, ''], [/Host/, ''], [/Pin this/, 'yes'], [/Choice/, '1'], [/Choice/, '1'], [/Username/, ''], [/Password/, PASSWORD], CREATE],
+      answers: [WRITABLE, [/Name/, ''], [/Host/, ''], [/Pin this/, 'yes'], [/Choice/, '1'], [/Choice/, '1'], [/Username/, ''], [/Password/, PASSWORD], CREATE],
       deps: { readCertificate: presented(false) },
     });
     const { text } = await callTool();
@@ -507,7 +538,7 @@ describe('new_nas', () => {
     const pending = client.callTool({ name: 'new_nas', arguments: {} }, undefined, { signal: controller.signal });
     await vi.waitFor(() => expect(elicited).toHaveLength(1));
     const page = await walk(elicited[0]?.url ?? '', [
-      [/Name/, 'nas2'], [/Host/, 'nas2.local'], [/Choice/, '2'], [/Environment variable name/, ''], [/Choice/, '1'],
+      WRITABLE, [/Name/, 'nas2'], [/Host/, 'nas2.local'], [/Choice/, '2'], [/Environment variable name/, ''], [/Choice/, '1'],
       [/Username/, 'bob'], [/Password/, PASSWORD], CREATE,
     ]);
     expect(page.label).toMatch(/Have you stored the key as TRUENAS_NAS2_API_KEY/);
@@ -534,7 +565,7 @@ describe('new_nas', () => {
     const first = callTool();
     await vi.waitFor(() => expect(elicited).toHaveLength(1));
     expect((await callTool()).text).toContain('Another new_nas call is still waiting');
-    await walk(elicited[0]?.url ?? '', [[/Name/, 'cancel']]);
+    await walk(elicited[0]?.url ?? '', [WRITABLE, [/Name/, 'cancel']]);
     expect((await first).text).toContain('Cancelled on the page');
   });
 

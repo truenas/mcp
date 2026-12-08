@@ -424,15 +424,18 @@ function warnIfBroadlyReadable(path: string): void {
   }
 }
 
-/** Read-only where the config or the system's own entry says so; Full otherwise. */
+/**
+ * Read-only where the config or the system's own entry says so; Full
+ * otherwise. Read on each call, since `new_nas` adds systems to `systems`.
+ */
 export function configRoleMapper(config: ServerConfig): RoleMapper {
-  const readOnly = new Set(
-    config.systems
-      .filter((system) => config.readOnly === true || system.readOnly === true)
-      .map((system) => system.name),
-  );
   return {
-    roleFor: (name) => Promise.resolve(readOnly.has(name) ? Role.ReadOnly : Role.Full),
+    roleFor: (name) =>
+      Promise.resolve(
+        config.readOnly === true || config.systems.some((system) => system.name === name && system.readOnly === true)
+          ? Role.ReadOnly
+          : Role.Full,
+      ),
   };
 }
 

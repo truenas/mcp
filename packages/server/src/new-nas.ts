@@ -114,6 +114,7 @@ function specOf({ entry, apiKey }: Enrolled): ConfiguredSystem {
     apiKey,
     ...(entry.apiKeyEnv !== undefined ? { apiKeyEnv: entry.apiKeyEnv } : {}),
     ...(entry.tlsFingerprint !== undefined ? { tlsFingerprint: entry.tlsFingerprint } : {}),
+    ...(entry.readOnly === true ? { readOnly: true } : {}),
   };
 }
 
@@ -180,10 +181,37 @@ function summary(enrolled: Enrolled, deps: NewNasDeps): string {
       ? ''
       : ` The config file names the environment variable ${entry.apiKeyEnv} for its key rather than ` +
         "holding it, so the server's environment must set it before the server next starts.";
+  // Mutating tools are listed: createServer offers new_nas only where it lists for Full.
+  const offered =
+    deps.config.tools === undefined
+      ? ' Every tool is offered for it, including those that change it. To limit that, set'
+      : ' Every tool the top-level "tools" names is offered for it, including any that change it. ' +
+        'To limit that, set';
+  const tools =
+    entry.readOnly === true || deps.config.readOnly === true
+      ? ' It is read-only: every tool that would change it is refused.'
+      : `${offered} "readOnly": true on its entry in the config file, or list the only tools to ` +
+        'offer in the top-level "tools", and restart the server.';
   return (
     `Added "${entry.name}" (${hosts}) with ${certificate} and ${key}. It is connected now, ` +
-    `and saved to ${deps.configPath}; address it as "${entry.name}" in "systems".${keyEnv}`
+    `and saved to ${deps.configPath}; address it as "${entry.name}" in "systems".${keyEnv}${tools}`
   );
+}
+
+/**
+ * Asks whether the system is read-only, first, beside what limits the key
+ * itself and where to keep it, which the questions after this one decide.
+ */
+async function askReadOnly(prompt: WebPrompt): Promise<boolean> {
+  prompt.write(
+    '  Read-only mode refuses every tool that would change this system.\n' +
+      '  Whatever truenas-mcp offers, the API key carries every permission of the user\n' +
+      '  it belongs to. For least privilege, log in below as a user with fewer rights,\n' +
+      '  or paste a key that belongs to one.\n' +
+      '  Where the config file is on a disk other users or agent sessions can read,\n' +
+      '  keep the key in an environment variable rather than in the file.\n',
+  );
+  return prompt.confirm('  Make this system read-only?', false);
 }
 
 async function removeKey(created: CreatedKey, deps: NewNasDeps): Promise<string> {
@@ -282,7 +310,8 @@ async function enroll(
         },
         (error: unknown) => prompt.abort(`The host could not open the page (${messageOf(error)}); nothing was added.`),
       );
-    enrolled = await enrollSystem(prompt, {
+    const readOnly = await askReadOnly(prompt);
+    const answered = await enrollSystem(prompt, {
       taken: (name) => deps.registry.names().includes(name) || onDisk.names.includes(name),
       keyEnvTaken: (name) =>
         deps.config.systems.some((system) => system.apiKeyEnv === name) || onDisk.keyEnvs.includes(name),
@@ -295,6 +324,7 @@ async function enroll(
       localHostname: deps.localHostname,
       timeoutMs: deps.timeoutMs,
     });
+    enrolled = readOnly ? { ...answered, entry: { ...answered.entry, readOnly: true } } : answered;
     await confirmKeyStored(prompt, enrolled);
     if (abandoned()) {
       throw new Error(ABANDONED);
