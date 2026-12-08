@@ -95,12 +95,12 @@ For each system, `init` offers two ways to get the API key it needs:
    config. The password is never stored. The key carries **every permission
    that user has** on the system, so for a least-privilege setup, log in as a
    less-privileged user or paste a key instead. Running `init` again replaces
-   that user's key of the same name, and its old value stops working. A key
-   named for another host name — one this machine had before a rename, or
-   another machine's — is not replaced, so before creating the key `init`
-   lists that user's other `truenas-mcp (…)` keys and offers to delete each,
-   keeping it unless you say otherwise: delete only one that nothing uses any
-   more. A key
+   that user's key of the same name, and its old value stops working. The
+   user's other `truenas-mcp (…)` keys — named for this machine before a
+   rename, made on another machine, or suffixed `#2` and on — are not
+   replaced, so before creating the key `init` lists them and offers to
+   delete each, keeping it unless you say otherwise: delete only one that
+   nothing uses any more. A key
    created in a run that ends before the config is written is deleted again.
    This path is offered only once the system's certificate is pinned or
    trusted by this machine, so the password never crosses an unverified
@@ -277,8 +277,7 @@ the same questions `init` asks for one system: its name and host, whether to
 pin its certificate, whether the config holds the key or names a variable for
 it, and either a username and password (and two-factor code) for a new API
 key, or an API key to paste. Like `init`, it offers to delete that user's
-`truenas-mcp (…)` keys named for another host name before creating the new
-one. Passwords, codes and keys go from
+other `truenas-mcp (…)` keys before creating the new one. Passwords, codes and keys go from
 your browser to the server only, never through the model. A system whose
 certificate is neither trusted nor pinned is refused. Once the key is
 verified, the system is connected, written into the config file (every other

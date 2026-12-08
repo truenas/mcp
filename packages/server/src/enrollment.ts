@@ -385,8 +385,9 @@ async function offerOtherKeys(
   io.write(
     `  "${username}" also has ${others.length === 1 ? 'this key' : 'these keys'} from truenas-mcp on "${system}":\n` +
       others.map((key) => `    "${key.name}" (id ${key.id})\n`).join('') +
-      '  A machine renamed since, or another machine, may have left it. Delete only a key\n' +
-      '  nothing uses: a truenas-mcp that still does, here or elsewhere, stops working.\n',
+      `  Setup under an earlier host name, or on another machine, may have made ${others.length === 1 ? 'it' : 'them'}.\n` +
+      '  Delete only a key nothing uses: a truenas-mcp that still does, here or elsewhere,\n' +
+      '  stops working.\n',
   );
   for (const key of others) {
     if (!(await io.confirm(`  Delete "${key.name}"?`, false))) {
