@@ -281,6 +281,11 @@ it). How the user approval happens depends on the MCP client:
   the host prompting you for every tool call — and if you have told your host
   to auto-approve this server's tools, nothing is checking. Only enable it
   when you have a specific reason and understand that tradeoff.
+  Besides the text, the plan result carries `structuredContent`:
+  `{ confirmation_token, expires_at, plan: { tool, args, steps } }`, with
+  `expires_at` an ISO 8601 UTC timestamp and `steps` the per-system API calls,
+  so a client can read the token without parsing the text. No tool declares an
+  `outputSchema`, and every other result is text only.
 
 Either way the token binds the exact tool, arguments, and target systems that
 were planned — any drift is rejected and needs a fresh plan.

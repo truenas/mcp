@@ -645,6 +645,7 @@ const outcome = await executor.execute('storage_pool_status', { systems: 'all' }
 For mutating tools the first call returns `{ type: 'PLAN', plan }`; after the
 user approves, the adapter mints a token with `confirmations.mint(outcome.key)`
 and the tool is called again with `confirmation_token`.
+`confirmations.expiresAt(token)` reads when a pending token expires.
 
 > **Adapter contract:** `mint` must only ever be called from the adapter's
 > `ConfirmationGate` implementation, after a real user approval in the host

@@ -87,6 +87,18 @@ export class ConfirmationService {
     return token;
   }
 
+  /**
+   * When a pending token expires, in ms on this service's clock. Throws
+   * {@link ConfirmationError} for a token that is unknown, consumed or evicted.
+   */
+  expiresAt(token: string): number {
+    const entry = this.pending.get(token);
+    if (!entry) {
+      throw new ConfirmationError('Unknown confirmation token — it has no expiry to read');
+    }
+    return entry.expiresAt;
+  }
+
   /** Evicts expired tokens so abandoned approvals don't accumulate forever. */
   private sweep(): void {
     const now = this.now();

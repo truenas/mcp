@@ -186,8 +186,24 @@ export function createServer({
           true,
         );
       }
-      const token = confirmations.mint(outcome.key);
-      return textResult(
+      return planResult(outcome);
+    } catch (error) {
+      // Forwarded verbatim, assuming no message embeds a credential: API keys
+      // live only in config and are never tool arguments.
+      return textResult(error instanceof Error ? error.message : String(error), true);
+    }
+  });
+
+  /**
+   * The fallback path's plan and token, as text and as `structuredContent`,
+   * so a client can read the token without parsing the prose. No tool
+   * declares an `outputSchema`, so every other result stays text-only.
+   */
+  function planResult(outcome: PlanOutcome): CallToolResult {
+    const token = confirmations.mint(outcome.key);
+    const { tool, args, steps } = outcome.plan;
+    return {
+      ...textResult(
         `${outcome.message}\n\n${renderPlan(outcome.plan)}\n\n` +
           `Confirmation token (single-use, expires): ${token}\n` +
           'Present this plan to the user verbatim, and call the tool again with ' +
@@ -195,13 +211,14 @@ export function createServer({
           '(Operator note: this client does not support form elicitation, so the ' +
           'human gate is your host prompting per tool call — if tool calls are ' +
           'auto-approved, the in-chat approval above is the only safeguard.)',
-      );
-    } catch (error) {
-      // Forwarded verbatim, assuming no message embeds a credential: API keys
-      // live only in config and are never tool arguments.
-      return textResult(error instanceof Error ? error.message : String(error), true);
-    }
-  });
+      ),
+      structuredContent: {
+        confirmation_token: token,
+        expires_at: new Date(confirmations.expiresAt(token)).toISOString(),
+        plan: { tool, args, steps },
+      },
+    };
+  }
 
   async function approveAndExecute(outcome: PlanOutcome): Promise<CallToolResult> {
     const token = await gate.requestApproval(outcome.plan, outcome.key);

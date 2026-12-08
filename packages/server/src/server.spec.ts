@@ -161,7 +161,7 @@ async function setup(options: SetupOptions = {}) {
   }
 
   await connectPair(server, client);
-  return { client, executeSpy, elicitations, auditEvents, mintSpy, registry };
+  return { client, executeSpy, elicitations, auditEvents, mintSpy, registry, confirmations };
 }
 
 function text(result: unknown): string {
@@ -999,6 +999,61 @@ describe('tools/call — mutating, fallback path (opted in with requireElicitati
     expect(parseResults(text(confirmed))).toEqual([
       { system: 'a', status: 'SUCCESS', value: { created: 'a-snap' } },
     ]);
+  });
+
+  it('returns the plan as structuredContent, with the token the text quotes', async () => {
+    const { client, confirmations } = await setup({ planFailsOn: ['b'], requireElicitation: false });
+    const planResult = (await client.callTool({
+      name: 'snap_create',
+      arguments: { dataset: 'tank/x', systems: 'all' },
+    })) as CallToolResult;
+    const token = /Confirmation token \(single-use, expires\): (\S+)/.exec(text(planResult))?.[1];
+    expect(token).toBeDefined();
+    const structured = planResult.structuredContent as Record<string, unknown>;
+    expect(structured['confirmation_token']).toBe(token);
+    expect(structured['expires_at']).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/);
+    expect(structured['expires_at']).toBe(
+      new Date(confirmations.expiresAt(token as string)).toISOString(),
+    );
+    expect(structured['plan']).toEqual({
+      tool: 'snap_create',
+      args: { dataset: 'tank/x' },
+      steps: [
+        {
+          system: 'a',
+          status: 'SUCCESS',
+          value: [
+            { method: 'snapshot.create', params: [{ dataset: 'tank/x' }], description: 'snapshot on a' },
+          ],
+        },
+        {
+          system: 'b',
+          status: 'ERROR',
+          error: { message: 'no such dataset on b', errname: null, errno: null },
+        },
+      ],
+    });
+    expect(Object.keys(structured).sort()).toEqual(['confirmation_token', 'expires_at', 'plan']);
+  });
+
+  it('advertises no outputSchema, and every other result stays text-only', async () => {
+    const { client } = await setup({ requireElicitation: false });
+    const { tools } = await client.listTools();
+    for (const tool of tools) {
+      expect(tool).not.toHaveProperty('outputSchema');
+    }
+    const planResult = await client.callTool({
+      name: 'snap_create',
+      arguments: { dataset: 'tank/x', systems: 'all' },
+    });
+    const token = (planResult as CallToolResult).structuredContent?.['confirmation_token'];
+    const confirmed = await client.callTool({
+      name: 'snap_create',
+      arguments: { dataset: 'tank/x', systems: 'all', confirmation_token: token },
+    });
+    expect(confirmed).not.toHaveProperty('structuredContent');
+    const read = await client.callTool({ name: 'pool_status', arguments: { systems: 'all' } });
+    expect(read).not.toHaveProperty('structuredContent');
   });
 
   it('never writes reserved arguments (confirmation_token, systems) into audit events', async () => {
