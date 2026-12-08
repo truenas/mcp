@@ -42,8 +42,12 @@ export async function post(url: string, fields: Record<string, string>): Promise
  */
 export type Answer = [RegExp, string];
 
-/** Answers the page until it is done or out of answers, and returns its last view. */
-export async function walk(url: string, answers: readonly Answer[]): Promise<PageView> {
+/**
+ * Answers the page until it is done or out of answers, and returns its last
+ * view. It looks again every `pollMs` while the page works, 500 times at
+ * most; a real system's certificate read and connection want a longer wait.
+ */
+export async function walk(url: string, answers: readonly Answer[], pollMs = 10): Promise<PageView> {
   const queue = [...answers];
   let page = await view(url);
   for (let polls = 0; polls < 500; polls++) {
@@ -51,7 +55,7 @@ export async function walk(url: string, answers: readonly Answer[]): Promise<Pag
       return page;
     }
     if (page.label === undefined || page.step === undefined) {
-      await new Promise((resolve) => setTimeout(resolve, 10));
+      await new Promise((resolve) => setTimeout(resolve, pollMs));
       page = await view(url);
       continue;
     }

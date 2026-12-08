@@ -1047,6 +1047,24 @@ than passes. `transcript.spec.ts` checks that reading without a host, in `yarn
 test`. Without `claude` on `PATH`, or with neither `ANTHROPIC_API_KEY` nor
 `CLAUDE_CODE_OAUTH_TOKEN` set, every test skips and global setup says why.
 
+**Adding a system** (`new-nas.spec.ts`) is the one journey that starts from
+no system: the server's config is `{ "systems": [] }`, mode `0600`, with
+`new_nas` and `system_info` allowed. The model calls `new_nas` with the
+tier-4 host and a name; the server's `elicitation/create` is URL-mode, and
+`acceptUrl` (`claude.ts`) accepts Claude Code's `wants to open a URL`
+prompt, whose buttons read `Accept  Decline`, or `Open in browser  I'm
+done, continue  Decline` where Claude Code has the person say when the
+page is done. Claude Code may try to open a browser; the suite instead
+answers the page at the trace's URL with `tests/helpers/web-page.ts`:
+writable, the key kept in the config file, the certificate pinned where
+`TN_ALLOW_SELF_SIGNED` is set, and the suite's own `TN_USERNAME` and
+`TN_API_KEY` pasted, so no key is created on the system and it needs no
+revert. It checks that the answer says the system was added, that the
+config file holds it with that key and is still mode `0600`, and that a
+second prompt's `system_info` on it succeeds in the same session; then that
+the key is in neither the trace nor Claude Code's transcript, once the
+transcript holds the `system_info` answer.
+
 **Runtime and cost.** Each journey prints a `tier 5:` line with its seconds,
 the tokens its transcript records, and what they cost at Haiku 4.5's list
 prices; `vm_start` also prints how long the call took after the keypress.

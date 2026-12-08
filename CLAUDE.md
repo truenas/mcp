@@ -143,7 +143,8 @@ Inspector), `test:hosts` and `test:claude-truenas`.
   or not reached, from what the journeys record (`tool-coverage.ts`).
   `test:claude-truenas` is tier 5: Claude Code's interactive interface as
   the host of `dist/cli.js` against the tier-4 system, approving plans by
-  elicitation. It reuses tier 4's setup and `useJourney` and tier 3's
+  elicitation, and adding that system with `new_nas` through its URL
+  prompt and the page, which the suite answers. It reuses tier 4's setup and `useJourney` and tier 3's
   adapter and `tui.ts`, needs the `TN_*` system, `claude` on `PATH` and
   `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`, and skips without them.
   The `tier5` job of `truenas-appliance.yml` runs it beside tier 4, on an
