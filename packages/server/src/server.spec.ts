@@ -444,7 +444,22 @@ describe('new_nas', () => {
   const stub = (call: NewNas['call'] = () => Promise.resolve({ content: [{ type: 'text', text: 'added' }] })) => ({
     tool: { name: 'new_nas', description: 'adds one', inputSchema: { type: 'object' as const } },
     call: vi.fn(call),
+    timeoutMs: 10 * 60 * 1000,
     hostFailed: vi.fn(() => undefined),
+  });
+
+  it("keeps a round open while its page waits, and still refuses an approval answered past the approval's timeout", async () => {
+    const { client, executeSpy, mintSpy } = await setup({
+      newNas: { ...stub(), timeoutMs: 5000 },
+      elicitationTimeoutMs: 100,
+      onElicit: () => new Promise<ElicitResult>((resolve) => setTimeout(() => resolve({ action: 'accept' }), 300)),
+    });
+    const result = await client.callTool({ name: 'snap_create', arguments: { dataset: 'tank/x', systems: 'all' } });
+    expect(text(result)).toBe(
+      'The plan was answered after its approval expired — nothing was executed. Call the tool again.',
+    );
+    expect(mintSpy).not.toHaveBeenCalled();
+    expect(executeSpy).not.toHaveBeenCalled();
   });
 
   it('is listed and called beside the catalog where the server can change systems', async () => {

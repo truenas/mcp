@@ -90,6 +90,8 @@ export interface NewNasCall {
 
 export interface NewNas {
   tool: McpTool;
+  /** How long the page waits for the user; a host may answer its round only after. */
+  timeoutMs: number;
   call(call: NewNasCall): Promise<CallToolResult | InputRequiredResult>;
   /**
    * The call `requestId` ended without coming back for its page: the host
@@ -449,6 +451,7 @@ export function newNasTool(deps: NewNasDeps): NewNas {
 
   return {
     tool: TOOL,
+    timeoutMs: pageTimeoutMs,
     hostFailed(requestId, reason) {
       for (const [id, page] of pages) {
         if (page.requestId !== requestId) continue;

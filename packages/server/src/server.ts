@@ -31,7 +31,7 @@ export interface ServerDeps {
   catalog: ToolCatalog;
   executor: ToolExecutor;
   confirmations: ConfirmationService;
-  /** Cap on waiting for an elicitation answer; default 5 minutes (token TTL). */
+  /** Cap on waiting for a plan's approval; default 5 minutes (token TTL). */
   elicitationTimeoutMs?: number;
   /** Refuse mutating calls from clients without elicitation; only an explicit false allows the plan+token fallback. */
   requireElicitation?: boolean;
@@ -50,7 +50,7 @@ type ResultsOutcome = Extract<ExecutionOutcome, { type: 'RESULTS' }>;
 
 /** What a call carries from one round to the next: what an approval binds, or a `new_nas` page. */
 type RoundState =
-  | { kind: 'approval'; tool: string; key: string; systems: string[]; nonce: string }
+  | { kind: 'approval'; tool: string; key: string; systems: string[]; nonce: string; expiresAt: number }
   | NewNasRound;
 
 const DEFAULT_ELICITATION_TIMEOUT_MS = 5 * 60 * 1000;
@@ -155,11 +155,14 @@ export function createServer({
   newNas,
   hasSystems = () => true,
 }: ServerDeps): Server {
+  // A round lasts as long as the longer wait, new_nas's page or an approval;
+  // an approval's own state carries its shorter expiry.
+  const roundTimeoutMs = Math.max(elicitationTimeoutMs, newNas?.timeoutMs ?? 0);
   // Signed, so a client cannot hand back state this server did not mint; one
   // process serves every round of a call, so a key of its own is enough.
   const rounds = createRequestStateCodec<RoundState>({
     key: randomBytes(32),
-    ttlSeconds: Math.ceil(elicitationTimeoutMs / 1000),
+    ttlSeconds: Math.ceil(roundTimeoutMs / 1000),
     bind: (ctx) => ctx.mcpReq.method,
   });
   const server = new Server(
@@ -167,7 +170,7 @@ export function createServer({
     {
       capabilities: { tools: {} },
       requestState: { verify: (state, ctx) => rounds.verify(state, ctx) },
-      inputRequired: { roundTimeoutMs: elicitationTimeoutMs },
+      inputRequired: { roundTimeoutMs },
     },
   );
   /** The approval rounds already answered, by nonce. */
@@ -344,7 +347,14 @@ export function createServer({
       .filter((step) => step.status === 'SUCCESS')
       .map((step) => step.system);
     const state = await rounds.mint(
-      { kind: 'approval', tool: outcome.plan.tool, key: outcome.key, systems: planned, nonce: randomUUID() },
+      {
+        kind: 'approval',
+        tool: outcome.plan.tool,
+        key: outcome.key,
+        systems: planned,
+        nonce: randomUUID(),
+        expiresAt: Date.now() + elicitationTimeoutMs,
+      },
       ctx,
     );
     return approvalRequest(outcome.plan, state);
@@ -366,6 +376,9 @@ export function createServer({
       return textResult('This approval has already been answered — nothing was executed. Call the tool again.', true);
     }
     answered.add(state.nonce);
+    if (Date.now() > state.expiresAt) {
+      return textResult('The plan was answered after its approval expired — nothing was executed. Call the tool again.', true);
+    }
     if (!approvedIn(ctx.mcpReq.inputResponses)) {
       return textResult('The user declined the plan (or did not respond) — nothing was executed.');
     }
