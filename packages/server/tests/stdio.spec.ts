@@ -580,7 +580,10 @@ describe('revision 2026-07-28 over stdio', () => {
         expect.objectContaining({ system: 'nas-a', status: 'SUCCESS', value: expect.objectContaining({ job_id: 5, job_state: 'SUCCESS' }) }),
       ]);
       await until(() => readFileSync(auditPath, 'utf8').includes('"execute"'));
+      // When the job started, and when the task saw it end.
+      await until(() => readAudit(auditPath).filter((e) => e.phase === 'execute').length === 2);
       expect(readAudit(auditPath).filter((e) => e.phase === 'execute')).toEqual([
+        expect.objectContaining({ tool: 'pool_scrub_run', outcomes: [{ system: 'nas-a', outcome: 'ok' }] }),
         expect.objectContaining({ tool: 'pool_scrub_run', outcomes: [{ system: 'nas-a', outcome: 'ok' }] }),
       ]);
     } finally {

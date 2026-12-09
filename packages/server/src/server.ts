@@ -2,10 +2,13 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import {
   CLIENT_CAPABILITIES_META_KEY,
   createRequestStateCodec,
+  isInputRequiredResult,
   Server,
+  type CallToolRequest,
   type CallToolResult,
   type ClientCapabilities,
   type InputRequiredResult,
+  type RequestId,
   type ServerContext,
   type Tool as McpTool,
 } from '@modelcontextprotocol/server';
@@ -106,14 +109,20 @@ export function clientCapabilities(server: Server, ctx: ServerContext): ClientCa
   return declared ?? server.getClientCapabilities();
 }
 
+/** The SDK's own lead-in to why it could not get the answer; dropped where present. */
 const ASK_FAILED = "Fulfilling input required by 'tools/call' failed: ";
 
-/** Why the SDK could not get a 2025-revision client's answer, where `result` is that failure. */
+/**
+ * Why the SDK could not get a 2025-revision client's answer, where the
+ * handler's last return asked for one and `result` is an error the handler
+ * did not return.
+ */
 function askFailure(result: unknown): string | undefined {
   const { isError, content } = result as Partial<CallToolResult>;
+  if (isError !== true) return undefined;
   const first = Array.isArray(content) ? content[0] : undefined;
-  if (isError !== true || first?.type !== 'text' || !first.text.startsWith(ASK_FAILED)) return undefined;
-  return first.text.slice(ASK_FAILED.length);
+  const text = first?.type === 'text' ? first.text : 'no reason given';
+  return text.startsWith(ASK_FAILED) ? text.slice(ASK_FAILED.length) : text;
 }
 
 /** Form elicitation, which a bare `elicitation: {}` declares and URL mode alone does not. */
@@ -207,23 +216,39 @@ export function createServer({
     completedResult: (state) => resultsResult(state.outcome),
   });
   tasks.install(server);
+  /** The requests whose handler last returned a question for the client. */
+  const asking = new Set<RequestId>();
   // On a 2025 revision the SDK asks the client itself, and where that fails
-  // or goes unanswered it ends the call without coming back here.
+  // or goes unanswered it ends the call without coming back to the handler.
   server.use('tools/call', async (request, ctx, next) => {
-    const result = await next(request, ctx);
-    const reason = askFailure(result);
-    if (reason === undefined) return result;
-    return (
-      newNas?.hostFailed(ctx.mcpReq.id, reason) ??
-      textResult(`The plan was not approved: the host could not ask the user (${reason}) — nothing was executed.`, true)
-    );
+    try {
+      const result = await next(request, ctx);
+      const reason = asking.has(ctx.mcpReq.id) ? askFailure(result) : undefined;
+      if (reason === undefined) return result;
+      return (
+        newNas?.hostFailed(ctx.mcpReq.id, reason) ??
+        textResult(`The plan was not approved: the host could not ask the user (${reason}) — nothing was executed.`, true)
+      );
+    } finally {
+      asking.delete(ctx.mcpReq.id);
+    }
   });
 
   server.setRequestHandler('tools/list', () => ({
     tools: [...offered().map(toMcpTool), ...(newNas !== undefined && newNasOffered ? [newNas.tool] : [])],
   }));
 
-  server.setRequestHandler('tools/call', async (request, ctx): Promise<CallToolResult | InputRequiredResult> => {
+  server.setRequestHandler('tools/call', async (request, ctx) => {
+    const result = await callTool(request, ctx);
+    if (isInputRequiredResult(result)) asking.add(ctx.mcpReq.id);
+    else asking.delete(ctx.mcpReq.id);
+    return result;
+  });
+
+  async function callTool(
+    request: CallToolRequest,
+    ctx: ServerContext,
+  ): Promise<CallToolResult | InputRequiredResult> {
     const name = request.params.name;
     const args = (request.params.arguments ?? {}) as Record<string, unknown>;
     const refusal = notOffered(name);
@@ -258,7 +283,7 @@ export function createServer({
         return resultsResult(outcome);
       }
       if (outcome.type === 'TASK') {
-        return tasks.issue(ctx, outcome.task);
+        return tasks.issue(ctx, outcome);
       }
       // The plan is approved through a form, which a client declaring only URL
       // elicitation cannot show.
@@ -281,7 +306,7 @@ export function createServer({
       // live only in config and are never tool arguments.
       return textResult(error instanceof Error ? error.message : String(error), true);
     }
-  });
+  }
 
   /**
    * The fallback path's plan and token, as text and as `structuredContent`,
@@ -351,7 +376,7 @@ export function createServer({
       { asTask },
     );
     if (executed.type === 'TASK') {
-      return tasks.issue(ctx, executed.task);
+      return tasks.issue(ctx, executed);
     }
     if (executed.type !== 'RESULTS') {
       throw new Error('Internal error: a confirmed call returned another plan');

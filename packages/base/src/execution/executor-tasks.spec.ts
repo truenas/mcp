@@ -90,7 +90,11 @@ function setup(options: Options = {}) {
   const issue = async (): Promise<void> => {
     expect((await executor.execute('thing_run', confirmed(), { asTask: true })).type).toBe('TASK');
   };
-  return { executor, events, query, call, callAndGetJobId, execute, finish, confirmed, issue };
+  /** What the system lists from now on. */
+  const list = (listed: unknown[]): void => {
+    jobs = listed;
+  };
+  return { executor, events, query, call, callAndGetJobId, execute, finish, confirmed, issue, list };
 }
 
 /** A set-up executor that has issued the task. */
@@ -133,6 +137,7 @@ describe('ToolExecutor — starting a task', () => {
       type: 'TASK',
       tool: 'thing_run',
       task: ref,
+      createdAt: '1970-01-01T00:00:00.001Z',
     });
     expect(execute).not.toHaveBeenCalled();
     expect(events.map((event) => [event.tool, event.phase, event.outcomes])).toEqual([
@@ -169,13 +174,16 @@ describe('ToolExecutor — starting a task', () => {
   });
 });
 
+/** When the test executor, whose clock reads 1, issued the task. */
+const CREATED = '1970-01-01T00:00:00.001Z';
+
 describe('ToolExecutor — reading a task', () => {
   it('reads a running job as working, with its progress', async () => {
     const { executor, query, finish } = await issued();
     expect(await executor.taskState(ref)).toEqual({
       status: 'working',
       tool: 'thing_run',
-      startedAt: null,
+      createdAt: CREATED,
       message: 'Reading blocks (40%)',
     });
     expect(query).toHaveBeenCalledWith('core.get_jobs', [['id', '=', 41]]);
@@ -193,7 +201,7 @@ describe('ToolExecutor — reading a task', () => {
     expect(await executor.taskState(ref)).toEqual({
       status: 'completed',
       tool: 'thing_run',
-      startedAt: null,
+      createdAt: CREATED,
       failed: false,
       outcome: {
         type: 'RESULTS',
@@ -214,13 +222,17 @@ describe('ToolExecutor — reading a task', () => {
     });
   });
 
-  it('completes a failed job as failed, carrying its error', async () => {
-    const { executor } = await issued({ jobs: [job('FAILED', { error: 'disk gone' })] });
+  it('completes a failed job as failed, carrying its error, and audits how it ended once', async () => {
+    const { executor, events } = await issued({ jobs: [job('FAILED', { error: 'disk gone' })] });
     expect(await executor.taskState(ref)).toMatchObject({
       status: 'completed',
       failed: true,
       outcome: { results: [{ status: 'SUCCESS', jobFailures: ['Job 41 ended FAILED: disk gone'] }] },
     });
+    await executor.taskState(ref);
+    expect(events.map((event) => [event.tool, event.phase, event.outcomes])).toEqual([
+      ['thing_run', 'execute', [{ system: 'nas', outcome: 'Job 41 ended FAILED: disk gone' }]],
+    ]);
   });
 
   it('completes as failed where the tool could not build the result', async () => {
@@ -237,14 +249,7 @@ describe('ToolExecutor — reading a task', () => {
     expect(await (await issued({ jobs: [job('ABORTED')] })).executor.taskState(ref)).toEqual({
       status: 'cancelled',
       tool: 'thing_run',
-      startedAt: null,
-    });
-  });
-
-  it('reports when the job started', async () => {
-    const started = job('RUNNING', { time_started: { $date: 1_756_000_000_000 } });
-    expect(await (await issued({ jobs: [started] })).executor.taskState(ref)).toMatchObject({
-      startedAt: '2025-08-24T01:46:40.000Z',
+      createdAt: CREATED,
     });
   });
 
@@ -254,20 +259,24 @@ describe('ToolExecutor — reading a task', () => {
       status: 'unknown',
       message: 'No task nas:41: this server did not issue it',
     });
-    const { executor: other } = await issued();
-    expect(await other.taskState({ system: 'nas', jobId: 40 })).toMatchObject({ status: 'unknown' });
+    expect(await executor.taskState({ system: 'nas', jobId: 40 })).toMatchObject({ status: 'unknown' });
     expect(query).not.toHaveBeenCalled();
   });
 
-  it('knows no task whose job the system no longer lists, or that no tool here starts', async () => {
-    expect(await (await issued({ jobs: [job('RUNNING', { id: 40 })] })).executor.taskState(ref)).toEqual({
-      status: 'unknown',
-      message: 'No task nas:41: the system no longer lists job 41',
-    });
-    expect(await (await issued({ jobs: [job('RUNNING', { method: 'other.run' })] })).executor.taskState(ref)).toEqual({
-      status: 'unknown',
-      message: 'No task nas:41: job 41 is not one a tool here starts',
-    });
+  it('knows no task whose job the system no longer lists, or lists as running another method', async () => {
+    const gone = { status: 'unknown', message: 'No task nas:41: the system no longer lists the job this task started' };
+    for (const listed of [[job('RUNNING', { id: 40 })], [job('RUNNING', { method: 'other.run' })]]) {
+      const set = await issued();
+      set.list(listed);
+      expect(await set.executor.taskState(ref)).toEqual(gone);
+    }
+  });
+
+  it('takes no job that holds the id after a middleware restart for the one it started', async () => {
+    const set = await issued({ jobs: [job('RUNNING', { time_started: { $date: 1_756_000_000_000 } })] });
+    expect((await set.executor.taskState(ref)).status).toBe('working');
+    set.list([job('RUNNING', { time_started: { $date: 1_757_000_000_000 } })]);
+    expect(await set.executor.taskState(ref)).toMatchObject({ status: 'unknown' });
   });
 
   it("knows no task where the system's role no longer allows its tool", async () => {
@@ -285,10 +294,17 @@ describe('ToolExecutor — reading a task', () => {
     set.query.mockReturnValue(throwError(() => new Error('socket closed')));
     expect(await set.executor.taskState(ref)).toEqual({
       status: 'working',
-      tool: null,
-      startedAt: null,
+      tool: 'thing_run',
+      createdAt: CREATED,
       message: 'The job could not be read just now: socket closed',
     });
+  });
+
+  it('still issues the task where the read just after the start fails', async () => {
+    const set = setup();
+    set.query.mockReturnValueOnce(throwError(() => new Error('socket closed')));
+    await set.issue();
+    expect((await set.executor.taskState(ref)).status).toBe('working');
   });
 });
 

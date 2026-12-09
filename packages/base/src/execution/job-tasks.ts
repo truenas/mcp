@@ -1,6 +1,5 @@
 import { firstValueFrom } from 'rxjs';
 import type { SystemHandle } from '@/catalog/tool';
-import { isoOrNull, jobMillis } from '@/tools/common';
 
 /**
  * A job-backed call answered as a task. The task is the system and the job,
@@ -64,9 +63,13 @@ export function progressText(record: Record<string, unknown>): string | null {
   return share === null ? text : `${text} (${share})`;
 }
 
-/** When the job started, as ISO 8601, or null where the record says nothing readable. */
-export function startedAt(record: Record<string, unknown>): string | null {
-  return isoOrNull(jobMillis(record['time_started']));
+/**
+ * The job's start time as its record carries it, compared as written: what
+ * tells it from a later job given the same id. Null where it carries none.
+ */
+export function jobStartedOf(record: Record<string, unknown> | null): string | null {
+  const started = record?.['time_started'];
+  return started === undefined || started === null ? null : JSON.stringify(started);
 }
 
 /** Why a job ended FAILED, for the result that carries its error. */

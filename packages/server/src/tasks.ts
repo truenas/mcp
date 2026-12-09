@@ -41,15 +41,13 @@ export interface TaskServing {
 function taskFields(
   ref: JobTaskRef,
   status: 'working' | 'completed' | 'cancelled',
-  startedAt: string | null,
+  createdAt: string,
 ): Record<string, unknown> {
-  const now = new Date().toISOString();
   return {
     taskId: jobTaskId(ref),
     status,
-    // The job's start where the system says it; nothing else is kept.
-    createdAt: startedAt ?? now,
-    lastUpdatedAt: now,
+    createdAt,
+    lastUpdatedAt: new Date().toISOString(),
     ttlMs: null,
     pollIntervalMs: TASK_POLL_INTERVAL_MS,
   };
@@ -62,13 +60,13 @@ function taskFields(
  * handler's own result must still be a `CallToolResult`.
  */
 export class TaskIssuer {
-  private readonly issued = new Map<RequestId, JobTaskRef>();
+  private readonly issued = new Map<RequestId, { ref: JobTaskRef; createdAt: string }>();
 
   constructor(private readonly serving: TaskServing) {}
 
   /** Records the task for this request; the returned result is never sent. */
-  issue(ctx: ServerContext, ref: JobTaskRef): CallToolResult {
-    this.issued.set(ctx.mcpReq.id, ref);
+  issue(ctx: ServerContext, task: { task: JobTaskRef; createdAt: string }): CallToolResult {
+    this.issued.set(ctx.mcpReq.id, { ref: task.task, createdAt: task.createdAt });
     return { content: [] };
   }
 
@@ -77,8 +75,10 @@ export class TaskIssuer {
     server.use('tools/call', async (request, ctx, next) => {
       try {
         const result = await next(request, ctx);
-        const ref = this.issued.get(ctx.mcpReq.id);
-        return ref === undefined ? result : { resultType: 'task', ...taskFields(ref, 'working', null) };
+        const issued = this.issued.get(ctx.mcpReq.id);
+        return issued === undefined
+          ? result
+          : { resultType: 'task', ...taskFields(issued.ref, 'working', issued.createdAt) };
       } finally {
         this.issued.delete(ctx.mcpReq.id);
       }
@@ -91,6 +91,11 @@ export class TaskIssuer {
       const ref = taskRef(taskId);
       const before = await this.known(ref);
       if (before.status === 'working') {
+        // Cancelling is job_abort's call, so it is refused where job_abort is not offered.
+        const refusal = this.serving.notOffered('job_abort');
+        if (refusal !== undefined) {
+          throw new ProtocolError(ProtocolErrorCode.InvalidRequest, `Task ${taskId} cannot be cancelled here: ${refusal}`);
+        }
         refuseUnknown(await this.serving.executor.cancelTask(ref));
       }
       return { resultType: 'complete' };
@@ -100,7 +105,7 @@ export class TaskIssuer {
   /** The task's state, refusing a task this server could not have issued. */
   private async known(ref: JobTaskRef): Promise<Exclude<JobTaskState, { status: 'unknown' }>> {
     const state = refuseUnknown(await this.serving.executor.taskState(ref));
-    const refusal = state.tool === null ? undefined : this.serving.notOffered(state.tool);
+    const refusal = this.serving.notOffered(state.tool);
     if (refusal !== undefined) {
       throw new ProtocolError(ProtocolErrorCode.InvalidParams, `No task ${jobTaskId(ref)}: ${refusal}`);
     }
@@ -108,7 +113,7 @@ export class TaskIssuer {
   }
 
   private detailed(ref: JobTaskRef, state: Exclude<JobTaskState, { status: 'unknown' }>): Record<string, unknown> {
-    const fields = taskFields(ref, state.status, state.startedAt);
+    const fields = taskFields(ref, state.status, state.createdAt);
     switch (state.status) {
       case 'working':
         return state.message === null ? fields : { ...fields, statusMessage: state.message };

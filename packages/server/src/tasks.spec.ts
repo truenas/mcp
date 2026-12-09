@@ -89,7 +89,12 @@ afterEach(async () => {
   for (const close of closers.splice(0)) await close();
 });
 
-async function connect(options: { tasks: boolean; system?: ReturnType<typeof fakeSystem>; manual?: boolean }) {
+async function connect(options: {
+  tasks: boolean;
+  system?: ReturnType<typeof fakeSystem>;
+  manual?: boolean;
+  allowlist?: string[];
+}) {
   const system = options.system ?? fakeSystem();
   const registry = new SystemRegistry();
   registry.add(system.handle);
@@ -101,7 +106,16 @@ async function connect(options: { tasks: boolean; system?: ReturnType<typeof fak
   const audit: AuditEvent[] = [];
   const executor = new ToolExecutor({ catalog, registry, confirmations, audit: { record: (event) => void audit.push(event) } });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  const served = serveStdio(() => createServer({ catalog, executor, confirmations }), { transport: serverTransport });
+  const served = serveStdio(
+    () =>
+      createServer({
+        catalog,
+        executor,
+        confirmations,
+        ...(options.allowlist === undefined ? {} : { toolAllowlist: options.allowlist }),
+      }),
+    { transport: serverTransport },
+  );
   const client = new Client(
     { name: 'test', version: '0.0.0' },
     {
@@ -155,7 +169,8 @@ describe('the Tasks extension, on revision 2026-07-28', () => {
       taskId: 'nas:77',
       status: 'working',
       statusMessage: 'Scrubbing (12%)',
-      createdAt: '2025-08-24T01:46:40.000Z',
+      // When the task was issued, on every answer.
+      createdAt: started['createdAt'],
     });
 
     system.job.state = 'SUCCESS';
@@ -184,6 +199,14 @@ describe('the Tasks extension, on revision 2026-07-28', () => {
     expect(system.call).toHaveBeenCalledWith('core.job_abort', [77]);
     expect(await request('tasks/get', { taskId: 'nas:77' })).toMatchObject({ status: 'cancelled' });
     expect(audit.at(-1)).toMatchObject({ tool: 'job_abort', phase: 'execute', args: { id: 77 } });
+  });
+
+  it('refuses to cancel where job_abort is not offered, sending nothing', async () => {
+    const system = fakeSystem({ method: 'cloudsync.sync', params: [4] });
+    const { request, sync } = await connect({ tasks: true, system, allowlist: ['sync_run'] });
+    await sync();
+    await expect(request('tasks/cancel', { taskId: 'nas:77' })).rejects.toThrow(/"job_abort" is not in this server's "tools" allowlist/);
+    expect(system.call).not.toHaveBeenCalled();
   });
 
   it("refuses to cancel a job job_abort does not abort, sending nothing", async () => {

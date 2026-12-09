@@ -373,10 +373,12 @@ families.
   `arguments` (`jobArguments`, `endedJob` in `common.ts`). So `execute` and
   `finish` share one result builder, and a tool whose result needs anything
   its call's params do not carry (a value resolved before the call, a
-  listing taken before it) has no task. The executor's `taskState` and
-  `cancelTask` (`src/execution/job-tasks.ts`) find the tool by the job's
-  method; `src/tools/job-tasks.spec.ts` pins the set and checks each round
-  trip.
+  listing taken before it) has no task. The executor keeps each task it
+  issued (its tool, arguments and the job's start time) and answers
+  `taskState` and `cancelTask` for no other; it audits the call's execute
+  when the job starts and again when it ends, and cancels only through
+  `job_abort`'s `execute`. `src/tools/job-tasks.spec.ts` pins the set and
+  checks each round trip.
 - The executor (`src/execution/job-outcomes.ts`) observes the jobs a call
   starts; where the call returned but such a job ended in a state other than
   `SUCCESS` or `FINISHED`, the result carries `jobFailures` and the audit

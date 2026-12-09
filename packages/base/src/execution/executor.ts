@@ -4,11 +4,11 @@ import { ConfirmationService, planKey } from '@/execution/confirmation';
 import { fanOut, SystemResult } from '@/execution/fanout';
 import {
   failureSentence,
+  jobStartedOf,
   jobTaskId,
   JobTaskRef,
   progressText,
   readJobRecord,
-  startedAt,
   taskPhase,
 } from '@/execution/job-tasks';
 import { ResolvedSystem, SystemRegistry } from '@/registry/system-registry';
@@ -59,22 +59,38 @@ export type ExecutionOutcome =
       type: 'TASK';
       tool: string;
       task: JobTaskRef;
+      /** When the task was issued, as ISO 8601; {@link JobTaskState} carries the same. */
+      createdAt: string;
     };
 
 type ResultsOutcome = Extract<ExecutionOutcome, { type: 'RESULTS' }>;
 
 /**
  * Where a task's job stands, read afresh from the system. `tool` is the tool
- * whose job it is; `startedAt` when the system says the job started, as ISO
- * 8601, or null where it said nothing readable.
+ * that started it, and `createdAt` when, as ISO 8601.
  */
 export type JobTaskState =
-  | { status: 'working'; tool: string | null; startedAt: string | null; message: string | null }
+  | { status: 'working'; tool: string; createdAt: string; message: string | null }
   /** The job ended in SUCCESS, FINISHED or FAILED; `failed` where FAILED or the result could not be built. */
-  | { status: 'completed'; tool: string; startedAt: string | null; failed: boolean; outcome: ResultsOutcome }
-  | { status: 'cancelled'; tool: string; startedAt: string | null }
+  | { status: 'completed'; tool: string; createdAt: string; failed: boolean; outcome: ResultsOutcome }
+  | { status: 'cancelled'; tool: string; createdAt: string }
   /** No such task: the system or job is not one this executor can answer for. */
   | { status: 'unknown'; message: string };
+
+/** What an executor keeps of a task it started. */
+interface IssuedTask {
+  tool: MutatingTool & { task: JobTask };
+  args: Record<string, unknown>;
+  createdAt: string;
+  /**
+   * The job's start time as the system recorded it, read just after the
+   * start, so a job that later holds the same id after a middleware restart
+   * is not taken for this one. Null where that read failed.
+   */
+  jobStarted: string | null;
+  /** Whether the job's end has been audited. */
+  audited: boolean;
+}
 
 export interface ExecuteOptions {
   /**
@@ -118,9 +134,9 @@ export class ToolExecutor {
   private readonly guidanceDelivered = new Set<string>();
   /**
    * The tasks this executor started, by {@link jobTaskId}. Only these are
-   * answered for: the job holds everything else, but an id is guessable.
+   * answered for: the job holds their state, but an id is guessable.
    */
-  private readonly issued = new Set<string>();
+  private readonly issued = new Map<string, IssuedTask>();
 
   constructor(options: ToolExecutorOptions) {
     this.catalog = options.catalog;
@@ -266,7 +282,7 @@ export class ToolExecutor {
     }
     const [target] = targets;
     if (options.asTask === true && tool.task !== undefined && targets.length === 1 && target !== undefined) {
-      return this.startTask(tool, tool.task, args, target);
+      return this.startTask({ ...tool, task: tool.task }, args, target);
     }
     const results = await fanOut(targets, (system) => tool.execute({ system }, args), {
       mutation: true,
@@ -277,32 +293,40 @@ export class ToolExecutor {
 
   /** The confirmed call made through the tool's {@link JobTask}, audited as its execute. */
   private async startTask(
-    tool: MutatingTool,
-    task: JobTask,
+    tool: MutatingTool & { task: JobTask },
     args: Record<string, unknown>,
     target: ResolvedSystem,
   ): Promise<ExecutionOutcome> {
-    const [started] = (await fanOut([target], (system) => task.start({ system }, args), {
+    const [started] = (await fanOut([target], (system) => tool.task.start({ system }, args), {
       mutation: true,
     })) as [SystemResult<number>];
     this.record(tool, 'execute', args, [started]);
     if (started.status === 'ERROR') return this.results(tool, [started]);
     const ref = { system: started.system, jobId: started.value };
-    this.issued.add(jobTaskId(ref));
-    return { type: 'TASK', tool: tool.name, task: ref };
+    const [read] = await fanOut([target], (system) => readJobRecord(system, ref.jobId));
+    const createdAt = new Date(this.now()).toISOString();
+    this.issued.set(jobTaskId(ref), {
+      tool,
+      args,
+      createdAt,
+      jobStarted: read.status === 'SUCCESS' ? jobStartedOf(read.value) : null,
+      audited: false,
+    });
+    return { type: 'TASK', tool: tool.name, task: ref, createdAt };
   }
 
   /**
-   * Where a task's job stands. Its tool is the one whose {@link JobTask}
-   * starts jobs of the job's method, and the system's role must allow that
-   * tool. A job that has ended is finished by the tool into its result; a
-   * read that fails reports the task as still working, since nothing ended.
+   * Where a task's job stands. A job that has ended is finished by the
+   * task's tool into its result, and audited as the call's execute the first
+   * time, as a watch would have audited it. A read that fails reports the
+   * task as still working, since nothing ended.
    */
   async taskState(ref: JobTaskRef): Promise<JobTaskState> {
     const found = await this.taskTarget(ref);
     if ('status' in found) return found;
-    const { tool, target, record } = found;
-    const known = { tool: tool.name, startedAt: startedAt(record) };
+    const { issued, target, record } = found;
+    const { tool } = issued;
+    const known = { tool: tool.name, createdAt: issued.createdAt };
     const phase = taskPhase(record['state']);
     if (phase === 'cancelled') return { status: 'cancelled', ...known };
     if (phase === 'working') return { status: 'working', ...known, message: progressText(record) };
@@ -312,6 +336,10 @@ export class ToolExecutor {
       failed && result.status === 'SUCCESS'
         ? { ...result, jobFailures: [failureSentence(record, ref.jobId)] }
         : result;
+    if (!issued.audited) {
+      issued.audited = true;
+      this.record(tool, 'execute', issued.args, [finished]);
+    }
     return {
       status: 'completed',
       ...known,
@@ -334,6 +362,11 @@ export class ToolExecutor {
     const abort = this.catalog.get('job_abort');
     if (!abort.mutating) throw new Error('Internal error: job_abort is not a mutating tool');
     const args = { id: ref.jobId };
+    const { denied } = await this.partitionByRole(abort, [found.target]);
+    if (denied.length > 0) {
+      this.record(abort, 'denied', args, denied);
+      throw new Error(denied.map((d) => d.error.message).join('; '));
+    }
     const [aborted] = await fanOut([found.target], (system) => abort.execute({ system }, args), {
       mutation: true,
     });
@@ -342,44 +375,44 @@ export class ToolExecutor {
     return this.taskState(ref);
   }
 
-  /** The task's system, tool and job record, or why there is no such task. */
+  /** The task's record here, its system and its job's record, or why there is no such task. */
   private async taskTarget(
     ref: JobTaskRef,
   ): Promise<
-    | { tool: MutatingTool & { task: JobTask }; target: ResolvedSystem; record: Record<string, unknown> }
+    | { issued: IssuedTask; target: ResolvedSystem; record: Record<string, unknown> }
     | Extract<JobTaskState, { status: 'unknown' | 'working' }>
   > {
     const name = jobTaskId(ref);
     // Only a confirmed call starts a task, so a job named any other way is not one.
-    if (!this.issued.has(name)) {
+    const issued = this.issued.get(name);
+    if (issued === undefined) {
       return { status: 'unknown', message: `No task ${name}: this server did not issue it` };
     }
-    if (!this.registry.names().includes(ref.system)) {
-      return { status: 'unknown', message: `No task ${name}: no system is named "${ref.system}"` };
+    const { tool } = issued;
+    const { denied } = await this.partitionByRole(tool, this.registry.resolve(ref.system));
+    if (denied.length > 0) {
+      return { status: 'unknown', message: `No task ${name}: ${denied.map((d) => d.error.message).join('; ')}` };
     }
     const [target] = (await this.registry.reconnect(this.registry.resolve(ref.system))) as [ResolvedSystem];
     const [read] = await fanOut([target], (system) => readJobRecord(system, ref.jobId));
     if (read.status === 'ERROR') {
       return {
         status: 'working',
-        tool: null,
-        startedAt: null,
+        tool: tool.name,
+        createdAt: issued.createdAt,
         message: `The job could not be read just now: ${read.error.message}`,
       };
     }
-    if (read.value === null) {
-      return { status: 'unknown', message: `No task ${name}: the system no longer lists job ${ref.jobId}` };
+    const record = read.value;
+    const gone = `No task ${name}: the system no longer lists the job this task started`;
+    if (record === null || record['method'] !== tool.task.method) {
+      return { status: 'unknown', message: gone };
     }
-    const method = read.value['method'];
-    const tool = typeof method === 'string' ? this.catalog.taskTool(method) : undefined;
-    if (tool === undefined) {
-      return { status: 'unknown', message: `No task ${name}: job ${ref.jobId} is not one a tool here starts` };
+    // A middleware restart numbers jobs from the start again.
+    if (issued.jobStarted !== null && jobStartedOf(record) !== issued.jobStarted) {
+      return { status: 'unknown', message: gone };
     }
-    const { denied } = await this.partitionByRole(tool, [target]);
-    if (denied.length > 0) {
-      return { status: 'unknown', message: `No task ${name}: ${denied.map((d) => d.error.message).join('; ')}` };
-    }
-    return { tool, target, record: read.value };
+    return { issued, target, record };
   }
 
   /**
