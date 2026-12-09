@@ -1,8 +1,8 @@
 /**
  * The MCP Tasks extension (`io.modelcontextprotocol/tasks`, revision
  * 2026-07-28) over the executor's job tasks. A task is a system and a job
- * (`unicorn:48213`): nothing is kept here, so any session over the same
- * systems answers for it, and the job's own record is the task's state.
+ * (`unicorn:48213`), and the job's own record is the task's state. The
+ * process's executor answers for the tasks it started, in any session.
  */
 
 import {

@@ -230,8 +230,9 @@ Inspector), `test:hosts` and `test:claude-truenas`.
 - **Job-backed tools answer as MCP Tasks** (`tasks.ts`) where the request's
   client capabilities name `io.modelcontextprotocol/tasks`, the tool has a
   `JobTask` (the base's `CLAUDE.md`) and the confirmed call targets one
-  system. The task id is `<system>:<job id>` and nothing is stored: `tasks/get`
-  reads the job, and `tasks/cancel` aborts it as `job_abort`, audited. A
+  system. The task id is `<system>:<job id>`, and the executor keeps only the
+  ids it issued, answering for no other: `tasks/get` reads the job, and
+  `tasks/cancel` runs `job_abort`'s `execute`, so its refusals hold. A
   handler cannot return a task itself, since its result must be a
   `CallToolResult`; it calls `TaskIssuer.issue` and middleware answers with
   the task.

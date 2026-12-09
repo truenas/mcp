@@ -84,19 +84,6 @@ function fakeClient(name) {
             return of({ type: 'FILE', size: Buffer.byteLength(VM_LOG) });
           case 'core.download':
             return of([1, DOWNLOAD]);
-          // The scrub job below, ended, as a task reads it.
-          case 'core.get_jobs':
-            return of([
-              {
-                id: SCRUB_JOB,
-                method: 'pool.scrub.scrub',
-                arguments: ['tank', 'START'],
-                state: 'SUCCESS',
-                error: null,
-                time_started: { $date: 1_756_000_000_000 },
-                time_finished: { $date: 1_756_000_060_000 },
-              },
-            ]);
           default:
             throw new Error(`fixture: unexpected api call "${method}" on ${name}`);
         }
@@ -152,6 +139,19 @@ function fakeClient(name) {
             ]);
           case 'vm.query':
             return of([{ id: 1, name: 'web', status: { state: 'RUNNING' } }]);
+          // The scrub job below, ended, as a task reads it.
+          case 'core.get_jobs':
+            return of([
+              {
+                id: SCRUB_JOB,
+                method: 'pool.scrub.scrub',
+                arguments: ['tank', 'START'],
+                state: 'SUCCESS',
+                error: null,
+                time_started: { $date: 1_756_000_000_000 },
+                time_finished: { $date: 1_756_000_060_000 },
+              },
+            ]);
           default:
             throw new Error(`fixture: unexpected api query "${method}" on ${name}`);
         }

@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import {
   CLIENT_CAPABILITIES_META_KEY,
   createRequestStateCodec,
@@ -46,7 +46,9 @@ type PlanOutcome = Extract<ExecutionOutcome, { type: 'PLAN' }>;
 type ResultsOutcome = Extract<ExecutionOutcome, { type: 'RESULTS' }>;
 
 /** What a call carries from one round to the next: what an approval binds, or a `new_nas` page. */
-type RoundState = { kind: 'approval'; tool: string; key: string; systems: string[] } | NewNasRound;
+type RoundState =
+  | { kind: 'approval'; tool: string; key: string; systems: string[]; nonce: string }
+  | NewNasRound;
 
 const DEFAULT_ELICITATION_TIMEOUT_MS = 5 * 60 * 1000;
 
@@ -159,6 +161,8 @@ export function createServer({
       inputRequired: { roundTimeoutMs: elicitationTimeoutMs },
     },
   );
+  /** The approval rounds already answered, by nonce. */
+  const answered = new Set<string>();
   const allowlist = toolAllowlist === undefined ? undefined : new Set(toolAllowlist);
   const offered = (): AdvertisedTool[] =>
     catalog.list(listRole).filter((tool) => allowlist?.has(tool.name) ?? true);
@@ -315,7 +319,7 @@ export function createServer({
       .filter((step) => step.status === 'SUCCESS')
       .map((step) => step.system);
     const state = await rounds.mint(
-      { kind: 'approval', tool: outcome.plan.tool, key: outcome.key, systems: planned },
+      { kind: 'approval', tool: outcome.plan.tool, key: outcome.key, systems: planned, nonce: randomUUID() },
       ctx,
     );
     return approvalRequest(outcome.plan, state);
@@ -332,6 +336,11 @@ export function createServer({
     ctx: ServerContext,
     asTask: boolean,
   ): Promise<CallToolResult> {
+    // The signed state can be sent again until it expires; one approval runs once.
+    if (answered.has(state.nonce)) {
+      return textResult('This approval has already been answered — nothing was executed. Call the tool again.', true);
+    }
+    answered.add(state.nonce);
     if (!approvedIn(ctx.mcpReq.inputResponses)) {
       return textResult('The user declined the plan (or did not respond) — nothing was executed.');
     }

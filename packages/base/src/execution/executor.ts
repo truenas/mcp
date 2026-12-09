@@ -1,10 +1,10 @@
-import { firstValueFrom } from 'rxjs';
 import { JobTask, MutatingTool, PlanStep, Tool } from '@/catalog/tool';
 import { ToolCatalog } from '@/catalog/catalog';
 import { ConfirmationService, planKey } from '@/execution/confirmation';
 import { fanOut, SystemResult } from '@/execution/fanout';
 import {
   failureSentence,
+  jobTaskId,
   JobTaskRef,
   progressText,
   readJobRecord,
@@ -116,6 +116,11 @@ export class ToolExecutor {
    * to re-scope both.
    */
   private readonly guidanceDelivered = new Set<string>();
+  /**
+   * The tasks this executor started, by {@link jobTaskId}. Only these are
+   * answered for: the job holds everything else, but an id is guessable.
+   */
+  private readonly issued = new Set<string>();
 
   constructor(options: ToolExecutorOptions) {
     this.catalog = options.catalog;
@@ -282,7 +287,9 @@ export class ToolExecutor {
     })) as [SystemResult<number>];
     this.record(tool, 'execute', args, [started]);
     if (started.status === 'ERROR') return this.results(tool, [started]);
-    return { type: 'TASK', tool: tool.name, task: { system: started.system, jobId: started.value } };
+    const ref = { system: started.system, jobId: started.value };
+    this.issued.add(jobTaskId(ref));
+    return { type: 'TASK', tool: tool.name, task: ref };
   }
 
   /**
@@ -314,27 +321,23 @@ export class ToolExecutor {
   }
 
   /**
-   * Aborts a task's job with `core.job_abort`, as `job_abort` does, and
-   * audits it as a `job_abort` execute. The person stopping the task in the
-   * host is the approval. Answers with the job's state after the call.
+   * Aborts a task's job through `job_abort`'s own `execute`, so its refusals
+   * hold (a job off its list, or not abortable, is refused, sending nothing),
+   * audited as its execute. The person stopping the task in the host is the
+   * approval. Throws where the catalog has no `job_abort` or it refused;
+   * otherwise answers with the job's state after the call.
    */
   async cancelTask(ref: JobTaskRef): Promise<JobTaskState> {
     const found = await this.taskTarget(ref);
     if ('status' in found) return found;
     if (taskPhase(found.record['state']) !== 'working') return this.taskState(ref);
-    // A catalog without `job_abort` audits it under the task's own tool.
-    let abort: Tool = found.tool;
-    try {
-      abort = this.catalog.get('job_abort');
-    } catch {
-      // Audited under the task's tool instead.
-    }
-    const [aborted] = await fanOut(
-      [found.target],
-      async (system) => firstValueFrom(system.client.api.call('core.job_abort', [ref.jobId])),
-      { mutation: true },
-    );
-    this.record(abort, 'execute', { id: ref.jobId }, [aborted]);
+    const abort = this.catalog.get('job_abort');
+    if (!abort.mutating) throw new Error('Internal error: job_abort is not a mutating tool');
+    const args = { id: ref.jobId };
+    const [aborted] = await fanOut([found.target], (system) => abort.execute({ system }, args), {
+      mutation: true,
+    });
+    this.record(abort, 'execute', args, [aborted]);
     if (aborted.status === 'ERROR') throw new Error(aborted.error.message);
     return this.taskState(ref);
   }
@@ -346,8 +349,12 @@ export class ToolExecutor {
     | { tool: MutatingTool & { task: JobTask }; target: ResolvedSystem; record: Record<string, unknown> }
     | Extract<JobTaskState, { status: 'unknown' | 'working' }>
   > {
-    const name = `${ref.system}:${ref.jobId}`;
-    if (ref.system === 'all' || !this.registry.names().includes(ref.system)) {
+    const name = jobTaskId(ref);
+    // Only a confirmed call starts a task, so a job named any other way is not one.
+    if (!this.issued.has(name)) {
+      return { status: 'unknown', message: `No task ${name}: this server did not issue it` };
+    }
+    if (!this.registry.names().includes(ref.system)) {
       return { status: 'unknown', message: `No task ${name}: no system is named "${ref.system}"` };
     }
     const [target] = (await this.registry.reconnect(this.registry.resolve(ref.system))) as [ResolvedSystem];

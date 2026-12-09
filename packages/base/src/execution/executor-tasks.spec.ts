@@ -10,29 +10,44 @@ import { AuditEvent, Role } from '@/interfaces';
 import { SystemRegistry } from '@/registry/system-registry';
 import { jobAbort } from '@/tools/tasks';
 
-/** A job as `core.get_jobs` lists it. */
+/** A job as `core.get_jobs` lists it: a cloud sync, which `job_abort` aborts. */
 const job = (state: string, over: Record<string, unknown> = {}): Record<string, unknown> => ({
   id: 41,
-  method: 'thing.run',
-  arguments: ['tank'],
+  method: 'cloudsync.sync',
+  arguments: [4],
   state,
+  abortable: true,
   error: null,
   progress: { percent: 40, description: 'Reading blocks' },
   ...over,
 });
 
-function setup(options: { jobs?: unknown[] | Error; role?: Role; abort?: Error } = {}) {
-  const call = vi.fn((method: string): Observable<unknown> => {
-    if (method === 'core.job_abort') {
-      return options.abort === undefined ? of(null) : throwError(() => options.abort);
-    }
-    const jobs = options.jobs ?? [job('RUNNING')];
-    return jobs instanceof Error ? throwError(() => jobs) : of(jobs);
+interface Options {
+  jobs?: unknown[] | Error;
+  /** Read on each call, so a test can change it. */
+  roles?: { role: Role };
+  abort?: Error;
+  /** Leave `job_abort` out of the catalog. */
+  noAbort?: boolean;
+}
+
+function setup(options: Options = {}) {
+  let jobs = options.jobs;
+  const query = vi.fn((): Observable<unknown> => {
+    const listed = jobs ?? [job('RUNNING')];
+    return listed instanceof Error ? throwError(() => listed) : of(listed);
   });
-  const callAndGetJobId = vi.fn(() => of(41));
+  const call = vi.fn((): Observable<unknown> => {
+    if (options.abort !== undefined) return throwError(() => options.abort);
+    jobs = [job('ABORTED')];
+    return of(null);
+  });
+  const callAndGetJobId = vi.fn((): Observable<number> => of(41));
+  const trackJob = vi.fn(() => of(job('ABORTED')));
   const registry = new SystemRegistry();
-  registry.add({ name: 'nas', client: { api: { call, callAndGetJobId } } as unknown as TrueNasApiClient } as SystemHandle);
-  registry.add({ name: 'other', client: {} as TrueNasApiClient } as SystemHandle);
+  const api = { query, call, callAndGetJobId, trackJob };
+  registry.add({ name: 'nas', client: { api } as unknown as TrueNasApiClient } as SystemHandle);
+  registry.add({ name: 'other', client: { api } as unknown as TrueNasApiClient } as SystemHandle);
 
   const execute = vi.fn(async () => ({ watched: true }));
   const finish = vi.fn(async (_ctx: unknown, record: Record<string, unknown>) => ({
@@ -46,17 +61,17 @@ function setup(options: { jobs?: unknown[] | Error; role?: Role; abort?: Error }
     requiredRole: Role.Full,
     mutating: true,
     destructiveness: 'reversible',
-    plan: async () => [{ method: 'thing.run', params: [], description: 'run' }],
+    plan: async () => [{ method: 'cloudsync.sync', params: [], description: 'run' }],
     execute,
     task: {
-      method: 'thing.run',
-      start: async ({ system }) => firstValueFrom(system.client.api.callAndGetJobId('pool.scrub.scrub', ['tank', 'START'])),
+      method: 'cloudsync.sync',
+      start: async ({ system }) => firstValueFrom(system.client.api.callAndGetJobId('cloudsync.sync', [4])),
       finish,
     },
   };
   const catalog = new ToolCatalog();
   catalog.register(tool);
-  catalog.register(jobAbort);
+  if (options.noAbort !== true) catalog.register(jobAbort);
   const confirmations = new ConfirmationService();
   const events: AuditEvent[] = [];
   const executor = new ToolExecutor({
@@ -65,13 +80,25 @@ function setup(options: { jobs?: unknown[] | Error; role?: Role; abort?: Error }
     confirmations,
     audit: { record: (event) => void events.push(event) },
     now: () => 1,
-    ...(options.role === undefined ? {} : { roleMapper: { roleFor: async () => options.role as Role } }),
+    ...(options.roles === undefined ? {} : { roleMapper: { roleFor: async () => (options.roles as { role: Role }).role } }),
   });
   const confirmed = (systems: string[] = ['nas']): Record<string, unknown> => ({
     systems,
     confirmation_token: confirmations.mint(planKey({ tool: 'thing_run', args: {}, systems: [...systems].sort() })),
   });
-  return { executor, events, call, callAndGetJobId, execute, finish, confirmed };
+  /** Starts the task the way a confirmed call does, so the executor answers for it. */
+  const issue = async (): Promise<void> => {
+    expect((await executor.execute('thing_run', confirmed(), { asTask: true })).type).toBe('TASK');
+  };
+  return { executor, events, query, call, callAndGetJobId, execute, finish, confirmed, issue };
+}
+
+/** A set-up executor that has issued the task. */
+async function issued(options: Options = {}) {
+  const set = setup(options);
+  await set.issue();
+  set.events.length = 0;
+  return set;
 }
 
 const ref = { system: 'nas', jobId: 41 };
@@ -99,7 +126,7 @@ describe('progressText', () => {
   });
 });
 
-describe('ToolExecutor — tasks', () => {
+describe('ToolExecutor — starting a task', () => {
   it('starts the job instead of watching it where asked, and audits the execute', async () => {
     const { executor, events, execute, confirmed } = setup();
     expect(await executor.execute('thing_run', confirmed(), { asTask: true })).toEqual({
@@ -131,35 +158,38 @@ describe('ToolExecutor — tasks', () => {
     expect((await executor.execute('thing_run', { systems: 'nas' }, { asTask: true })).type).toBe('PLAN');
   });
 
-  it('reports a start that failed as the tool result', async () => {
+  it('reports a start that failed as the tool result, and issues no task', async () => {
     const { executor, callAndGetJobId, confirmed } = setup();
     callAndGetJobId.mockReturnValue(throwError(() => new Error('refused')));
     expect(await executor.execute('thing_run', confirmed(), { asTask: true })).toMatchObject({
       type: 'RESULTS',
       results: [{ system: 'nas', status: 'ERROR', error: { message: 'refused' } }],
     });
+    expect(await executor.taskState(ref)).toMatchObject({ status: 'unknown' });
   });
+});
 
+describe('ToolExecutor — reading a task', () => {
   it('reads a running job as working, with its progress', async () => {
-    const { executor, call, finish } = setup();
+    const { executor, query, finish } = await issued();
     expect(await executor.taskState(ref)).toEqual({
       status: 'working',
       tool: 'thing_run',
       startedAt: null,
       message: 'Reading blocks (40%)',
     });
-    expect(call).toHaveBeenCalledWith('core.get_jobs', [[['id', '=', 41]]]);
+    expect(query).toHaveBeenCalledWith('core.get_jobs', [['id', '=', 41]]);
     expect(finish).not.toHaveBeenCalled();
   });
 
   it('reads a waiting job, and a state it does not know, as working', async () => {
     for (const state of ['WAITING', 'PAUSED_SOMEHOW']) {
-      expect((await setup({ jobs: [job(state)] }).executor.taskState(ref)).status).toBe('working');
+      expect((await (await issued({ jobs: [job(state)] })).executor.taskState(ref)).status).toBe('working');
     }
   });
 
   it('finishes an ended job through its tool, with the guidance once', async () => {
-    const { executor, finish } = setup({ jobs: [job('SUCCESS')] });
+    const { executor, finish } = await issued({ jobs: [job('SUCCESS')] });
     expect(await executor.taskState(ref)).toEqual({
       status: 'completed',
       tool: 'thing_run',
@@ -173,18 +203,19 @@ describe('ToolExecutor — tasks', () => {
       },
     });
     expect(finish.mock.calls[0]?.[1]).toEqual(job('SUCCESS'));
-    expect((await executor.taskState(ref)).status).toBe('completed');
+    const again = await executor.taskState(ref);
+    expect(again.status === 'completed' && 'guidance' in again.outcome).toBe(false);
   });
 
   it('reads FINISHED as completed too', async () => {
-    expect(await setup({ jobs: [job('FINISHED')] }).executor.taskState(ref)).toMatchObject({
+    expect(await (await issued({ jobs: [job('FINISHED')] })).executor.taskState(ref)).toMatchObject({
       status: 'completed',
       failed: false,
     });
   });
 
   it('completes a failed job as failed, carrying its error', async () => {
-    const { executor } = setup({ jobs: [job('FAILED', { error: 'disk gone' })] });
+    const { executor } = await issued({ jobs: [job('FAILED', { error: 'disk gone' })] });
     expect(await executor.taskState(ref)).toMatchObject({
       status: 'completed',
       failed: true,
@@ -193,7 +224,7 @@ describe('ToolExecutor — tasks', () => {
   });
 
   it('completes as failed where the tool could not build the result', async () => {
-    const { executor, finish } = setup({ jobs: [job('SUCCESS')] });
+    const { executor, finish } = await issued({ jobs: [job('SUCCESS')] });
     finish.mockRejectedValue(new Error('bad arguments'));
     expect(await executor.taskState(ref)).toMatchObject({
       status: 'completed',
@@ -203,7 +234,7 @@ describe('ToolExecutor — tasks', () => {
   });
 
   it('reads an aborted job as cancelled', async () => {
-    expect(await setup({ jobs: [job('ABORTED')] }).executor.taskState(ref)).toEqual({
+    expect(await (await issued({ jobs: [job('ABORTED')] })).executor.taskState(ref)).toEqual({
       status: 'cancelled',
       tool: 'thing_run',
       startedAt: null,
@@ -212,67 +243,98 @@ describe('ToolExecutor — tasks', () => {
 
   it('reports when the job started', async () => {
     const started = job('RUNNING', { time_started: { $date: 1_756_000_000_000 } });
-    expect(await setup({ jobs: [started] }).executor.taskState(ref)).toMatchObject({
+    expect(await (await issued({ jobs: [started] })).executor.taskState(ref)).toMatchObject({
       startedAt: '2025-08-24T01:46:40.000Z',
     });
   });
 
-  it('knows no task on a system it does not have, a job the system does not list, or a job no tool starts', async () => {
-    expect(await setup().executor.taskState({ system: 'gone', jobId: 41 })).toMatchObject({ status: 'unknown' });
-    expect(await setup().executor.taskState({ system: 'all', jobId: 41 })).toMatchObject({ status: 'unknown' });
-    expect(await setup({ jobs: [job('RUNNING', { id: 40 })] }).executor.taskState(ref)).toEqual({
+  it('knows no task it did not start, whatever the system lists, and reads nothing for it', async () => {
+    const { executor, query } = setup();
+    expect(await executor.taskState(ref)).toEqual({
+      status: 'unknown',
+      message: 'No task nas:41: this server did not issue it',
+    });
+    const { executor: other } = await issued();
+    expect(await other.taskState({ system: 'nas', jobId: 40 })).toMatchObject({ status: 'unknown' });
+    expect(query).not.toHaveBeenCalled();
+  });
+
+  it('knows no task whose job the system no longer lists, or that no tool here starts', async () => {
+    expect(await (await issued({ jobs: [job('RUNNING', { id: 40 })] })).executor.taskState(ref)).toEqual({
       status: 'unknown',
       message: 'No task nas:41: the system no longer lists job 41',
     });
-    expect(await setup({ jobs: [job('RUNNING', { method: 'other.run' })] }).executor.taskState(ref)).toEqual({
+    expect(await (await issued({ jobs: [job('RUNNING', { method: 'other.run' })] })).executor.taskState(ref)).toEqual({
       status: 'unknown',
       message: 'No task nas:41: job 41 is not one a tool here starts',
     });
   });
 
-  it("knows no task where the system's role does not allow its tool", async () => {
-    expect(await setup({ role: Role.ReadOnly }).executor.taskState(ref)).toMatchObject({
+  it("knows no task where the system's role no longer allows its tool", async () => {
+    const roles = { role: Role.Full };
+    const { executor } = await issued({ roles });
+    roles.role = Role.ReadOnly;
+    expect(await executor.taskState(ref)).toMatchObject({
       status: 'unknown',
       message: expect.stringContaining('requires role "full"'),
     });
   });
 
   it('reports a failed read as still working, since nothing ended', async () => {
-    expect(await setup({ jobs: new Error('socket closed') }).executor.taskState(ref)).toEqual({
+    const set = await issued();
+    set.query.mockReturnValue(throwError(() => new Error('socket closed')));
+    expect(await set.executor.taskState(ref)).toEqual({
       status: 'working',
       tool: null,
       startedAt: null,
       message: 'The job could not be read just now: socket closed',
     });
   });
+});
 
-  it("cancels by aborting the job, audited as job_abort's execute", async () => {
-    const { executor, call, events } = setup();
-    call.mockImplementation((method: string) =>
-      of(method === 'core.job_abort' ? null : [job(call.mock.calls.length > 2 ? 'ABORTED' : 'RUNNING')]),
-    );
+describe('ToolExecutor — cancelling a task', () => {
+  it("cancels through job_abort's execute, audited as it", async () => {
+    const { executor, call, events } = await issued();
     expect(await executor.cancelTask(ref)).toMatchObject({ status: 'cancelled' });
     expect(call).toHaveBeenCalledWith('core.job_abort', [41]);
     expect(events).toEqual([
-      expect.objectContaining({ tool: 'job_abort', phase: 'execute', args: { id: 41 }, outcomes: [{ system: 'nas', outcome: 'ok' }] }),
+      expect.objectContaining({
+        tool: 'job_abort',
+        phase: 'execute',
+        args: { id: 41 },
+        outcomes: [{ system: 'nas', outcome: 'ok' }],
+      }),
     ]);
   });
 
-  it('sends nothing to a job that has already ended', async () => {
-    const { executor, call } = setup({ jobs: [job('SUCCESS')] });
-    expect((await executor.cancelTask(ref)).status).toBe('completed');
-    expect(call).not.toHaveBeenCalledWith('core.job_abort', [41]);
+  it('refuses, sending nothing, a job job_abort does not abort', async () => {
+    const { executor, call, events } = await issued({ jobs: [job('RUNNING', { abortable: false })] });
+    await expect(executor.cancelTask(ref)).rejects.toThrow('reports itself as not abortable');
+    expect(call).not.toHaveBeenCalled();
+    expect(events).toEqual([expect.objectContaining({ tool: 'job_abort', phase: 'execute' })]);
   });
 
-  it('throws where the abort is refused, after auditing it', async () => {
-    const { executor, events } = setup({ abort: new Error('not abortable') });
-    await expect(executor.cancelTask(ref)).rejects.toThrow('not abortable');
-    expect(events[0]?.outcomes).toEqual([{ system: 'nas', outcome: 'not abortable' }]);
+  it('sends nothing to a job that has already ended', async () => {
+    const { executor, call } = await issued({ jobs: [job('SUCCESS')] });
+    expect((await executor.cancelTask(ref)).status).toBe('completed');
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it('reports the job still working where core.job_abort rejects, as job_abort reports it', async () => {
+    const { executor, events } = await issued({ abort: new Error('not now') });
+    expect(await executor.cancelTask(ref)).toMatchObject({ status: 'working' });
+    expect(events[0]?.outcomes).toEqual([{ system: 'nas', outcome: 'ok' }]);
   });
 
   it('cancels nothing it knows no task for', async () => {
-    const { executor, call } = setup({ role: Role.ReadOnly });
+    const { executor, call } = setup();
     expect((await executor.cancelTask(ref)).status).toBe('unknown');
-    expect(call).not.toHaveBeenCalledWith('core.job_abort', [41]);
+    expect(call).not.toHaveBeenCalled();
+  });
+
+  it('refuses where the catalog has no job_abort', async () => {
+    const { executor, call } = await issued({ noAbort: true });
+    await expect(executor.cancelTask(ref)).rejects.toThrow('Unknown tool "job_abort"');
+    expect(call).not.toHaveBeenCalled();
   });
 });

@@ -3,9 +3,9 @@ import type { SystemHandle } from '@/catalog/tool';
 import { isoOrNull, jobMillis } from '@/tools/common';
 
 /**
- * A job-backed call answered as a task. The task is the system and the job:
- * nothing else is kept, so any executor over the same registry can answer
- * for it, and its id is {@link jobTaskId}.
+ * A job-backed call answered as a task. The task is the system and the job,
+ * whose record holds its state; the executor that started it keeps only its
+ * id, {@link jobTaskId}, to answer for none it did not start.
  */
 export interface JobTaskRef {
   system: string;
@@ -42,7 +42,7 @@ export function taskPhase(state: unknown): 'working' | 'ended' | 'cancelled' {
  * no job with that id. Checked on the response: a dropped filter lists every job.
  */
 export async function readJobRecord(system: SystemHandle, jobId: number): Promise<Record<string, unknown> | null> {
-  const rows: unknown = await firstValueFrom(system.client.api.call('core.get_jobs', [[['id', '=', jobId]]]));
+  const rows: unknown = await firstValueFrom(system.client.api.query('core.get_jobs', [['id', '=', jobId]]));
   if (!Array.isArray(rows)) throw new Error('core.get_jobs answered with something other than a list');
   for (const row of rows as unknown[]) {
     if (typeof row === 'object' && row !== null && (row as Record<string, unknown>)['id'] === jobId) {

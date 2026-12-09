@@ -434,16 +434,19 @@ on it. A tool that starts a TrueNAS job — `pool_scrub_run`, `replication_run`,
 answers an approved call with a task as soon as the system names the job,
 where the client declares the extension on that call and the call targets one
 system. The host then follows the task with `tasks/get` and can stop it with
-`tasks/cancel`, which aborts the job with `core.job_abort` and is recorded in
-the audit log as a `job_abort` execute. When the job ends, the task's result is
-what the tool would have returned from its watch. A client that does not
-declare the extension gets that watch, which follows the job for at most 30
-seconds, as before.
+`tasks/cancel`, which does what `job_abort` does and is recorded in the audit
+log as a `job_abort` execute: only a job `job_abort` aborts can be cancelled
+(of these tools, a cloud sync's and a periodic snapshot run's), and cancelling
+any other answers with `job_abort`'s refusal. When the job ends, the task's
+result is what the tool would have returned from its watch. A client that does
+not declare the extension gets that watch, which follows the job for at most
+30 seconds, as before.
 
-The task's id is the system's name and the job's id (`nas1:48213`), so the
-server keeps nothing for it: any session can answer for a task, and a server
-restart loses none. A job the system no longer lists answers as an unknown
-task.
+The task's id is the system's name and the job's id (`nas1:48213`), and the
+job's own record is the task's state. The server answers only for tasks it
+started since it last started, in any session; a restart forgets them, and
+the job goes on, as `tasks_recent_runs` shows. A job the system no longer
+lists answers as an unknown task.
 
 ## Observing a session
 
