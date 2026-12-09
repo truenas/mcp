@@ -514,17 +514,36 @@ export async function watchJob<Extra extends object = Record<never, never>>(
     { defaultValue: null },
   );
   const record = recordOrNull(watched);
+  const ended = completed && textOrNull(record?.['state']) !== null;
+  return jobReport(record, { jobId, ended, watchError, ...options });
+}
+
+/**
+ * The {@link WatchedJob} a job record shows, with `extra`'s fields: the one
+ * reading of a record, for {@link watchJob} and for a task whose job has
+ * ended. `ended` is the caller's to establish.
+ */
+export function jobReport<Extra extends object = Record<never, never>>(
+  record: Record<string, unknown> | null,
+  options: {
+    jobId: number | null;
+    ended: boolean;
+    watchError: string | null;
+    successStates: ReadonlySet<string>;
+    extra?: (record: Record<string, unknown> | null, ended: boolean) => Extra;
+  },
+): WatchedJob & Extra {
   const state = textOrNull(record?.['state']);
-  const ended = completed && state !== null;
+  const ended = options.ended && state !== null;
   const reported: WatchedJob = {
-    job_id: jobId,
+    job_id: options.jobId,
     ended,
     succeeded: ended ? options.successStates.has(state) : null,
     job_state: state,
     error: textOrNull(record?.['error']),
     // Gated on `ended` so it cannot contradict it.
     finished_at: ended ? isoOrNull(jobMillis(record?.['time_finished'])) : null,
-    watch_error: watchError,
+    watch_error: options.watchError,
   };
   return { ...reported, ...options.extra?.(record, ended) } as WatchedJob & Extra;
 }

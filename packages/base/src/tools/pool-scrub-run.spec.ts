@@ -394,4 +394,52 @@ describe('pool_scrub_run', () => {
       expect(start).not.toHaveBeenCalled();
     });
   });
+
+  describe('task', () => {
+    const task = poolScrubRun.task;
+    if (task === undefined) throw new Error('pool_scrub_run answers as a task');
+
+    it('is for the method execute calls', () => {
+      expect(task.method).toBe('pool.scrub.scrub');
+    });
+
+    it('starts the job execute starts, and returns its id without following it or reading the pool', async () => {
+      const { ctx, query, start, track } = jobSystem();
+      expect(await task.start(ctx, startArgs)).toBe(77);
+      expect(start).toHaveBeenCalledWith('pool.scrub.scrub', ['tank', 'START']);
+      expect(track).not.toHaveBeenCalled();
+      expect(query).not.toHaveBeenCalled();
+    });
+
+    it('lets a rejected call fail', async () => {
+      const { ctx } = jobSystem({ started: throwError(() => new Error('not authorised')) });
+      await expect(task.start(ctx, startArgs)).rejects.toThrow('not authorised');
+    });
+
+    it('finishes into the result execute returns for the same ended job', async () => {
+      const watched = jobSystem();
+      const finished = jobSystem();
+      const record = jobAt('SUCCESS', { arguments: ['tank', 'START'] });
+      expect(await task.finish(finished.ctx, record)).toEqual(
+        await poolScrubRun.execute(watched.ctx, startArgs),
+      );
+      expect(finished.query).toHaveBeenCalledWith('pool.query', [['name', '=', 'tank']]);
+    });
+
+    it('reports a failed job as ended and not succeeded, with its error', async () => {
+      const { ctx } = jobSystem();
+      const record = jobAt('FAILED', { arguments: ['tank', 'START'], error: 'already scrubbing' });
+      expect(await task.finish(ctx, record)).toMatchObject({
+        ended: true,
+        succeeded: false,
+        job_state: 'FAILED',
+        error: 'already scrubbing',
+      });
+    });
+
+    it('refuses a job whose arguments are not the pool and action', async () => {
+      const { ctx } = jobSystem();
+      await expect(task.finish(ctx, jobAt('SUCCESS', { arguments: 'tank' }))).rejects.toThrow('"pool" is required');
+    });
+  });
 });

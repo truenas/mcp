@@ -1,6 +1,6 @@
 import { Role, roleSatisfies } from '@/interfaces';
 import { RESERVED_ARGS } from '@/catalog/reserved-args';
-import { Destructiveness, Tool } from '@/catalog/tool';
+import { Destructiveness, JobTask, MutatingTool, Tool } from '@/catalog/tool';
 import { poolCreate } from '@/tools/pools';
 import { vmConsoleWrite } from '@/tools/vm-console';
 
@@ -98,6 +98,14 @@ export class ToolCatalog {
       throw new Error(`Unknown tool "${name}"`);
     }
     return tool;
+  }
+
+  /** The tool whose {@link JobTask} starts jobs of `method`, if any. */
+  taskTool(method: string): (MutatingTool & { task: JobTask }) | undefined {
+    for (const tool of this.tools.values()) {
+      if (tool.mutating && tool.task?.method === method) return tool as MutatingTool & { task: JobTask };
+    }
+    return undefined;
   }
 
   /**

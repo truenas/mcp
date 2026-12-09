@@ -9,6 +9,7 @@ import {
   envelopeMillis,
   errorText,
   isoOrNull,
+  jobReport,
   listText,
   numberOrNull,
   plural,
@@ -18,6 +19,7 @@ import {
   textOrNull,
   WATCH_ERROR_GUIDANCE,
   watchJob,
+  type WatchedJob,
   requiredId,
 } from '@/tools/common';
 import { describeSchedule } from '@/tools/schedule';
@@ -1500,18 +1502,42 @@ export const poolScrubRun: MutatingTool = {
       watchMs: SCRUB_RUN_WATCH_MS,
       successStates: SCRUB_JOB_SUCCESS_STATES,
     });
-    const read = await attemptScrubReport(ctx, args.pool);
-    return {
-      pool: args.pool,
-      action: args.action,
-      scrub_lookup: read.lookup,
-      scrub_read_error: read.error,
-      scrub: read.scrub,
-      watched_seconds: SCRUB_RUN_WATCH_SECONDS,
-      ...job,
-    };
+    return scrubRunResult(ctx, args, job);
+  },
+  task: {
+    method: 'pool.scrub.scrub',
+    async start(ctx, rawArgs) {
+      const args = parseScrubRunArgs(rawArgs);
+      const params: ScrubRunParams = [args.pool, args.action];
+      return firstValueFrom(ctx.system.client.api.callAndGetJobId('pool.scrub.scrub', params));
+    },
+    async finish(ctx, record) {
+      const [pool, action] = Array.isArray(record['arguments']) ? (record['arguments'] as unknown[]) : [];
+      const args = parseScrubRunArgs({ pool, action });
+      const job = jobReport(record, {
+        jobId: numberOrNull(record['id']),
+        ended: true,
+        watchError: null,
+        successStates: SCRUB_JOB_SUCCESS_STATES,
+      });
+      return scrubRunResult(ctx, args, job);
+    },
   },
 };
+
+/** `pool_scrub_run`'s result once its job is watched, or has ended as a task. */
+async function scrubRunResult(ctx: ToolContext, args: ScrubRunArgs, job: WatchedJob): Promise<unknown> {
+  const read = await attemptScrubReport(ctx, args.pool);
+  return {
+    pool: args.pool,
+    action: args.action,
+    scrub_lookup: read.lookup,
+    scrub_read_error: read.error,
+    scrub: read.scrub,
+    watched_seconds: SCRUB_RUN_WATCH_SECONDS,
+    ...job,
+  };
+}
 
 /** The categories whose loss faults the pool; the redundancy check covers these alone. */
 const DATA_CATEGORIES: readonly string[] = ['data', 'special', 'dedup'];
