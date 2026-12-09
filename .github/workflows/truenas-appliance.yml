@@ -163,11 +163,11 @@ jobs:
     name: tier 5 (Claude Code on a TrueNAS appliance)
     if: ${{ !inputs.tier4_only && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: truenas-appliance
-    # Four tests, each bounded by the suite's 20-minute testTimeout and run in
+    # Five tests, each bounded by the suite's 20-minute testTimeout and run in
     # sequence (vitest.claude-truenas.config.ts), plus the boot and the two
     # specs' resets. A healthy run finishes far sooner; raise this with the
     # test count.
-    timeout-minutes: 100
+    timeout-minutes: 120
     env:
       # Gate only, as in nightly-hosts.yml: the credential itself reaches the
       # suite's step and no other, so the installer never sees it. The same

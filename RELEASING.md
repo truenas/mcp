@@ -38,7 +38,7 @@ On a push to `main`, `ci.yml` runs, against the pushed commit:
 |---|---|---|---|
 | `verify` | 0–2, on Node 22 and 24 | `ci.yml` | 3 minutes |
 | `hosts` | 3, Claude Code against the tier-2 fixture | `nightly-hosts.yml` | a few minutes (timeout 140) |
-| `appliance` | 4 and 5, each on a TrueNAS appliance of its own | `truenas-appliance.yml` | 12–18 minutes with the boot (timeouts 60 and 100) |
+| `appliance` | 4 and 5, each on a TrueNAS appliance of its own | `truenas-appliance.yml` | 12–18 minutes with the boot (timeouts 60 and 120) |
 
 `hosts` and `appliance` start once `verify` has passed and run side by side.
 `release` runs only when all three have passed; any of them failed,
