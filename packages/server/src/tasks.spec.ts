@@ -94,6 +94,8 @@ async function connect(options: {
   system?: ReturnType<typeof fakeSystem>;
   manual?: boolean;
   allowlist?: string[];
+  /** A client without elicitation, approving through the plan and token. */
+  fallback?: boolean;
 }) {
   const system = options.system ?? fakeSystem();
   const registry = new SystemRegistry();
@@ -113,13 +115,14 @@ async function connect(options: {
         executor,
         confirmations,
         ...(options.allowlist === undefined ? {} : { toolAllowlist: options.allowlist }),
+        ...(options.fallback === true ? { requireElicitation: false } : {}),
       }),
     { transport: serverTransport },
   );
   const client = new Client(
     { name: 'test', version: '0.0.0' },
     {
-      capabilities: { elicitation: { form: {} } },
+      capabilities: options.fallback === true ? {} : { elicitation: { form: {} } },
       versionNegotiation: { mode: { pin: '2026-07-28' } },
       // Manual: the test sends each round itself.
       ...(options.manual === true ? { inputRequired: { autoFulfill: false } } : {}),
@@ -128,7 +131,9 @@ async function connect(options: {
         : {}),
     },
   );
-  client.setRequestHandler('elicitation/create', () => ({ action: 'accept' as const, content: {} }));
+  if (options.fallback !== true) {
+    client.setRequestHandler('elicitation/create', () => ({ action: 'accept' as const, content: {} }));
+  }
   await client.connect(clientTransport);
   closers.push(async () => {
     await client.close();
@@ -180,6 +185,17 @@ describe('the Tasks extension, on revision 2026-07-28', () => {
 
     const watched = await connect({ tasks: false, system: fakeSystem() });
     expect(results(done['result'])).toEqual(results(await watched.scrub()));
+  });
+
+  it('answers the confirmed call of the plan-and-token fallback with a task', async () => {
+    const { request, system } = await connect({ tasks: true, fallback: true });
+    const params = { name: 'pool_scrub_run', arguments: { pool: 'tank', action: 'START' } };
+    const planned = (await request('tools/call', params)) as CallToolResult;
+    const token = /Confirmation token \(single-use, expires\): (\S+)/.exec((planned.content[0] as { text: string }).text)?.[1];
+    expect(token).toBeTruthy();
+    expect(system.api.callAndGetJobId).not.toHaveBeenCalled();
+    const confirmed = { ...params, arguments: { ...params.arguments, confirmation_token: token } };
+    expect(await request('tools/call', confirmed)).toMatchObject({ resultType: 'task', taskId: 'nas:77', status: 'working' });
   });
 
   it('completes a failed job as an error result carrying its error', async () => {

@@ -27,7 +27,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { resultsBlock } from '../tests/helpers/results';
 import { approvedIn } from '@/gate';
 import type { NewNas } from '@/new-nas';
-import { createServer } from '@/server';
+import { askFailure, createServer } from '@/server';
 
 interface SetupOptions {
   /** Undefined → client without elicitation capability (the fallback path). */
@@ -850,6 +850,20 @@ describe('tools/call — mutating, elicitation path', () => {
     expect(parseResults(text(result))).toEqual([
       { system: 'a', status: 'SUCCESS', value: { created: 'a-snap' } },
     ]);
+  });
+});
+
+describe('askFailure — why the SDK could not ask a 2025 client', () => {
+  it("drops the SDK's lead-in, and keeps a reason without one as it is", () => {
+    const failed = (text: string) => ({ isError: true, content: [{ type: 'text', text }] });
+    expect(askFailure(failed("Fulfilling input required by 'tools/call' failed: Request timed out"))).toBe('Request timed out');
+    expect(askFailure(failed('Connection closed'))).toBe('Connection closed');
+  });
+
+  it('gives no reason for an error carrying no text, and none for a result that is not an error', () => {
+    expect(askFailure({ isError: true })).toBe('no reason given');
+    expect(askFailure({ isError: true, content: [{ type: 'image', data: '', mimeType: 'image/png' }] })).toBe('no reason given');
+    expect(askFailure({ content: [] })).toBeUndefined();
   });
 });
 

@@ -117,7 +117,7 @@ const ASK_FAILED = "Fulfilling input required by 'tools/call' failed: ";
  * handler's last return asked for one and `result` is an error the handler
  * did not return.
  */
-function askFailure(result: unknown): string | undefined {
+export function askFailure(result: unknown): string | undefined {
   const { isError, content } = result as Partial<CallToolResult>;
   if (isError !== true) return undefined;
   const first = Array.isArray(content) ? content[0] : undefined;
