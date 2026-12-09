@@ -32,9 +32,12 @@ repositories' as `truenas-connect/truenas-mcp-base#N` and
   dependency pinned to a commit. Shorten a long comment rather than raising
   the limit, and never move its prose into a tool description.
 - `@truenas/api-client` ^14 and `rxjs` 7.8: a peer dependency of the base, a
-  direct one of the server. The server adds `@modelcontextprotocol/sdk`, and
+  direct one of the server. The server adds `@modelcontextprotocol/server`
+  2.x, which serves protocol revision 2026-07-28 and the 2025 revisions, and
   `undici` ^7 for certificate pins; 7 is the major whose dispatcher both
-  Node 22's and Node 24's built-in fetch accept.
+  Node 22's and Node 24's built-in fetch accept. Its specs drive it with
+  `@modelcontextprotocol/client` 2.x on 2026-07-28 and with the 1.x
+  `@modelcontextprotocol/sdk`, a dev dependency only, as a 2025 host.
 
 ## Layout
 
@@ -46,7 +49,7 @@ scripts/release.mjs       `yarn release`: the starting tag and the npm token che
 .claude/review-prompt.md  what the Claude Review check is told to look for, per package
 RELEASING.md              how a commit title becomes a release, and the NPM_TOKEN it waits for
 packages/base/            the core; see its CLAUDE.md
-packages/server/src/      cli, config, init, enrollment and password-session (init's per-system questions and its password path), new-nas and web-prompt (the runtime tool adding a system, and the loopback page it asks on), run (connect and serve), server (MCP wiring), gate (elicitation), content (file downloads), transfers (files put onto a system from a URL), console (VM serial consoles), pinning and certificate (TLS pins), proxy and socks (the proxy from the environment, and the SOCKS5 client), audit, trace, shutdown
+packages/server/src/      cli, config, init, enrollment and password-session (init's per-system questions and its password path), new-nas and web-prompt (the runtime tool adding a system, and the loopback page it asks on), run (connect and serve), server (MCP wiring), gate (elicitation), tasks (the Tasks extension), content (file downloads), transfers (files put onto a system from a URL), console (VM serial consoles), pinning and certificate (TLS pins), proxy and socks (the proxy from the environment, and the SOCKS5 client), audit, trace, shutdown
 packages/server/tests/    tier 2 (dist.spec.ts, stdio.spec.ts, fixtures/), tier 3 (hosts/), tier 4 (truenas/), tier 5 (claude-truenas/), helpers/, release/ (.releaserc.json)
 packages/server/docs/testing-plan.md  the test tiers and the coverage policy
 ```
@@ -211,7 +214,27 @@ Inspector), `test:hosts` and `test:claude-truenas`.
   client factory is its only injectable, and there is deliberately no
   environment variable to swap it. Keep two orderings: the trace file is
   prepared before anything serves, and `enableTracing` follows
-  `server.connect` with no `await` between them.
+  `serveStdio` with no `await` between them. `serveStdio` calls
+  `createServer` per protocol era the client opens with, and may build and
+  discard one, so `createServer` starts nothing and the transport's close,
+  not a `Server`'s, shuts the process down.
+- **The server asks the client by returning, never by sending.** On
+  2026-07-28 there is no server-to-client request: the plan's approval and
+  `new_nas`'s page are `inputRequired` results, and the call comes back with
+  the answer and its `requestState`, which `createServer` signs with a key of
+  the process's own (`createRequestStateCodec`). For a 2025 client the SDK
+  sends the elicitation itself and comes back in process; where that fails it
+  ends the call with its own error, which a `tools/call` middleware rewords
+  (and closes a `new_nas` page). Read client capabilities per request
+  (`clientCapabilities` in `server.ts`), never only from `initialize`.
+- **Job-backed tools answer as MCP Tasks** (`tasks.ts`) where the request's
+  client capabilities name `io.modelcontextprotocol/tasks`, the tool has a
+  `JobTask` (the base's `CLAUDE.md`) and the confirmed call targets one
+  system. The task id is `<system>:<job id>` and nothing is stored: `tasks/get`
+  reads the job, and `tasks/cancel` aborts it as `job_abort`, audited. A
+  handler cannot return a task itself, since its result must be a
+  `CallToolResult`; it calls `TaskIssuer.issue` and middleware answers with
+  the task.
 - **A system's `tlsFingerprint` pins its certificate, and its
   `allowSelfSigned` accepts any** (`pinning.ts`); a config setting both on one
   system fails, as does one where an `allowSelfSigned` system shares a

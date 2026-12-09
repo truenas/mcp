@@ -6,8 +6,10 @@ import { ApiSurface, MutatingTool, PlanStep, ReadOnlyTool, ToolContext } from '@
 import {
   agreement,
   booleanOrNull,
+  endedJob,
   errorText,
   isoOrNull,
+  jobArguments,
   jobMillis,
   NONE_REPORTED,
   numberOrNull,
@@ -20,6 +22,7 @@ import {
   textOrNull,
   WATCH_ERROR_GUIDANCE,
   watchJob,
+  type WatchedJob,
   requiredId,
 } from '@/tools/common';
 import {
@@ -2196,24 +2199,41 @@ export const cloudsyncRun: MutatingTool = {
       watchMs: SYNC_WATCH_MS,
       successStates: SUCCEEDED_JOB_STATES,
     });
-    return {
-      task_id: run.id,
-      dry_run: run.dryRun,
-      job_id: job.job_id,
-      watched_seconds: SYNC_WATCH_SECONDS,
-      ended: job.ended,
-      // No `extra`: `result` is null on this method whatever happened.
-      succeeded: job.succeeded,
-      // Not through `lastRunState`, whose null means a task never run.
-      state: job.job_state,
-      error: job.error,
-      // Gated on `ended`, not on {@link ENDED_JOB_STATES}, so it cannot
-      // contradict `ended` if the client's terminal set ever widens.
-      finished_at: job.finished_at,
-      watch_error: job.watch_error,
-    };
+    return syncRunResult(run, job);
+  },
+  task: {
+    method: 'cloudsync.sync',
+    async start(ctx, rawArgs) {
+      return firstValueFrom(ctx.system.client.api.callAndGetJobId('cloudsync.sync', syncParams(parseRun(rawArgs))));
+    },
+    finish(_ctx, record) {
+      const [id, options] = jobArguments(record);
+      // The middleware's own default where the job lists no options.
+      const run = parseRun({ id, dry_run: recordOrNull(options)?.['dry_run'] ?? false });
+      return Promise.resolve(syncRunResult(run, endedJob(record, SUCCEEDED_JOB_STATES)));
+    },
   },
 };
+
+/** `cloudsync_run`'s result once its job is watched, or has ended as a task. */
+function syncRunResult(run: SyncRun, job: WatchedJob): Record<string, unknown> {
+  return {
+    task_id: run.id,
+    dry_run: run.dryRun,
+    job_id: job.job_id,
+    watched_seconds: SYNC_WATCH_SECONDS,
+    ended: job.ended,
+    // No `extra`: `result` is null on this method whatever happened.
+    succeeded: job.succeeded,
+    // Not through `lastRunState`, whose null means a task never run.
+    state: job.job_state,
+    error: job.error,
+    // Gated on `ended`, not on {@link ENDED_JOB_STATES}, so it cannot
+    // contradict `ended` if the client's terminal set ever widens.
+    finished_at: job.finished_at,
+    watch_error: job.watch_error,
+  };
+}
 
 /**
  * `automated_task_set_enabled`: the init/shutdown scripts that
@@ -2692,20 +2712,36 @@ export const snapshotTaskRun: MutatingTool = {
       api.callAndGetJobId('pool.snapshottask.run', snapshotRunParams(id)),
       { watchMs: SNAPSHOT_RUN_WATCH_MS, successStates: SUCCEEDED_JOB_STATES },
     );
-    return {
-      task_id: id,
-      job_id: job.job_id,
-      watched_seconds: SNAPSHOT_RUN_WATCH_SECONDS,
-      ended: job.ended,
-      // No `extra`: `result` is null on this method whatever happened.
-      succeeded: job.succeeded,
-      state: job.job_state,
-      error: job.error,
-      finished_at: job.finished_at,
-      watch_error: job.watch_error,
-    };
+    return snapshotRunResult(id, job);
+  },
+  task: {
+    method: 'pool.snapshottask.run',
+    async start(ctx, rawArgs) {
+      const id = parseSnapshotTaskId(rawArgs);
+      return firstValueFrom(ctx.system.client.api.callAndGetJobId('pool.snapshottask.run', snapshotRunParams(id)));
+    },
+    finish(_ctx, record) {
+      const [id] = jobArguments(record);
+      return Promise.resolve(snapshotRunResult(parseSnapshotTaskId({ id }), endedJob(record, SUCCEEDED_JOB_STATES)));
+    },
   },
 };
+
+/** `snapshot_task_run`'s result once its job is watched, or has ended as a task. */
+function snapshotRunResult(id: number, job: WatchedJob): Record<string, unknown> {
+  return {
+    task_id: id,
+    job_id: job.job_id,
+    watched_seconds: SNAPSHOT_RUN_WATCH_SECONDS,
+    ended: job.ended,
+    // No `extra`: `result` is null on this method whatever happened.
+    succeeded: job.succeeded,
+    state: job.job_state,
+    error: job.error,
+    finished_at: job.finished_at,
+    watch_error: job.watch_error,
+  };
+}
 
 /**
  * The job methods `job_abort` stops, each with what an aborted run leaves

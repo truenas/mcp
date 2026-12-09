@@ -5,8 +5,10 @@ import { ApiSurface, MutatingTool, PlanStep, ReadOnlyTool, SystemHandle } from '
 import {
   NONE_REPORTED,
   booleanOrNull,
+  endedJob,
   errorText,
   isoOrNull,
+  jobArguments,
   jobMillis,
   numberOrNull,
   recordOrNull,
@@ -15,6 +17,7 @@ import {
   textOrNull,
   WATCH_ERROR_GUIDANCE,
   watchJob,
+  type WatchedJob,
   requiredId,
 } from '@/tools/common';
 import { replicationEffect } from '@/tools/task-effects';
@@ -574,17 +577,35 @@ export const replicationRun: MutatingTool = {
       api.callAndGetJobId('replication.run', replicationRunParams(id)),
       { watchMs: REPLICATION_RUN_WATCH_MS, successStates: SUCCEEDED_RUN_STATES },
     );
-    return {
-      task_id: id,
-      job_id: job.job_id,
-      watched_seconds: REPLICATION_RUN_WATCH_SECONDS,
-      ended: job.ended,
-      // `replication.run` declares `response: null`, so no `extra` is passed.
-      succeeded: job.succeeded,
-      state: job.job_state,
-      error: job.error,
-      finished_at: job.finished_at,
-      watch_error: job.watch_error,
-    };
+    return replicationRunResult(id, job);
+  },
+  task: {
+    method: 'replication.run',
+    async start(ctx, rawArgs) {
+      const id = parseReplicationTaskId(rawArgs);
+      return firstValueFrom(ctx.system.client.api.callAndGetJobId('replication.run', replicationRunParams(id)));
+    },
+    finish(_ctx, record) {
+      const [id] = jobArguments(record);
+      return Promise.resolve(
+        replicationRunResult(parseReplicationTaskId({ id }), endedJob(record, SUCCEEDED_RUN_STATES)),
+      );
+    },
   },
 };
+
+/** `replication_run`'s result once its job is watched, or has ended as a task. */
+function replicationRunResult(id: number, job: WatchedJob): Record<string, unknown> {
+  return {
+    task_id: id,
+    job_id: job.job_id,
+    watched_seconds: REPLICATION_RUN_WATCH_SECONDS,
+    ended: job.ended,
+    // `replication.run` declares `response: null`, so no `extra` is passed.
+    succeeded: job.succeeded,
+    state: job.job_state,
+    error: job.error,
+    finished_at: job.finished_at,
+    watch_error: job.watch_error,
+  };
+}

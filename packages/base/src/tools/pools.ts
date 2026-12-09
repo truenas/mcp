@@ -8,8 +8,9 @@ import {
   bytesText,
   envelopeMillis,
   errorText,
+  endedJob,
   isoOrNull,
-  jobReport,
+  jobArguments,
   listText,
   numberOrNull,
   plural,
@@ -1512,15 +1513,9 @@ export const poolScrubRun: MutatingTool = {
       return firstValueFrom(ctx.system.client.api.callAndGetJobId('pool.scrub.scrub', params));
     },
     async finish(ctx, record) {
-      const [pool, action] = Array.isArray(record['arguments']) ? (record['arguments'] as unknown[]) : [];
+      const [pool, action] = jobArguments(record);
       const args = parseScrubRunArgs({ pool, action });
-      const job = jobReport(record, {
-        jobId: numberOrNull(record['id']),
-        ended: true,
-        watchError: null,
-        successStates: SCRUB_JOB_SUCCESS_STATES,
-      });
-      return scrubRunResult(ctx, args, job);
+      return scrubRunResult(ctx, args, endedJob(record, SCRUB_JOB_SUCCESS_STATES));
     },
   },
 };

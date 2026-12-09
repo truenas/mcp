@@ -548,6 +548,27 @@ export function jobReport<Extra extends object = Record<never, never>>(
   return { ...reported, ...options.extra?.(record, ended) } as WatchedJob & Extra;
 }
 
+/** {@link jobReport} for a task's job, which has ended, read from its final record. */
+export function endedJob<Extra extends object = Record<never, never>>(
+  record: Record<string, unknown>,
+  successStates: ReadonlySet<string>,
+  extra?: (record: Record<string, unknown> | null, ended: boolean) => Extra,
+): WatchedJob & Extra {
+  return jobReport(record, {
+    jobId: numberOrNull(record['id']),
+    ended: true,
+    watchError: null,
+    successStates,
+    ...(extra === undefined ? {} : { extra }),
+  });
+}
+
+/** The params a job was started with, as its record lists them; `[]` where it lists none readable. */
+export function jobArguments(record: Record<string, unknown>): unknown[] {
+  const listed = record['arguments'];
+  return Array.isArray(listed) ? (listed as unknown[]) : [];
+}
+
 /*
  * The switching tools' shared half: tools that move one row's boolean through
  * an `(id, { field })` update answering with the updated row. Each tool's own

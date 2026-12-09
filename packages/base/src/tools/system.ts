@@ -11,6 +11,7 @@ import {
   MiddlewareDate,
   NO_REASON,
   booleanOrNull,
+  endedJob,
   errorText,
   isoOrNull,
   numberOrNull,
@@ -1170,6 +1171,17 @@ export const systemUpdateApply: MutatingTool = {
       successStates: UPDATE_JOB_SUCCESS_STATES,
     });
     return { watched_seconds: UPDATE_APPLY_WATCH_SECONDS, ...job, ...(await nextBoot(ctx)) };
+  },
+  task: {
+    method: 'update.run',
+    async start(ctx, rawArgs) {
+      parseUpdateApplyArgs(rawArgs);
+      return firstValueFrom(ctx.system.client.api.callAndGetJobId('update.run', updateRunParams()));
+    },
+    async finish(ctx, record) {
+      const job = endedJob(record, UPDATE_JOB_SUCCESS_STATES);
+      return { watched_seconds: UPDATE_APPLY_WATCH_SECONDS, ...job, ...(await nextBoot(ctx)) };
+    },
   },
 };
 

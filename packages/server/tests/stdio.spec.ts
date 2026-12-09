@@ -12,6 +12,8 @@ import {
   type CallToolResult,
   type ElicitResult,
 } from '@modelcontextprotocol/sdk/types.js';
+import { Client as ModernClient, type StandardSchemaV1 } from '@modelcontextprotocol/client';
+import { StdioClientTransport as ModernStdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { resultsBlock } from './helpers/results';
 
@@ -532,6 +534,57 @@ describe('elicitation over stdio', () => {
       expect(events.some((e) => e.phase === 'execute')).toBe(false);
     } finally {
       await session.close();
+    }
+  }, 30_000);
+});
+
+describe('revision 2026-07-28 over stdio', () => {
+  it('approves by an input-required round, answers the scrub with a task, and completes it with tasks/get', async () => {
+    const { configPath, auditPath } = writeConfig();
+    const transport = new ModernStdioClientTransport({
+      command: process.execPath,
+      args: [fixture, '--config', configPath],
+      env: childEnv(),
+      stderr: 'pipe',
+    });
+    transport.stderr?.on('data', () => {});
+    const client = new ModernClient(
+      { name: 'tier2-suite', version: '0.0.0' },
+      {
+        capabilities: { elicitation: { form: {} } },
+        versionNegotiation: { mode: { pin: '2026-07-28' } },
+        extensions: [{ id: 'io.modelcontextprotocol/tasks', setup: (ctx) => ctx.acceptResultType('tools/call', 'task') }],
+      },
+    );
+    const elicitations: string[] = [];
+    client.setRequestHandler('elicitation/create', (request) => {
+      elicitations.push(request.params.message);
+      return { action: 'accept', content: {} };
+    });
+    await client.connect(transport);
+    try {
+      const anyResult: StandardSchemaV1<unknown, Record<string, unknown>> = {
+        '~standard': { version: 1, vendor: 'test', validate: (value) => ({ value: value as Record<string, unknown> }) },
+      };
+      const started = await client.request(
+        { method: 'tools/call', params: { name: 'pool_scrub_run', arguments: { pool: 'tank', action: 'START' } } },
+        anyResult,
+      );
+      expect(elicitations).toHaveLength(1);
+      expect(elicitations[0]).toContain('START a scrub on pool "tank"');
+      expect(started).toMatchObject({ resultType: 'task', taskId: 'nas-a:5', status: 'working' });
+
+      const done = await client.request({ method: 'tasks/get', params: { taskId: 'nas-a:5' } }, anyResult);
+      expect(done).toMatchObject({ status: 'completed', result: { content: [{ type: 'text' }] } });
+      expect(parseResults(done['result'] as CallToolResult)).toEqual([
+        expect.objectContaining({ system: 'nas-a', status: 'SUCCESS', value: expect.objectContaining({ job_id: 5, job_state: 'SUCCESS' }) }),
+      ]);
+      await until(() => readFileSync(auditPath, 'utf8').includes('"execute"'));
+      expect(readAudit(auditPath).filter((e) => e.phase === 'execute')).toEqual([
+        expect.objectContaining({ tool: 'pool_scrub_run', outcomes: [{ system: 'nas-a', outcome: 'ok' }] }),
+      ]);
+    } finally {
+      await client.close();
     }
   }, 30_000);
 });
