@@ -4,7 +4,7 @@
  * is the only injectable, and has no environment-variable override.
  */
 
-import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+import { serveStdio, StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import {
   ConfirmationService,
   SystemRegistry,
@@ -109,28 +109,32 @@ async function serve(
       console.error(`Audit sink failed for ${event.tool}/${event.phase}:`, error);
     },
   });
-  const server = createServer({
-    catalog,
-    executor,
-    confirmations,
-    ...(config.requireElicitation !== undefined
-      ? { requireElicitation: config.requireElicitation }
-      : {}),
-    listRole: listingRole(config),
-    ...(config.tools !== undefined ? { toolAllowlist: config.tools } : {}),
-    newNas: newNasTool({
-      registry,
-      config,
-      configPath: options.configPath,
-      ...(options.clientFactory !== undefined ? { clientFactory: options.clientFactory } : {}),
-      contentReaderFactory: downloadReaderFactory(),
-      consoleFactory: shellConsoleFactory(),
-      fileTransfererFactory: fileTransfererFactory(),
-      onRefused,
-      audit,
-    }),
-    hasSystems: () => registry.names().length > 0,
+  const newNas = newNasTool({
+    registry,
+    config,
+    configPath: options.configPath,
+    ...(options.clientFactory !== undefined ? { clientFactory: options.clientFactory } : {}),
+    contentReaderFactory: downloadReaderFactory(),
+    consoleFactory: shellConsoleFactory(),
+    fileTransfererFactory: fileTransfererFactory(),
+    onRefused,
+    audit,
   });
+  // Called once per connection era the client opens with, which serveStdio
+  // may try twice: a 2026-07-28 probe, then a 2025 handshake.
+  const factory = (): ReturnType<typeof createServer> =>
+    createServer({
+      catalog,
+      executor,
+      confirmations,
+      ...(config.requireElicitation !== undefined
+        ? { requireElicitation: config.requireElicitation }
+        : {}),
+      listRole: listingRole(config),
+      ...(config.tools !== undefined ? { toolAllowlist: config.tools } : {}),
+      newNas,
+      hasSystems: () => registry.names().length > 0,
+    });
 
   const shutdown = createShutdown({
     flush: () => audit.flush(),
@@ -139,14 +143,21 @@ async function serve(
   });
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
-  // The host closing stdio (e.g. Claude Desktop quitting) closes the transport.
-  server.onclose = shutdown;
 
   const transport = new StdioServerTransport();
-  await server.connect(transport);
+  serveStdio(factory, {
+    transport,
+    onerror: (error) => console.error(`MCP: ${error.message}`),
+  });
+  // serveStdio assigns the transport's handlers before it returns; with NO
+  // await between, these wrap them before a frame can arrive.
+  const onclose = transport.onclose;
+  // The host closing stdio (e.g. Claude Desktop quitting) closes the transport.
+  transport.onclose = () => {
+    onclose?.();
+    shutdown();
+  };
   if (options.tracePath !== undefined) {
-    // After connect, which assigns transport.onmessage, and with NO await
-    // between, or a frame could bypass the trace.
     enableTracing(transport, options.tracePath);
     console.error(`Tracing MCP frames to ${options.tracePath}`);
   }

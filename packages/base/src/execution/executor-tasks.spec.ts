@@ -142,7 +142,12 @@ describe('ToolExecutor — tasks', () => {
 
   it('reads a running job as working, with its progress', async () => {
     const { executor, call, finish } = setup();
-    expect(await executor.taskState(ref)).toEqual({ status: 'working', message: 'Reading blocks (40%)' });
+    expect(await executor.taskState(ref)).toEqual({
+      status: 'working',
+      tool: 'thing_run',
+      startedAt: null,
+      message: 'Reading blocks (40%)',
+    });
     expect(call).toHaveBeenCalledWith('core.get_jobs', [[['id', '=', 41]]]);
     expect(finish).not.toHaveBeenCalled();
   });
@@ -157,6 +162,8 @@ describe('ToolExecutor — tasks', () => {
     const { executor, finish } = setup({ jobs: [job('SUCCESS')] });
     expect(await executor.taskState(ref)).toEqual({
       status: 'completed',
+      tool: 'thing_run',
+      startedAt: null,
       failed: false,
       outcome: {
         type: 'RESULTS',
@@ -196,7 +203,18 @@ describe('ToolExecutor — tasks', () => {
   });
 
   it('reads an aborted job as cancelled', async () => {
-    expect(await setup({ jobs: [job('ABORTED')] }).executor.taskState(ref)).toEqual({ status: 'cancelled' });
+    expect(await setup({ jobs: [job('ABORTED')] }).executor.taskState(ref)).toEqual({
+      status: 'cancelled',
+      tool: 'thing_run',
+      startedAt: null,
+    });
+  });
+
+  it('reports when the job started', async () => {
+    const started = job('RUNNING', { time_started: { $date: 1_756_000_000_000 } });
+    expect(await setup({ jobs: [started] }).executor.taskState(ref)).toMatchObject({
+      startedAt: '2025-08-24T01:46:40.000Z',
+    });
   });
 
   it('knows no task on a system it does not have, a job the system does not list, or a job no tool starts', async () => {
@@ -222,6 +240,8 @@ describe('ToolExecutor — tasks', () => {
   it('reports a failed read as still working, since nothing ended', async () => {
     expect(await setup({ jobs: new Error('socket closed') }).executor.taskState(ref)).toEqual({
       status: 'working',
+      tool: null,
+      startedAt: null,
       message: 'The job could not be read just now: socket closed',
     });
   });
@@ -231,7 +251,7 @@ describe('ToolExecutor — tasks', () => {
     call.mockImplementation((method: string) =>
       of(method === 'core.job_abort' ? null : [job(call.mock.calls.length > 2 ? 'ABORTED' : 'RUNNING')]),
     );
-    expect(await executor.cancelTask(ref)).toEqual({ status: 'cancelled' });
+    expect(await executor.cancelTask(ref)).toMatchObject({ status: 'cancelled' });
     expect(call).toHaveBeenCalledWith('core.job_abort', [41]);
     expect(events).toEqual([
       expect.objectContaining({ tool: 'job_abort', phase: 'execute', args: { id: 41 }, outcomes: [{ system: 'nas', outcome: 'ok' }] }),

@@ -3,13 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import {
-  ElicitRequestSchema,
-  ElicitationCompleteNotificationSchema,
-  type CallToolResult,
-  type ElicitResult,
-} from '@modelcontextprotocol/sdk/types.js';
+import type { Server } from '@modelcontextprotocol/server';
+import { ElicitRequestSchema, type CallToolResult, type ElicitResult } from '@modelcontextprotocol/sdk/types.js';
 import type { TrueNasApiClient } from '@truenas/api-client';
 import {
   ConfirmationService,
@@ -136,7 +131,6 @@ async function setup(options: Setup = {}) {
     { name: 'test', version: '0.0.0' },
     { capabilities: options.capabilities ?? { elicitation: { form: {}, url: {} } } },
   );
-  const completed: string[] = [];
   let page: Promise<PageView> | undefined;
   const elicited: { mode?: string; message: string; url?: string }[] = [];
   const capabilities = options.capabilities ?? { elicitation: { form: {}, url: {} } };
@@ -153,13 +147,11 @@ async function setup(options: Setup = {}) {
     }
     return { action };
   });
-  if (options.capabilities === undefined) {
-    client.setNotificationHandler(ElicitationCompleteNotificationSchema, (notification) => {
-      completed.push(notification.params.elicitationId);
-    });
-  }
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+  await Promise.all([
+    server.connect(serverTransport as unknown as Parameters<Server['connect']>[0]),
+    client.connect(clientTransport),
+  ]);
   const callTool = async (args: Record<string, unknown> = { name: 'nas2', host: 'nas2.local' }) => {
     const result = (await client.callTool({ name: 'new_nas', arguments: args })) as CallToolResult;
     return {
@@ -168,7 +160,7 @@ async function setup(options: Setup = {}) {
       page: page === undefined ? undefined : await page,
     };
   };
-  return { callTool, registry, config, session, open, factory, call, audit, completed, elicited, client };
+  return { callTool, registry, config, session, open, factory, call, audit, elicited, client };
 }
 
 const WRITABLE: Answer = [/Make this system read-only\?/, 'no'];
@@ -192,7 +184,7 @@ function onDisk(): { systems: Record<string, unknown>[] } & Record<string, unkno
 
 describe('new_nas', () => {
   it('logs in on the page, creates a key, and adds the system to the server and the config', async () => {
-    const { callTool, registry, config, session, factory, audit, completed, elicited } = await setup({
+    const { callTool, registry, config, session, factory, audit, elicited } = await setup({
       answers: [...LOGIN, CREATE],
     });
     const { result, text, page } = await callTool();
@@ -222,7 +214,6 @@ describe('new_nas', () => {
     expect(text).toContain('Every tool is offered for it, including those that change it');
     expect(text).toContain('"readOnly": true on its entry');
     expect(page?.html).not.toContain(PASSWORD);
-    expect(completed).toHaveLength(1);
     expect(audit).toEqual([
       expect.objectContaining({ tool: 'new_nas', phase: 'execute', mutating: true, outcomes: [{ system: 'nas2', outcome: 'ok' }] }),
     ]);
@@ -550,14 +541,35 @@ describe('new_nas', () => {
   });
 
   it('asks nothing when the call was cancelled before the page opened', async () => {
-    const elicitInput = vi.fn();
-    const server = { getClientCapabilities: () => ({ elicitation: { url: {} } }), elicitInput } as unknown as Server;
+    const mint = vi.fn(() => Promise.resolve('state'));
     const { factory } = fakeFactory();
     const tool = newNasTool({ registry: new SystemRegistry(), config: parseConfig(JSON.stringify(EXISTING)), configPath: path, clientFactory: factory, page: { graceMs: 0 } });
-    const result = await tool.call(server, {}, AbortSignal.abort());
+    const result = (await tool.call({
+      requestId: 1,
+      args: {},
+      capabilities: { elicitation: { url: {} } },
+      signal: AbortSignal.abort(),
+      round: undefined,
+      responses: undefined,
+      mint,
+    })) as CallToolResult;
     expect((result.content[0] as { text: string }).text).toBe('Nothing was added: The host stopped waiting for the call; nothing was added.');
-    expect(elicitInput).not.toHaveBeenCalled();
+    expect(mint).not.toHaveBeenCalled();
     expect(onDisk()).toEqual(EXISTING);
+  });
+
+  it('answers a second round whose page has gone as an error, adding nothing', async () => {
+    const tool = newNasTool({ registry: new SystemRegistry(), config: parseConfig(JSON.stringify(EXISTING)), configPath: path });
+    const result = (await tool.call({
+      requestId: 1,
+      args: {},
+      capabilities: { elicitation: { url: {} } },
+      round: { kind: 'new_nas', id: 'gone' },
+      responses: { page: { action: 'accept' } },
+      mint: () => Promise.resolve('state'),
+    })) as CallToolResult;
+    expect(result.isError).toBe(true);
+    expect((result.content[0] as { text: string }).text).toContain('call new_nas again');
   });
 
   it('runs one call at a time', async () => {

@@ -8,6 +8,7 @@ import {
   JobTaskRef,
   progressText,
   readJobRecord,
+  startedAt,
   taskPhase,
 } from '@/execution/job-tasks';
 import { ResolvedSystem, SystemRegistry } from '@/registry/system-registry';
@@ -62,12 +63,16 @@ export type ExecutionOutcome =
 
 type ResultsOutcome = Extract<ExecutionOutcome, { type: 'RESULTS' }>;
 
-/** Where a task's job stands, read afresh from the system. */
+/**
+ * Where a task's job stands, read afresh from the system. `tool` is the tool
+ * whose job it is; `startedAt` when the system says the job started, as ISO
+ * 8601, or null where it said nothing readable.
+ */
 export type JobTaskState =
-  | { status: 'working'; message: string | null }
+  | { status: 'working'; tool: string | null; startedAt: string | null; message: string | null }
   /** The job ended in SUCCESS, FINISHED or FAILED; `failed` where FAILED or the result could not be built. */
-  | { status: 'completed'; failed: boolean; outcome: ResultsOutcome }
-  | { status: 'cancelled' }
+  | { status: 'completed'; tool: string; startedAt: string | null; failed: boolean; outcome: ResultsOutcome }
+  | { status: 'cancelled'; tool: string; startedAt: string | null }
   /** No such task: the system or job is not one this executor can answer for. */
   | { status: 'unknown'; message: string };
 
@@ -290,9 +295,10 @@ export class ToolExecutor {
     const found = await this.taskTarget(ref);
     if ('status' in found) return found;
     const { tool, target, record } = found;
+    const known = { tool: tool.name, startedAt: startedAt(record) };
     const phase = taskPhase(record['state']);
-    if (phase === 'cancelled') return { status: 'cancelled' };
-    if (phase === 'working') return { status: 'working', message: progressText(record) };
+    if (phase === 'cancelled') return { status: 'cancelled', ...known };
+    if (phase === 'working') return { status: 'working', ...known, message: progressText(record) };
     const [result] = await fanOut([target], (system) => tool.task.finish({ system }, record));
     const failed = record['state'] === 'FAILED';
     const finished: SystemResult<unknown> =
@@ -301,6 +307,7 @@ export class ToolExecutor {
         : result;
     return {
       status: 'completed',
+      ...known,
       failed: failed || result.status === 'ERROR',
       outcome: this.results(tool, [finished]) as ResultsOutcome,
     };
@@ -346,7 +353,12 @@ export class ToolExecutor {
     const [target] = (await this.registry.reconnect(this.registry.resolve(ref.system))) as [ResolvedSystem];
     const [read] = await fanOut([target], (system) => readJobRecord(system, ref.jobId));
     if (read.status === 'ERROR') {
-      return { status: 'working', message: `The job could not be read just now: ${read.error.message}` };
+      return {
+        status: 'working',
+        tool: null,
+        startedAt: null,
+        message: `The job could not be read just now: ${read.error.message}`,
+      };
     }
     if (read.value === null) {
       return { status: 'unknown', message: `No task ${name}: the system no longer lists job ${ref.jobId}` };

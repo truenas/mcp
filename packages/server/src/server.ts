@@ -1,10 +1,14 @@
-import { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import { randomBytes } from 'node:crypto';
 import {
-  CallToolRequestSchema,
-  ListToolsRequestSchema,
+  CLIENT_CAPABILITIES_META_KEY,
+  createRequestStateCodec,
+  Server,
   type CallToolResult,
+  type ClientCapabilities,
+  type InputRequiredResult,
+  type ServerContext,
   type Tool as McpTool,
-} from '@modelcontextprotocol/sdk/types.js';
+} from '@modelcontextprotocol/server';
 import {
   Role,
   type AdvertisedTool,
@@ -15,8 +19,9 @@ import {
   succeeded,
 } from '@truenas/mcp-base';
 import { NEW_NAS } from '@/config';
-import { ElicitationGate, renderPlan } from '@/gate';
-import type { NewNas } from '@/new-nas';
+import { approvalRequest, approvedIn, renderPlan } from '@/gate';
+import type { NewNas, NewNasRound } from '@/new-nas';
+import { TaskIssuer, tasksDeclared } from '@/tasks';
 import { VERSION } from '@/version';
 
 export interface ServerDeps {
@@ -39,6 +44,11 @@ export interface ServerDeps {
 
 type PlanOutcome = Extract<ExecutionOutcome, { type: 'PLAN' }>;
 type ResultsOutcome = Extract<ExecutionOutcome, { type: 'RESULTS' }>;
+
+/** What a call carries from one round to the next: what an approval binds, or a `new_nas` page. */
+type RoundState = { kind: 'approval'; tool: string; key: string; systems: string[] } | NewNasRound;
+
+const DEFAULT_ELICITATION_TIMEOUT_MS = 5 * 60 * 1000;
 
 function toMcpTool(tool: AdvertisedTool): McpTool {
   return {
@@ -84,7 +94,34 @@ function resultsText(outcome: ResultsOutcome, prefix?: string): string {
 }
 
 /**
- * Wires the core to a stdio-hosted MCP server. A mutating tool is confirmed:
+ * The capabilities the client declared: on the request itself on revision
+ * 2026-07-28, at `initialize` on a 2025 revision.
+ */
+export function clientCapabilities(server: Server, ctx: ServerContext): ClientCapabilities | undefined {
+  const envelope = ctx.mcpReq.envelope as Record<string, unknown> | undefined;
+  const declared = envelope?.[CLIENT_CAPABILITIES_META_KEY] as ClientCapabilities | undefined;
+  // Deprecated in favour of the envelope, which a 2025 revision does not send.
+  return declared ?? server.getClientCapabilities();
+}
+
+const ASK_FAILED = "Fulfilling input required by 'tools/call' failed: ";
+
+/** Why the SDK could not get a 2025-revision client's answer, where `result` is that failure. */
+function askFailure(result: unknown): string | undefined {
+  const { isError, content } = result as Partial<CallToolResult>;
+  const first = Array.isArray(content) ? content[0] : undefined;
+  if (isError !== true || first?.type !== 'text' || !first.text.startsWith(ASK_FAILED)) return undefined;
+  return first.text.slice(ASK_FAILED.length);
+}
+
+/** Form elicitation, which a bare `elicitation: {}` declares and URL mode alone does not. */
+function formElicitation(capabilities: ClientCapabilities | undefined): boolean {
+  const elicitation = capabilities?.elicitation;
+  return elicitation !== undefined && (elicitation.form !== undefined || elicitation.url === undefined);
+}
+
+/**
+ * Wires the core to an MCP server. A mutating tool is confirmed:
  *
  * - by form elicitation where the client supports it: the user approves the plan in
  *   the host UI within the same call, and the token never reaches the LLM;
@@ -92,23 +129,36 @@ function resultsText(outcome: ResultsOutcome, prefix?: string): string {
  * - in that fallback the plan and a token go to the LLM to re-call after the
  *   user approves in chat. The token is minted before any approval, so it binds
  *   the plan but does not gate it; the host's per-call prompt is the real gate.
+ *
+ * A confirmed call to a tool that can answer as a task does, where the request
+ * declares the Tasks extension (`tasks.ts`).
  */
 export function createServer({
   catalog,
   executor,
   confirmations,
-  elicitationTimeoutMs,
+  elicitationTimeoutMs = DEFAULT_ELICITATION_TIMEOUT_MS,
   requireElicitation,
   listRole = Role.Full,
   toolAllowlist,
   newNas,
   hasSystems = () => true,
 }: ServerDeps): Server {
+  // Signed, so a client cannot hand back state this server did not mint; one
+  // process serves every round of a call, so a key of its own is enough.
+  const rounds = createRequestStateCodec<RoundState>({
+    key: randomBytes(32),
+    ttlSeconds: Math.ceil(elicitationTimeoutMs / 1000),
+    bind: (ctx) => ctx.mcpReq.method,
+  });
   const server = new Server(
     { name: 'truenas-mcp', version: VERSION },
-    { capabilities: { tools: {} } },
+    {
+      capabilities: { tools: {} },
+      requestState: { verify: (state, ctx) => rounds.verify(state, ctx) },
+      inputRequired: { roundTimeoutMs: elicitationTimeoutMs },
+    },
   );
-  const gate = new ElicitationGate(server, confirmations, elicitationTimeoutMs);
   const allowlist = toolAllowlist === undefined ? undefined : new Set(toolAllowlist);
   const offered = (): AdvertisedTool[] =>
     catalog.list(listRole).filter((tool) => allowlist?.has(tool.name) ?? true);
@@ -147,34 +197,69 @@ export function createServer({
           'config file ("truenas-mcp init" writes one), then restart the server.';
   }
 
-  server.setRequestHandler(ListToolsRequestSchema, () => ({
+  const tasks = new TaskIssuer({
+    executor,
+    notOffered,
+    completedResult: (state) => resultsResult(state.outcome),
+  });
+  tasks.install(server);
+  // On a 2025 revision the SDK asks the client itself, and where that fails
+  // or goes unanswered it ends the call without coming back here.
+  server.use('tools/call', async (request, ctx, next) => {
+    const result = await next(request, ctx);
+    const reason = askFailure(result);
+    if (reason === undefined) return result;
+    return (
+      newNas?.hostFailed(ctx.mcpReq.id, reason) ??
+      textResult(`The plan was not approved: the host could not ask the user (${reason}) — nothing was executed.`, true)
+    );
+  });
+
+  server.setRequestHandler('tools/list', () => ({
     tools: [...offered().map(toMcpTool), ...(newNas !== undefined && newNasOffered ? [newNas.tool] : [])],
   }));
 
-  server.setRequestHandler(CallToolRequestSchema, async (request, extra): Promise<CallToolResult> => {
+  server.setRequestHandler('tools/call', async (request, ctx): Promise<CallToolResult | InputRequiredResult> => {
     const name = request.params.name;
     const args = (request.params.arguments ?? {}) as Record<string, unknown>;
     const refusal = notOffered(name);
     if (refusal !== undefined) {
       return textResult(refusal, true);
     }
+    const capabilities = clientCapabilities(server, ctx);
+    const state = ctx.mcpReq.requestState<RoundState>();
     try {
       // No confirmation token: nothing changes until the user, on the page
       // the host opens, accepts the certificate and the key's creation.
       if (name === NEW_NAS && newNas !== undefined) {
-        return await newNas.call(server, args, extra.signal);
+        return await newNas.call({
+          requestId: ctx.mcpReq.id,
+          args,
+          capabilities,
+          signal: ctx.mcpReq.signal,
+          round: state?.kind === 'new_nas' ? state : undefined,
+          responses: ctx.mcpReq.inputResponses,
+          mint: (round) => rounds.mint(round, ctx),
+        });
       }
       if (!hasSystems() && catalog.list(Role.Full).some((tool) => tool.name === name)) {
         return textResult(noSystems(), true);
       }
-      const outcome = await executor.execute(name, args);
+      const asTask = tasksDeclared(capabilities);
+      if (state?.kind === 'approval' && state.tool === name) {
+        return await afterApproval(state, args, ctx, asTask);
+      }
+      const outcome = await executor.execute(name, args, { asTask });
       if (outcome.type === 'RESULTS') {
         return resultsResult(outcome);
       }
+      if (outcome.type === 'TASK') {
+        return tasks.issue(ctx, outcome.task);
+      }
       // The plan is approved through a form, which a client declaring only URL
-      // elicitation cannot show. The SDK reads a bare `elicitation: {}` as form.
-      if (server.getClientCapabilities()?.elicitation?.form) {
-        return await approveAndExecute(outcome);
+      // elicitation cannot show.
+      if (formElicitation(capabilities)) {
+        return await askApproval(outcome, ctx);
       }
       if (requireElicitation !== false) {
         return textResult(
@@ -220,22 +305,45 @@ export function createServer({
     };
   }
 
-  async function approveAndExecute(outcome: PlanOutcome): Promise<CallToolResult> {
-    const token = await gate.requestApproval(outcome.plan, outcome.key);
-    if (token === null) {
-      return textResult('The user declined the plan (or did not respond) — nothing was executed.');
-    }
-    // The token binds only the successfully planned systems, so the confirmed
-    // call targets exactly those. It does not re-plan, so state drift since
-    // approval surfaces as per-system execute errors, not a token mismatch.
+  /**
+   * Puts the plan to the user. The state carries what a token will bind: the
+   * key, and only the systems that planned, so the confirmed call targets
+   * exactly those.
+   */
+  async function askApproval(outcome: PlanOutcome, ctx: ServerContext): Promise<InputRequiredResult> {
     const planned = outcome.plan.steps
       .filter((step) => step.status === 'SUCCESS')
       .map((step) => step.system);
-    const executed = await executor.execute(outcome.plan.tool, {
-      ...outcome.plan.args,
-      systems: planned,
-      confirmation_token: token,
-    });
+    const state = await rounds.mint(
+      { kind: 'approval', tool: outcome.plan.tool, key: outcome.key, systems: planned },
+      ctx,
+    );
+    return approvalRequest(outcome.plan, state);
+  }
+
+  /**
+   * The call again, with the user's answer. Only an accept mints a token, and
+   * the confirmed call does not re-plan, so state drift since approval
+   * surfaces as per-system execute errors, not a token mismatch.
+   */
+  async function afterApproval(
+    state: Extract<RoundState, { kind: 'approval' }>,
+    args: Record<string, unknown>,
+    ctx: ServerContext,
+    asTask: boolean,
+  ): Promise<CallToolResult> {
+    if (!approvedIn(ctx.mcpReq.inputResponses)) {
+      return textResult('The user declined the plan (or did not respond) — nothing was executed.');
+    }
+    const token = confirmations.mint(state.key);
+    const executed = await executor.execute(
+      state.tool,
+      { ...args, systems: state.systems, confirmation_token: token },
+      { asTask },
+    );
+    if (executed.type === 'TASK') {
+      return tasks.issue(ctx, executed.task);
+    }
     if (executed.type !== 'RESULTS') {
       throw new Error('Internal error: a confirmed call returned another plan');
     }

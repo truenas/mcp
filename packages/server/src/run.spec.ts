@@ -1,4 +1,4 @@
-import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import type { Server } from '@modelcontextprotocol/server';
 import type { TrueNasApiClient } from '@truenas/api-client';
 import { Role, type ClientFactory } from '@truenas/mcp-base';
 import { getGlobalDispatcher, setGlobalDispatcher } from 'undici';
@@ -22,9 +22,21 @@ const { captured } = vi.hoisted(() => ({ captured: [] as ServerDeps[] }));
 vi.mock('@/server', () => ({
   createServer: (deps: ServerDeps): Server => {
     captured.push(deps);
-    // runServer only assigns onclose and awaits connect; nothing must touch
-    // the real stdio transport it is handed.
-    return { connect: vi.fn().mockResolvedValue(undefined), onclose: undefined } as unknown as Server;
+    return {} as unknown as Server;
+  },
+}));
+
+// Nothing must touch the real stdio: the factory is called once, as a
+// client's opening would.
+vi.mock('@modelcontextprotocol/server/stdio', () => ({
+  StdioServerTransport: class {
+    onclose?: () => void;
+    onmessage?: () => void;
+    send = vi.fn();
+  },
+  serveStdio: (factory: () => unknown) => {
+    factory();
+    return { close: vi.fn() };
   },
 }));
 
