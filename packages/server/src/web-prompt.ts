@@ -48,7 +48,7 @@ export interface WebPromptOptions {
 }
 
 type Question =
-  | { kind: 'ask'; label: string; secret: boolean; def?: string }
+  | { kind: 'ask'; label: string; secret: boolean; def?: string; placeholder?: string }
   | { kind: 'confirm'; label: string; def: boolean };
 
 interface Pending {
@@ -106,9 +106,10 @@ function formFor(question: Question, step: number): string {
   }
   const type = question.secret ? 'password' : 'text';
   const value = question.def !== undefined && !question.secret ? ` value="${escapeHtml(question.def)}"` : '';
+  const hint = question.placeholder !== undefined ? ` placeholder="${escapeHtml(question.placeholder)}"` : '';
   return (
     `<form method="post">${hidden}<label><b>${label}</b>` +
-    `<input type="${type}" name="answer"${value} autocomplete="off" autofocus></label>` +
+    `<input type="${type}" name="answer"${value}${hint} autocomplete="off" autofocus></label>` +
     `<button name="action" value="answer">Continue</button>${cancel}</form>`
   );
 }
@@ -236,7 +237,15 @@ export async function openWebPrompt(options: WebPromptOptions): Promise<WebPromp
   const ask = async (label: string, opts: AskOptions = {}): Promise<string> => {
     const secret = opts.secret === true;
     for (;;) {
-      const raw = (await question({ kind: 'ask', label, secret, ...(opts.def !== undefined ? { def: opts.def } : {}) })).trim();
+      const raw = (
+        await question({
+          kind: 'ask',
+          label,
+          secret,
+          ...(opts.def !== undefined ? { def: opts.def } : {}),
+          ...(opts.placeholder !== undefined ? { placeholder: opts.placeholder } : {}),
+        })
+      ).trim();
       const value = raw === '' && opts.def !== undefined ? opts.def : raw;
       if (value === '' && opts.required !== false) {
         transcript += '  A value is required\n';

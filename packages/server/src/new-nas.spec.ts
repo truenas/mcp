@@ -230,6 +230,17 @@ describe('new_nas', () => {
     expect(JSON.stringify(audit)).not.toContain(NEW_KEY);
   });
 
+  it('offers no username, so the user picks the account', async () => {
+    const { callTool, session } = await setup({
+      answers: [...LOGIN.slice(0, 5), [/Username to log in as/, ''], ...LOGIN.slice(5), CREATE],
+    });
+    const { result, page } = await callTool();
+    expect(result.isError).toBeUndefined();
+    expect(page?.html).toContain('A value is required');
+    expect(page?.html).not.toContain('truenas_admin');
+    expect(session.login.mock.calls).toEqual([['bob', PASSWORD]]);
+  });
+
   it('says on the page why a user may not create a key, and logs in as another on the same page', async () => {
     const ANOTHER: Answer[] = [[/Log in as another user\?/, 'yes'], [/Username to log in as/, 'admin'], [/Password/, PASSWORD]];
     const { callTool, session, factory } = await setup({
@@ -253,7 +264,7 @@ describe('new_nas', () => {
 
   it('creates no key when no user that may create one is given, and takes a pasted one', async () => {
     const { callTool, session, registry } = await setup({
-      answers: [...LOGIN, [/Log in as another user\?/, 'no'], [/Username the API key belongs to/, ''], [/API key/, 'pasted']],
+      answers: [...LOGIN, [/Log in as another user\?/, 'no'], [/Username the API key belongs to/, 'bob'], [/API key/, 'pasted']],
       beforeWalk: () => session.me.mockResolvedValue({ privilege: { roles: [] } }),
     });
     const { page } = await callTool();
@@ -303,7 +314,7 @@ describe('new_nas', () => {
 
   it('pins a certificate the user accepts, and keeps the pin', async () => {
     const { callTool } = await setup({
-      answers: [WRITABLE, [/Name/, ''], [/Host/, ''], [/Pin this certificate/, 'yes'], [/Choice/, '1'], [/Choice/, '1'], [/Username/, ''], [/Password/, PASSWORD], CREATE],
+      answers: [WRITABLE, [/Name/, ''], [/Host/, ''], [/Pin this certificate/, 'yes'], [/Choice/, '1'], [/Choice/, '1'], [/Username/, 'bob'], [/Password/, PASSWORD], CREATE],
       deps: { readCertificate: presented(false) },
     });
     const { result, text } = await callTool();
@@ -495,7 +506,7 @@ describe('new_nas', () => {
   it('refuses a pin that conflicts with one the config has, deleting the key', async () => {
     writeFileSync(path, JSON.stringify({ systems: [{ ...EXISTING.systems[0], host: 'nas2.local', tlsFingerprint: OTHER_FINGERPRINT }] }));
     const { callTool, call } = await setup({
-      answers: [WRITABLE, [/Name/, ''], [/Host/, ''], [/Pin this/, 'yes'], [/Choice/, '1'], [/Choice/, '1'], [/Username/, ''], [/Password/, PASSWORD], CREATE],
+      answers: [WRITABLE, [/Name/, ''], [/Host/, ''], [/Pin this/, 'yes'], [/Choice/, '1'], [/Choice/, '1'], [/Username/, 'bob'], [/Password/, PASSWORD], CREATE],
       deps: { readCertificate: presented(false) },
     });
     const { text } = await callTool();

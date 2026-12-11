@@ -203,6 +203,7 @@ export async function runInit(options: InitOptions): Promise<boolean> {
           taken: (name) => entries.some((entry) => entry.name === name),
           keyEnvTaken: (name) => entries.some((entry) => entry.apiKeyEnv === name),
           ...(entries.length === 0 ? { defaultName: 'truenas' } : {}),
+          defaultUsername: 'truenas_admin',
           readCertificate: options.readCertificate,
           clientFactory: options.clientFactory,
           openSession: options.openSession,

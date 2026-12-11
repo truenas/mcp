@@ -24,6 +24,8 @@ import { openPasswordSession, type PasswordSession, type SessionOpener } from '@
 
 export interface AskOptions {
   def?: string;
+  /** A hint shown in the empty field where the io has one; never the answer. */
+  placeholder?: string;
   /** Default true; false lets an empty answer through as ''. */
   required?: boolean;
   /** Mask the echo while typing (passwords, API keys). */
@@ -80,6 +82,8 @@ export interface EnrollOptions {
   defaultName?: string;
   /** The host offered when the answer is empty. */
   defaultHost?: string;
+  /** The username offered when the answer is empty; without it the user must name one. */
+  defaultUsername?: string;
   /** Throw {@link UnverifiedCertificateError} rather than ask for a key to a system nothing verifies. */
   requireVerified?: boolean;
   readCertificate?: CertificateReader;
@@ -186,8 +190,15 @@ async function askHosts(io: EnrollIo, def: string | undefined): Promise<string[]
   );
 }
 
-async function askPastedKey(io: EnrollIo): Promise<{ username: string; apiKey: string }> {
-  const username = await io.ask('  Username the API key belongs to', { def: 'truenas_admin' });
+/** Offers no account where the caller names none, so the user picks one on purpose. */
+function usernameOptions(options: EnrollOptions): AskOptions {
+  return options.defaultUsername !== undefined
+    ? { def: options.defaultUsername }
+    : { placeholder: 'A user with only the rights you mean to give' };
+}
+
+async function askPastedKey(io: EnrollIo, options: EnrollOptions): Promise<{ username: string; apiKey: string }> {
+  const username = await io.ask('  Username the API key belongs to', usernameOptions(options));
   const apiKey = await io.ask('  API key (input masked)', { secret: true });
   return { username, apiKey };
 }
@@ -301,9 +312,10 @@ async function logIn(
   io: EnrollIo,
   session: PasswordSession,
   secrets: string[],
+  options: EnrollOptions,
 ): Promise<string | undefined> {
   for (;;) {
-    const username = await io.ask('  Username to log in as', { def: 'truenas_admin' });
+    const username = await io.ask('  Username to log in as', usernameOptions(options));
     const password = await io.ask('  Password (input masked, not stored)', { secret: true });
     secrets.push(password);
     let answer = await net(() => session.login(username, password));
@@ -347,7 +359,7 @@ async function logInToCreate(
     const opening = (options.openSession ?? openPasswordSession)(target);
     const session = await net(() => within(opening, timeoutMs, `Connecting to "${target.name}"`, (late) => late.close()));
     held.session = session;
-    const username = await logIn(io, session, secrets);
+    const username = await logIn(io, session, secrets, options);
     if (username === undefined || (await mayCreateKeys(session))) {
       return username;
     }
@@ -591,7 +603,7 @@ export async function enrollSystem(io: EnrollIo, options: EnrollOptions): Promis
   } else if (await choosePasswordPath(io, name)) {
     minted = await mintKey(io, target, options, keyEnv);
   }
-  const { username, apiKey } = minted ?? (await askPastedKey(io));
+  const { username, apiKey } = minted ?? (await askPastedKey(io, options));
   return {
     entry: {
       name,
