@@ -280,7 +280,11 @@ function rolesOf(me: unknown): readonly unknown[] | undefined {
   return Array.isArray(roles) ? roles : undefined;
 }
 
-/** The roles `api_key.create` admits, as middleware composes them; a user may create a key for itself under any. */
+/**
+ * The roles `api_key.create` admits; under any of them a user may create a key
+ * for itself. `auth.me` lists every role the user's privileges include, not
+ * only those named on them, so a role that includes one of these lists it too.
+ */
 const KEY_ROLES = ['FULL_ADMIN', 'READONLY_ADMIN', 'API_KEY_WRITE'];
 
 /** False only when the session's roles are known and none of them may create a key. */

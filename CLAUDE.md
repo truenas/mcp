@@ -308,11 +308,13 @@ Inspector), `test:hosts` and `test:claude-truenas`.
   the file is not `chmod 600`. `init` can create a key from the user's password
   (`enrollment.ts`): only over a pinned or trusted certificate, never storing
   or printing the password, and deleting the key again when the config is
-  not written. Before it reads or creates any key it checks the user may:
-  a login middleware answers `DENIED` (no privilege), or an `auth.me` whose
-  roles hold none of `api_key.create`'s, is explained and another user asked
-  for, and roles it cannot read are no reason to stop. Every file the server writes (the config from `init` and
-  `new_nas`, the audit log, the trace) is created mode `0600`.
+  not written. It reads or creates no key for a user who cannot create one:
+  where the login answers `DENIED` (no privilege) or `auth.me` lists none of
+  the roles `api_key.create` takes, it says what is missing and asks for
+  another user. Where `auth.me` fails or answers without a role list, it
+  goes on. Every
+  file the server writes (the config from `init` and `new_nas`, the audit
+  log, the trace) is created mode `0600`.
 - **`new_nas` adds a system at runtime** (`new-nas.ts`): whether it is
   read-only, then enrollment's questions, asked on a page served on
   `127.0.0.1` at a random path (`web-prompt.ts`) that the host opens through
