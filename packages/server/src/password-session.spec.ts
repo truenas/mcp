@@ -10,6 +10,7 @@ describe('answerOf', () => {
     ['SUCCESS', { kind: 'success' }],
     ['OTP_REQUIRED', { kind: 'otp' }],
     ['AUTH_ERR', { kind: 'refused', retryOtp: false }],
+    ['DENIED', { kind: 'denied' }],
     ['EXPIRED', { kind: 'other', responseType: 'EXPIRED' }],
   ])('reads %s', async (type, expected) => {
     await expect(answerOf(answering(type))).resolves.toEqual(expected);

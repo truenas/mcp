@@ -28,7 +28,7 @@ import { walk, type Answer, type PageView } from '../tests/helpers/web-page';
 import type { CertificateReader, PresentedCertificate } from '@/certificate';
 import { configRoleMapper, parseConfig } from '@/config';
 import { newNasTool, type NewNasDeps } from '@/new-nas';
-import type { PasswordSession, SessionOpener } from '@/password-session';
+import type { LoginAnswer, PasswordSession, SessionOpener } from '@/password-session';
 import { createServer } from '@/server';
 
 const PASSWORD = 'correct-horse-battery';
@@ -70,8 +70,9 @@ const presented = (trusted: boolean): CertificateReader => () =>
 
 function fakeSession() {
   const session = {
-    login: vi.fn(() => Promise.resolve({ kind: 'success' } as const)),
+    login: vi.fn((): Promise<LoginAnswer> => Promise.resolve({ kind: 'success' })),
     loginWithOtp: vi.fn(() => Promise.resolve({ kind: 'success' } as const)),
+    me: vi.fn(() => Promise.resolve<unknown>({ privilege: { roles: ['FULL_ADMIN'] } })),
     keys: vi.fn(() => Promise.resolve<unknown>([])),
     create: vi.fn((name: string) => Promise.resolve<unknown>({ id: 7, name, key: NEW_KEY })),
     reset: vi.fn(() => Promise.resolve<unknown>({})),
@@ -227,6 +228,40 @@ describe('new_nas', () => {
       expect.objectContaining({ tool: 'new_nas', phase: 'execute', mutating: true, outcomes: [{ system: 'nas2', outcome: 'ok' }] }),
     ]);
     expect(JSON.stringify(audit)).not.toContain(NEW_KEY);
+  });
+
+  it('says on the page why a user may not create a key, and logs in as another on the same page', async () => {
+    const ANOTHER: Answer[] = [[/Log in as another user\?/, 'yes'], [/Username to log in as/, 'admin'], [/Password/, PASSWORD]];
+    const { callTool, session, factory } = await setup({
+      answers: [...LOGIN, ...ANOTHER, ...ANOTHER, CREATE],
+      beforeWalk: () => {
+        session.login.mockResolvedValueOnce({ kind: 'denied' });
+        session.me
+          .mockResolvedValueOnce({ privilege: { roles: [] } })
+          .mockResolvedValueOnce({ privilege: { roles: ['SHARING_ADMIN', 'READONLY_ADMIN'] } });
+      },
+    });
+    const { result, text, page } = await callTool();
+    expect(result.isError).toBeUndefined();
+    expect(page?.html).toContain('no privilege gives "bob"');
+    expect(page?.html).toContain('"admin" has TrueNAS API access, but no role that may create an API key');
+    expect(session.login.mock.calls).toEqual([['bob', PASSWORD], ['admin', PASSWORD], ['admin', PASSWORD]]);
+    expect(session.create.mock.calls).toEqual([[KEY_NAME, 'admin']]);
+    expect(factory).toHaveBeenCalledTimes(2);
+    expect(text).toContain(`a new API key "${KEY_NAME}" created for "admin"`);
+  });
+
+  it('creates no key when no user that may create one is given, and takes a pasted one', async () => {
+    const { callTool, session, registry } = await setup({
+      answers: [...LOGIN, [/Log in as another user\?/, 'no'], [/Username the API key belongs to/, ''], [/API key/, 'pasted']],
+      beforeWalk: () => session.me.mockResolvedValue({ privilege: { roles: [] } }),
+    });
+    const { page } = await callTool();
+    expect(page?.html).toContain('no role that may create an API key');
+    expect(session.keys).not.toHaveBeenCalled();
+    expect(session.create).not.toHaveBeenCalled();
+    expect(registry.names()).toEqual(['old', 'nas2']);
+    expect(onDisk().systems[1]).toMatchObject({ name: 'nas2', apiKey: 'pasted' });
   });
 
   it("offers on the page to delete the user's key left under another host name", async () => {

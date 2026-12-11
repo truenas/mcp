@@ -17,17 +17,21 @@ import { firstValueFrom, type Observable } from 'rxjs';
 /**
  * How a login step ended. `refused` with `retryOtp` means the same login takes
  * another one-time code; without it, the login starts over with the password.
+ * `denied` is a right password for a user no privilege gives API access.
  */
 export type LoginAnswer =
   | { kind: 'success' }
   | { kind: 'otp' }
   | { kind: 'refused'; retryOtp: boolean }
+  | { kind: 'denied' }
   | { kind: 'other'; responseType: string };
 
 /** The calls the password path makes, so a spec can stand in for a system. */
 export interface PasswordSession {
   login(username: string, password: string): Promise<LoginAnswer>;
   loginWithOtp(code: string): Promise<LoginAnswer>;
+  /** `auth.me`: the logged-in user, with the roles their privileges compose to. */
+  me(): Promise<unknown>;
   /** `api_key.query`, unfiltered: every key the user may see. */
   keys(): Promise<unknown>;
   create(name: string, username: string): Promise<unknown>;
@@ -52,6 +56,9 @@ export async function answerOf(login: Observable<AuthResponse>): Promise<LoginAn
     }
     if (type === 'AUTH_ERR') {
       return { kind: 'refused', retryOtp: false };
+    }
+    if (type === 'DENIED') {
+      return { kind: 'denied' };
     }
     return { kind: 'other', responseType: type };
   } catch (error) {
@@ -80,6 +87,7 @@ export const openPasswordSession: SessionOpener = async (target) => {
     login: (username, password) =>
       answerOf(client.authenticator.loginWithUserPass(username, password, { rememberPassword: false })),
     loginWithOtp: (code) => answerOf(client.authenticator.loginWithOtp(code)),
+    me: () => firstValueFrom(client.api.call('auth.me', [])),
     keys: () => firstValueFrom(client.api.call('api_key.query', [])),
     create: (name, username) => firstValueFrom(client.api.call('api_key.create', [{ name, username }])),
     reset: (id) => firstValueFrom(client.api.call('api_key.update', [id, { reset: true }])),

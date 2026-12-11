@@ -250,6 +250,49 @@ async function choosePasswordPath(io: EnrollIo, name: string): Promise<boolean> 
   return choice === '1';
 }
 
+/** Where an administrator gives a user the roles this path needs, in the TrueNAS web UI. */
+const GRANT_ACCESS =
+  '  In the TrueNAS web UI, an administrator can add the user to a group a privilege\n' +
+  '  names, such as truenas_readonly_administrators or builtin_administrators\n' +
+  '  (Credentials > Groups > Privileges lists them), or you can log in as another user.\n';
+
+function noAccessNotice(username: string): string {
+  return (
+    `  ✗ The password for "${username}" is right, but no privilege gives "${username}"\n` +
+    `  access to the TrueNAS API, so it cannot log in here or create an API key.\n${GRANT_ACCESS}`
+  );
+}
+
+function noKeysNotice(username: string): string {
+  return (
+    `  ✗ "${username}" has TrueNAS API access, but no role that may create an API key:\n` +
+    '  that takes the FULL_ADMIN, READONLY_ADMIN or API_KEY_WRITE role. No key was created.\n' +
+    GRANT_ACCESS
+  );
+}
+
+/**
+ * The roles in an `auth.me` answer, or undefined where it has none to read,
+ * since a release whose answer this cannot read may still create the key.
+ */
+function rolesOf(me: unknown): readonly unknown[] | undefined {
+  const roles = (me as { privilege?: { roles?: unknown } } | null)?.privilege?.roles;
+  return Array.isArray(roles) ? roles : undefined;
+}
+
+/**
+ * The roles `api_key.create` admits; under any of them a user may create a key
+ * for itself. `auth.me` lists every role the user's privileges include, not
+ * only those named on them, so a role that includes one of these lists it too.
+ */
+const KEY_ROLES = ['FULL_ADMIN', 'READONLY_ADMIN', 'API_KEY_WRITE'];
+
+/** False only when the session's roles are known and none of them may create a key. */
+async function mayCreateKeys(session: PasswordSession): Promise<boolean> {
+  const roles = rolesOf(await session.me().catch(() => undefined));
+  return roles === undefined || roles.some((role) => typeof role === 'string' && KEY_ROLES.includes(role));
+}
+
 /**
  * Logs in with a username and password, asking for a two-factor code when the
  * system wants one. Answers the username, or undefined when the user gives up.
@@ -278,8 +321,40 @@ async function logIn(
     if (answer.kind === 'other') {
       throw new EnrollmentFailure(`the login answered ${answer.responseType}`);
     }
-    io.write('  ✗ The login was refused.\n');
-    if (!(await io.confirm('  Try again?', true))) {
+    const denied = answer.kind === 'denied';
+    io.write(denied ? noAccessNotice(username) : '  ✗ The login was refused.\n');
+    if (!(await io.confirm(denied ? '  Log in as another user?' : '  Try again?', true))) {
+      return undefined;
+    }
+  }
+}
+
+/**
+ * Opens a session and logs in as a user who may create a key. A user who may
+ * not is told why, and another is asked for on a fresh session, since that one
+ * is logged in. Answers undefined when the user gives up; `held` has the open
+ * session for the caller to close.
+ */
+async function logInToCreate(
+  io: EnrollIo,
+  target: PinnedSpec,
+  options: EnrollOptions,
+  secrets: string[],
+  held: { session?: PasswordSession },
+): Promise<string | undefined> {
+  const timeoutMs = options.timeoutMs ?? 10_000;
+  for (;;) {
+    const opening = (options.openSession ?? openPasswordSession)(target);
+    const session = await net(() => within(opening, timeoutMs, `Connecting to "${target.name}"`, (late) => late.close()));
+    held.session = session;
+    const username = await logIn(io, session, secrets);
+    if (username === undefined || (await mayCreateKeys(session))) {
+      return username;
+    }
+    io.write(noKeysNotice(username));
+    held.session = undefined;
+    session.close();
+    if (!(await io.confirm('  Log in as another user?', true))) {
       return undefined;
     }
   }
@@ -446,15 +521,13 @@ async function mintKey(
   const timeoutMs = options.timeoutMs ?? 10_000;
   const secrets: string[] = [];
   const pins = await installPins([target]);
-  let session: PasswordSession | undefined;
+  const held: { session?: PasswordSession } = {};
   try {
-    const opening = (options.openSession ?? openPasswordSession)(target);
-    session = await net(() => within(opening, timeoutMs, `Connecting to "${target.name}"`, (late) => late.close()));
-    const username = await logIn(io, session, secrets);
-    if (username === undefined) {
+    const username = await logInToCreate(io, target, options, secrets, held);
+    const open = held.session;
+    if (username === undefined || open === undefined) {
       return undefined;
     }
-    const open = session;
     const rows = await net(() => open.keys());
     const plan = chooseKey(rows, keyName(options.localHostname ?? hostname()), username, options.keepKeys);
     io.write(keyNotice(target.name, plan, username, keyEnv));
@@ -491,7 +564,7 @@ async function mintKey(
     io.write(`  ✗ ${redact(error.message, secrets)}\n  Paste an API key instead.\n`);
     return undefined;
   } finally {
-    session?.close();
+    held.session?.close();
     await pins.restore();
   }
 }
