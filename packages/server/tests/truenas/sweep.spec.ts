@@ -431,7 +431,12 @@ describe('FILTER_CASES', () => {
     expect(judge(name, swept, { limit: 1, total: 2, snapshots: [newest, older] }).failure).toContain(
       'past the limit',
     );
-    expect(judge(name, swept, { limit: 1, total: 2, snapshots: [older] }).failure).toContain('not the newest');
+    expect(judge(name, swept, { limit: 1, total: 2, snapshots: [older] }).failure).toContain('before the newest');
+    // Taken between the two calls.
+    const since = { name: 'c', created: '2026-12-12T00:00:00.000Z' };
+    expect(judge(name, swept, { limit: 1, total: 3, snapshots: [since] }).failure).toBeNull();
+    // Past the read ceiling, where the tool cannot count them.
+    expect(judge(name, swept, { limit: 1, total: null, truncated: true, snapshots: [newest] }).failure).toBeNull();
     expect(judge(name, swept, { limit: 1, total: null, snapshots: [newest] }).failure).toContain('total');
     expect(judge(name, swept, { limit: 1, total: 1, snapshots: [newest] }).failure).toContain('total');
     expect(judge(name, swept, { limit: 100, snapshots: [] }).failure).toContain('not 1');

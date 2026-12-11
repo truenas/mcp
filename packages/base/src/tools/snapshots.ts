@@ -298,7 +298,8 @@ export const snapshotsList: ReadOnlyTool = {
     'more, `truncated` is true, `total` is null and `note` says so: the ' +
     'entries are the newest of the 10000 the system chose to return, not ' +
     'necessarily the newest it holds, and cannot show that a snapshot is ' +
-    'absent. Narrow it with `dataset` until `truncated` is false. Two further fields say whether a snapshot is protected and ' +
+    'absent. Narrow it with `dataset` until `truncated` is false. Two ' +
+    'further fields say whether a snapshot is protected and ' +
     'whether anything is scheduled to remove it, and both are opt-in: `held` ' +
     'is reported only when `report_held` is true, `scheduled_removal` only ' +
     'when `report_scheduled_removal` is true, and each is null on every entry ' +
