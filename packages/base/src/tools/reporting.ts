@@ -704,10 +704,17 @@ function graphMetric<L extends object>(
 const MAX_DATASETS = 10;
 
 /**
- * Per dataset; `snapshots_list`'s maximum `limit`. Hitting it narrows the
- * observed window (`observed_start`, `observed_end`) rather than skewing a number.
+ * Per dataset, the newest in the range; `snapshots_list`'s maximum `limit`.
+ * Hitting it moves `observed_start` later rather than skewing a number.
  */
 const MAX_SNAPSHOTS = 1000;
+
+/**
+ * Per dataset, read whole and sorted here, since no field orders snapshots in
+ * time soundly. Past it the rows read are the system's choice, so the window
+ * may not be contiguous or reach the newest.
+ */
+const READ_CEILING = 10_000;
 
 const MILLIS_PER_DAY = 24 * 60 * 60 * 1000;
 
@@ -717,12 +724,13 @@ const ONE_INSTANT =
   'the system holds no two snapshots of this dataset taken at different times in this range';
 
 /**
- * A cut-short listing is an arbitrary subset (no order is asked for), so it
- * cannot support {@link NO_SNAPSHOTS} or {@link ONE_INSTANT}.
+ * Snapshots left out, past {@link READ_CEILING} or {@link MAX_SNAPSHOTS}, may
+ * hold the second instant, so neither {@link NO_SNAPSHOTS} nor
+ * {@link ONE_INSTANT} can be claimed.
  */
 const TRUNCATED_READ =
-  'the system holds more snapshots of this dataset than were read, and no two of ' +
-  'the ones read fall at different times in this range';
+  'the system holds more snapshots of this dataset than were used, and no two of ' +
+  'the ones used fall at different times in this range';
 
 /**
  * About what was obtained, not the pool's snapshots: the datasets may have
@@ -868,8 +876,9 @@ interface Sample {
 }
 
 interface History {
-  /** Inside the range, in listing order. */
+  /** The newest inside the range, up to {@link MAX_SNAPSHOTS}, newest first. */
   samples: Sample[];
+  /** Past {@link READ_CEILING} or {@link MAX_SNAPSHOTS}: some were left out. */
   truncated: boolean;
   error: string | null;
 }
@@ -879,8 +888,9 @@ interface History {
  *
  * No `order_by`: no field orders snapshots in time soundly (`createtxg` is a
  * string, and the receiver's on a replication target; `creation` is nested in
- * `properties`), and a wrong order would decide which snapshots a cut-short
- * listing holds.
+ * `properties`). So everything is read up to {@link READ_CEILING} and sorted
+ * here before {@link MAX_SNAPSHOTS} applies; the middleware lists every
+ * snapshot from ZFS before `limit` anyway.
  */
 async function snapshotHistory(
   system: SystemHandle,
@@ -891,20 +901,25 @@ async function snapshotHistory(
     const rows = await firstValueFrom(
       system.client.api.query('pool.snapshot.query', [['dataset', '=', dataset]], {
         // The extra row only says the listing was cut short.
-        limit: MAX_SNAPSHOTS + 1,
+        limit: READ_CEILING + 1,
         extra: { properties: ['creation', 'referenced'] },
       }),
     );
-    const samples: Sample[] = [];
-    for (const row of rows.slice(0, MAX_SNAPSHOTS)) {
+    const inRange: Sample[] = [];
+    for (const row of rows.slice(0, READ_CEILING)) {
       const properties = row['properties'];
       const at = creationMillis(properties);
       const bytes = propertyBytes(property(properties, 'referenced'));
       if (at === null || bytes === null) continue;
       if (at < range.start || at > range.end) continue;
-      samples.push({ at, bytes });
+      inRange.push({ at, bytes });
     }
-    return { samples, truncated: rows.length > MAX_SNAPSHOTS, error: null };
+    inRange.sort((a, b) => b.at - a.at);
+    return {
+      samples: inRange.slice(0, MAX_SNAPSHOTS),
+      truncated: rows.length > READ_CEILING || inRange.length > MAX_SNAPSHOTS,
+      error: null,
+    };
   } catch (reason) {
     return { samples: [], truncated: false, error: errorText(reason) };
   }
@@ -1010,7 +1025,7 @@ export const reportingSpaceTrends: ReadOnlyTool = {
     'dataset shrank; `change_bytes_per_day`, that change as a rate, so a ' +
     'projection needs no arithmetic over a series; `observed_start` and ' +
     '`observed_end`, the instants those two snapshots were actually taken; and ' +
-    '`snapshots_observed`, how many snapshots of it were read that fell in the ' +
+    '`snapshots_observed`, how many snapshots of it were used that fell in the ' +
     'range AND carried a readable time and size — one the system reported ' +
     'neither of is not counted, because it places nothing. THE ' +
     'OBSERVED WINDOW IS NOT THE RANGE, and the rate is per day of that window ' +
@@ -1022,13 +1037,14 @@ export const reportingSpaceTrends: ReadOnlyTool = {
     'of the range. At most ten datasets are reported, THE LARGEST BY CURRENT ' +
     '`used_bytes` — not the fastest growing, which cannot be known before ' +
     'reading them — and `truncated_datasets` is true when the system has more. ' +
-    'At most a thousand snapshots are read per dataset, and no order is asked ' +
-    'for, so they are an arbitrary thousand; `truncated_snapshots` is true ' +
-    'when some dataset had more, and the window observed for it may then be ' +
-    'narrower than the range — how much narrower is not knowable, since which ' +
-    'thousand were read is not. Such a dataset that yielded no change SAYS SO IN ' +
+    'Per dataset, the NEWEST THOUSAND snapshots in the range are used, so the ' +
+    'window observed for one with more starts later than the range; up to ' +
+    '10000 are read to find them, and past that the system picks which, so ' +
+    'the window may also end early or have gaps. `truncated_snapshots` is ' +
+    'true when either cap was hit. ' +
+    'Such a dataset that yielded no change SAYS SO IN ' +
     '`unavailable` rather than reporting that the system holds no snapshot of ' +
-    'it — the part not read cannot be spoken for. `pools` holds one entry per ' +
+    'it — the part not used cannot be spoken for. `pools` holds one entry per ' +
     'pool, each ' +
     'with: `used_bytes`, `free_bytes`, `total_bytes` and `used_percent`, the ' +
     "pool's space AS OF NOW rather than over the range, with " +
@@ -1048,7 +1064,7 @@ export const reportingSpaceTrends: ReadOnlyTool = {
     '`used_percent` for how full the pool is now. `unavailable` is null on an ' +
     'entry with a change to report and otherwise names why there is none — the ' +
     'system holds no snapshot of that dataset in the range, or none at two ' +
-    'different times, or the read was cut short, or it failed with the reason ' +
+    'different times, or some were left out, or it failed with the reason ' +
     'the system gave. On a POOL it says instead that none of the datasets ' +
     'reported for it yielded a change — each of those names its own reason — ' +
     'or that none of its datasets is among the ones reported at all, which the ' +

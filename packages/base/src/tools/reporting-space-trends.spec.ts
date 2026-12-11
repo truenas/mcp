@@ -385,24 +385,58 @@ describe('reporting_space_trends', () => {
     expect(entry(report, 'tank/unknown').used_bytes).toBeNull();
   });
 
-  it('says when a dataset held more snapshots than it read', async () => {
+  it('says when a dataset held more snapshots in the range than it used', async () => {
     const many = Array.from({ length: 1001 }, (_, index) =>
       snap(day(30) + index * 60_000, 1000 + index),
     );
     const report = await reported(spaceSystem({ snapshots: { 'tank/media': many } }));
     expect(report.truncated_snapshots).toBe(true);
-    // The thousand it read, and the ends of those rather than of the range.
+    // The newest thousand, and the ends of those rather than of the range.
     expect(entry(report, 'tank/media')).toMatchObject({
       snapshots_observed: 1000,
-      referenced_start_bytes: 1000,
-      referenced_end_bytes: 1999,
+      referenced_start_bytes: 1001,
+      referenced_end_bytes: 2000,
     });
   });
 
-  it('does not claim a dataset holds no snapshot when it read only some of them', async () => {
-    // A thousand snapshots read, all of them before the range, and no order was
-    // asked for — so what lies inside the range is exactly what was not read.
+  it('measures the newest thousand in the range, contiguous, whatever order the system listed', async () => {
+    const minute = 60_000;
+    const newest = day(10);
+    // 1500 snapshots a minute apart, listed in a scrambled order, with as many
+    // again before the range.
+    const inRange = Array.from({ length: 1500 }, (_, index) => (index * 7919) % 1500).map((back) =>
+      snap(newest - back * minute, 1e9 - back),
+    );
+    const before = Array.from({ length: 1500 }, (_, index) => snap(day(300) + index * minute, 1));
+    const report = await reported(
+      spaceSystem({ snapshots: { 'tank/media': [...before, ...inRange] } }),
+    );
+    expect(report.truncated_snapshots).toBe(true);
+    expect(entry(report, 'tank/media')).toMatchObject({
+      snapshots_observed: 1000,
+      observed_end: new Date(newest).toISOString(),
+      observed_start: new Date(newest - 999 * minute).toISOString(),
+      referenced_start_bytes: 1e9 - 999,
+      referenced_end_bytes: 1e9,
+      unavailable: null,
+    });
+  });
+
+  it('reads past a thousand to find the range, so snapshots before it hide nothing', async () => {
     const many = Array.from({ length: 1001 }, (_, index) =>
+      snap(day(300) + index * 60_000, 1000 + index),
+    );
+    const report = await reported(
+      spaceSystem({ snapshots: { 'tank/media': [...many, snap(day(30), 1), snap(day(20), 2)] } }),
+    );
+    expect(report.truncated_snapshots).toBe(false);
+    expect(entry(report, 'tank/media')).toMatchObject({ snapshots_observed: 2, change_bytes: 1 });
+  });
+
+  it('does not claim a dataset holds no snapshot when it read only some of them', async () => {
+    // Over the read ceiling, all of the ones read before the range, and the
+    // system chose which were read — so the range may lie in what was not.
+    const many = Array.from({ length: 10_001 }, (_, index) =>
       snap(day(300) + index * 60_000, 1000 + index),
     );
     const report = await reported(spaceSystem({ snapshots: { 'tank/media': many } }));
@@ -411,22 +445,33 @@ describe('reporting_space_trends', () => {
       snapshots_observed: 0,
       change_bytes: null,
       unavailable:
-        'the system holds more snapshots of this dataset than were read, and no two of ' +
-        'the ones read fall at different times in this range',
+        'the system holds more snapshots of this dataset than were used, and no two of ' +
+        'the ones used fall at different times in this range',
     });
   });
 
+  it('ignores a row past the read ceiling, which only says the read was cut short', async () => {
+    const many = Array.from({ length: 10_000 }, () => snap(day(300), 1));
+    const report = await reported(
+      spaceSystem({ snapshots: { 'tank/media': [...many, snap(day(30), 5), snap(day(20), 9)] } }),
+    );
+    expect(report.truncated_snapshots).toBe(true);
+    expect(entry(report, 'tank/media')).toMatchObject({ snapshots_observed: 0 });
+  });
+
   it('says the same of a truncated read that found only one instant', async () => {
-    // Every snapshot read is at one instant inside the range, so what would
-    // have given a second instant is exactly what was left unread.
+    // The newest thousand in the range are at one instant, so what would have
+    // given a second instant is exactly what was left out.
     const many = Array.from({ length: 1001 }, (_, index) => snap(day(30), 1000 + index));
-    const report = await reported(spaceSystem({ snapshots: { 'tank/media': many } }));
+    const report = await reported(
+      spaceSystem({ snapshots: { 'tank/media': [snap(day(40), 1), ...many] } }),
+    );
     expect(entry(report, 'tank/media')).toMatchObject({
       snapshots_observed: 1000,
       change_bytes: null,
       unavailable:
-        'the system holds more snapshots of this dataset than were read, and no two of ' +
-        'the ones read fall at different times in this range',
+        'the system holds more snapshots of this dataset than were used, and no two of ' +
+        'the ones used fall at different times in this range',
     });
   });
 
@@ -597,7 +642,7 @@ describe('reporting_space_trends', () => {
     expect(fake.query).toHaveBeenCalledWith(
       'pool.snapshot.query',
       [['dataset', '=', 'tank/media']],
-      { limit: 1001, extra: { properties: ['creation', 'referenced'] } },
+      { limit: 10_001, extra: { properties: ['creation', 'referenced'] } },
     );
     expect(fake.query).toHaveBeenCalledWith('pool.dataset.query', [], {
       extra: { retrieve_children: true, properties: ['used'] },
