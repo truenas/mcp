@@ -9,7 +9,8 @@ export { createServer } from '@/server';
 export type { ServerDeps } from '@/server';
 export { runServer } from '@/run';
 export type { RunServerOptions } from '@/run';
-export { ElicitationGate, renderPlan } from '@/gate';
+export { renderPlan } from '@/gate';
+export { TASKS_EXTENSION } from '@/tasks';
 export {
   defaultConfigPath,
   fileCredentialProvider,

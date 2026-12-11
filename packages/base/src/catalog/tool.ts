@@ -150,6 +150,28 @@ export interface MutatingTool extends ToolBase {
   singleSystem?: true;
   plan(ctx: ToolContext, args: Record<string, unknown>): Promise<PlanStep[]>;
   execute(ctx: ToolContext, args: Record<string, unknown>): Promise<unknown>;
+  /** Present where the tool can answer as a task rather than watch its job; see {@link JobTask}. */
+  task?: JobTask;
+}
+
+/**
+ * How a job-backed tool answers as a task: `start` makes the call `execute`
+ * makes and returns as soon as the system names the job, and `finish` builds
+ * the result `execute` would have returned from the job's final record. The
+ * job is all that is kept, so `finish` reads the tool's arguments back from
+ * the record's `arguments`.
+ */
+export interface JobTask {
+  /** The middleware method whose job `start` starts; a job running another is not this tool's. */
+  method: string;
+  /** Resolves with the job's id once the system names it; a failure before that throws. */
+  start(ctx: ToolContext, args: Record<string, unknown>): Promise<number>;
+  /**
+   * The tool's result for a job that has ended, from its record as
+   * `core.get_jobs` lists it. Like `execute`, it reads the outcome and may
+   * read the system after it; a read failing there is data, not a throw.
+   */
+  finish(ctx: ToolContext, record: Record<string, unknown>): Promise<unknown>;
 }
 
 export type Tool = ReadOnlyTool | MutatingTool;

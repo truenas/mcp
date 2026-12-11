@@ -45,6 +45,7 @@ export type {
   Tool,
   ReadOnlyTool,
   MutatingTool,
+  JobTask,
   ToolContext,
   SystemHandle,
   PlanStep,
@@ -86,7 +87,15 @@ export type { ShellConsoleOptions, SerialConsoleFailure } from '@/console/serial
 
 // ── Execution ────────────────────────────────────────────────────────────────
 export { ToolExecutor } from '@/execution/executor';
-export type { Plan, ExecutionOutcome, ToolExecutorOptions } from '@/execution/executor';
+export type {
+  Plan,
+  ExecutionOutcome,
+  ExecuteOptions,
+  JobTaskState,
+  ToolExecutorOptions,
+} from '@/execution/executor';
+export { jobTaskId, parseJobTaskId } from '@/execution/job-tasks';
+export type { JobTaskRef } from '@/execution/job-tasks';
 export { fanOut, succeeded } from '@/execution/fanout';
 export type { SystemResult } from '@/execution/fanout';
 export {

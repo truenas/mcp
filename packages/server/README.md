@@ -425,6 +425,32 @@ it). How the user approval happens depends on the MCP client:
 Either way the token binds the exact tool, arguments, and target systems that
 were planned — any drift is rejected and needs a fresh plan.
 
+## Long-running jobs as tasks
+
+The server speaks MCP protocol revision 2026-07-28 as well as the 2025
+revisions, and supports the Tasks extension (`io.modelcontextprotocol/tasks`)
+on it. A tool that starts a TrueNAS job — `pool_scrub_run`, `replication_run`,
+`cloudsync_run`, `snapshot_task_run`, `system_update_apply` and `app_upgrade` —
+answers an approved call with a task as soon as the system names the job,
+where the client declares the extension on that call and the call targets one
+system. The host then follows the task with `tasks/get` and can stop it with
+`tasks/cancel`, which does what `job_abort` does and is recorded in the audit
+log as a `job_abort` execute: only a job `job_abort` aborts can be cancelled
+(of these tools, a cloud sync's and a periodic snapshot run's), and cancelling
+any other answers with `job_abort`'s refusal; so does a cancel where the config
+does not offer `job_abort`. When the job ends, the task's result is what the
+tool would have returned from its watch. The audit log records the call's
+execute when the job starts, and again, with how the job ended, the first time
+the host reads the task after it has. A client that does
+not declare the extension gets that watch, which follows the job for at most
+30 seconds, as before.
+
+The task's id is the system's name and the job's id (`nas1:48213`), and the
+job's own record is the task's state. The server answers only for tasks it
+started since it last started, in any session; a restart forgets them, and
+the job goes on, as `tasks_recent_runs` shows. A job the system no longer
+lists answers as an unknown task.
+
 ## Observing a session
 
 To see what an MCP host (e.g. Claude Desktop) is doing with the server:

@@ -15,8 +15,10 @@ import { aclGrant, GRANT_SENT_SENTENCE, grantFor, grantRefusal, weighFolders } f
 import {
   booleanOrNull,
   connectedHost,
+  endedJob,
   errorText,
   isPlainPath,
+  jobArguments,
   NO_REASON,
   recordOrNull,
   refuseArgs,
@@ -845,16 +847,42 @@ export const appUpgrade: MutatingTool = {
       api.callAndGetJobId('app.upgrade', appUpgradeParams(args)),
       { watchMs: APP_UPGRADE_WATCH_MS, successStates: APP_JOB_SUCCESS_STATES, extra: appJobAnswer },
     );
-    return {
-      app_name: args.name,
-      requested_version: args.version,
-      requested_snapshot_hostpaths: args.snapshotHostpaths,
-      watched_seconds: APP_UPGRADE_WATCH_SECONDS,
-      ...job,
-      ...(await resultingApp(ctx, args.name)),
-    };
+    return appUpgradeResult(ctx, args, job);
+  },
+  task: {
+    method: 'app.upgrade',
+    async start(ctx, rawArgs) {
+      const params = appUpgradeParams(parseAppUpgradeArgs(rawArgs));
+      return firstValueFrom(ctx.system.client.api.callAndGetJobId('app.upgrade', params));
+    },
+    async finish(ctx, record) {
+      const [name, rawOptions] = jobArguments(record);
+      const options = recordOrNull(rawOptions);
+      const args = parseAppUpgradeArgs({
+        app_name: name,
+        app_version: options?.['app_version'] ?? null,
+        snapshot_hostpaths: options?.['snapshot_hostpaths'] ?? null,
+      });
+      return appUpgradeResult(ctx, args, endedJob(record, APP_JOB_SUCCESS_STATES, appJobAnswer));
+    },
   },
 };
+
+/** `app_upgrade`'s result once its job is watched, or has ended as a task. */
+async function appUpgradeResult(
+  ctx: ToolContext,
+  args: AppUpgradeArgs,
+  job: WatchedJob & AppJobAnswer,
+): Promise<Record<string, unknown>> {
+  return {
+    app_name: args.name,
+    requested_version: args.version,
+    requested_snapshot_hostpaths: args.snapshotHostpaths,
+    watched_seconds: APP_UPGRADE_WATCH_SECONDS,
+    ...job,
+    ...(await resultingApp(ctx, args.name)),
+  };
+}
 
 interface AppRollbackArgs {
   name: string;

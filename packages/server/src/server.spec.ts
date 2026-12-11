@@ -1,6 +1,6 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
+import type { Server } from '@modelcontextprotocol/server';
 import {
   ElicitRequestSchema,
   type CallToolResult,
@@ -25,9 +25,9 @@ import {
 import * as mcpBase from '@truenas/mcp-base';
 import { describe, expect, it, vi } from 'vitest';
 import { resultsBlock } from '../tests/helpers/results';
-import { ElicitationGate } from '@/gate';
+import { approvedIn } from '@/gate';
 import type { NewNas } from '@/new-nas';
-import { createServer } from '@/server';
+import { askFailure, createServer } from '@/server';
 
 interface SetupOptions {
   /** Undefined → client without elicitation capability (the fallback path). */
@@ -57,9 +57,16 @@ const READ_GUIDANCE =
 const MUTATING_GUIDANCE =
   '"created" names the snapshot {as the system reports it}; it does not confirm it is on disk.';
 
+/**
+ * A 1.x SDK client, which speaks a 2025 revision, as most hosts do: the
+ * server serves it as it would over stdio. `tasks.spec.ts` drives 2026-07-28.
+ */
 async function connectPair(server: Server, client: Client): Promise<void> {
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+  await Promise.all([
+    server.connect(serverTransport as unknown as Parameters<Server['connect']>[0]),
+    client.connect(clientTransport),
+  ]);
 }
 
 async function setup(options: SetupOptions = {}) {
@@ -437,6 +444,22 @@ describe('new_nas', () => {
   const stub = (call: NewNas['call'] = () => Promise.resolve({ content: [{ type: 'text', text: 'added' }] })) => ({
     tool: { name: 'new_nas', description: 'adds one', inputSchema: { type: 'object' as const } },
     call: vi.fn(call),
+    timeoutMs: 10 * 60 * 1000,
+    hostFailed: vi.fn(() => undefined),
+  });
+
+  it("keeps a round open while its page waits, and still refuses an approval answered past the approval's timeout", async () => {
+    const { client, executeSpy, mintSpy } = await setup({
+      newNas: { ...stub(), timeoutMs: 5000 },
+      elicitationTimeoutMs: 100,
+      onElicit: () => new Promise<ElicitResult>((resolve) => setTimeout(() => resolve({ action: 'accept' }), 300)),
+    });
+    const result = await client.callTool({ name: 'snap_create', arguments: { dataset: 'tank/x', systems: 'all' } });
+    expect(text(result)).toBe(
+      'The plan was answered after its approval expired — nothing was executed. Call the tool again.',
+    );
+    expect(mintSpy).not.toHaveBeenCalled();
+    expect(executeSpy).not.toHaveBeenCalled();
   });
 
   it('is listed and called beside the catalog where the server can change systems', async () => {
@@ -445,7 +468,9 @@ describe('new_nas', () => {
     expect(await listed(client)).toEqual(['new_nas', 'pool_status', 'snap_create']);
     const result = await client.callTool({ name: 'new_nas', arguments: { name: 'x' } });
     expect(text(result)).toBe('added');
-    expect(newNas.call).toHaveBeenCalledWith(expect.anything(), { name: 'x' }, expect.any(AbortSignal));
+    expect(newNas.call).toHaveBeenCalledWith(
+      expect.objectContaining({ args: { name: 'x' }, signal: expect.any(AbortSignal), round: undefined }),
+    );
     expect(executeSpy).not.toHaveBeenCalled();
   });
 
@@ -820,8 +845,10 @@ describe('tools/call — mutating, elicitation path', () => {
       arguments: { dataset: 'tank/x', systems: 'all' },
     });
     expect(executeSpy).not.toHaveBeenCalled();
-    expect((result as CallToolResult).isError).toBeUndefined();
-    expect(text(result)).toMatch(/declined.*nothing was executed/);
+    expect((result as CallToolResult).isError).toBe(true);
+    expect(text(result)).toBe(
+      'The plan was not approved: the host could not ask the user (Request timed out) — nothing was executed.',
+    );
   });
 
   it('executes only on the systems that planned successfully', async () => {
@@ -838,6 +865,20 @@ describe('tools/call — mutating, elicitation path', () => {
     expect(parseResults(text(result))).toEqual([
       { system: 'a', status: 'SUCCESS', value: { created: 'a-snap' } },
     ]);
+  });
+});
+
+describe('askFailure — why the SDK could not ask a 2025 client', () => {
+  it("drops the SDK's lead-in, and keeps a reason without one as it is", () => {
+    const failed = (text: string) => ({ isError: true, content: [{ type: 'text', text }] });
+    expect(askFailure(failed("Fulfilling input required by 'tools/call' failed: Request timed out"))).toBe('Request timed out');
+    expect(askFailure(failed('Connection closed'))).toBe('Connection closed');
+  });
+
+  it('gives no reason for an error carrying no text, and none for a result that is not an error', () => {
+    expect(askFailure({ isError: true })).toBe('no reason given');
+    expect(askFailure({ isError: true, content: [{ type: 'image', data: '', mimeType: 'image/png' }] })).toBe('no reason given');
+    expect(askFailure({ content: [] })).toBeUndefined();
   });
 });
 
@@ -950,27 +991,19 @@ describe('tools/call — internal invariants', () => {
   });
 });
 
-describe('ElicitationGate', () => {
-  it('fails closed when elicitInput rejects with a non-Error', async () => {
-    // Over a real transport the SDK wraps every failure in McpError, so a
-    // non-Error rejection can only be exercised at the Server seam directly.
-    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    try {
-      const confirmations = new ConfirmationService();
-      const mintSpy = vi.spyOn(confirmations, 'mint');
-      const gate = new ElicitationGate(
-        { elicitInput: () => Promise.reject('transport torn down') } as unknown as Server,
-        confirmations,
-      );
-      const token = await gate.requestApproval(
-        { tool: 'snap_create', args: {}, systems: ['a'], steps: [] },
-        'key',
-      );
-      expect(token).toBeNull();
-      expect(mintSpy).not.toHaveBeenCalled();
-      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('transport torn down'));
-    } finally {
-      errorSpy.mockRestore();
+describe('approvedIn', () => {
+  it('reads only an explicit accept of the approval form as approval', () => {
+    expect(approvedIn({ approve: { action: 'accept', content: {} } })).toBe(true);
+    expect(approvedIn({ approve: { action: 'accept' } })).toBe(true);
+    for (const responses of [
+      undefined,
+      {},
+      { approve: { action: 'decline' } },
+      { approve: { action: 'cancel' } },
+      { other: { action: 'accept' } },
+      { approve: { roots: [] } },
+    ]) {
+      expect(approvedIn(responses)).toBe(false);
     }
   });
 });

@@ -76,7 +76,10 @@ and `build` on Node 22 and 24, with the coverage gates below blocking.
 {elicitation, none} × {`requireElicitation` unset, true, false} have explicit
 named tests for mutating calls, and all six are asserted not to affect
 read-only calls. `tools/list` annotation agreement is checked against every
-default-catalog entry rather than a sample.
+default-catalog entry rather than a sample. Those clients are the 1.x SDK's,
+which speak a 2025 revision as most hosts do; `src/tasks.spec.ts` drives a
+2.x `Client` on revision 2026-07-28 through `serveStdio`, declaring the Tasks
+extension, from approval through `tasks/get` and `tasks/cancel`.
 
 ### Tier 2 — complete
 
@@ -96,7 +99,9 @@ two suites under `tests/`, both run by `yarn test:dist` after `yarn build`:
   `elicitation/create` exchange included. A client advertising elicitation,
   with `requireElicitation` unset, accepts a two-system plan, which runs on
   both systems in the same call with no token in its answer, and declines
-  one, which runs nothing and writes no `execute` event.
+  one, which runs nothing and writes no `execute` event. A 2.x client on
+  revision 2026-07-28 approves a scrub by an input-required round and
+  follows it as a task to completion.
 
 ### Tier 3 — suite complete; nightly passing for Claude Code only
 
@@ -1451,8 +1456,9 @@ both currently carry comments in `cli.ts` explaining why:
 
 - The trace file is prepared *before* anything serves, so an unusable path
   fails at startup rather than killing a connected server.
-- `enableTracing` is called immediately after `server.connect(transport)` with
-  **no intervening `await`**, or the initialize handshake escapes the trace.
+- `enableTracing` is called immediately after `serveStdio(factory, { transport })`
+  (once `server.connect(transport)`) with **no intervening `await`**, or the
+  opening handshake escapes the trace.
 
 **Rationale for the shape:** the real binary and the Phase 4 fixture must drive
 the *same* wiring. If the exported unit began after connect, the fixture would

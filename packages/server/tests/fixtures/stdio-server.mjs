@@ -41,6 +41,8 @@ await new Promise((resolve) => downloads.listen(0, '127.0.0.1', resolve));
 downloads.unref();
 const downloadHost = `127.0.0.1:${downloads.address().port}`;
 
+const SCRUB_JOB = 5;
+
 // Answers the calls the default catalog's tools make; anything else is a
 // fixture bug and fails loudly. Per-system: responses are keyed by the
 // system's name — divergent behaviour is the point, since identical
@@ -86,6 +88,13 @@ function fakeClient(name) {
             throw new Error(`fixture: unexpected api call "${method}" on ${name}`);
         }
       },
+      // pool_scrub_run's job, started as a task and never followed.
+      callAndGetJobId(method) {
+        if (method !== 'pool.scrub.scrub') {
+          throw new Error(`fixture: unexpected job "${method}" on ${name}`);
+        }
+        return of(SCRUB_JOB);
+      },
       // api.query(method, filters?, options?) — always resolves to a list.
       query(method) {
         switch (method) {
@@ -130,6 +139,19 @@ function fakeClient(name) {
             ]);
           case 'vm.query':
             return of([{ id: 1, name: 'web', status: { state: 'RUNNING' } }]);
+          // The scrub job below, ended, as a task reads it.
+          case 'core.get_jobs':
+            return of([
+              {
+                id: SCRUB_JOB,
+                method: 'pool.scrub.scrub',
+                arguments: ['tank', 'START'],
+                state: 'SUCCESS',
+                error: null,
+                time_started: { $date: 1_756_000_000_000 },
+                time_finished: { $date: 1_756_000_060_000 },
+              },
+            ]);
           default:
             throw new Error(`fixture: unexpected api query "${method}" on ${name}`);
         }

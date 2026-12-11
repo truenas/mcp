@@ -37,6 +37,10 @@ adapter. Pay particular attention to:
   conditions — especially in the fan-out and executor paths.
 - Resource lifecycle: API clients, subscriptions, and listeners should be
   cleaned up and not leak.
+- Job tasks: a tool's `JobTask.start` must make exactly the call `execute`
+  makes, after the same refusals, and `finish` must build `execute`'s result
+  from the job's record alone, reading every argument it reports back from
+  the job's params. A task only ever stands for a confirmed call.
 
 ## packages/server (`@truenas/mcp`)
 
@@ -48,6 +52,10 @@ config file, and local audit sinks. Pay particular attention to:
   after a real user approval — through the elicitation gate, or the documented
   fallback path. The server must never execute a mutating tool without a
   token, and safety decisions must never be delegated to the LLM.
+- Multi-round-trip state: what a call carries between rounds (`requestState`)
+  comes back from the client, so it must stay signed and verified before any
+  handler reads it, and must never carry a secret, since the client can read
+  it. Client capabilities are read per request.
 - Protocol hygiene: stdout is the MCP channel — nothing but protocol traffic
   may ever be written to it; all human-facing output goes to stderr.
 - Credential hygiene: the config file holds API keys, or names the

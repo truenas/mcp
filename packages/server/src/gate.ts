@@ -1,6 +1,5 @@
-import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import type { ElicitResult } from '@modelcontextprotocol/sdk/types.js';
-import type { ConfirmationGate, ConfirmationService, Plan, PlanStep } from '@truenas/mcp-base';
+import { inputRequired, inputResponse, type InputRequiredResult } from '@modelcontextprotocol/server';
+import type { Plan, PlanStep } from '@truenas/mcp-base';
 
 /**
  * One call's lines: its summary (or, without one, its description), its
@@ -59,43 +58,34 @@ export function renderPlan(plan: Plan): string {
   return lines.join('\n');
 }
 
-/**
- * Confirmation gate over MCP elicitation: the host prompts the user with the
- * plan, and only an explicit accept mints a token. The only call site of
- * {@link ConfirmationService.mint} on the elicitation path.
- */
-export class ElicitationGate implements ConfirmationGate {
-  constructor(
-    private readonly server: Server,
-    private readonly confirmations: ConfirmationService,
-    /** Cap on waiting for the user's answer: the token TTL, not the SDK's 60s default. */
-    private readonly timeoutMs: number = 5 * 60 * 1000,
-  ) {}
+/** The key the approval form is asked and answered under. */
+const APPROVAL = 'approve';
 
-  async requestApproval(plan: Plan, key: string): Promise<string | null> {
-    let result: ElicitResult;
-    try {
-      result = await this.server.elicitInput(
-        {
-          message:
-            `TrueNAS MCP wants to run a mutating operation:\n\n${renderPlan(plan)}\n\n` +
-            'Accept to execute exactly these calls, or decline to cancel.',
-          // No form fields: accept/decline is the answer. A client that cannot
-          // handle an empty schema errors below, which fails closed.
-          requestedSchema: { type: 'object', properties: {} },
-        },
-        { timeout: this.timeoutMs },
-      );
-    } catch (error) {
-      // Timeout, cancellation or a failing client: all fail closed.
-      console.error(
-        `Elicitation failed: ${error instanceof Error ? error.message : String(error)}`,
-      );
-      return null;
-    }
-    if (result.action !== 'accept') {
-      return null;
-    }
-    return this.confirmations.mint(key);
-  }
+/**
+ * The plan put to the user as a form with no fields: accept or decline is
+ * the answer. The call comes back with the answer and `requestState`, which
+ * carries what the token will bind; the SDK asks a 2025-revision client
+ * with a real elicitation request and comes back in process.
+ */
+export function approvalRequest(plan: Plan, requestState: string): InputRequiredResult {
+  return inputRequired({
+    inputRequests: {
+      [APPROVAL]: inputRequired.elicit({
+        message:
+          `TrueNAS MCP wants to run a mutating operation:\n\n${renderPlan(plan)}\n\n` +
+          'Accept to execute exactly these calls, or decline to cancel.',
+        requestedSchema: { type: 'object', properties: {} },
+      }),
+    },
+    requestState,
+  });
+}
+
+/**
+ * Whether the user accepted the plan. Anything but an explicit accept,
+ * including no answer at all, fails closed.
+ */
+export function approvedIn(responses: Record<string, unknown> | undefined): boolean {
+  const answer = inputResponse(responses, APPROVAL);
+  return answer.kind === 'elicit' && answer.action === 'accept';
 }

@@ -8,8 +8,15 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import type { CallToolResult, Tool as McpTool } from '@modelcontextprotocol/sdk/types.js';
+import {
+  inputRequired,
+  inputResponse,
+  type CallToolResult,
+  type ClientCapabilities,
+  type InputRequiredResult,
+  type RequestId,
+  type Tool as McpTool,
+} from '@modelcontextprotocol/server';
 import {
   SystemRegistry,
   connectSystems,
@@ -60,10 +67,38 @@ export interface NewNasDeps {
   page?: Pick<WebPromptOptions, 'timeoutMs' | 'graceMs'>;
 }
 
+/** What the call's second round brings back: the page it opened. */
+export interface NewNasRound {
+  kind: 'new_nas';
+  id: string;
+}
+
+/** One round of a `new_nas` call, as `createServer` hands it over. */
+export interface NewNasCall {
+  requestId: RequestId;
+  args: Record<string, unknown>;
+  capabilities: ClientCapabilities | undefined;
+  /** The request's: the host cancelled the call, or stopped waiting for it. */
+  signal?: AbortSignal;
+  /** Set on the round after the page was asked for, from the call's verified state. */
+  round: NewNasRound | undefined;
+  /** The host's answers to what the first round asked. */
+  responses: Record<string, unknown> | undefined;
+  /** Seals a round's state, which comes back with the second round. */
+  mint(round: NewNasRound): Promise<string>;
+}
+
 export interface NewNas {
   tool: McpTool;
-  /** `signal` is the request's: the host cancelled the call, or stopped waiting for it. */
-  call(server: Server, args: Record<string, unknown>, signal?: AbortSignal): Promise<CallToolResult>;
+  /** How long the page waits for the user; a host may answer its round only after. */
+  timeoutMs: number;
+  call(call: NewNasCall): Promise<CallToolResult | InputRequiredResult>;
+  /**
+   * The call `requestId` ended without coming back for its page: the host
+   * could not open it. Closes the page, and returns the call's result, or
+   * undefined where that call opened no page still waiting.
+   */
+  hostFailed(requestId: RequestId, reason: string): CallToolResult | undefined;
 }
 
 const TOOL: McpTool = {
@@ -259,57 +294,30 @@ async function confirmKeyStored(prompt: WebPrompt, enrolled: Enrolled): Promise<
   }
 }
 
+/**
+ * A page being answered: the questions run from the first round on, and the
+ * second round, once the host has opened the page, waits for them.
+ */
+interface OpenPage {
+  /** The request whose first round opened it. */
+  requestId: RequestId;
+  prompt: WebPrompt;
+  /** Settles once the page is done with; never rejects. */
+  result: Promise<CallToolResult>;
+  /** Set once the call has gone abandoned: nothing may be added after it. */
+  abandoned: boolean;
+}
+
 async function enroll(
-  server: Server,
   deps: NewNasDeps,
   args: Record<string, unknown>,
-  signal: AbortSignal | undefined,
+  defaults: { name: string | undefined; host: string | undefined; onDisk: ReturnType<typeof systemsInFile> },
+  page: OpenPage,
 ): Promise<CallToolResult> {
-  let defaultName: string | undefined;
-  let defaultHost: string | undefined;
-  let onDisk: ReturnType<typeof systemsInFile>;
-  try {
-    defaultName = suggestion(args, 'name');
-    defaultHost = suggestion(args, 'host');
-    onDisk = systemsInFile(deps.configPath);
-  } catch (error) {
-    return textResult(`Nothing was added: ${messageOf(error)}`, true);
-  }
-  const prompt = await openWebPrompt({ title: 'Add a TrueNAS system to truenas-mcp', ...deps.page });
-  // Whatever the page goes on to do would be reported to nobody.
-  const abandon = (): void => prompt.abort(ABANDONED);
-  // A function, since the signal can change between the checks.
-  const abandoned = (): boolean => signal?.aborted === true;
-  signal?.addEventListener('abort', abandon, { once: true });
-  const elicitationId = randomUUID();
+  const { prompt } = page;
+  const { name: defaultName, host: defaultHost, onDisk } = defaults;
   let enrolled: Enrolled | undefined;
   try {
-    // A cancel that came while the page was opening, before the listener.
-    if (abandoned()) {
-      throw new Error(ABANDONED);
-    }
-    // Asked alongside the questions, which wait for the page: a host may
-    // answer only once the page is done with.
-    void server
-      .elicitInput(
-        {
-          mode: 'url',
-          elicitationId,
-          url: prompt.url,
-          message:
-            'TrueNAS MCP wants to add a TrueNAS system. Open this page, served by truenas-mcp on ' +
-            'this machine, to enter its address and credentials; they go to truenas-mcp only.',
-        },
-        { timeout: deps.page?.timeoutMs ?? 10 * 60 * 1000 },
-      )
-      .then(
-        (result) => {
-          if (result.action !== 'accept') {
-            prompt.abort('The user did not open the page; nothing was added.');
-          }
-        },
-        (error: unknown) => prompt.abort(`The host could not open the page (${messageOf(error)}); nothing was added.`),
-      );
     const readOnly = await askReadOnly(prompt);
     const answered = await enrollSystem(prompt, {
       taken: (name) => deps.registry.names().includes(name) || onDisk.names.includes(name),
@@ -326,13 +334,12 @@ async function enroll(
     });
     enrolled = readOnly ? { ...answered, entry: { ...answered.entry, readOnly: true } } : answered;
     await confirmKeyStored(prompt, enrolled);
-    if (abandoned()) {
+    if (page.abandoned) {
       throw new Error(ABANDONED);
     }
     await addSystem(enrolled, deps);
     const text = summary(enrolled, deps);
     prompt.finish(`✓ ${text} Return to your MCP host.`);
-    await server.createElicitationCompletionNotifier(elicitationId)().catch(() => undefined);
     await record(deps, args, enrolled.entry.name, 'ok');
     return textResult(text);
   } catch (error) {
@@ -342,18 +349,130 @@ async function enroll(
     await record(deps, args, enrolled?.entry.name ?? defaultName ?? '', message);
     return textResult(`Nothing was added: ${message}`, true);
   } finally {
-    signal?.removeEventListener('abort', abandon);
     prompt.close();
   }
 }
 
+/** The key the page is asked for under, in the first round's input requests. */
+const PAGE = 'page';
+
+/**
+ * The second round: the host has answered whether it opened the page. A
+ * page it did not open is closed; otherwise the call waits for the page,
+ * and a host that stops waiting abandons it.
+ */
+async function awaitPage(page: OpenPage, call: NewNasCall): Promise<CallToolResult> {
+  const answer = inputResponse(call.responses, PAGE);
+  if (answer.kind !== 'elicit' || answer.action !== 'accept') {
+    page.prompt.abort('The user did not open the page; nothing was added.');
+  }
+  abandonOn(page, call.signal);
+  return page.result;
+}
+
+/**
+ * Abandons the page once `signal` aborts, until the page is done with. Both
+ * rounds' signals count: a 2025-revision call's rounds share one.
+ */
+function abandonOn(page: OpenPage, signal: AbortSignal | undefined): void {
+  // Whatever the page goes on to do would be reported to nobody.
+  const abandon = (): void => {
+    page.abandoned = true;
+    page.prompt.abort(ABANDONED);
+  };
+  if (signal === undefined) return;
+  if (signal.aborted) {
+    abandon();
+    return;
+  }
+  signal.addEventListener('abort', abandon, { once: true });
+  void page.result.finally(() => signal.removeEventListener('abort', abandon));
+}
+
 /** The tool, for `createServer` to offer where the config is not read-only. */
 export function newNasTool(deps: NewNasDeps): NewNas {
+  /** Pages by the id their round state carries; a page leaves once its call has its result. */
+  const pages = new Map<string, OpenPage>();
   let busy = false;
+  const pageTimeoutMs = deps.page?.timeoutMs ?? 10 * 60 * 1000;
+
+  /** The first round: opens the page, starts its questions, and asks the host to open it. */
+  async function open(call: NewNasCall): Promise<CallToolResult | InputRequiredResult> {
+    let defaults: Parameters<typeof enroll>[2];
+    try {
+      defaults = {
+        name: suggestion(call.args, 'name'),
+        host: suggestion(call.args, 'host'),
+        onDisk: systemsInFile(deps.configPath),
+      };
+    } catch (error) {
+      return textResult(`Nothing was added: ${messageOf(error)}`, true);
+    }
+    busy = true;
+    let prompt: WebPrompt;
+    try {
+      prompt = await openWebPrompt({ title: 'Add a TrueNAS system to truenas-mcp', ...deps.page });
+    } catch (error) {
+      busy = false;
+      throw error;
+    }
+    // A cancel that came while the page was opening.
+    if (call.signal?.aborted === true) {
+      prompt.close();
+      busy = false;
+      return textResult(`Nothing was added: ${ABANDONED}`, true);
+    }
+    const id = randomUUID();
+    const page: OpenPage = {
+      requestId: call.requestId,
+      prompt,
+      abandoned: false,
+      result: Promise.resolve(textResult('')),
+    };
+    page.result = enroll(deps, call.args, defaults, page).finally(() => {
+      busy = false;
+      // Kept a while for a second round still on its way, then dropped.
+      setTimeout(() => pages.delete(id), pageTimeoutMs).unref();
+    });
+    pages.set(id, page);
+    abandonOn(page, call.signal);
+    return inputRequired({
+      inputRequests: {
+        [PAGE]: inputRequired.elicitUrl({
+          url: prompt.url,
+          message:
+            'TrueNAS MCP wants to add a TrueNAS system. Open this page, served by truenas-mcp on ' +
+            'this machine, to enter its address and credentials; they go to truenas-mcp only.',
+        }),
+      },
+      requestState: await call.mint({ kind: 'new_nas', id }),
+    });
+  }
+
   return {
     tool: TOOL,
-    async call(server, args, signal) {
-      if (server.getClientCapabilities()?.elicitation?.url === undefined) {
+    timeoutMs: pageTimeoutMs,
+    hostFailed(requestId, reason) {
+      for (const [id, page] of pages) {
+        if (page.requestId !== requestId) continue;
+        pages.delete(id);
+        const message = `The host could not open the page (${reason}); nothing was added.`;
+        page.abandoned = true;
+        page.prompt.abort(message);
+        return textResult(`Nothing was added: ${message}`, true);
+      }
+      return undefined;
+    },
+    async call(call) {
+      if (call.round !== undefined) {
+        const page = pages.get(call.round.id);
+        if (page === undefined) {
+          return textResult('The page this call opened has closed, and nothing was added; call new_nas again.', true);
+        }
+        pages.delete(call.round.id);
+        return awaitPage(page, call);
+      }
+      if (call.capabilities?.elicitation?.url === undefined) {
         return textResult(
           'This MCP host does not support URL elicitation, so it cannot open the page where the ' +
             'user enters credentials, and nothing was added. Credentials never go through the ' +
@@ -368,12 +487,7 @@ export function newNasTool(deps: NewNasDeps): NewNas {
           true,
         );
       }
-      busy = true;
-      try {
-        return await enroll(server, deps, args, signal);
-      } finally {
-        busy = false;
-      }
+      return open(call);
     },
   };
 }

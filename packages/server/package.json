@@ -47,7 +47,7 @@
     "clean": "rm -rf dist"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.29.0",
+    "@modelcontextprotocol/server": "^2.5.0",
     "@truenas/api-client": "^14.0.0",
     "@truenas/mcp-base": "workspace:*",
     "rxjs": "~7.8.0",
@@ -55,6 +55,8 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.18.0",
+    "@modelcontextprotocol/client": "^2.5.0",
+    "@modelcontextprotocol/sdk": "^1.29.0",
     "@truenas/eslint-rules": "github:truenas/tn-common-typescript#workspace=@truenas/eslint-rules&commit=f681ed31eb8c0aeb3fe81b65f033bba73b90e171",
     "@types/node": "^22.0.0",
     "@vitest/coverage-v8": "^3.0.0",

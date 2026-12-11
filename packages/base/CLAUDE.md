@@ -33,7 +33,7 @@ coverage and never lowered.
 src/interfaces.ts     the injected interfaces — the whole environment boundary
 src/catalog/          Tool, PlanStep, SystemHandle, ToolContext; the catalog and its policy
 src/registry/         SystemRegistry, connectSystems, connectAvailableSystems, the client factory, connect-failure wording, reconnecting
-src/execution/        the executor, fan-out and its per-system deadline, job outcomes, plan/confirm
+src/execution/        the executor, fan-out and its per-system deadline, job outcomes, job tasks, plan/confirm
 src/content/          bounded file content over core.download
 src/console/          VM serial consoles over /websocket/shell/
 src/tools/            one file per family; all registered by createDefaultCatalog() in index.ts
@@ -366,6 +366,19 @@ families.
   the bound; the guidance says so. A completed mutation may fail the call only
   where a read that succeeded shows the operation did not do what was asked,
   and the message keeps the job id.
+- **A job-backed tool may answer as a task** through `MutatingTool.task`
+  (`JobTask`): `start` makes the call `execute` makes and returns the job id
+  once the system names it, and `finish` builds `execute`'s result from the
+  job's final record, reading the tool's arguments back from its
+  `arguments` (`jobArguments`, `endedJob` in `common.ts`). So `execute` and
+  `finish` share one result builder, and a tool whose result needs anything
+  its call's params do not carry (a value resolved before the call, a
+  listing taken before it) has no task. The executor keeps each task it
+  issued (its tool, arguments and the job's start time) and answers
+  `taskState` and `cancelTask` for no other; it audits the call's execute
+  when the job starts and again when it ends, and cancels only through
+  `job_abort`'s `execute`. `src/tools/job-tasks.spec.ts` pins the set and
+  checks each round trip.
 - The executor (`src/execution/job-outcomes.ts`) observes the jobs a call
   starts; where the call returned but such a job ended in a state other than
   `SUCCESS` or `FINISHED`, the result carries `jobFailures` and the audit
