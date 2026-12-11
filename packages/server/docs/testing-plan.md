@@ -898,7 +898,7 @@ query is sent once more and judged by its effect (`FILTER_CASES` in
 reads its arguments from what the bare calls listed, so it can say what the
 filter must keep and leave out. A case that expects what a bare call listed
 sends that call's window too, since a default window trails each call's
-clock. `limit: 1` lists at most one snapshot, the newest the bare call listed,
+clock. `limit: 1` lists at most one snapshot, no older than the newest the bare call listed,
 `failed_only` no run that succeeded, a `since` just after the oldest event
 listed leaves that event out, and a reporting range is echoed back as sent.
 Two filters are sent by the journeys that make what they filter on:
