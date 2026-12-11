@@ -93,6 +93,22 @@ describe('openWebPrompt', () => {
     expect(html).not.toContain('hidden-default');
   });
 
+  it('shows a placeholder in an empty field, and never takes it as the answer', async () => {
+    const page = await open();
+    const answer = page.ask('  User', { placeholder: 'An <account>' });
+    await expect.poll(async () => (await view(page.url)).label).toBe('User');
+    const html = await (await fetch(page.url)).text();
+    expect(html).toContain('placeholder="An &#60;account&#62;"');
+    expect(html).not.toContain(' value="An');
+    const walking = walk(page.url, [
+      [/User/, ''],
+      [/User/, 'bob'],
+    ]);
+    expect(await answer).toBe('bob');
+    page.finish('end');
+    expect((await walking).html).toContain('A value is required');
+  });
+
   it('ignores an answer to a question no longer asked', async () => {
     const page = await open();
     const first = page.ask('  First');
