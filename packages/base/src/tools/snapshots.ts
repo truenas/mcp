@@ -142,8 +142,10 @@ const MAX_LIMIT = 1000;
  * middleware lists every snapshot from ZFS on each query before applying
  * `offset` and `limit`, so each page would repeat the whole read, and pages
  * with no `order_by` could skip or repeat a row as snapshots come and go.
+ * One under the middleware's `limit` maximum of 10000, so the read can ask
+ * for one row over it.
  */
-const READ_CEILING = 10_000;
+const READ_CEILING = 9_999;
 
 const OVER_CEILING_NOTE =
   `This scope holds more than ${READ_CEILING} snapshots and only ${READ_CEILING} were ` +
@@ -294,9 +296,9 @@ export const snapshotsList: ReadOnlyTool = {
     '100 by default and 1000 at most, and the `limit` returned is the bound ' +
     'actually applied. `total` is how many snapshots the scope holds; only ' +
     'where it equals the entries returned is the list everything that ' +
-    'exists. Up to 10000 snapshots are read and sorted. Where the scope holds ' +
+    'exists. Up to 9999 snapshots are read and sorted. Where the scope holds ' +
     'more, `truncated` is true, `total` is null and `note` says so: the ' +
-    'entries are the newest of the 10000 the system chose to return, not ' +
+    'entries are the newest of the 9999 the system chose to return, not ' +
     'necessarily the newest it holds, and cannot show that a snapshot is ' +
     'absent. Narrow it with `dataset` until `truncated` is false. Two ' +
     'further fields say whether a snapshot is protected and ' +

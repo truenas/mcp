@@ -98,9 +98,10 @@ describe('snapshots_list', () => {
     // No `order_by`: no field of a snapshot row orders it in time soundly —
     // `createtxg` is a string, and it counts transaction groups on the system
     // holding the snapshot rather than the one that took it. The extra row is
-    // what tells a read that held everything from one that did not.
+    // what tells a read that held everything from one that did not, and with
+    // it the read asks for the middleware's maximum `limit`, and no more.
     expect(query).toHaveBeenCalledWith('pool.snapshot.query', [], {
-      limit: 10_001,
+      limit: 10_000,
       extra: { properties: ['creation', 'referenced'] },
     });
   });
@@ -109,7 +110,7 @@ describe('snapshots_list', () => {
     const { ctx, query } = fakeSystem({ ['pool.snapshot.query']: [snapshot()] });
     await snapshotsList.handler(ctx, { dataset: 'tank/media' });
     expect(query).toHaveBeenCalledWith('pool.snapshot.query', [['dataset', '=', 'tank/media']], {
-      limit: 10_001,
+      limit: 10_000,
       extra: { properties: ['creation', 'referenced'] },
     });
     // The dataset plainly exists — it has snapshots — so nothing else is asked.
@@ -191,23 +192,23 @@ describe('snapshots_list', () => {
     });
 
     it('reports truncated with the note only where the scope passes the read ceiling', async () => {
-      const over = Array.from({ length: 10_001 }, (_, index) =>
+      const over = Array.from({ length: 10_000 }, (_, index) =>
         snapshot({ name: `s${index}`, properties: { creation: { rawvalue: String(index) } } }),
       );
       const result = await listing(over, { limit: 2 });
-      // Sorted over the ten thousand read; the row over the ceiling only
-      // signals that more exist.
-      expect(result.snapshots.map((row) => row['name'])).toEqual(['s9999', 's9998']);
+      // Sorted over the 9999 read; the row over the ceiling, here the newest,
+      // only signals that more exist.
+      expect(result.snapshots.map((row) => row['name'])).toEqual(['s9998', 's9997']);
       expect(result.truncated).toBe(true);
       expect(result.total).toBeNull();
       expect(result.note).toMatch(/not necessarily the newest/);
     });
 
     it('is not truncated when the scope holds exactly the read ceiling', async () => {
-      const exact = Array.from({ length: 10_000 }, (_, index) => snapshot({ name: `s${index}` }));
+      const exact = Array.from({ length: 9_999 }, (_, index) => snapshot({ name: `s${index}` }));
       const result = await listing(exact, { limit: 2 });
       expect(result.snapshots).toHaveLength(2);
-      expect(result.total).toBe(10_000);
+      expect(result.total).toBe(9_999);
       expect(result.truncated).toBe(false);
       expect(result.note).toBeNull();
     });
@@ -222,7 +223,7 @@ describe('snapshots_list', () => {
       // The bound is applied here, not asked of the middleware, which is asked
       // for everything up to the ceiling whatever the bound.
       expect(query).toHaveBeenCalledWith('pool.snapshot.query', [], {
-        limit: 10_001,
+        limit: 10_000,
         extra: { properties: ['creation', 'referenced'] },
       });
       expect(result.snapshots).toHaveLength(result.limit);
@@ -340,7 +341,7 @@ describe('snapshots_list', () => {
       // No `holds` and no `retention`: both widen the read over every snapshot
       // on the system, before this tool's `limit` bounds anything.
       expect(query).toHaveBeenCalledWith('pool.snapshot.query', [], {
-        limit: 10_001,
+        limit: 10_000,
         extra: { properties: ['creation', 'referenced'] },
       });
     });
@@ -354,7 +355,7 @@ describe('snapshots_list', () => {
       const asked = async (args: Record<string, unknown>, extra: Record<string, unknown>) => {
         const { ctx, query } = fakeSystem({ ['pool.snapshot.query']: [] });
         await snapshotsList.handler(ctx, args);
-        expect(query).toHaveBeenCalledWith('pool.snapshot.query', [], { limit: 10_001, extra });
+        expect(query).toHaveBeenCalledWith('pool.snapshot.query', [], { limit: 10_000, extra });
       };
       await asked(
         { report_held: true },
