@@ -38,7 +38,7 @@ import {
 } from '@/enrollment';
 import type { SessionOpener } from '@/password-session';
 import { installPins, pinsByHost, type CertificateChangedError } from '@/pinning';
-import { openWebPrompt, type WebPrompt, type WebPromptOptions } from '@/web-prompt';
+import { openWebPrompt, type WebPrompt, type WebPromptNotice, type WebPromptOptions } from '@/web-prompt';
 
 export interface NewNasDeps {
   registry: SystemRegistry;
@@ -198,16 +198,25 @@ function summary(enrolled: Enrolled, deps: NewNasDeps): string {
   );
 }
 
+/** Above every question, so it is read before any credential is entered. */
+const ACCOUNT_NOTICE: WebPromptNotice = {
+  text:
+    'The MCP server will be able to do anything this account can do on your NAS. ' +
+    'Choose an account with only the access you want it to have.',
+  link: {
+    href: 'https://www.truenas.com/docs/scale/api/',
+    label: 'Setting up an account and API key with limited access',
+  },
+};
+
 /**
- * Asks whether the system is read-only, first, beside what limits the key
- * itself and where to keep it, which the questions after this one decide.
+ * Asks whether the system is read-only, first, beside where to keep the key,
+ * which the questions after this one decide.
  */
 async function askReadOnly(prompt: WebPrompt): Promise<boolean> {
   prompt.write(
-    '  Read-only mode refuses every tool that would change this system.\n' +
-      '  Whatever truenas-mcp offers, the API key carries every permission of the user\n' +
-      '  it belongs to. For least privilege, log in below as a user with fewer rights,\n' +
-      '  or paste a key that belongs to one.\n' +
+    '  Read-only mode refuses every tool that would change this system; the API key\n' +
+      '  still carries every permission of the user it belongs to.\n' +
       '  Where the config file is on a disk other users or agent sessions can read,\n' +
       '  keep the key in an environment variable rather than in the file.\n',
   );
@@ -275,7 +284,11 @@ async function enroll(
   } catch (error) {
     return textResult(`Nothing was added: ${messageOf(error)}`, true);
   }
-  const prompt = await openWebPrompt({ title: 'Add a TrueNAS system to truenas-mcp', ...deps.page });
+  const prompt = await openWebPrompt({
+    title: 'Add a TrueNAS system to truenas-mcp',
+    notice: ACCOUNT_NOTICE,
+    ...deps.page,
+  });
   // Whatever the page goes on to do would be reported to nobody.
   const abandon = (): void => prompt.abort(ABANDONED);
   // A function, since the signal can change between the checks.
