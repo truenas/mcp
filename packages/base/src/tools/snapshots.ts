@@ -136,6 +136,20 @@ export const createSnapshot: MutatingTool = {
 const DEFAULT_LIMIT = 100;
 const MAX_LIMIT = 1000;
 
+/**
+ * Every snapshot in scope is read so the newest can be chosen here, up to this
+ * many; also stated in the description. One read rather than pages: the
+ * middleware lists every snapshot from ZFS on each query before applying
+ * `offset` and `limit`, so each page would repeat the whole read, and pages
+ * with no `order_by` could skip or repeat a row as snapshots come and go.
+ */
+const READ_CEILING = 10_000;
+
+const OVER_CEILING_NOTE =
+  `This scope holds more than ${READ_CEILING} snapshots and only ${READ_CEILING} were ` +
+  "read, of the system's own choosing, so these entries are the newest of those read " +
+  'and not necessarily the newest it holds. Narrow the scope with `dataset`.';
+
 /** Restated `unknown`: the declared types are a claim, and the guards decide. */
 interface SnapshotProperty {
   rawvalue?: unknown;
@@ -275,17 +289,16 @@ export const snapshotsList: ReadOnlyTool = {
     'ordered last rather than first. Pass `dataset` to list only that ' +
     "dataset's snapshots; a dataset that does not exist is an error naming " +
     'it, so an empty list always means that dataset has no snapshots rather ' +
-    'than that it is not there. The result is bounded: `snapshots` holds at ' +
-    'most `limit` entries — 100 by default and 1000 at most, and the `limit` ' +
-    'returned is the bound actually applied — while `truncated` is true when ' +
-    'the system holds more snapshots than were returned. The newest-first ' +
-    'order applies to the entries returned. Which snapshots those are, when ' +
-    '`truncated` is true, is the system\'s own choice and is not necessarily ' +
-    'the newest ones it holds — so a truncated list is evidence about the ' +
-    'snapshots it names and about nothing else: it cannot show that a ' +
-    'snapshot is absent. Narrow it with `dataset`, or raise `limit`, until ' +
-    '`truncated` is false, and only then read the list as everything that ' +
-    'exists. Two further fields say whether a snapshot is protected and ' +
+    'than that it is not there. The result is bounded: `snapshots` holds the ' +
+    'newest `limit` entries in scope, so the first is the latest snapshot — ' +
+    '100 by default and 1000 at most, and the `limit` returned is the bound ' +
+    'actually applied. `total` is how many snapshots the scope holds; only ' +
+    'where it equals the entries returned is the list everything that ' +
+    'exists. Up to 10000 snapshots are read and sorted. Where the scope holds ' +
+    'more, `truncated` is true, `total` is null and `note` says so: the ' +
+    'entries are the newest of the 10000 the system chose to return, not ' +
+    'necessarily the newest it holds, and cannot show that a snapshot is ' +
+    'absent. Narrow it with `dataset` until `truncated` is false. Two further fields say whether a snapshot is protected and ' +
     'whether anything is scheduled to remove it, and both are opt-in: `held` ' +
     'is reported only when `report_held` is true, `scheduled_removal` only ' +
     'when `report_scheduled_removal` is true, and each is null on every entry ' +
@@ -368,13 +381,13 @@ export const snapshotsList: ReadOnlyTool = {
         'pool.snapshot.query',
         dataset === null ? [] : [['dataset', '=', dataset]],
         {
-          // No `order_by`: it would decide which snapshots a truncated list
-          // holds, and no field orders in time soundly. `createtxg` is a string
-          // (999999 sorts after 1000000) and on a replication target orders by
-          // receipt; the creation time is nested inside `properties`.
+          // No `order_by`: no field orders in time soundly. `createtxg` is a
+          // string (999999 sorts after 1000000) and on a replication target
+          // orders by receipt; the creation time is nested inside `properties`.
+          // So everything in scope is read and sorted here before `limit`.
           //
-          // One row over the bound, to detect truncation.
-          limit: limit + 1,
+          // One row over the ceiling, to detect a read that did not hold it all.
+          limit: READ_CEILING + 1,
           // A row otherwise carries every ZFS property. `holds` and `retention`
           // widen the read over every snapshot before `limit` applies, so they
           // are opt-in. `extra` is an open record, so a misspelt key would be
@@ -391,12 +404,20 @@ export const snapshotsList: ReadOnlyTool = {
     if (snapshots.length === 0 && dataset !== null) {
       await assertDatasetExists(ctx, dataset);
     }
-    const rows = snapshots.slice(0, limit).map((snapshot) => {
-      const properties = snapshot['properties'];
-      const created = creationMillis(snapshotProperty(properties, 'creation'));
-      return {
-        created,
-        row: {
+    const truncated = snapshots.length > READ_CEILING;
+    const read = snapshots.slice(0, READ_CEILING);
+    // Sorted before the bound, so the bound keeps the newest.
+    const newest = read
+      .map((snapshot) => ({
+        snapshot,
+        created: creationMillis(snapshotProperty(snapshot['properties'], 'creation')),
+      }))
+      .sort(byNewestFirst)
+      .slice(0, limit);
+    return {
+      snapshots: newest.map(({ snapshot, created }) => {
+        const properties = snapshot['properties'];
+        return {
           name: stringOrNull(snapshot['name']),
           dataset: stringOrNull(snapshot['dataset']),
           created: isoOrNull(created),
@@ -404,13 +425,12 @@ export const snapshotsList: ReadOnlyTool = {
           // Null rather than absent, which would serialize to no key.
           held: reportHeld ? heldOf(snapshot['holds']) : null,
           scheduled_removal: reportRemoval ? scheduledRemovalOf(snapshot['retention']) : null,
-        },
-      };
-    });
-    return {
-      // Orders the window the system returned; it does not choose it.
-      snapshots: rows.sort(byNewestFirst).map((entry) => entry.row),
-      truncated: snapshots.length > limit,
+        };
+      }),
+      // Null over the ceiling: how many the scope holds was not read.
+      total: truncated ? null : read.length,
+      truncated,
+      note: truncated ? OVER_CEILING_NOTE : null,
       limit,
     };
   },

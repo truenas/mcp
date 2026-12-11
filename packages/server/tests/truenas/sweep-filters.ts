@@ -241,12 +241,18 @@ const snapshots: FilterCase = {
   args: () => ({ args: { limit: 1 } }),
   check: (value, _args, passed) => {
     if (!isRow(value) || value['limit'] !== 1) return `the limit applied is not 1: ${JSON.stringify(value)}`;
-    const listed = rows(value, 'snapshots').length;
-    const swept = rows(sweptValue(passed, 'snapshots_list'), 'snapshots').length;
-    if (listed > 1) return `${listed} snapshots, past the limit of 1`;
-    return swept > 1 && (listed !== 1 || value['truncated'] !== true)
-      ? `the bare call listed ${swept}, so one is listed and truncated is true; got ${listed} and ${String(value['truncated'])}`
-      : null;
+    const listed = rows(value, 'snapshots');
+    const swept = rows(sweptValue(passed, 'snapshots_list'), 'snapshots');
+    if (listed.length > 1) return `${listed.length} snapshots, past the limit of 1`;
+    if (swept.length <= 1) return null;
+    if (listed.length !== 1 || typeof value['total'] !== 'number' || value['total'] < swept.length) {
+      return `the bare call listed ${swept.length}, so one is listed and total is at least that; got ${listed.length} and ${String(value['total'])}`;
+    }
+    // The bound is applied after the newest-first sort, so the one listed is
+    // the bare call's first. Compared by time: snapshots taken together tie.
+    return listed[0]['created'] === swept[0]['created']
+      ? null
+      : `the one listed was created ${String(listed[0]['created'])}, not the newest, ${String(swept[0]['created'])}`;
   },
 };
 

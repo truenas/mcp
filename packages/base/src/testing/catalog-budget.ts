@@ -70,7 +70,7 @@ export const OVER_BUDGET: Readonly<Record<string, number>> = {
   snapshot_clone: 3_075,
   snapshot_set_hold: 4_384,
   snapshot_task_run: 7_308,
-  snapshots_list: 3_710,
+  snapshots_list: 3_689,
   system_dataset_config: 4_119,
   system_general_config: 7_505,
   system_health_report: 5_342,
