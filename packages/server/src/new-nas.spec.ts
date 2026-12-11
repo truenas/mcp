@@ -217,7 +217,7 @@ describe('new_nas', () => {
       expect(statSync(path).mode & 0o777).toBe(0o600);
     }
     expect(page?.html).toContain('carries every permission');
-    expect(page?.html).toContain('For least privilege, log in below as a user with fewer rights');
+    expect(page?.html).toContain('The MCP server will be able to do anything this account can do on your NAS.');
     expect(page?.html).toContain('keep the key in an environment variable rather than in the file');
     expect(page?.html).toContain('✓ Added "nas2"');
     expect(text).toContain('Every tool is offered for it, including those that change it');

@@ -273,11 +273,13 @@ who types it, decides which:
 
 The `new_nas` tool adds a system to the running server and appends it to the
 config file, so the model can offer to onboard a NAS you mention. Your MCP
-host opens a page that truenas-mcp serves on `127.0.0.1`. It first asks
+host opens a page that truenas-mcp serves on `127.0.0.1`. Above every
+question, the page warns that the server will be able to do anything the
+account you choose can do, and links to TrueNAS's docs on an account and API
+key with limited access. It first asks
 whether the system is read-only, which writes `readOnly: true` on its entry,
-and says that the key still carries every permission of its user, so for
-least privilege you log in as a less-privileged user or paste such a user's
-key, and that a config file other users or agent sessions can read should
+and says that the key still carries every permission of its user, and that a
+config file other users or agent sessions can read should
 name a variable for the key rather than hold it. Then you answer the same
 questions `init` asks for one system: its name and host, whether to
 pin its certificate, whether the config holds the key or names a variable for

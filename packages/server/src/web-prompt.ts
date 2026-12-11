@@ -31,8 +31,16 @@ export interface WebPrompt extends EnrollIo {
   close(): void;
 }
 
+/** A short warning shown under the title, above every question. */
+export interface WebPromptNotice {
+  text: string;
+  /** Opens in a new tab, so the page and its answers stay put. */
+  link?: { href: string; label: string };
+}
+
 export interface WebPromptOptions {
   title: string;
+  notice?: WebPromptNotice;
   /** How long the page waits for all its answers, default 10 minutes. */
   timeoutMs?: number;
   /** How long a finished page stays up to be shown, default 30s. */
@@ -69,7 +77,20 @@ const HEADERS = {
 const STYLE =
   'body{font-family:system-ui,sans-serif;max-width:46rem;margin:2rem auto;padding:0 1rem}' +
   'pre{white-space:pre-wrap;background:#f4f4f4;padding:1rem}input[type=text],input[type=password]' +
-  '{width:100%;padding:.4rem;margin:.5rem 0}button{margin:.5rem .5rem 0 0;padding:.4rem 1rem}';
+  '{width:100%;padding:.4rem;margin:.5rem 0}button{margin:.5rem .5rem 0 0;padding:.4rem 1rem}' +
+  '.notice{border-left:4px solid #c60;background:#fff4e5;padding:.6rem 1rem}';
+
+function noticeHtml(notice: WebPromptNotice | undefined): string {
+  if (notice === undefined) {
+    return '';
+  }
+  const link =
+    notice.link === undefined
+      ? ''
+      : ` <a href="${escapeHtml(notice.link.href)}" target="_blank" rel="noopener noreferrer">` +
+        `${escapeHtml(notice.link.label)}</a>`;
+  return `<p class="notice">${escapeHtml(notice.text)}${link}</p>`;
+}
 
 function formFor(question: Question, step: number): string {
   const hidden = `<input type="hidden" name="step" value="${step}">`;
@@ -140,7 +161,7 @@ export async function openWebPrompt(options: WebPromptOptions): Promise<WebPromp
             : '<meta http-equiv="refresh" content="1"><p>Working…</p>';
     return (
       `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(options.title)}</title>` +
-      `<style>${STYLE}</style></head><body><h1>${escapeHtml(options.title)}</h1>` +
+      `<style>${STYLE}</style></head><body><h1>${escapeHtml(options.title)}</h1>${noticeHtml(options.notice)}` +
       (transcript === '' ? '' : `<pre>${escapeHtml(transcript)}</pre>`) +
       `${body}</body></html>`
     );
