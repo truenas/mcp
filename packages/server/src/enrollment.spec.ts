@@ -38,13 +38,17 @@ const presented = (trusted: boolean): CertificateReader => () =>
     trusted,
   });
 
-/** A system's password session, answering logins from the lists given. */
-function fakeSession(script: { logins?: LoginAnswer[]; otps?: LoginAnswer[]; keys?: unknown } = {}) {
+/** A system's password session, answering logins and each login's roles from the lists given. */
+function fakeSession(
+  script: { logins?: LoginAnswer[]; otps?: LoginAnswer[]; keys?: unknown; roles?: string[][] } = {},
+) {
   const logins = [...(script.logins ?? [])];
   const otps = [...(script.otps ?? [])];
+  const roles = [...(script.roles ?? [])];
   const session = {
     login: vi.fn(() => Promise.resolve(logins.shift() ?? ({ kind: 'success' } as const))),
     loginWithOtp: vi.fn(() => Promise.resolve(otps.shift() ?? ({ kind: 'success' } as const))),
+    me: vi.fn(() => Promise.resolve<unknown>({ privilege: { roles: roles.shift() ?? ['FULL_ADMIN'] } })),
     keys: vi.fn(() => Promise.resolve('keys' in script ? script.keys : [])),
     create: vi.fn((name: string) => Promise.resolve<unknown>({ id: 7, name, key: NEW_KEY, keyhash: 'hash-7' })),
     reset: vi.fn((id: number) => Promise.resolve<unknown>({ id, key: RESET_KEY })),
@@ -174,6 +178,73 @@ describe('init with a password', () => {
     expect(transcript).toContain('The login was refused');
     expect(session.login.mock.calls).toEqual([['truenas_admin', 'wrong'], ['bob', PASSWORD]]);
     expect(session.create).toHaveBeenCalledWith(KEY_NAME, 'bob');
+  });
+
+  it('says a user without API access lacks a privilege, and logs in as another', async () => {
+    const { session, open } = fakeSession({ logins: [{ kind: 'denied' }] });
+    const { factory } = fakeFactory();
+    const { ok, transcript } = await run(
+      ['', 'nas.local', '', '', '', PASSWORD, '', 'admin', PASSWORD, '', ...REST],
+      { openSession: open, clientFactory: factory },
+    );
+    expect(ok).toBe(true);
+    expect(transcript).toContain('no privilege gives "truenas_admin"\n  access to the TrueNAS API');
+    expect(transcript).toContain('Credentials > Groups > Privileges');
+    expect(transcript).not.toContain('The login was refused');
+    expect(session.login.mock.calls).toEqual([['truenas_admin', PASSWORD], ['admin', PASSWORD]]);
+    expect(session.create.mock.calls).toEqual([[KEY_NAME, 'admin']]);
+    expect(written()).toMatchObject({ systems: [{ username: 'admin', apiKey: NEW_KEY }] });
+  });
+
+  it('says so when a two-factor login is denied API access', async () => {
+    const { session, open } = fakeSession({ logins: [{ kind: 'otp' }], otps: [{ kind: 'denied' }] });
+    const { ok, transcript } = await run([...LOGIN, '111111', 'n', '', 'pasted', ...REST], { openSession: open });
+    expect(ok).toBe(true);
+    expect(transcript).toContain('access to the TrueNAS API');
+    expect(session.create).not.toHaveBeenCalled();
+    expect(written()).toMatchObject({ systems: [{ apiKey: 'pasted' }] });
+  });
+
+  it('creates no key for a user whose roles cannot, and logs in as another on a new session', async () => {
+    const { session, open } = fakeSession({ roles: [['SHARING_READ', 'DATASET_READ'], ['READONLY_ADMIN']] });
+    const { factory } = fakeFactory();
+    const { ok, transcript } = await run(
+      ['', 'nas.local', '', '', '', PASSWORD, '', 'reader', PASSWORD, '', ...REST],
+      { openSession: open, clientFactory: factory },
+    );
+    expect(ok).toBe(true);
+    expect(transcript).toContain('"truenas_admin" has TrueNAS API access, but no role that may create an API key');
+    expect(transcript).toContain('No key was created.');
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(session.close).toHaveBeenCalledTimes(2);
+    // Checked before anything about keys is read or asked.
+    expect(session.keys).toHaveBeenCalledTimes(1);
+    expect(session.create.mock.calls).toEqual([[KEY_NAME, 'reader']]);
+    expect(written()).toMatchObject({ systems: [{ username: 'reader', apiKey: NEW_KEY }] });
+  });
+
+  it('goes back to pasting a key when no user that may create one is given', async () => {
+    const { session, open } = fakeSession({ roles: [[]] });
+    const { ok, transcript } = await run([...LOGIN, 'n', '', 'pasted', ...REST], { openSession: open });
+    expect(ok).toBe(true);
+    expect(transcript).toContain('no role that may create an API key');
+    expect(transcript).not.toContain('will be created');
+    expect(session.keys).not.toHaveBeenCalled();
+    expect(session.create).not.toHaveBeenCalled();
+    expect(session.reset).not.toHaveBeenCalled();
+    expect(written()).toMatchObject({ systems: [{ apiKey: 'pasted' }] });
+  });
+
+  it.each([
+    ['auth.me fails', () => Promise.reject(new Error('no such method'))],
+    ['auth.me has no roles to read', () => Promise.resolve<unknown>({ username: 'truenas_admin' })],
+  ])('goes on to create the key when %s', async (_case, me) => {
+    const { session, open } = fakeSession();
+    session.me.mockImplementation(me);
+    const { factory } = fakeFactory();
+    const { ok } = await run([...LOGIN, '', ...REST], { openSession: open, clientFactory: factory });
+    expect(ok).toBe(true);
+    expect(session.create).toHaveBeenCalledWith(KEY_NAME, 'truenas_admin');
   });
 
   it('goes back to pasting a key when the user stops trying', async () => {
