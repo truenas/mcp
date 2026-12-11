@@ -28,7 +28,9 @@ describe('snapshots_list', () => {
   /** The tool's own envelope, for the assertions below. */
   interface Listing {
     snapshots: Record<string, unknown>[];
+    total: number | null;
     truncated: boolean;
+    note: string | null;
     limit: number;
   }
 
@@ -59,7 +61,9 @@ describe('snapshots_list', () => {
           scheduled_removal: null,
         },
       ],
+      total: 1,
       truncated: false,
+      note: null,
       limit: 100,
     });
   });
@@ -86,17 +90,18 @@ describe('snapshots_list', () => {
     expect(result.snapshots[0]['scheduled_removal']).toBeNull();
   });
 
-  it('asks for one more row than the bound, and for only the two properties it reports', async () => {
+  it('asks for one more row than the read ceiling, and for only the two properties it reports', async () => {
     const { ctx, query } = fakeSystem({ ['pool.snapshot.query']: [snapshot()] });
     await snapshotsList.handler(ctx, {});
-    // No `order_by`: the system applies the bound, so an order asked for here
-    // would choose which snapshots a truncated list holds, and no field of a
-    // snapshot row orders it in time soundly — `createtxg` is a string, and it
-    // counts transaction groups on the system holding the snapshot rather than
-    // the one that took it. The extra row is what tells a complete list from a
-    // truncated one.
+    // Not `limit + 1`: a bound applied by the system chooses which snapshots
+    // come back, so everything in scope is read and the newest chosen here.
+    // No `order_by`: no field of a snapshot row orders it in time soundly —
+    // `createtxg` is a string, and it counts transaction groups on the system
+    // holding the snapshot rather than the one that took it. The extra row is
+    // what tells a read that held everything from one that did not, and with
+    // it the read asks for the middleware's maximum `limit`, and no more.
     expect(query).toHaveBeenCalledWith('pool.snapshot.query', [], {
-      limit: 101,
+      limit: 10_000,
       extra: { properties: ['creation', 'referenced'] },
     });
   });
@@ -105,7 +110,7 @@ describe('snapshots_list', () => {
     const { ctx, query } = fakeSystem({ ['pool.snapshot.query']: [snapshot()] });
     await snapshotsList.handler(ctx, { dataset: 'tank/media' });
     expect(query).toHaveBeenCalledWith('pool.snapshot.query', [['dataset', '=', 'tank/media']], {
-      limit: 101,
+      limit: 10_000,
       extra: { properties: ['creation', 'referenced'] },
     });
     // The dataset plainly exists — it has snapshots — so nothing else is asked.
@@ -115,7 +120,9 @@ describe('snapshots_list', () => {
   it('reports a dataset that exists and holds no snapshots as an empty list', async () => {
     expect(await listing([], { dataset: 'tank/empty' }, [{ id: 'tank/empty' }])).toEqual({
       snapshots: [],
+      total: 0,
       truncated: false,
+      note: null,
       limit: 100,
     });
   });
@@ -131,7 +138,9 @@ describe('snapshots_list', () => {
     const { ctx, query } = fakeSystem({ ['pool.snapshot.query']: [] });
     await expect(snapshotsList.handler(ctx, {})).resolves.toEqual({
       snapshots: [],
+      total: 0,
       truncated: false,
+      note: null,
       limit: 100,
     });
     expect(query).toHaveBeenCalledTimes(1);
@@ -147,35 +156,77 @@ describe('snapshots_list', () => {
     }
   });
 
-  it('bounds the list and says so when the system holds more', async () => {
-    // Which two come back is the system's choice — the bound is applied there,
-    // and this tool orders that window rather than choosing it. `truncated` is
-    // what says the list is not the whole set.
-    const result = await listing(
-      [snapshot({ name: 'a' }), snapshot({ name: 'b' }), snapshot({ name: 'c' })],
-      { limit: 2 },
-    );
-    expect(result.snapshots.map((row) => row['name'])).toEqual(['a', 'b']);
-    expect(result.truncated).toBe(true);
-    expect(result.limit).toBe(2);
-  });
+  describe('the newest within the bound', () => {
+    const DAY = 86_400;
+    /** Fourteen dailies, Nov 28 to Dec 11, named `daily-<MM-DD>`. */
+    const dailies = Array.from({ length: 14 }, (_, index) => {
+      const seconds = Date.UTC(2026, 10, 28) / 1000 + index * DAY;
+      const name = `tank/media@daily-${new Date(seconds * 1000).toISOString().slice(5, 10)}`;
+      return snapshot({ id: name, name, properties: { creation: { rawvalue: String(seconds) } } });
+    });
+    const newestFirst = dailies.map((row) => row.name).reverse();
+    /** The order the system returned them in the report: neither time nor name. */
+    const shuffled = [5, 12, 0, 9, 3, 13, 7, 1, 10, 4, 11, 2, 8, 6].map((index) => dailies[index]);
 
-  it('is not truncated when the system holds exactly the bound', async () => {
-    const result = await listing([snapshot({ name: 'a' }), snapshot({ name: 'b' })], { limit: 2 });
-    expect(result.snapshots).toHaveLength(2);
-    expect(result.truncated).toBe(false);
+    it('returns the newest with limit 1, whatever order the system sent', async () => {
+      const result = await listing(shuffled, { dataset: 'tank/media', limit: 1 });
+      expect(result.snapshots.map((row) => row['name'])).toEqual(['tank/media@daily-12-11']);
+      expect(result.total).toBe(14);
+      expect(result.truncated).toBe(false);
+      expect(result.note).toBeNull();
+    });
+
+    it('returns a contiguous newest-first run with limit 5 and 10, skipping nothing', async () => {
+      for (const limit of [5, 10]) {
+        const result = await listing(shuffled, { dataset: 'tank/media', limit });
+        expect(result.snapshots.map((row) => row['name'])).toEqual(newestFirst.slice(0, limit));
+        expect(result.total).toBe(14);
+        expect(result.truncated).toBe(false);
+      }
+    });
+
+    it('returns them all with a limit that covers them', async () => {
+      const result = await listing(shuffled, { dataset: 'tank/media', limit: 14 });
+      expect(result.snapshots.map((row) => row['name'])).toEqual(newestFirst);
+      expect(result.total).toBe(14);
+    });
+
+    it('reports truncated with the note only where the scope passes the read ceiling', async () => {
+      const over = Array.from({ length: 10_000 }, (_, index) =>
+        snapshot({ name: `s${index}`, properties: { creation: { rawvalue: String(index) } } }),
+      );
+      const result = await listing(over, { limit: 2 });
+      // Sorted over the 9999 read; the row over the ceiling, here the newest,
+      // only signals that more exist.
+      expect(result.snapshots.map((row) => row['name'])).toEqual(['s9998', 's9997']);
+      expect(result.truncated).toBe(true);
+      expect(result.total).toBeNull();
+      expect(result.note).toMatch(/not necessarily the newest/);
+    });
+
+    it('is not truncated when the scope holds exactly the read ceiling', async () => {
+      const exact = Array.from({ length: 9_999 }, (_, index) => snapshot({ name: `s${index}` }));
+      const result = await listing(exact, { limit: 2 });
+      expect(result.snapshots).toHaveLength(2);
+      expect(result.total).toBe(9_999);
+      expect(result.truncated).toBe(false);
+      expect(result.note).toBeNull();
+    });
   });
 
   it('clamps the bound, and reports the one it applied', async () => {
     const applied = async (limit: unknown): Promise<number> => {
-      const { ctx, query } = fakeSystem({ ['pool.snapshot.query']: [] });
+      const { ctx, query } = fakeSystem({
+        ['pool.snapshot.query']: Array.from({ length: 1500 }, () => snapshot()),
+      });
       const result = (await snapshotsList.handler(ctx, { limit })) as unknown as Listing;
-      // The bound reported and the bound asked of the middleware are the same
-      // number, so a caller reading `limit` is reading what actually applied.
+      // The bound is applied here, not asked of the middleware, which is asked
+      // for everything up to the ceiling whatever the bound.
       expect(query).toHaveBeenCalledWith('pool.snapshot.query', [], {
-        limit: result.limit + 1,
+        limit: 10_000,
         extra: { properties: ['creation', 'referenced'] },
       });
+      expect(result.snapshots).toHaveLength(result.limit);
       return result.limit;
     };
     expect(await applied(5000)).toBe(1000);
@@ -290,7 +341,7 @@ describe('snapshots_list', () => {
       // No `holds` and no `retention`: both widen the read over every snapshot
       // on the system, before this tool's `limit` bounds anything.
       expect(query).toHaveBeenCalledWith('pool.snapshot.query', [], {
-        limit: 101,
+        limit: 10_000,
         extra: { properties: ['creation', 'referenced'] },
       });
     });
@@ -304,7 +355,7 @@ describe('snapshots_list', () => {
       const asked = async (args: Record<string, unknown>, extra: Record<string, unknown>) => {
         const { ctx, query } = fakeSystem({ ['pool.snapshot.query']: [] });
         await snapshotsList.handler(ctx, args);
-        expect(query).toHaveBeenCalledWith('pool.snapshot.query', [], { limit: 101, extra });
+        expect(query).toHaveBeenCalledWith('pool.snapshot.query', [], { limit: 10_000, extra });
       };
       await asked(
         { report_held: true },

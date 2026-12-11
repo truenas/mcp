@@ -419,19 +419,28 @@ describe('FILTER_CASES', () => {
     });
   });
 
-  it('limit 1 lists one snapshot, truncated, where the bare call listed more', () => {
+  it('limit 1 lists the newest snapshot, and the total, where the bare call listed more', () => {
     const name = 'snapshots_list with limit';
-    const swept = { snapshots_list: { snapshots: [{ name: 'a' }, { name: 'b' }] } };
-    expect(judge(name, swept, { limit: 1, truncated: true, snapshots: [{ name: 'a' }] })).toEqual({
+    const newest = { name: 'a', created: '2026-12-11T00:00:00.000Z' };
+    const older = { name: 'b', created: '2026-12-10T00:00:00.000Z' };
+    const swept = { snapshots_list: { snapshots: [newest, older] } };
+    expect(judge(name, swept, { limit: 1, total: 2, snapshots: [newest] })).toEqual({
       args: { limit: 1 },
       failure: null,
     });
-    expect(judge(name, swept, { limit: 1, truncated: true, snapshots: swept.snapshots_list.snapshots }).failure).toContain(
+    expect(judge(name, swept, { limit: 1, total: 2, snapshots: [newest, older] }).failure).toContain(
       'past the limit',
     );
-    expect(judge(name, swept, { limit: 1, truncated: false, snapshots: [{ name: 'a' }] }).failure).toContain('truncated');
+    expect(judge(name, swept, { limit: 1, total: 2, snapshots: [older] }).failure).toContain('before the newest');
+    // Taken between the two calls.
+    const since = { name: 'c', created: '2026-12-12T00:00:00.000Z' };
+    expect(judge(name, swept, { limit: 1, total: 3, snapshots: [since] }).failure).toBeNull();
+    // Past the read ceiling, where the tool cannot count them.
+    expect(judge(name, swept, { limit: 1, total: null, truncated: true, snapshots: [newest] }).failure).toBeNull();
+    expect(judge(name, swept, { limit: 1, total: null, snapshots: [newest] }).failure).toContain('total');
+    expect(judge(name, swept, { limit: 1, total: 1, snapshots: [newest] }).failure).toContain('total');
     expect(judge(name, swept, { limit: 100, snapshots: [] }).failure).toContain('not 1');
-    expect(judge(name, { snapshots_list: { snapshots: [] } }, { limit: 1, truncated: false, snapshots: [] }).failure).toBeNull();
+    expect(judge(name, { snapshots_list: { snapshots: [] } }, { limit: 1, total: 0, snapshots: [] }).failure).toBeNull();
   });
 
   it('apps and train list that app in that train only', () => {

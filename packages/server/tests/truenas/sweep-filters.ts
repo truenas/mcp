@@ -241,12 +241,24 @@ const snapshots: FilterCase = {
   args: () => ({ args: { limit: 1 } }),
   check: (value, _args, passed) => {
     if (!isRow(value) || value['limit'] !== 1) return `the limit applied is not 1: ${JSON.stringify(value)}`;
-    const listed = rows(value, 'snapshots').length;
-    const swept = rows(sweptValue(passed, 'snapshots_list'), 'snapshots').length;
-    if (listed > 1) return `${listed} snapshots, past the limit of 1`;
-    return swept > 1 && (listed !== 1 || value['truncated'] !== true)
-      ? `the bare call listed ${swept}, so one is listed and truncated is true; got ${listed} and ${String(value['truncated'])}`
-      : null;
+    const listed = rows(value, 'snapshots');
+    const swept = rows(sweptValue(passed, 'snapshots_list'), 'snapshots');
+    if (listed.length > 1) return `${listed.length} snapshots, past the limit of 1`;
+    if (swept.length <= 1) return null;
+    // Past the read ceiling `total` is null, with `truncated` saying why.
+    const total = value['total'];
+    const counted = typeof total === 'number' ? total >= swept.length : value['truncated'] === true;
+    if (listed.length !== 1 || !counted) {
+      return `the bare call listed ${swept.length}, so one is listed and total is at least that; got ${listed.length} and ${String(total)}`;
+    }
+    // The bound is applied after the newest-first sort, so the one listed is
+    // no older than the bare call's first; a snapshot taken since may be newer.
+    // Compared by time: snapshots taken together tie.
+    const created = Date.parse(String(listed[0]['created']));
+    const newest = Date.parse(String(swept[0]['created']));
+    return Number.isNaN(newest) || created >= newest
+      ? null
+      : `the one listed was created ${String(listed[0]['created'])}, before the newest, ${String(swept[0]['created'])}`;
   },
 };
 
