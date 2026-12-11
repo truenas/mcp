@@ -93,6 +93,28 @@ describe('openWebPrompt', () => {
     expect(html).not.toContain('hidden-default');
   });
 
+  it('shows the notice and its link above the question, escaped', async () => {
+    const page = await openWebPrompt({
+      title: 't',
+      graceMs: 0,
+      notice: { text: 'Careful <now>', link: { href: 'https://example.com/a?b=1&c=2', label: 'Read <this>' } },
+    });
+    prompt = page;
+    void page.ask('  Username').catch(() => undefined);
+    await expect.poll(async () => (await view(page.url)).label).toBe('Username');
+    const html = await (await fetch(page.url)).text();
+    expect(html).toContain(
+      '<p class="notice">Careful &#60;now&#62; <a href="https://example.com/a?b=1&#38;c=2" target="_blank" ' +
+        'rel="noopener noreferrer">Read &#60;this&#62;</a></p>',
+    );
+    expect(html.indexOf('class="notice"')).toBeLessThan(html.indexOf('<form'));
+  });
+
+  it('shows no notice unless given one', async () => {
+    const page = await open();
+    expect((await view(page.url)).html).not.toContain('class="notice"');
+  });
+
   it('ignores an answer to a question no longer asked', async () => {
     const page = await open();
     const first = page.ask('  First');
