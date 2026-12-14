@@ -42,12 +42,14 @@ repositories' as `truenas-connect/truenas-mcp-base#N` and
 package.json              the root scripts; each runs across both workspaces
 .releaserc.json           semantic-release: release rules, header patterns, the two-package publish
 scripts/release.mjs       `yarn release`: the starting tag and the npm token check, then semantic-release
-.github/workflows/        ci.yml (verify; after it, tier 4 on a PR, tier 5 too where it changes the suites, and tiers 3–5 then the release on a push to main), truenas-appliance.yml (tiers 4–5), pr-title.yml, claude.yml (review), nightly-hosts.yml (tier 3)
+scripts/docker-context.mjs  the Docker image's build context: both packages as tarballs, packed here or from npm
+.github/workflows/        ci.yml (verify and docker; after verify, tier 4 on a PR, tier 5 too where it changes the suites, and tiers 3–5 then the release and its image on a push to main), truenas-appliance.yml (tiers 4–5), pr-title.yml, claude.yml (review), nightly-hosts.yml (tier 3)
 .claude/review-prompt.md  what the Claude Review check is told to look for, per package
 RELEASING.md              how a commit title becomes a release, and the NPM_TOKEN it waits for
 packages/base/            the core; see its CLAUDE.md
 packages/server/src/      cli, config, init, enrollment and password-session (init's per-system questions and its password path), new-nas and web-prompt (the runtime tool adding a system, and the loopback page it asks on), run (connect and serve), server (MCP wiring), gate (elicitation), content (file downloads), transfers (files put onto a system from a URL), console (VM serial consoles), pinning and certificate (TLS pins), proxy and socks (the proxy from the environment, and the SOCKS5 client), audit, trace, shutdown
-packages/server/tests/    tier 2 (dist.spec.ts, stdio.spec.ts, fixtures/), tier 3 (hosts/), tier 4 (truenas/), tier 5 (claude-truenas/), helpers/, release/ (.releaserc.json)
+packages/server/Dockerfile  the image published as ghcr.io/truenas/mcp (RELEASING.md)
+packages/server/tests/    tier 2 (dist.spec.ts, stdio.spec.ts, fixtures/), tier 3 (hosts/), tier 4 (truenas/), tier 5 (claude-truenas/), docker/ (the image), helpers/, release/ (.releaserc.json)
 packages/server/docs/testing-plan.md  the test tiers and the coverage policy
 ```
 
@@ -69,7 +71,22 @@ yarn test:truenas         # tier 4, against dist/ and the TrueNAS system in TN_*
 
 `yarn workspace @truenas/mcp run <script>` runs one package's script, e.g.
 `start` (the server from source through tsx), `init`, `inspect` (the MCP
-Inspector), `test:hosts` and `test:claude-truenas`.
+Inspector), `test:hosts`, `test:claude-truenas` and `test:docker`.
+
+The Docker image is built from tarballs, never from the tree:
+
+```bash
+node scripts/docker-context.mjs /tmp/image   # packs both workspaces, building them
+docker build -f packages/server/Dockerfile -t truenas-mcp:dev /tmp/image
+TRUENAS_MCP_IMAGE=truenas-mcp:dev yarn workspace @truenas/mcp run test:docker
+```
+
+`test:docker` skips without `TRUENAS_MCP_IMAGE`. The `docker` job in
+`ci.yml` runs it on every PR and push, and the release waits for it; the
+`release` job builds the image again from the tarballs npm serves for the
+release and pushes it to `ghcr.io/truenas/mcp` (`RELEASING.md`). The
+server's README documents running it; keep that section true when the
+server's files, network use or stdio handling change.
 
 ## What a newcomer gets wrong
 
@@ -176,10 +193,10 @@ Inspector), `test:hosts` and `test:claude-truenas`.
   - Commits on a branch follow the same form. Squash-merge keeps them off
     `main`, but they keep the branch readable.
 - **A release waits for every test tier** (`RELEASING.md`). On a push to
-  `main`, `ci.yml` runs `verify` (tiers 0–2), then `hosts` (tier 3,
-  `nightly-hosts.yml`) and `appliance` (tiers 4–5, `truenas-appliance.yml`)
-  against the pushed commit, and `release` runs only once all three have
-  passed. Any of them failed, cancelled or skipped means no release. The
+  `main`, `ci.yml` runs `verify` (tiers 0–2) and `docker` (the image), then
+  `hosts` (tier 3, `nightly-hosts.yml`) and `appliance` (tiers 4–5,
+  `truenas-appliance.yml`) against the pushed commit, and `release` runs
+  only once all four have passed. Any of them failed, cancelled or skipped means no release. The
   gate fails closed: called with `release_gate`, tiers 3 and 5 fail rather
   than skip without a Claude credential, tier 4's `TN_REQUIRE` fails without
   the appliance, and a job whose `truenas-appliance` runner never comes fails
@@ -209,7 +226,10 @@ Inspector), `test:hosts` and `test:claude-truenas`.
 - **`runServer` (`run.ts`) is the whole production path**, connect and serve,
   exported so the tier-2 fixture drives exactly what the binary does. The
   client factory is its only injectable, and there is deliberately no
-  environment variable to swap it. Keep two orderings: the trace file is
+  environment variable to swap it. It shuts down on SIGTERM, SIGINT, the
+  transport closing and the end of stdin, which the SDK's transport does not
+  watch for; without that, a container would outlive a host that ends stdin
+  and kills its `docker` client. Keep two orderings: the trace file is
   prepared before anything serves, and `enableTracing` follows
   `server.connect` with no `await` between them.
 - **A system's `tlsFingerprint` pins its certificate, and its

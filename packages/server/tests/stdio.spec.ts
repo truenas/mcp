@@ -621,3 +621,21 @@ describe('stdout purity (raw pipes)', () => {
     expect(called).toBeDefined();
   }, 30_000);
 });
+
+describe('shutdown', () => {
+  it('exits cleanly when stdin ends, though a connected system holds the process open', async () => {
+    const { configPath } = writeConfig();
+    const child = spawn(process.execPath, [fixture, '--config', configPath], {
+      env: childEnv(),
+    });
+    // Without the exit, only this ends it, and the code is null.
+    const killer = setTimeout(() => child.kill('SIGKILL'), 25_000);
+    const stderr = collect(child.stderr);
+    const exited = new Promise<number | null>((resolve) => child.on('close', (code) => resolve(code)));
+    await until(() => stderr.text().includes('serving nas-a'));
+    child.stdin.end();
+    const code = await exited;
+    clearTimeout(killer);
+    expect(code, stderr.text()).toBe(0);
+  }, 30_000);
+});

@@ -5,6 +5,7 @@
 // layer between the suite and the artifact under test.
 import { Buffer } from 'node:buffer';
 import { createServer } from 'node:http';
+import { clearInterval, setInterval } from 'node:timers';
 import { parseArgs } from 'node:util';
 import { of, throwError } from 'rxjs';
 import { loadConfig, runServer } from '../../dist/index.js';
@@ -47,6 +48,8 @@ const downloadHost = `127.0.0.1:${downloads.address().port}`;
 // fakes would prove only that the fan-out loop runs twice, not that each
 // system's own client answered.
 function fakeClient(name) {
+  // Holds the process open until close(), as a real client's socket does.
+  const socket = setInterval(() => {}, 60_000);
   return {
     api: {
       // Plain verbs. The query verbs are NOT here — since api-client 2.0.0 the
@@ -137,7 +140,9 @@ function fakeClient(name) {
     },
     // The host the server's content reader resolves download URLs against.
     connection: { protocol: 'http:', hostname$: of(downloadHost) },
-    close() {},
+    close() {
+      clearInterval(socket);
+    },
   };
 }
 

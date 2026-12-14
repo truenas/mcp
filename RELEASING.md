@@ -37,11 +37,13 @@ On a push to `main`, `ci.yml` runs, against the pushed commit:
 | Job | Tiers | Workflow | Usually takes |
 |---|---|---|---|
 | `verify` | 0–2, on Node 22 and 24 | `ci.yml` | 3 minutes |
+| `docker` | the Docker image (see [The Docker image](#the-docker-image)) | `ci.yml` | a few minutes |
 | `hosts` | 3, Claude Code against the tier-2 fixture | `nightly-hosts.yml` | a few minutes (timeout 140) |
 | `appliance` | 4 and 5, each on a TrueNAS appliance of its own | `truenas-appliance.yml` | 12–18 minutes with the boot (timeouts 60 and 120) |
 
-`hosts` and `appliance` start once `verify` has passed and run side by side.
-`release` runs only when all three have passed; any of them failed,
+`hosts` and `appliance` start once `verify` has passed and run side by side;
+`docker` runs beside `verify`. `release` runs only when all four have
+passed; any of them failed,
 cancelled or skipped means no release. The gate fails closed: called as it
 (`release_gate`), tiers 3 and 5 fail without a Claude credential instead of
 skipping, tier 4's `TN_REQUIRE` fails without the appliance, and a job no
@@ -80,10 +82,37 @@ either side that no push would.
    (Features, Bug Fixes, Performance Improvements, Code Refactoring, Reverts),
    and comments on the issues and pull requests it shipped.
 
+5. Pushes the Docker image, `ghcr.io/truenas/mcp:<version>`, and `latest`
+   when it is the newest release, for linux/amd64 and linux/arm64 (see
+   [The Docker image](#the-docker-image)).
+
 The tag is pushed before either publish, so if a publish fails a re-run
 releases nothing: from the tag, set both workspaces' `version` to the
 release's (`yarn workspaces foreach --all --no-private version <version>`),
 build, and publish whichever package is missing by hand, the base first.
+Then re-run the job to push the image.
+
+## The Docker image
+
+`packages/server/Dockerfile` installs the two packages from tarballs into a
+`node:24-slim` image and runs `truenas-mcp` as the `node` user.
+`scripts/docker-context.mjs <dir> [<version>]` puts the tarballs in `<dir>`,
+the build context: with a version, the ones npm serves for it; without one,
+packed from the checkout.
+
+The `release` job pushes the image after `yarn release`, from npm's
+tarballs, so it holds exactly what was published. It pushes in the same job
+because a release created with `GITHUB_TOKEN` starts no other workflow, and
+`GITHUB_TOKEN` pushes to ghcr.io with the job's `packages: write`. The step
+reads the version from the `v*` tag on the commit and skips when the registry
+already has it, so where the push failed after npm published, re-running the
+job pushes it.
+
+The `docker` job in `ci.yml`, on every pull request and push, builds the
+image from the checkout and runs `yarn workspace @truenas/mcp run test:docker`
+against it (`TRUENAS_MCP_IMAGE` names the image): the MCP handshake and
+`tools/list` over `docker run -i` with a config of no systems, then a clean
+exit on SIGTERM and on the end of stdin. A release waits for it too.
 
 ## The first release
 

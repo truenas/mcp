@@ -35,7 +35,7 @@ full list of tools.
 
 ## Setup
 
-Requires Node.js ≥ 22.
+Requires Node.js ≥ 22, or Docker (see [Docker](#docker)).
 
 ### Installing
 
@@ -379,6 +379,89 @@ claude mcp add truenas -- npx -y @truenas/mcp
 Add `--scope user` to have it in every project, not only the current one. To
 pin the version, name it after `npx -y` (see [Installing](#installing)). As
 with Claude Desktop, create the config file first.
+
+### Docker
+
+Each release is also an image, `ghcr.io/truenas/mcp`, tagged with its version
+and `latest`, for linux/amd64 and linux/arm64. It runs the server as a user
+who is not root, and reads its config from `/config/config.json`. Mount your
+config's directory there, and run it as the user who owns that directory:
+
+```bash
+docker run -i --rm \
+  --user "$(id -u):$(id -g)" \
+  -v ~/.config/truenas-mcp:/config \
+  ghcr.io/truenas/mcp:0.1.8
+```
+
+- **`-i`, never `-t`.** The server speaks MCP over stdin and stdout, which
+  `-i` keeps open; a TTY would corrupt the JSON-RPC stream.
+- **Mount the directory, not the file.** `new_nas` writes the config beside
+  itself and renames it over the old one, which a bind mount of the file
+  alone does not allow.
+- **`--user`.** The config is `chmod 600` and yours, so the server can read
+  it only as your uid. An MCP host does not run a shell, so its config gives
+  the numbers themselves (`id -u` and `id -g` print them). With rootless
+  Docker the container's root is your own user: pass `--user 0:0` instead.
+- **Keys from the environment.** For a system with `apiKeyEnv`, pass the
+  variable through with `-e NAME` and no value, so the key is on no command
+  line (see [Keeping keys out of the config file](#keeping-keys-out-of-the-config-file)).
+- **Use an IP address or a DNS name** for each system. Names like
+  `truenas.local`, TrueNAS's default, are resolved by mDNS, which a container
+  does not do.
+- **Paths in the config are the container's.** Point `auditLog` at a mounted
+  directory with an absolute path, as `--trace` below; `~` is not your home
+  directory in the container. `iso_download` holds the whole ISO under
+  `/tmp` before uploading it, so give `/tmp` a volume of its own.
+
+With those, Claude Desktop's entry, and a system with `apiKeyEnv` through
+1Password's CLI as in [Claude Desktop](#claude-desktop), reads:
+
+```json
+{
+  "mcpServers": {
+    "truenas": {
+      "command": "op",
+      "args": [
+        "run", "--", "docker", "run", "-i", "--rm",
+        "--user", "501:20",
+        "-v", "/Users/me/.config/truenas-mcp:/config",
+        "-v", "/Users/me/.local/state/truenas-mcp:/state",
+        "-v", "truenas-mcp-tmp:/tmp",
+        "-e", "NAS_B_API_KEY",
+        "ghcr.io/truenas/mcp:0.1.8",
+        "--trace", "/state/trace.jsonl"
+      ],
+      "env": { "NAS_B_API_KEY": "op://Private/nas-b/credential" }
+    }
+  }
+}
+```
+
+and the config's `auditLog` is `/state/audit.jsonl`. Without 1Password, the
+command is `docker` and `args` start at `run`; for Claude Code,
+`claude mcp add truenas -- docker run -i --rm …`.
+
+**`init` needs `-it`**, since it asks its questions in a terminal. It reads
+each system's certificate and creates keys over the container's network:
+
+```bash
+docker run -it --rm --user "$(id -u):$(id -g)" \
+  -v ~/.config/truenas-mcp:/config ghcr.io/truenas/mcp:0.1.8 init
+```
+
+**`new_nas` works only with `--network host`, on Linux.** Its page listens
+on `127.0.0.1` in the container and answers only that address, so your
+browser cannot reach it through a published port. Host networking shares the
+machine's loopback with the container; Docker Desktop on macOS and Windows
+does not, so there, add systems with `init` or by hand.
+
+**The server stops when its host closes stdin**, as hosts built on the MCP
+SDK do first when they stop a server (then SIGTERM after two seconds, and
+SIGKILL two seconds after that). So the container stops with it even when
+the host kills the `docker` client before its signal reaches the container.
+`docker stop` sends SIGTERM, on which the server writes its last audit events
+and exits.
 
 ### MCP Inspector (quick test)
 
