@@ -38,7 +38,7 @@ function config(requireElicitation?: boolean): ServerConfig {
 const healthyFactory: ClientFactory = () =>
   Promise.resolve({ close: vi.fn() } as unknown as TrueNasApiClient);
 
-/** Runs runServer with a fake factory, restoring the signal handlers it adds. */
+/** Runs runServer with a fake factory, restoring the shutdown handlers it adds. */
 async function run(
   cfg: ServerConfig,
   clientFactory: ClientFactory = healthyFactory,
@@ -48,6 +48,7 @@ async function run(
     SIGINT: process.listeners('SIGINT'),
     SIGTERM: process.listeners('SIGTERM'),
   };
+  const stdinBefore = process.stdin.listeners('end');
   const errorSpy = vi.spyOn(console, 'error').mockImplementation((...parts: unknown[]) => {
     stderr.push(parts.map(String).join(' '));
   });
@@ -60,6 +61,12 @@ async function run(
         if (!before[signal].includes(listener)) {
           process.removeListener(signal, listener);
         }
+      }
+    }
+    // Ending the worker's stdin must not exit it.
+    for (const listener of process.stdin.listeners('end')) {
+      if (!stdinBefore.includes(listener)) {
+        process.stdin.removeListener('end', listener as () => void);
       }
     }
   }

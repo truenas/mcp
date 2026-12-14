@@ -141,6 +141,10 @@ async function serve(
   process.on('SIGTERM', shutdown);
   // The host closing stdio (e.g. Claude Desktop quitting) closes the transport.
   server.onclose = shutdown;
+  // The SDK's transport ignores the end of stdin, and the open connections to
+  // the systems would keep the process alive past it; a container then
+  // outlives a host that ends stdin and kills its `docker` client.
+  process.stdin.once('end', shutdown);
 
   const transport = new StdioServerTransport();
   await server.connect(transport);
