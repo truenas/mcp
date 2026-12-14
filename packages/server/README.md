@@ -388,14 +388,22 @@ who is not root, and reads its config from `/config/config.json`. Mount your
 config's directory there, and run it as the user who owns that directory:
 
 ```bash
-docker run -i --rm \
+docker run -i --rm --init \
   --user "$(id -u):$(id -g)" \
   -v ~/.config/truenas-mcp:/config \
-  ghcr.io/truenas/mcp:0.1.8
+  ghcr.io/truenas/mcp:latest
 ```
+
+Docker runs the `latest` it last pulled: `docker pull ghcr.io/truenas/mcp`
+updates it, or name a release's version in its place to choose one.
 
 - **`-i`, never `-t`.** The server speaks MCP over stdin and stdout, which
   `-i` keeps open; a TTY would corrupt the JSON-RPC stream.
+- **`--init`.** Without it the server is the container's first process,
+  which ignores SIGTERM until the server sets up its own handling once it
+  has connected its systems, so a `docker stop` during startup waits ten
+  seconds and then kills it. `--init` puts Docker's small init process in
+  front of the server to pass signals on.
 - **Mount the directory, not the file.** `new_nas` writes the config beside
   itself and renames it over the old one, which a bind mount of the file
   alone does not allow.
@@ -423,13 +431,13 @@ With those, Claude Desktop's entry, and a system with `apiKeyEnv` through
     "truenas": {
       "command": "op",
       "args": [
-        "run", "--", "docker", "run", "-i", "--rm",
+        "run", "--", "docker", "run", "-i", "--rm", "--init",
         "--user", "501:20",
         "-v", "/Users/me/.config/truenas-mcp:/config",
         "-v", "/Users/me/.local/state/truenas-mcp:/state",
         "-v", "truenas-mcp-tmp:/tmp",
         "-e", "NAS_B_API_KEY",
-        "ghcr.io/truenas/mcp:0.1.8",
+        "ghcr.io/truenas/mcp:latest",
         "--trace", "/state/trace.jsonl"
       ],
       "env": { "NAS_B_API_KEY": "op://Private/nas-b/credential" }
@@ -440,14 +448,14 @@ With those, Claude Desktop's entry, and a system with `apiKeyEnv` through
 
 and the config's `auditLog` is `/state/audit.jsonl`. Without 1Password, the
 command is `docker` and `args` start at `run`; for Claude Code,
-`claude mcp add truenas -- docker run -i --rm …`.
+`claude mcp add truenas -- docker run -i --rm --init …`.
 
 **`init` needs `-it`**, since it asks its questions in a terminal. It reads
 each system's certificate and creates keys over the container's network:
 
 ```bash
-docker run -it --rm --user "$(id -u):$(id -g)" \
-  -v ~/.config/truenas-mcp:/config ghcr.io/truenas/mcp:0.1.8 init
+docker run -it --rm --init --user "$(id -u):$(id -g)" \
+  -v ~/.config/truenas-mcp:/config ghcr.io/truenas/mcp:latest init
 ```
 
 **`new_nas` works only with `--network host`, on Linux.** Its page listens

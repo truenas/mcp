@@ -8,7 +8,8 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 /**
  * The Docker image, run the way the README tells a host to: `docker run -i
- * --rm`, the config's directory mounted at /config, as the user who owns it.
+ * --rm --init`, the config's directory mounted at /config, as the user who
+ * owns it.
  * Needs the image's name in TRUENAS_MCP_IMAGE, and skips without it.
  */
 
@@ -56,7 +57,7 @@ afterEach(async () => {
 function start(): Container {
   const name = `truenas-mcp-test-${process.pid}-${started.length}-${Date.now()}`;
   started.push(name);
-  const child = spawn('docker', ['run', '-i', '--rm', '--name', name, '--user', user, '-v', `${dir}:/config`, image ?? '']);
+  const child = spawn('docker', ['run', '-i', '--rm', '--init', '--name', name, '--user', user, '-v', `${dir}:/config`, image ?? '']);
   const out: Buffer[] = [];
   const err: Buffer[] = [];
   child.stdout.on('data', (chunk: Buffer) => out.push(chunk));

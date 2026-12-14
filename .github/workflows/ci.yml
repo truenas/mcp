@@ -45,6 +45,27 @@ jobs:
       # The server's tier 2 runs against dist/, so it must come after build.
       - run: yarn test:dist
 
+  # The Docker image, built from this checkout's packages as the release
+  # builds it from npm's, and run the way the server's README tells a host
+  # to (packages/server/tests/docker/). It gates the release like verify.
+  docker:
+    name: docker
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: corepack enable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: yarn
+      - run: yarn install --immutable
+      # Packing builds each package (prepack), the base first.
+      - run: node scripts/docker-context.mjs "$RUNNER_TEMP/image"
+      - run: docker build -f packages/server/Dockerfile -t truenas-mcp:ci "$RUNNER_TEMP/image"
+      - run: yarn workspace @truenas/mcp run test:docker
+        env:
+          TRUENAS_MCP_IMAGE: truenas-mcp:ci
+
   # Tiers 4 and 5, through truenas-appliance.yml. Each takes a
   # runner-attached appliance for up to an hour or more, so they start only
   # after every verify leg passes. On every push to main both run and gate
@@ -127,8 +148,8 @@ jobs:
   # merged since the last tag (squash-merge makes each one a PR title), with
   # its config and `yarn release`. It runs only on a push to main, and only
   # once every test tier has passed against the pushed commit: verify (tiers
-  # 0-2), hosts (3) and appliance (4-5). A failed, cancelled or skipped one
-  # means no release. The `if` names each result rather than leaning on an
+  # 0-2), docker, hosts (3) and appliance (4-5). A failed, cancelled or
+  # skipped one means no release. The `if` names each result rather than leaning on an
   # implicit success(), so whether that also counts `changes`, a need of
   # `appliance` that is skipped on a push, never decides it. checkout takes
   # the pushed commit, not main's tip, and semantic-release releases nothing
@@ -143,13 +164,17 @@ jobs:
   # without NPM_TOKEN (they run first, even in a dry run); otherwise the
   # step's log shows the failure. A secret can't be read in a job-level
   # `if:`, hence the HAS_NPM_TOKEN env.
+  #
+  # A release also pushes the Docker image to ghcr.io as $IMAGE, with
+  # GITHUB_TOKEN and the job's `packages: write`.
   release:
     name: release
-    needs: [verify, hosts, appliance]
+    needs: [verify, docker, hosts, appliance]
     if: >-
       !cancelled()
       && github.event_name == 'push' && github.ref == 'refs/heads/main'
       && needs.verify.result == 'success'
+      && needs.docker.result == 'success'
       && needs.hosts.result == 'success'
       && needs.appliance.result == 'success'
     runs-on: ubuntu-latest
@@ -161,8 +186,11 @@ jobs:
       pull-requests: write
       # npm provenance.
       id-token: write
+      # The image on ghcr.io.
+      packages: write
     env:
       HAS_NPM_TOKEN: ${{ secrets.NPM_TOKEN != '' }}
+      IMAGE: ghcr.io/truenas/mcp
     steps:
       - uses: actions/checkout@v4
         with:
@@ -220,3 +248,66 @@ jobs:
           # Yarn's npmPublishProvenance, and npm's own for a publish through npm.
           YARN_NPM_PUBLISH_PROVENANCE: 'true'
           NPM_CONFIG_PROVENANCE: 'true'
+      # The image of the release this commit is tagged with, pushed here
+      # because a release made with GITHUB_TOKEN starts no other workflow.
+      # semantic-release tags the commit before it publishes, so where the
+      # push failed after npm published, a re-run releases nothing and this
+      # finds the tag and pushes the image the registry lacks. `latest` moves
+      # only to the newest release.
+      - name: Find the image to push
+        id: image
+        if: env.HAS_RELEASE_CONFIG == 'true' && env.HAS_NPM_TOKEN == 'true'
+        run: |
+          tag=$(git tag --points-at HEAD --list 'v*' | sort -V | tail -n 1)
+          if [ -z "$tag" ]; then
+            echo "::notice::This commit is not a release, so no image is pushed."
+            exit 0
+          fi
+          tags="${IMAGE}:${tag#v}"
+          if [ "$tag" = "$(git tag --list 'v*' | sort -V | tail -n 1)" ]; then
+            tags="${tags},${IMAGE}:latest"
+          fi
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+          echo "tags=${tags}" >> "$GITHUB_OUTPUT"
+      - if: steps.image.outputs.version != ''
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Check the registry for the image
+        id: registry
+        if: steps.image.outputs.version != ''
+        run: |
+          if docker buildx imagetools inspect "${IMAGE}:${VERSION}" >/dev/null 2>&1; then
+            echo "::notice::${IMAGE}:${VERSION} is already pushed."
+          else
+            echo "push=true" >> "$GITHUB_OUTPUT"
+          fi
+        env:
+          VERSION: ${{ steps.image.outputs.version }}
+      # From the tarballs npm serves for the release, so the image holds
+      # exactly what was published. npm can take a few minutes to serve a
+      # version it has just published.
+      - if: steps.registry.outputs.push == 'true'
+        run: |
+          for attempt in 1 2 3 4 5 6; do
+            node scripts/docker-context.mjs "$RUNNER_TEMP/image" "$VERSION" && exit 0
+            echo "npm does not serve ${VERSION} yet; trying again in 30 seconds."
+            sleep 30
+          done
+          exit 1
+        env:
+          VERSION: ${{ steps.image.outputs.version }}
+      - if: steps.registry.outputs.push == 'true'
+        uses: docker/setup-qemu-action@v4
+      - if: steps.registry.outputs.push == 'true'
+        uses: docker/setup-buildx-action@v4
+      - if: steps.registry.outputs.push == 'true'
+        uses: docker/build-push-action@v7
+        with:
+          context: ${{ runner.temp }}/image
+          file: packages/server/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.image.outputs.tags }}
