@@ -1,4 +1,4 @@
-# The standalone server as an image, run with `docker run -i --rm`, never -t:
+# The standalone server as an image, run with `docker run -i --rm --init`, never -t:
 # a TTY would corrupt the JSON-RPC stream on stdout. The build context is the
 # two packages as tarballs, made by scripts/docker-context.mjs (RELEASING.md).
 FROM node:24-slim

@@ -66,10 +66,11 @@ config file, and local audit sinks. Pay particular attention to:
 - Resource lifecycle: API clients and the registry must be closed on shutdown
   and on error paths; nothing should keep the process alive after the
   transport closes or stdin ends.
-- The Docker image (`Dockerfile`, published as `ghcr.io/truenas/mcp`): it runs
-  as a user who is not root and over `docker run -i`, never a TTY. A change to
-  the files the server writes, the addresses it listens on, or how it handles
-  stdio and signals must keep the README's Docker section true.
+- The Docker image (`Dockerfile`, published as `ghcr.io/truenas/mcp`): it
+  runs as a user who is not root and over `docker run -i --init`, never a
+  TTY. A change to the files the server writes, the addresses it listens on,
+  or how it handles stdio and signals must keep the README's Docker section
+  true.
 - Type safety: avoid `any`, prefer precise types, and keep the exported API
   surface consistent with the core's conventions.
 

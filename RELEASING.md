@@ -101,12 +101,13 @@ the build context: with a version, the ones npm serves for it; without one,
 packed from the checkout.
 
 The `release` job pushes the image after `yarn release`, from npm's
-tarballs, so it holds exactly what was published. It pushes in the same job
-because a release created with `GITHUB_TOKEN` starts no other workflow, and
-`GITHUB_TOKEN` pushes to ghcr.io with the job's `packages: write`. The step
-reads the version from the `v*` tag on the commit and skips when the registry
-already has it, so where the push failed after npm published, re-running the
-job pushes it.
+tarballs, so it holds exactly what was published; it waits up to three
+minutes for npm to serve a version it has just published. It pushes in the
+same job because a release created with `GITHUB_TOKEN` starts no other
+workflow, and `GITHUB_TOKEN` pushes to ghcr.io with the job's
+`packages: write`. The step reads the version from the `v*` tag on the
+commit and skips when the registry already has it, so where the push failed
+after npm published, re-running the job pushes it.
 
 The `docker` job in `ci.yml`, on every pull request and push, builds the
 image from the checkout and runs `yarn workspace @truenas/mcp run test:docker`
@@ -138,3 +139,9 @@ and the notes, and fails nothing. Where the secret is set, `yarn release`
 checks it with `yarn npm whoami` before semantic-release runs, so an expired
 or revoked token fails the job with nothing released. Once a missing secret is
 set, the next push to `main` releases everything merged since the last tag.
+
+The image needs no secret: `GITHUB_TOKEN` pushes it. The first push creates
+the `ghcr.io/truenas/mcp` package, which the image's
+`org.opencontainers.image.source` label links to this repository. GitHub may
+create it private; until someone with admin rights on it sets it public in
+the organization's package settings, only members can pull it.
