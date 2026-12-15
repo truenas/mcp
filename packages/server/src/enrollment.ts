@@ -19,7 +19,7 @@ import {
 import { firstValueFrom } from 'rxjs';
 import { askPin, type CertificateReader, type PinStepIo } from '@/certificate';
 import { clientNameProblem, envNameProblem } from '@/config';
-import { CLIENT_NAME_ENV, inContainer, isOnSystem, keyIdOf, type RecordedKey } from '@/key-identity';
+import { CLIENT_NAME_ENV, inContainer, isOnSystem, keyIdOf, type PriorKey, type RecordedKey } from '@/key-identity';
 import { installPins } from '@/pinning';
 import { openPasswordSession, type PasswordSession, type SessionOpener } from '@/password-session';
 
@@ -106,7 +106,7 @@ export interface EnrollOptions {
   /** Injectable for tests; defaults to whether this process runs in a container. */
   inContainer?: boolean;
   /** Keys the config being replaced records, one of which setup replaces rather than adding a key. */
-  replaceKeys?: readonly RecordedKey[];
+  replaceKeys?: readonly PriorKey[];
   /** Keys other systems in the config use, never offered for deletion. */
   keysInUse?: readonly RecordedKey[];
   /**
@@ -610,9 +610,48 @@ function onSystem(keys: readonly RecordedKey[] | undefined, target: PinnedSpec, 
 }
 
 /** The system's host id, or undefined where the user may not read it (it takes READONLY_ADMIN). */
-async function hostIdOf(session: PasswordSession): Promise<string | undefined> {
-  const id = await session.hostId().catch(() => undefined);
+async function hostIdOf(session: PasswordSession, timeoutMs: number): Promise<string | undefined> {
+  const id = await within(session.hostId(), timeoutMs, 'Reading the host id').catch(() => undefined);
   return typeof id === 'string' && id !== '' ? id : undefined;
+}
+
+/**
+ * The ids of the recorded keys setup may replace: on the same system by its
+ * host id, or, where either side has none, on a shared host and proved by the
+ * key the old config holds still logging in there, since after a reinstall
+ * the same id on the same host can be another install's key.
+ */
+async function replaceableKeys(
+  target: PinnedSpec,
+  hostId: string | undefined,
+  options: EnrollOptions,
+  factory: ClientFactory,
+  timeoutMs: number,
+): Promise<number[]> {
+  const ids: number[] = [];
+  for (const key of options.replaceKeys ?? []) {
+    if (!isOnSystem(key, target.hostnames, hostId)) {
+      continue;
+    }
+    if ((key.hostId !== undefined && hostId !== undefined) || (await logsIn(key, target, factory, timeoutMs))) {
+      ids.push(key.apiKeyId);
+    }
+  }
+  return ids;
+}
+
+async function logsIn(key: PriorKey, target: PinnedSpec, factory: ClientFactory, timeoutMs: number): Promise<boolean> {
+  if (key.apiKey === undefined) {
+    return false;
+  }
+  try {
+    const spec = { ...target, username: key.username, apiKey: key.apiKey };
+    const client = await within(factory(spec), timeoutMs, 'Logging in with the old key', (late) => late.close());
+    client.close();
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** What the new key is named and which key it replaces, with that key's name as listed. */
@@ -620,11 +659,9 @@ function planKey(
   rows: unknown,
   clientName: string,
   username: string,
-  target: PinnedSpec,
-  hostId: string | undefined,
+  replaceable: readonly number[],
   options: EnrollOptions,
 ): { name: string; replace?: number; replacing?: string } {
-  const replaceable = onSystem(options.replaceKeys, target, hostId);
   const plan = chooseKey(rows, keyName(clientName), username, options.keepKeys, replaceable);
   const replacing = keyRows(rows).find((row) => row.id === plan.replace)?.name;
   return replacing === undefined ? plan : { ...plan, replacing };
@@ -668,9 +705,11 @@ async function mintKey(
       return undefined;
     }
     const rows = await net(() => open.keys());
-    const hostId = await hostIdOf(open);
+    const hostId = await hostIdOf(open, timeoutMs);
+    const factory = pins.wrap(options.clientFactory ?? defaultClientFactory);
+    const replaceable = await replaceableKeys(target, hostId, options, factory, timeoutMs);
     const clientName = options.clientName ?? (await clientNameFor(io, options));
-    const plan = planKey(rows, clientName, username, target, hostId, options);
+    const plan = planKey(rows, clientName, username, replaceable, options);
     const { replace } = plan;
     io.write(keyNotice(target.name, plan, username, keyEnv));
     if (!(await io.confirm(replace === undefined ? '  Create the key?' : '  Replace the key?', true))) {
@@ -690,7 +729,6 @@ async function mintKey(
     secrets.push(key);
     const spec: PinnedSpec = { ...target, username, apiKey: key };
     try {
-      const factory = pins.wrap(options.clientFactory ?? defaultClientFactory);
       const client = await within(factory(spec), timeoutMs, 'Logging in with the new key', (late) => late.close());
       client.close();
     } catch (error) {

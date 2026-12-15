@@ -61,6 +61,13 @@ export function isOnSystem(key: RecordedKey, hostnames: readonly string[], hostI
     : key.hostnames.some((host) => hostnames.includes(host));
 }
 
+/** A key the config `init` replaces records, with what proves it still logs in. */
+export interface PriorKey extends RecordedKey {
+  username: string;
+  /** The key the config holds, or its variable holds here; never shown. */
+  apiKey?: string;
+}
+
 /**
  * The client name and recorded keys of the config `init` is about to replace,
  * or none where there is no readable one. A key the config only names a
@@ -69,7 +76,7 @@ export function isOnSystem(key: RecordedKey, hostnames: readonly string[], hostI
 export function priorInstall(
   path: string,
   env: Record<string, string | undefined> = process.env,
-): { clientName?: string; keys: RecordedKey[] } {
+): { clientName?: string; keys: PriorKey[] } {
   let config: ServerConfig;
   try {
     config = parseConfig(readFileSync(path, 'utf8'), path, false);
@@ -83,7 +90,13 @@ export function priorInstall(
   }
   return {
     ...(config.clientName !== undefined ? { clientName: config.clientName } : {}),
-    keys: recordedKeys(config),
+    keys: config.systems.flatMap((system) =>
+      recordedKeys({ systems: [system] }).map((key) => ({
+        ...key,
+        username: system.username,
+        ...(system.apiKey !== '' ? { apiKey: system.apiKey } : {}),
+      })),
+    ),
   };
 }
 

@@ -352,6 +352,24 @@ describe('init with a password', () => {
       expect(transcript).toContain('Replace the key?');
       expect(transcript).toContain(`✓ Replaced API key "${KEY_NAME}"`);
       expect(written()).toMatchObject({ systems: [{ host: '10.0.0.5', apiKeyId: 3, hostId: HOST_ID }] });
+      // The host id is proof enough; the old key is not tried.
+      expect(factory).not.toHaveBeenCalledWith(expect.objectContaining({ apiKey: '3-OLD' }));
+    });
+
+    it.each([
+      ['the old key no longer logs in', { apiKey: '3-OLD' }],
+      ['the old key is in a variable this process lacks', { apiKeyEnv: 'GONE_KEY', apiKeyId: 3 }],
+    ])('replaces no key on a shared host without a host id where %s', async (_case, key) => {
+      earlier({ host: 'nas.local', ...key });
+      const { session, open } = fakeSession({ keys: [RECORDED] });
+      const { factory } = fakeFactory();
+      const refusingOld: ClientFactory = (spec: SystemSpec) =>
+        spec.apiKey === '3-OLD' ? Promise.reject(new Error('revoked')) : factory(spec);
+      // Create the key, keep the listed one.
+      const { ok } = await run([...LOGIN, '', '', ...REST], { openSession: open, clientFactory: refusingOld, force: true });
+      expect(ok).toBe(true);
+      expect(session.reset).not.toHaveBeenCalled();
+      expect(session.create).toHaveBeenCalledWith(`${KEY_NAME} #2`, 'truenas_admin');
     });
 
     it('replaces no recorded key of another system now at the same host', async () => {
@@ -399,10 +417,12 @@ describe('init with a password', () => {
     it('is kept when it fails to log in', async () => {
       earlier(OLD);
       const { session, open } = fakeSession({ keys: [{ id: 3, name: KEY_NAME, username: 'truenas_admin' }] });
-      const factory = vi.fn<ClientFactory>(() => Promise.reject(new Error('refused')));
+      const { factory } = fakeFactory();
+      const refusingReset: ClientFactory = (spec: SystemSpec) =>
+        spec.apiKey === RESET_KEY ? Promise.reject(new Error('refused')) : factory(spec);
       const { ok, transcript } = await run([...LOGIN, '', '', 'pasted', ...REST], {
         openSession: open,
-        clientFactory: factory,
+        clientFactory: refusingReset,
         force: true,
       });
       expect(ok).toBe(true);

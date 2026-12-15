@@ -344,8 +344,9 @@ network use or stdio handling change.
   system's `apiKeyId` records its key, and its `hostId` (`system.host_id`,
   where the user may read it) the system; `init` replaces only a key the
   config it overwrites records for the same system, known by `hostId` where
-  both runs read one and else by a shared host, and only while it is still
-  the user's and named as ours, and `new_nas` replaces none. A replaced key
+  both runs read one and else by a shared host on which the old key still
+  logs in, and only while it is still the user's and named as ours, and
+  `new_nas` replaces none. A replaced key
   is never deleted, even when setup stops before writing the config, since
   that config still records it. A key
   string is `<id>-<secret>`, so a config without ids is read for them: by

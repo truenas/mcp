@@ -92,8 +92,8 @@ describe('priorInstall', () => {
     expect(priorInstall(path, { B_KEY: '5-FROMENV' })).toEqual({
       clientName: 'docker-a',
       keys: [
-        { hostnames: ['a.local'], apiKeyId: 12 },
-        { hostnames: ['b.local'], apiKeyId: 5 },
+        { hostnames: ['a.local'], apiKeyId: 12, username: 'admin', apiKey: '12-SECRET' },
+        { hostnames: ['b.local'], apiKeyId: 5, username: 'admin', apiKey: '5-FROMENV' },
       ],
     });
   });

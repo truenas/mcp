@@ -116,8 +116,11 @@ For each system, `init` offers two ways to get the API key it needs:
    working, and it is renamed for the client name if that changed. The
    system is known by its TrueNAS host id (`hostId`), which `init` reads
    where the user may (it takes the `READONLY_ADMIN` role), so it is found
-   whether you give its host name or its IP address; where either run
-   could not read it, by a host the two share. If `init` stops after
+   whether you give its host name or its IP address. Where either run
+   could not read it, the key is replaced only on a host the two share,
+   and only if the key the old config holds still logs in there, since a
+   system reinstalled at the same address can give the same id to another
+   key. If `init` stops after
    replacing the key and before writing the config, it keeps that key and
    says so: the old config no longer works, and running `init` again
    replaces the same key once more. The

@@ -61,7 +61,7 @@ export interface InitOptions {
   readCertificate?: CertificateReader;
   /** Injectable for tests; defaults to a password login over the api-client. */
   openSession?: SessionOpener;
-  /** Injectable for tests; defaults to this machine's host name, which names created keys. */
+  /** Injectable for tests; defaults to this machine's host name, which names created keys where nothing else does. */
   localHostname?: string;
   /** Injectable for tests; defaults to whether this process runs in a container. */
   inContainer?: boolean;
