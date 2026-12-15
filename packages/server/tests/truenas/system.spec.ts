@@ -33,7 +33,7 @@ describe.skipIf(skipReason() !== null)('a real TrueNAS system over stdio', () =>
     rmSync(dir, { recursive: true, force: true });
   });
 
-  it('connects, lists tools and reads system_info from the system', async () => {
+  it('connects, lists tools and reads system_info from the system, its version spelled as system_update_status spells it', async () => {
     if (!('target' in read)) {
       throw new Error('unreachable: the describe skips without a target');
     }
@@ -70,11 +70,25 @@ describe.skipIf(skipReason() !== null)('a real TrueNAS system over stdio', () =>
       const [entry] = JSON.parse(resultsBlock(text).json) as {
         system: string;
         status: string;
-        value: { hostname: unknown };
+        value: { hostname: unknown; version: unknown };
       }[];
       expect(entry, text).toMatchObject({ system: SYSTEM, status: 'SUCCESS' });
       expect(typeof entry?.value.hostname, text).toBe('string');
       expect(entry?.value.hostname).not.toBe('');
+
+      // The running version is spelled one way, so the two tools compare as text.
+      const status = (await client.callTool({
+        name: 'system_update_status',
+        arguments: { systems: SYSTEM },
+      })) as CallToolResult;
+      const statusText = (status.content[0] as { type: 'text'; text: string }).text;
+      const [update] = JSON.parse(resultsBlock(statusText).json) as {
+        status: string;
+        value: { current_version: unknown };
+      }[];
+      expect(update, statusText).toMatchObject({ status: 'SUCCESS' });
+      expect(entry?.value.version, text).toEqual(expect.any(String));
+      expect(update?.value.current_version, statusText).toBe(entry?.value.version);
     } finally {
       await client.close();
     }

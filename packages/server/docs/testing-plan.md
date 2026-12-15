@@ -335,8 +335,10 @@ command line, and an error message has the password and key cut out.
 delete guard without a system, and runs in `yarn test`.
 
 **Connecting** (`system.spec.ts`): connect, `tools/list`, and `system_info`
-answering `SUCCESS` with a hostname, then a check that the API key appears
-in none of the command line, stderr, the trace or the audit log.
+answering `SUCCESS` with a hostname, its `version` the same text as
+`system_update_status`'s `current_version` in the same session, then a check
+that the API key appears in none of the command line, stderr, the trace or
+the audit log.
 
 **The test pool** (`tests/truenas/test-pool.ts`). Every spec that writes
 does so only in the test pool: the one `TN_TEST_POOL` names, or one the run
@@ -780,10 +782,9 @@ suite's side of them):
   `system_reboot_info` reports. After the confirmed call the same session
   calls `system_reboot_info` until it answers with a new boot id, ten minutes
   at most (`settle` in `actThenRead`), so the server's own reconnect is what
-  brings the session back (truenas-mcp#28). Then `system_info`'s `uptime`
-  (`tests/truenas/uptime.ts`, which `uptime.spec.ts` checks in `yarn test`)
-  and the suite's client, connected afresh, each put the boot after the
-  call.
+  brings the session back (truenas-mcp#28). Then `system_info`'s
+  `uptime_seconds` and the suite's client, connected afresh, each put the
+  boot after the call.
 - `boot_environment_activate` marks a clone of the running boot environment,
   which the spec makes, for the next boot, read back through
   `boot_pool_status`'s `active_on_reboot`; the running one stays `active`,

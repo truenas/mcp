@@ -29,49 +29,66 @@ import { tasksRecentRuns } from '@/tools/tasks';
 import { vmsList } from '@/tools/vms';
 import { upsStep } from '@/tools/web-ui';
 
-export const systemInfo: ReadOnlyTool = {
-  name: 'system_info',
-  description:
-    'Basic information about a TrueNAS system: hostname, version, uptime, ' +
-    'hardware model, CPU and memory.',
-  inputSchema: { type: 'object', properties: {} },
-  requiredRole: Role.ReadOnly,
-  mutating: false,
-  async handler({ system }) {
-    const info = await firstValueFrom(system.client.api.call('system.info'));
-    return {
-      hostname: info.hostname,
-      version: info.version,
-      uptime: info.uptime,
-      model: info.model,
-      cores: info.cores,
-      physical_cores: info.physical_cores,
-      memory_bytes: info.physmem,
-      timezone: info.timezone,
-    };
-  },
-};
-
-const NO_STATUS = 'the system reported no update status';
-
 interface VersionAttempt {
   value: string | null;
   error: string | null;
 }
 
 /**
- * `update.status` never reports the running version (its `current_version` is
- * the train), so it is a second read. A failure is returned, not thrown, so
- * losing the version does not lose the update answer.
+ * The running version, for every tool that reports it. `system.version_short`
+ * is what `update.status` compares its `new_version` against;
+ * `system.version` adds a product prefix. `update.status` never reports the
+ * running version (its `current_version` is the train). A failure is returned,
+ * not thrown, so losing the version loses no other answer.
  */
 async function readVersion(system: SystemHandle): Promise<VersionAttempt> {
   try {
-    const version = await firstValueFrom(system.client.api.call('system.version'));
+    const version = await firstValueFrom(system.client.api.call('system.version_short'));
     return { value: textOrNull(version), error: null };
   } catch (reason) {
     return { value: null, error: errorText(reason) };
   }
 }
+
+/** `version` comes from {@link readVersion}, not `system.info`, so it is `system_update_status`'s by construction. */
+export const systemInfo: ReadOnlyTool = {
+  name: 'system_info',
+  description:
+    'Basic information about a TrueNAS system. `hostname` is its host name. ' +
+    '`version` is the TrueNAS version it is running, from the same read as ' +
+    "`system_update_status`'s `current_version` and spelled as its " +
+    '`new_version` is (for example `25.10.1`, with no product prefix), so they ' +
+    'compare as text; `version_error` is what the system said when that read ' +
+    'failed. `uptime_seconds` is the time since it booted, in seconds. `model` ' +
+    "is the CPU's model name. `cores` counts logical CPUs (hardware threads) " +
+    'and `physical_cores` the physical cores beneath them. `memory_bytes` is ' +
+    'physical memory, not what is free. `timezone` is the system time zone ' +
+    'setting. A field the system did not answer with a value of the expected ' +
+    'type is null.',
+  inputSchema: { type: 'object', properties: {} },
+  requiredRole: Role.ReadOnly,
+  mutating: false,
+  async handler({ system }) {
+    const [answer, version] = await Promise.all([
+      firstValueFrom(system.client.api.call('system.info')),
+      readVersion(system),
+    ]);
+    const info = recordOrNull(answer) ?? {};
+    return {
+      hostname: textOrNull(info['hostname']),
+      version: version.value,
+      version_error: version.error,
+      uptime_seconds: numberOrNull(info['uptime_seconds']),
+      model: textOrNull(info['model']),
+      cores: numberOrNull(info['cores']),
+      physical_cores: numberOrNull(info['physical_cores']),
+      memory_bytes: numberOrNull(info['physmem']),
+      timezone: textOrNull(info['timezone']),
+    };
+  },
+};
+
+const NO_STATUS = 'the system reported no update status';
 
 /**
  * One seam so the payload type is inferred from the client: the generated
@@ -111,8 +128,9 @@ export const updateStatus: ReadOnlyTool = {
     'system follows — the channel its updates come from. `new_version` and ' +
     '`train` ARE BOTH NULL WHILE `update_available` IS NULL, because they come ' +
     'from the status the check did not produce, not because the system has no ' +
-    'train. `current_version` is the version the system is running now and ' +
-    'comes from a SEPARATE read, so it is unaffected by a failed check and is ' +
+    'train. `current_version` is the version the system is running now, ' +
+    "spelled as `new_version` and `system_info`'s `version` are, and comes " +
+    'from a SEPARATE read, so it is unaffected by a failed check and is ' +
     'reported even where `update_available` is null. `version_error` names ' +
     'what the system said when that read failed, and `current_version` is null ' +
     'while it is non-null; `current_version` null with `version_error` null is ' +

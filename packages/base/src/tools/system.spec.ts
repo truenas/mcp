@@ -6,9 +6,103 @@ import {
   auditLogQuery,
   rebootInfo,
   systemGeneralConfig,
+  systemInfo,
   systemNtpStatus,
   updateStatus,
 } from '@/tools/index';
+
+describe('system_info', () => {
+  /** `system.info` as a 28.0.0 nightly sends it, cut to what the tool reads and a few it does not. */
+  const info = (over: Record<string, unknown> = {}) => ({
+    version: '28.0.0-MASTER+20261022-175229',
+    buildtime: { $date: 1_761_000_000_000 },
+    hostname: 'nas',
+    physmem: 34_359_738_368,
+    model: 'AMD EPYC 7302P 16-Core Processor',
+    cores: 32,
+    physical_cores: 16,
+    loadavg: [0.1, 0.2, 0.3],
+    uptime: '3 days, 19:16:06.117921',
+    uptime_seconds: 328_566.117921,
+    system_serial: 'SERIAL-1',
+    license: null,
+    boottime: { $date: 1_761_000_000_000 },
+    timezone: 'Europe/London',
+    ...over,
+  });
+
+  const VERSION = '28.0.0-MASTER+20261022-175229';
+
+  const reported = async (
+    answer: unknown,
+    version: unknown = VERSION,
+    failures: Partial<Record<string, unknown>> = {},
+  ): Promise<Record<string, unknown>> => {
+    const { ctx } = failingSystem({ ['system.info']: answer, ['system.version_short']: version }, failures);
+    return (await systemInfo.handler(ctx, {})) as Record<string, unknown>;
+  };
+
+  it('reports uptime in seconds and the version without a prefix, and nothing it did not name', async () => {
+    expect(await reported(info())).toStrictEqual({
+      hostname: 'nas',
+      version: VERSION,
+      version_error: null,
+      uptime_seconds: 328_566.117921,
+      model: 'AMD EPYC 7302P 16-Core Processor',
+      cores: 32,
+      physical_cores: 16,
+      memory_bytes: 34_359_738_368,
+      timezone: 'Europe/London',
+    });
+  });
+
+  it('takes the version from system.version_short, the read system_update_status makes, not system.info', async () => {
+    const { ctx, call } = failingSystem({
+      ['system.info']: info({ version: 'TrueNAS-28.0.0' }),
+      ['system.version_short']: VERSION,
+    });
+    expect(await systemInfo.handler(ctx, {})).toMatchObject({ version: VERSION });
+    expect(call.mock.calls.map((args) => args[0]).sort()).toEqual(['system.info', 'system.version_short']);
+  });
+
+  it('keeps the rest when the version could not be read, and says why', async () => {
+    expect(
+      await reported(info(), undefined, { ['system.version_short']: new Error('connection reset') }),
+    ).toMatchObject({ hostname: 'nas', version: null, version_error: 'connection reset' });
+  });
+
+  it('reports a field that is missing or of the wrong type as null, keeping every key', async () => {
+    const result = await reported(
+      info({
+        hostname: undefined,
+        uptime_seconds: '19:16:06.117921',
+        model: 7,
+        cores: Number.NaN,
+        physical_cores: null,
+        physmem: '32 GiB',
+        timezone: undefined,
+      }),
+      '',
+    );
+    expect(result).toStrictEqual({
+      hostname: null,
+      version: null,
+      version_error: null,
+      uptime_seconds: null,
+      model: null,
+      cores: null,
+      physical_cores: null,
+      memory_bytes: null,
+      timezone: null,
+    });
+  });
+
+  it('reports an answer that is not a record as every field null', async () => {
+    const result = await reported(null, null);
+    expect(Object.keys(result)).toHaveLength(9);
+    expect(Object.values(result).every((value) => value === null)).toBe(true);
+  });
+});
 
 describe('system_update_status', () => {
   /** `update.status` as the middleware sends it on a system with an update. */
@@ -42,7 +136,7 @@ describe('system_update_status', () => {
     const { ctx } = failingSystem(
       {
         ['update.status']: report(),
-        ['system.version']: 'TrueNAS-SCALE-25.04.0',
+        ['system.version_short']: '25.04.0',
         ...rows,
       },
       failures,
@@ -53,7 +147,7 @@ describe('system_update_status', () => {
   it('reports the candidate version, the train and the running version', async () => {
     expect(await reported()).toEqual({
       update_available: true,
-      current_version: 'TrueNAS-SCALE-25.04.0',
+      current_version: '25.04.0',
       new_version: '25.04.1',
       train: 'TrueNAS-SCALE-Fangtooth',
       check_error: null,
@@ -66,7 +160,7 @@ describe('system_update_status', () => {
     // stay distinct from the null below.
     expect(await reported({ ['update.status']: upToDate() })).toEqual({
       update_available: false,
-      current_version: 'TrueNAS-SCALE-25.04.0',
+      current_version: '25.04.0',
       new_version: null,
       train: 'TrueNAS-SCALE-Fangtooth',
       check_error: null,
@@ -87,7 +181,7 @@ describe('system_update_status', () => {
       // Null rather than false: nothing has been established about this system.
       update_available: null,
       // The version read is separate and is unaffected by the failed check.
-      current_version: 'TrueNAS-SCALE-25.04.0',
+      current_version: '25.04.0',
       new_version: null,
       train: null,
       check_error: 'could not reach the update server',
@@ -164,7 +258,7 @@ describe('system_update_status', () => {
 
   it('keeps the update answer when the running version could not be read', async () => {
     expect(
-      await reported({}, { ['system.version']: new Error('connection reset') }),
+      await reported({}, { ['system.version_short']: new Error('connection reset') }),
     ).toMatchObject({
       update_available: true,
       new_version: '25.04.1',
@@ -175,7 +269,7 @@ describe('system_update_status', () => {
 
   it('names a version failure however the client rejected', async () => {
     const reasons: [unknown, string][] = [
-      [{ reason: 'system.version failed' }, 'system.version failed'],
+      [{ reason: 'system.version_short failed' }, 'system.version_short failed'],
       [{ message: 'connection reset' }, 'connection reset'],
       ['ENOTCONN', 'ENOTCONN'],
       [new Error(''), 'the system reported no reason'],
@@ -183,12 +277,12 @@ describe('system_update_status', () => {
       [null, 'the system reported no reason'],
     ];
     for (const [reason, expected] of reasons) {
-      expect((await reported({}, { ['system.version']: reason }))['version_error']).toBe(expected);
+      expect((await reported({}, { ['system.version_short']: reason }))['version_error']).toBe(expected);
     }
   });
 
   it('reports a version the system sent as empty as null, and not as a failure', async () => {
-    expect(await reported({ ['system.version']: '' })).toMatchObject({
+    expect(await reported({ ['system.version_short']: '' })).toMatchObject({
       current_version: null,
       version_error: null,
     });
@@ -218,10 +312,10 @@ describe('system_update_status', () => {
   it('never mutates: it checks for an update and does not apply one', async () => {
     const { ctx, call } = failingSystem({
       ['update.status']: report(),
-      ['system.version']: 'TrueNAS-SCALE-25.04.0',
+      ['system.version_short']: '25.04.0',
     });
     await updateStatus.handler(ctx, {});
-    expect(call.mock.calls.map((args) => args[0])).toEqual(['update.status', 'system.version']);
+    expect(call.mock.calls.map((args) => args[0])).toEqual(['update.status', 'system.version_short']);
   });
 });
 

@@ -67,8 +67,8 @@ describe('system_update_apply', () => {
           return emit(options.licensed ?? { value: false });
         case 'update.status':
           return emit(options.status ?? { value: available });
-        case 'system.version':
-          return emit(options.version ?? { value: 'TrueNAS-25.10.0' });
+        case 'system.version_short':
+          return emit(options.version ?? { value: '25.10.0' });
         default:
           throw new Error(`unexpected call ${method}`);
       }
@@ -124,7 +124,7 @@ describe('system_update_apply', () => {
     it('states the current version, the target, the train, and that it will not reboot', async () => {
       const [install] = await plan();
       expect(install?.description).toContain('update 25.10.1 on the train "TrueNAS-SCALE-Goldeye"');
-      expect(install?.description).toContain('the system is running version TrueNAS-25.10.0');
+      expect(install?.description).toContain('the system is running version 25.10.0');
       expect(install?.description).toContain('THE SYSTEM WILL NOT REBOOT');
       expect(install?.description).toContain('pool ZFS feature flags are not upgraded');
       expect(install?.description).toContain('for at most 30 seconds');

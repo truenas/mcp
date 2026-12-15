@@ -55,7 +55,7 @@ describe('system_health_report', () => {
       ['pool.query']: [pool()],
       ['alert.list']: [],
       ['update.status']: upToDate(),
-      ['system.version']: 'TrueNAS-25.04.0',
+      ['system.version_short']: '25.04.0',
       ...over,
     };
   }
@@ -110,7 +110,7 @@ describe('system_health_report', () => {
     expect(result['updates']).toEqual({
       unavailable: null,
       update_available: false,
-      current_version: 'TrueNAS-25.04.0',
+      current_version: '25.04.0',
       new_version: null,
       check_error: null,
       version_error: null,
@@ -551,7 +551,7 @@ describe('system_health_report', () => {
     expect(result['updates']).toEqual({
       unavailable: null,
       update_available: true,
-      current_version: 'TrueNAS-25.04.0',
+      current_version: '25.04.0',
       new_version: '25.04.1',
       check_error: null,
       version_error: null,
@@ -563,7 +563,7 @@ describe('system_health_report', () => {
     // this system answers one and not the other. Without a reason of its own
     // the null `current_version` would sit in an OK report saying nothing.
     const { ctx } = failingSystem(healthy(), {
-      ['system.version']: new Error('the system did not answer'),
+      ['system.version_short']: new Error('the system did not answer'),
     });
     const result = (await systemHealthReport.handler(ctx, {})) as Report;
     expect(result.verdict).toBe('UNKNOWN');
@@ -591,7 +591,7 @@ describe('system_health_report', () => {
         ...healthy(),
         ['update.status']: { code: 'ERROR', error: { reason: 'no route to host' }, status: null },
       },
-      { ['system.version']: new Error('the system did not answer') },
+      { ['system.version_short']: new Error('the system did not answer') },
     );
     const result = (await systemHealthReport.handler(ctx, {})) as Report;
     expect(result.reasons.map((reason) => reason.detail)).toEqual([

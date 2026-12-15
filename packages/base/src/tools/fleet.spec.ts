@@ -328,7 +328,7 @@ describe('fleet_compliance_report', () => {
     ['sharing.smb.query']: [smb()],
     ['sharing.nfs.query']: [nfs()],
     ['update.status']: upToDate(),
-    ['system.version']: 'TrueNAS-25.04.0',
+    ['system.version_short']: '25.04.0',
     ...over,
   });
 
@@ -763,7 +763,7 @@ describe('fleet_compliance_report', () => {
     expect(result.updates).toEqual({
       unavailable: null,
       update_available: false,
-      current_version: 'TrueNAS-25.04.0',
+      current_version: '25.04.0',
       new_version: null,
       train: 'TN-25.04',
       check_error: null,
@@ -776,7 +776,7 @@ describe('fleet_compliance_report', () => {
       ['update.status']: { code: 'ERROR', error: { reason: 'cannot reach the update server' }, status: null },
     });
     expect(result.updates['update_available']).toBeNull();
-    expect(result.updates['current_version']).toBe('TrueNAS-25.04.0');
+    expect(result.updates['current_version']).toBe('25.04.0');
     expect(result.unreadable).toContainEqual({
       system: 'nas',
       section: 'updates',
@@ -787,7 +787,7 @@ describe('fleet_compliance_report', () => {
   });
 
   it('names a failed version read separately from a failed check', async () => {
-    const result = await report({}, { ['system.version']: new Error('no version') });
+    const result = await report({}, { ['system.version_short']: new Error('no version') });
     expect(result.updates['update_available']).toBe(false);
     expect(result.updates['current_version']).toBeNull();
     expect(result.unreadable).toEqual([
@@ -802,7 +802,7 @@ describe('fleet_compliance_report', () => {
   });
 
   it('names a version read that worked and named no version', async () => {
-    const result = await report({ ['system.version']: null });
+    const result = await report({ ['system.version_short']: null });
     expect(result.updates['current_version']).toBeNull();
     expect(result.updates['version_error']).toBeNull();
     // The third case: not a failure, and not an answer either. Without this it
@@ -957,7 +957,7 @@ describe('fleet_health_rollup', () => {
     ['pool.query']: [pool()],
     ['alert.list']: [],
     ['update.status']: upToDate(),
-    ['system.version']: 'TrueNAS-25.04.0',
+    ['system.version_short']: '25.04.0',
     ...over,
   });
 
@@ -1075,7 +1075,7 @@ describe('fleet_health_rollup', () => {
         ['pool.query']: new Error('unreachable'),
         ['alert.list']: new Error('unreachable'),
         ['update.status']: new Error('unreachable'),
-        ['system.version']: new Error('unreachable'),
+        ['system.version_short']: new Error('unreachable'),
       },
     );
     expect(row.verdict).toBe('UNKNOWN');
