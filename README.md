@@ -53,6 +53,9 @@ install.
 
    Restart the host after editing its config.
 
+To run the server from a checkout of this repository instead, see
+[Development](#development).
+
 ### With Docker
 
 Without Node.js, or to keep the server in a container, run the image
@@ -96,9 +99,6 @@ the rest: what each flag is for, passing keys with `-e`, mounting
 directories for the audit log and the trace, and what does not work in a
 container (`.local` names, and `new_nas` outside `--network host` on
 Linux).
-
-To run the server from a checkout of this repository instead, see
-[Development](#development).
 
 ## Development
 
