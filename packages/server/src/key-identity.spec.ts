@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -139,6 +139,20 @@ describe('migrateKeyIds', () => {
     migrateKeyIds(config, path);
     expect(readFileSync(path, 'utf8')).not.toContain('FROMENV');
     expect(JSON.parse(readFileSync(path, 'utf8'))).toMatchObject({ systems: [{ apiKeyEnv: 'A_KEY', apiKeyId: 3 }] });
+  });
+
+  it('leaves a file another user owns as it is, and says so', () => {
+    if (process.platform === 'win32') return;
+    writeFileSync(path, JSON.stringify({ systems: [A] }), { mode: 0o600 });
+    const before = readFileSync(path, 'utf8');
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const config = parseConfig(before, path);
+    migrateKeyIds(config, path, statSync(path).uid + 1);
+    expect(readFileSync(path, 'utf8')).toBe(before);
+    expect(config.systems[0]?.apiKeyId).toBeUndefined();
+    expect(error).toHaveBeenCalledWith(
+      `Note: did not save the API key ids to ${path}, which another user owns; setup reads them from the keys instead`,
+    );
   });
 
   it('notes that the rewrite narrowed a file others could read', () => {

@@ -104,9 +104,9 @@ export function priorInstall(
  * Saves the id each system's key shows as its `apiKeyId` where that has none
  * or another, so a config written before setup recorded ids, or whose key was
  * pasted in by hand since, is replaced by the right id on its next setup.
- * Best effort: a config it cannot write is only reported.
+ * Best effort: a config it cannot write, or another user owns, is only reported.
  */
-export function migrateKeyIds(config: ServerConfig, path: string): void {
+export function migrateKeyIds(config: ServerConfig, path: string, uid = process.getuid?.()): void {
   const ids = new Map<string, number>();
   for (const system of config.systems) {
     const id = keyIdOf(system.apiKey);
@@ -115,6 +115,13 @@ export function migrateKeyIds(config: ServerConfig, path: string): void {
     }
   }
   if (ids.size === 0) {
+    return;
+  }
+  if (!ownedHere(path, uid)) {
+    // The rewrite would give the file this process's user, locking its owner out.
+    console.error(
+      `Note: did not save the API key ids to ${path}, which another user owns; setup reads them from the keys instead`,
+    );
     return;
   }
   const broad = broadlyReadable(path);
@@ -136,6 +143,15 @@ export function migrateKeyIds(config: ServerConfig, path: string): void {
     if (id !== undefined) {
       system.apiKeyId = id;
     }
+  }
+}
+
+/** Whether this process's user owns the file, as on any platform without uids. */
+function ownedHere(path: string, uid: number | undefined): boolean {
+  try {
+    return uid === undefined || statSync(path).uid === uid;
+  } catch {
+    return true;
   }
 }
 

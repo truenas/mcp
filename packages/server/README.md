@@ -192,7 +192,8 @@ with `--config` / `TRUENAS_MCP_CONFIG`):
   the server starts, it writes the id each key shows (a TrueNAS key is
   `<id>-<secret>`) where `apiKeyId` is missing or says another, rewriting
   the file as `new_nas` does, and only notes on stderr a file it cannot
-  write.
+  write or that another user owns, since the rewrite would make it the
+  server's user's.
 - `hostId` (optional, per system): the system's TrueNAS host id
   (`system.host_id`), which `init` and `new_nas` write where the user may
   read it, so a later setup knows the system by whichever host reaches it.

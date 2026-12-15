@@ -372,6 +372,23 @@ describe('init with a password', () => {
       expect(session.create).toHaveBeenCalledWith(`${KEY_NAME} #2`, 'truenas_admin');
     });
 
+    it('tries the old key only on the hosts the old entry lists', async () => {
+      earlier({ host: 'nas.local', apiKey: '3-OLD', apiKeyId: 3 });
+      const { session, open } = fakeSession({ keys: [RECORDED], hostId: null });
+      const { factory } = fakeFactory();
+      const { ok } = await run(['', 'nas.local, other.lan', '', '', '', PASSWORD, '', ...REST], {
+        openSession: open,
+        clientFactory: factory,
+        force: true,
+      });
+      expect(ok).toBe(true);
+      expect(session.reset).toHaveBeenCalledWith(3, KEY_NAME);
+      expect(factory).toHaveBeenCalledWith(expect.objectContaining({ apiKey: '3-OLD', hostnames: ['nas.local'] }));
+      expect(factory).not.toHaveBeenCalledWith(
+        expect.objectContaining({ apiKey: '3-OLD', hostnames: expect.arrayContaining(['other.lan']) as unknown }),
+      );
+    });
+
     it('replaces no recorded key of another system now at the same host', async () => {
       earlier({ host: 'nas.local', apiKey: '3-OLD', apiKeyId: 3, hostId: 'replaced-nas' });
       const { session, open } = fakeSession({ keys: [RECORDED] });

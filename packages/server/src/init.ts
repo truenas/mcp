@@ -418,7 +418,7 @@ async function deleteCreated(
     if (key.replaced !== undefined) {
       write(
         `The API key "${key.name}" on "${key.spec.name}" was replaced, so the key the existing config holds for it\n` +
-          `no longer works. ${keptReplaced(key.replaced, '"init"')}.\n`,
+          `no longer works. ${keptReplaced(key.replaced)}.\n`,
       );
       continue;
     }

@@ -647,12 +647,15 @@ async function replaceableKeys(
   return ids;
 }
 
+/** Whether the old key logs in on a host the old entry lists, the only ones it was ever sent to. */
 async function logsIn(key: PriorKey, target: PinnedSpec, factory: ClientFactory, timeoutMs: number): Promise<boolean> {
   if (key.apiKey === undefined) {
     return false;
   }
   try {
-    const spec = { ...target, username: key.username, apiKey: key.apiKey };
+    // Never empty: a key is tried only on a system that shares a host with it.
+    const hostnames = target.hostnames.filter((host) => key.hostnames.includes(host));
+    const spec = { ...target, hostnames, username: key.username, apiKey: key.apiKey };
     const client = await within(factory(spec), timeoutMs, 'Logging in with the old key', (late) => late.close());
     client.close();
     return true;
@@ -683,14 +686,15 @@ async function removeFailed(session: PasswordSession, id: number): Promise<strin
 }
 
 /**
- * A replaced key is kept whatever happens. Setup run again replaces it only
- * where the system was known by its host id; otherwise it creates a new key
- * and offers this one for deletion, so the message says which.
+ * A replaced key is kept whatever happens. `init`, the only setup that
+ * replaces one, run again replaces it only where the system was known by its
+ * host id; otherwise it creates a new key and offers this one for deletion,
+ * so the message says which.
  */
-export function keptReplaced(how: 'host-id' | 'host', command = 'setup'): string {
+export function keptReplaced(how: 'host-id' | 'host'): string {
   return how === 'host-id'
-    ? `It was kept, since the config records it: run ${command} again to replace it once more`
-    : `It was kept, but the config records no host id for the system, so ${command} run again cannot\n` +
+    ? 'It was kept, since the config records it: run "init" again to replace it once more'
+    : 'It was kept, but the config records no host id for the system, so "init" run again cannot\n' +
         "  tell it is this install's: it creates a new key and offers this one for deletion";
 }
 
