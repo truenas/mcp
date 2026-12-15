@@ -32,7 +32,7 @@ import {
   type Enrolled,
   type SystemEntry,
 } from '@/enrollment';
-import { chooseMode, retireReplaced } from '@/init-mode';
+import { carriedSettings, chooseMode, keepSettings, retireReplaced } from '@/init-mode';
 import { inContainer, priorInstall } from '@/key-identity';
 import type { SessionOpener } from '@/password-session';
 import { installPins } from '@/pinning';
@@ -206,6 +206,8 @@ export async function runInit(options: InitOptions): Promise<boolean> {
     // way, under the file's client name.
     const prior = priorInstall(options.path);
     let clientName = prior.clientName;
+    // Settings starting over asks nothing about, offered to the new config.
+    const carried = adding ? {} : carriedSettings(options.path);
     // The systems an added config keeps, less those this run replaces.
     const existing = adding ? [...prior.systems] : [];
 
@@ -270,6 +272,7 @@ export async function runInit(options: InitOptions): Promise<boolean> {
     }
     // An added config keeps its own read-only mode and audit log.
     const { readOnly, auditLog } = adding ? { readOnly: false, auditLog: '' } : await askWhole(write, ask, confirm);
+    const kept = await keepSettings(carried, { write, confirm });
 
     const text = `${JSON.stringify(
       {
@@ -277,6 +280,7 @@ export async function runInit(options: InitOptions): Promise<boolean> {
         systems: entries,
         ...(readOnly ? { readOnly: true } : {}),
         ...(auditLog ? { auditLog } : {}),
+        ...kept,
       },
       null,
       2,
