@@ -6,7 +6,6 @@ import { type SessionCall, useJourney } from './journey';
 import { needs } from './needs';
 import { SYSTEM } from './session';
 import { checkResult } from './sweep';
-import { uptimeSeconds } from './uptime';
 
 /**
  * Tier 4, a journey (journey.ts) for system_reboot, on an appliance only: it
@@ -80,10 +79,9 @@ needs('appliance').describe('system_reboot on a real TrueNAS system', () => {
     expect(value).toMatchObject({ watched_seconds: 30, boot_id_before: before.boot_id, boot_id_read_error: null });
     expect(row['boot_id']).not.toEqual(before.boot_id);
 
-    const info = (await journey.read('system_info', {})) as { uptime: unknown };
-    const uptime = uptimeSeconds(info.uptime);
-    expect(uptime, `system_info's uptime: ${JSON.stringify(info.uptime)}`).not.toBeNull();
-    expect(Date.now() - (uptime ?? 0) * 1000).toBeGreaterThan(sent - SLACK_MS);
+    const info = (await journey.read('system_info', {})) as { uptime_seconds: unknown };
+    expect(info.uptime_seconds, `system_info's uptime_seconds`).toEqual(expect.any(Number));
+    expect(Date.now() - (info.uptime_seconds as number) * 1000).toBeGreaterThan(sent - SLACK_MS);
 
     // The journey's own client lost its connection with the reboot.
     const fresh = await connectAdmin(read.target);

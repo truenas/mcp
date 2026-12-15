@@ -58,7 +58,7 @@ function fakeClient(name) {
       call(method, params) {
         switch (method) {
           case 'system.info':
-            return of({ hostname: name, version: 'TrueNAS-25.10.0' });
+            return of({ hostname: name, version: '25.10.0' });
           case 'pool.snapshot.create': {
             // params is the ApiCallParams tuple: [{ dataset, name, recursive }].
             const [snapshot] = params ?? [];
