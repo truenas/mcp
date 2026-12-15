@@ -32,6 +32,8 @@ export interface PasswordSession {
   loginWithOtp(code: string): Promise<LoginAnswer>;
   /** `auth.me`: the logged-in user, with the roles their privileges compose to. */
   me(): Promise<unknown>;
+  /** `system.host_id`: the system's own id, the same whichever host reaches it. */
+  hostId(): Promise<unknown>;
   /** `api_key.query`, unfiltered: every key the user may see. */
   keys(): Promise<unknown>;
   create(name: string, username: string): Promise<unknown>;
@@ -88,6 +90,7 @@ export const openPasswordSession: SessionOpener = async (target) => {
       answerOf(client.authenticator.loginWithUserPass(username, password, { rememberPassword: false })),
     loginWithOtp: (code) => answerOf(client.authenticator.loginWithOtp(code)),
     me: () => firstValueFrom(client.api.call('auth.me', [])),
+    hostId: () => firstValueFrom(client.api.call('system.host_id', [])),
     keys: () => firstValueFrom(client.api.call('api_key.query', [])),
     create: (name, username) => firstValueFrom(client.api.call('api_key.create', [{ name, username }])),
     reset: (id, name) => firstValueFrom(client.api.call('api_key.update', [id, { name, reset: true }])),

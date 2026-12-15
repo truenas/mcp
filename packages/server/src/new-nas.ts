@@ -116,6 +116,7 @@ function specOf({ entry, apiKey }: Enrolled): ConfiguredSystem {
     apiKey,
     ...(entry.apiKeyEnv !== undefined ? { apiKeyEnv: entry.apiKeyEnv } : {}),
     ...(entry.apiKeyId !== undefined ? { apiKeyId: entry.apiKeyId } : {}),
+    ...(entry.hostId !== undefined ? { hostId: entry.hostId } : {}),
     ...(entry.tlsFingerprint !== undefined ? { tlsFingerprint: entry.tlsFingerprint } : {}),
     ...(entry.readOnly === true ? { readOnly: true } : {}),
   };

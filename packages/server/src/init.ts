@@ -30,7 +30,7 @@ import {
   type Enrolled,
   type SystemEntry,
 } from '@/enrollment';
-import { priorInstall } from '@/key-identity';
+import { inContainer, priorInstall } from '@/key-identity';
 import type { SessionOpener } from '@/password-session';
 import { installPins } from '@/pinning';
 
@@ -378,6 +378,9 @@ export async function runInit(options: InitOptions): Promise<boolean> {
   } catch (error) {
     if (error instanceof InputEndedError) {
       write('\nInput ended before setup finished — aborting.\n');
+      if (options.inContainer ?? inContainer()) {
+        write('In a container, run "init" with "docker run -it" so it can ask its questions.\n');
+      }
       return false;
     }
     throw error;
@@ -400,13 +403,24 @@ async function confirmSelfSigned(
   return io.confirm(`  Allow a self-signed certificate for "${name}"?`, false);
 }
 
-/** Deletes the keys created for a config that was never written; a key nobody holds only piles up. */
+/**
+ * Deletes the keys created for a config that was never written; a key nobody
+ * holds only piles up. A key replaced in place is kept, since the config left
+ * on disk records it and running `init` again replaces it once more.
+ */
 async function deleteCreated(
   created: readonly CreatedKey[],
   write: (text: string) => void,
   options: InitOptions,
 ): Promise<void> {
   for (const key of created) {
+    if (key.replaced === true) {
+      write(
+        `The API key "${key.name}" on "${key.spec.name}" was replaced, so the key the existing config holds for it\n` +
+          'no longer works. The key was kept: run "init" again to replace it once more.\n',
+      );
+      continue;
+    }
     try {
       await deleteCreatedKey(key, options.clientFactory, options.verifyTimeoutMs);
       write(`Deleted the API key "${key.name}" created on "${key.spec.name}", since the config was not written.\n`);

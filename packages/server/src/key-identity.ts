@@ -1,12 +1,13 @@
 /**
  * What ties an install to the API keys it creates: the `clientName` its keys
  * are named for, fixed in the config at first setup, and each system's
- * `apiKeyId`, which setup replaces on a later run. Neither is read from the
+ * `apiKeyId`, which setup replaces on a later run that reaches the same
+ * system, known by its `hostId` where setup read one. Neither is read from the
  * host name once the config has them, so a container, whose host name is new
  * on every run, keeps replacing the same key.
  */
 
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { parseConfig, recordKeyIds, type ServerConfig } from '@/config';
 
 /** Names the install where no config does yet, as in a container. */
@@ -28,9 +29,11 @@ export function inContainer(): boolean {
   return existsSync('/.dockerenv') || existsSync('/run/.containerenv');
 }
 
-/** A system's key as a config records it: on which hosts, under which id. */
+/** A system's key as a config records it: on which system, under which id. */
 export interface RecordedKey {
   hostnames: readonly string[];
+  /** The system's `system.host_id`, where setup could read it. */
+  hostId?: string;
   apiKeyId: number;
 }
 
@@ -41,8 +44,21 @@ export interface RecordedKey {
 export function recordedKeys(config: ServerConfig): RecordedKey[] {
   return config.systems.flatMap((system) => {
     const apiKeyId = keyIdOf(system.apiKey) ?? system.apiKeyId;
-    return apiKeyId === undefined ? [] : [{ hostnames: system.hostnames, apiKeyId }];
+    return apiKeyId === undefined
+      ? []
+      : [{ hostnames: system.hostnames, ...(system.hostId !== undefined ? { hostId: system.hostId } : {}), apiKeyId }];
   });
+}
+
+/**
+ * Whether a recorded key is on the system setup is reaching: by the system's
+ * host id where both sides know it, so another host for the same system still
+ * matches, else by a host they share.
+ */
+export function isOnSystem(key: RecordedKey, hostnames: readonly string[], hostId: string | undefined): boolean {
+  return key.hostId !== undefined && hostId !== undefined
+    ? key.hostId === hostId
+    : key.hostnames.some((host) => hostnames.includes(host));
 }
 
 /**
@@ -88,6 +104,7 @@ export function migrateKeyIds(config: ServerConfig, path: string): void {
   if (ids.size === 0) {
     return;
   }
+  const broad = broadlyReadable(path);
   try {
     recordKeyIds(path, ids);
   } catch (error) {
@@ -97,10 +114,22 @@ export function migrateKeyIds(config: ServerConfig, path: string): void {
     );
     return;
   }
+  if (broad) {
+    // loadConfig has already warned that others can read it.
+    console.error(`Note: saving the API key ids rewrote ${path} as mode 600, so others can no longer read it`);
+  }
   for (const system of config.systems) {
     const id = ids.get(system.name);
     if (id !== undefined) {
       system.apiKeyId = id;
     }
+  }
+}
+
+function broadlyReadable(path: string): boolean {
+  try {
+    return process.platform !== 'win32' && (statSync(path).mode & 0o077) !== 0;
+  } catch {
+    return false;
   }
 }

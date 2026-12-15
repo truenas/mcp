@@ -15,6 +15,7 @@ const PASSWORD = 'correct-horse-battery';
 const NEW_KEY = '7-NEWKEYNEWKEY';
 const RESET_KEY = '3-RESETRESET';
 const KEY_NAME = 'truenas-mcp (laptop)';
+const HOST_ID = 'a1b2c3';
 
 let dir: string;
 let path: string;
@@ -40,7 +41,7 @@ const presented = (trusted: boolean): CertificateReader => () =>
 
 /** A system's password session, answering logins and each login's roles from the lists given. */
 function fakeSession(
-  script: { logins?: LoginAnswer[]; otps?: LoginAnswer[]; keys?: unknown; roles?: string[][] } = {},
+  script: { logins?: LoginAnswer[]; otps?: LoginAnswer[]; keys?: unknown; roles?: string[][]; hostId?: unknown } = {},
 ) {
   const logins = [...(script.logins ?? [])];
   const otps = [...(script.otps ?? [])];
@@ -49,6 +50,7 @@ function fakeSession(
     login: vi.fn(() => Promise.resolve(logins.shift() ?? ({ kind: 'success' } as const))),
     loginWithOtp: vi.fn(() => Promise.resolve(otps.shift() ?? ({ kind: 'success' } as const))),
     me: vi.fn(() => Promise.resolve<unknown>({ privilege: { roles: roles.shift() ?? ['FULL_ADMIN'] } })),
+    hostId: vi.fn(() => Promise.resolve('hostId' in script ? script.hostId : HOST_ID)),
     keys: vi.fn(() => Promise.resolve('keys' in script ? script.keys : [])),
     create: vi.fn((name: string) => Promise.resolve<unknown>({ id: 7, name, key: NEW_KEY, keyhash: 'hash-7' })),
     reset: vi.fn((id: number) => Promise.resolve<unknown>({ id, key: RESET_KEY })),
@@ -109,7 +111,9 @@ describe('init with a password', () => {
     // The key's id, and the name it was named for, so a later run replaces this key.
     expect(written()).toEqual({
       clientName: 'laptop',
-      systems: [{ name: 'truenas', host: 'nas.local', username: 'truenas_admin', apiKey: NEW_KEY, apiKeyId: 7 }],
+      systems: [
+        { name: 'truenas', host: 'nas.local', username: 'truenas_admin', apiKey: NEW_KEY, apiKeyId: 7, hostId: HOST_ID },
+      ],
     });
     expect(session.login).toHaveBeenCalledWith('truenas_admin', PASSWORD);
     expect(session.create).toHaveBeenCalledWith(KEY_NAME, 'truenas_admin');
@@ -328,6 +332,89 @@ describe('init with a password', () => {
     expect(transcript).toContain(`"${KEY_NAME}" (id 3, created 2026-01-02 03:04 UTC)\n`);
     expect(transcript).toContain('TrueNAS does not record when a key was last\n  used');
     expect(session.remove).not.toHaveBeenCalled();
+  });
+
+  describe('knowing the system by its host id', () => {
+    const RECORDED = { id: 3, name: KEY_NAME, username: 'truenas_admin' };
+
+    it('replaces the recorded key of the same system reached by another host', async () => {
+      earlier({ host: 'nas.local', apiKey: '3-OLD', apiKeyId: 3, hostId: HOST_ID });
+      const { session, open } = fakeSession({ keys: [RECORDED] });
+      const { factory } = fakeFactory();
+      const { ok, transcript } = await run(['', '10.0.0.5', '', '', '', PASSWORD, '', ...REST], {
+        openSession: open,
+        clientFactory: factory,
+        force: true,
+      });
+      expect(ok).toBe(true);
+      expect(session.reset).toHaveBeenCalledWith(3, KEY_NAME);
+      expect(session.create).not.toHaveBeenCalled();
+      expect(transcript).toContain('Replace the key?');
+      expect(transcript).toContain(`✓ Replaced API key "${KEY_NAME}"`);
+      expect(written()).toMatchObject({ systems: [{ host: '10.0.0.5', apiKeyId: 3, hostId: HOST_ID }] });
+    });
+
+    it('replaces no recorded key of another system now at the same host', async () => {
+      earlier({ host: 'nas.local', apiKey: '3-OLD', apiKeyId: 3, hostId: 'replaced-nas' });
+      const { session, open } = fakeSession({ keys: [RECORDED] });
+      const { factory } = fakeFactory();
+      // Create the key, keep the listed one.
+      const { ok } = await run([...LOGIN, '', '', ...REST], { openSession: open, clientFactory: factory, force: true });
+      expect(ok).toBe(true);
+      expect(session.reset).not.toHaveBeenCalled();
+      expect(session.create).toHaveBeenCalledWith(`${KEY_NAME} #2`, 'truenas_admin');
+    });
+
+    it.each([
+      ['the user may not read it', () => Promise.reject(new Error('Not authorized'))],
+      ['the system answers none', () => Promise.resolve<unknown>(null)],
+    ])('matches by host where %s', async (_case, hostId) => {
+      earlier({ host: 'nas.local', apiKey: '3-OLD', apiKeyId: 3, hostId: HOST_ID });
+      const { session, open } = fakeSession({ keys: [RECORDED] });
+      session.hostId.mockImplementation(hostId);
+      const { factory } = fakeFactory();
+      const { ok } = await run([...LOGIN, '', ...REST], { openSession: open, clientFactory: factory, force: true });
+      expect(ok).toBe(true);
+      expect(session.reset).toHaveBeenCalledWith(3, KEY_NAME);
+      expect(written()).not.toMatchObject({ systems: [{ hostId: expect.anything() as unknown }] });
+    });
+  });
+
+  describe('a replaced key', () => {
+    const OLD = { host: 'nas.local', apiKey: '3-OLD', apiKeyId: 3 };
+
+    it('is kept when input ends before the config is written, which says to run init again', async () => {
+      earlier(OLD);
+      const before = readFileSync(path, 'utf8');
+      const { open } = fakeSession({ keys: [{ id: 3, name: KEY_NAME, username: 'truenas_admin' }] });
+      const { factory, call } = fakeFactory();
+      const { ok, transcript } = await run([...LOGIN, ''], { openSession: open, clientFactory: factory, force: true });
+      expect(ok).toBe(false);
+      expect(call).not.toHaveBeenCalled();
+      expect(transcript).toContain(`The API key "${KEY_NAME}" on "truenas" was replaced`);
+      expect(transcript).toContain('run "init" again to replace it once more');
+      expect(readFileSync(path, 'utf8')).toBe(before);
+    });
+
+    it('is kept when it fails to log in', async () => {
+      earlier(OLD);
+      const { session, open } = fakeSession({ keys: [{ id: 3, name: KEY_NAME, username: 'truenas_admin' }] });
+      const factory = vi.fn<ClientFactory>(() => Promise.reject(new Error('refused')));
+      const { ok, transcript } = await run([...LOGIN, '', '', 'pasted', ...REST], {
+        openSession: open,
+        clientFactory: factory,
+        force: true,
+      });
+      expect(ok).toBe(true);
+      expect(session.remove).not.toHaveBeenCalled();
+      expect(transcript).toContain('It was kept, since the config records it');
+    });
+  });
+
+  it('says to run init with -it when input ends in a container', async () => {
+    const { ok, transcript } = await run(['', 'nas.local'], { inContainer: true });
+    expect(ok).toBe(false);
+    expect(transcript).toContain('docker run -it');
   });
 
   describe('naming the install', () => {
@@ -605,7 +692,9 @@ describe('init keeping the key in an environment variable', () => {
     expect(ok).toBe(true);
     expect(written()).toEqual({
       clientName: 'laptop',
-      systems: [{ name: 'truenas', host: 'nas.local', username: 'truenas_admin', apiKeyEnv: VARIABLE, apiKeyId: 7 }],
+      systems: [
+        { name: 'truenas', host: 'nas.local', username: 'truenas_admin', apiKeyEnv: VARIABLE, apiKeyId: 7, hostId: HOST_ID },
+      ],
     });
     expect(readFileSync(path, 'utf8')).not.toContain(NEW_KEY);
     expect(transcript).toContain(`It is shown to\n  you once, to keep as ${VARIABLE}`);

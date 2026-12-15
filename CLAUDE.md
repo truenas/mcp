@@ -341,9 +341,13 @@ network use or stdio handling change.
   config's top-level `clientName`, which the first key created fixes: from
   `TRUENAS_MCP_CLIENT_NAME`, else the host name, except in a container,
   whose host name changes on every run, where the user is asked. Each
-  system's `apiKeyId` records its key; `init` replaces only a key the config
-  it overwrites records for a system on the same host, and only while it is
-  still the user's and named as ours, and `new_nas` replaces none. A key
+  system's `apiKeyId` records its key, and its `hostId` (`system.host_id`,
+  where the user may read it) the system; `init` replaces only a key the
+  config it overwrites records for the same system, known by `hostId` where
+  both runs read one and else by a shared host, and only while it is still
+  the user's and named as ours, and `new_nas` replaces none. A replaced key
+  is never deleted, even when setup stops before writing the config, since
+  that config still records it. A key
   string is `<id>-<secret>`, so a config without ids is read for them: by
   `init` from the config it replaces, and by `runServer` at startup, which
   writes them into the file (as `new_nas` writes it) and only notes on

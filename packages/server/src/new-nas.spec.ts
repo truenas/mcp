@@ -68,11 +68,14 @@ const presented = (trusted: boolean): CertificateReader => () =>
     trusted,
   });
 
+const HOST_ID = 'nas2-host-id';
+
 function fakeSession() {
   const session = {
     login: vi.fn((): Promise<LoginAnswer> => Promise.resolve({ kind: 'success' })),
     loginWithOtp: vi.fn(() => Promise.resolve({ kind: 'success' } as const)),
     me: vi.fn(() => Promise.resolve<unknown>({ privilege: { roles: ['FULL_ADMIN'] } })),
+    hostId: vi.fn(() => Promise.resolve<unknown>(HOST_ID)),
     keys: vi.fn(() => Promise.resolve<unknown>([])),
     create: vi.fn((name: string) => Promise.resolve<unknown>({ id: 7, name, key: NEW_KEY })),
     reset: vi.fn(() => Promise.resolve<unknown>({})),
@@ -214,7 +217,10 @@ describe('new_nas', () => {
     expect(onDisk()).toEqual({
       ...EXISTING,
       clientName: 'laptop',
-      systems: [...EXISTING.systems, { name: 'nas2', host: 'nas2.local', username: 'bob', apiKey: NEW_KEY, apiKeyId: 7 }],
+      systems: [
+        ...EXISTING.systems,
+        { name: 'nas2', host: 'nas2.local', username: 'bob', apiKey: NEW_KEY, apiKeyId: 7, hostId: HOST_ID },
+      ],
     });
     expect(config.clientName).toBe('laptop');
     if (process.platform !== 'win32') {
@@ -319,6 +325,28 @@ describe('new_nas', () => {
     expect(onDisk()).toMatchObject({ clientName: 'docker-a' });
   });
 
+  it("knows another system's key as in use by the system's host id, reached by another host", async () => {
+    writeFileSync(
+      path,
+      JSON.stringify({
+        ...EXISTING,
+        systems: [...EXISTING.systems, { name: 'same', host: '10.0.0.9', username: 'bob', apiKey: '4-SAME', hostId: HOST_ID }],
+      }),
+    );
+    const { callTool, session } = await setup({
+      answers: [...LOGIN, CREATE, [/Delete "truenas-mcp \(gone\)"\?/, 'no']],
+      beforeWalk: () =>
+        session.keys.mockResolvedValue([
+          { id: 4, name: 'truenas-mcp (laptop)', username: 'bob' },
+          { id: 5, name: 'truenas-mcp (gone)', username: 'bob' },
+        ]),
+    });
+    const { result, page } = await callTool();
+    expect(result.isError).toBeUndefined();
+    expect(page?.html).toContain('(id 4): in use by this config, kept');
+    expect(page?.html).not.toContain('Delete "truenas-mcp (laptop)"?');
+  });
+
   it('adds a system read-only when the user asks, saving and enforcing it', async () => {
     const { callTool, config } = await setup({
       answers: [[/Make this system read-only\?/, 'yes'], ...LOGIN.slice(1), CREATE],
@@ -330,7 +358,7 @@ describe('new_nas', () => {
     expect(text).toContain('It is read-only: every tool that would change it is refused.');
     expect(text).not.toContain('"readOnly": true on its entry');
     expect(onDisk().systems[1]).toEqual({
-      name: 'nas2', host: 'nas2.local', username: 'bob', apiKey: NEW_KEY, apiKeyId: 7, readOnly: true,
+      name: 'nas2', host: 'nas2.local', username: 'bob', apiKey: NEW_KEY, apiKeyId: 7, hostId: HOST_ID, readOnly: true,
     });
     expect(config.systems[1]).toMatchObject({ name: 'nas2', readOnly: true });
     expect(await mapper.roleFor('nas2')).toBe(Role.ReadOnly);
@@ -393,7 +421,9 @@ describe('new_nas', () => {
     expect(page?.html).toContain('as NAS2_KEY');
     // Shown before the system is saved, so a page closed afterwards cannot lose it.
     expect(page?.html.indexOf(NEW_KEY)).toBeLessThan(page?.html.indexOf('✓ Added') ?? -1);
-    expect(onDisk().systems[1]).toEqual({ name: 'nas2', host: 'nas2.local', username: 'bob', apiKeyEnv: 'NAS2_KEY', apiKeyId: 7 });
+    expect(onDisk().systems[1]).toEqual({
+      name: 'nas2', host: 'nas2.local', username: 'bob', apiKeyEnv: 'NAS2_KEY', apiKeyId: 7, hostId: HOST_ID,
+    });
     expect(readFileSync(path, 'utf8')).not.toContain(NEW_KEY);
     // Connected now with the key enrollment holds, though NAS2_KEY is unset here.
     expect(factory).toHaveBeenLastCalledWith(expect.objectContaining({ name: 'nas2', apiKey: NEW_KEY }));

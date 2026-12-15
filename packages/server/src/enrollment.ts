@@ -19,7 +19,7 @@ import {
 import { firstValueFrom } from 'rxjs';
 import { askPin, type CertificateReader, type PinStepIo } from '@/certificate';
 import { clientNameProblem, envNameProblem } from '@/config';
-import { CLIENT_NAME_ENV, inContainer, keyIdOf, type RecordedKey } from '@/key-identity';
+import { CLIENT_NAME_ENV, inContainer, isOnSystem, keyIdOf, type RecordedKey } from '@/key-identity';
 import { installPins } from '@/pinning';
 import { openPasswordSession, type PasswordSession, type SessionOpener } from '@/password-session';
 
@@ -50,6 +50,8 @@ export interface SystemEntry {
   apiKeyEnv?: string;
   /** The key's id on the system, which a later setup replaces. */
   apiKeyId?: number;
+  /** The system's `system.host_id`, which a later setup reaching it by another host matches. */
+  hostId?: string;
   tlsFingerprint?: string;
   allowSelfSigned?: boolean;
   readOnly?: boolean;
@@ -65,6 +67,8 @@ export interface CreatedKey {
   /** As the create answered it, when it did. */
   keyhash?: string;
   spec: PinnedSpec;
+  /** A key the config being replaced records, reset here rather than created: never deleted. */
+  replaced?: boolean;
 }
 
 export interface Enrolled {
@@ -600,11 +604,15 @@ function keyNotice(
   );
 }
 
-/** The ids of the recorded keys on any of the target's hosts. */
-function onHosts(keys: readonly RecordedKey[] | undefined, target: PinnedSpec): number[] {
-  return (keys ?? [])
-    .filter((key) => key.hostnames.some((host) => target.hostnames.includes(host)))
-    .map((key) => key.apiKeyId);
+/** The ids of the recorded keys on the system setup is reaching. */
+function onSystem(keys: readonly RecordedKey[] | undefined, target: PinnedSpec, hostId: string | undefined): number[] {
+  return (keys ?? []).filter((key) => isOnSystem(key, target.hostnames, hostId)).map((key) => key.apiKeyId);
+}
+
+/** The system's host id, or undefined where the user may not read it (it takes READONLY_ADMIN). */
+async function hostIdOf(session: PasswordSession): Promise<string | undefined> {
+  const id = await session.hostId().catch(() => undefined);
+  return typeof id === 'string' && id !== '' ? id : undefined;
 }
 
 /** What the new key is named and which key it replaces, with that key's name as listed. */
@@ -613,24 +621,42 @@ function planKey(
   clientName: string,
   username: string,
   target: PinnedSpec,
+  hostId: string | undefined,
   options: EnrollOptions,
 ): { name: string; replace?: number; replacing?: string } {
-  const plan = chooseKey(rows, keyName(clientName), username, options.keepKeys, onHosts(options.replaceKeys, target));
+  const replaceable = onSystem(options.replaceKeys, target, hostId);
+  const plan = chooseKey(rows, keyName(clientName), username, options.keepKeys, replaceable);
   const replacing = keyRows(rows).find((row) => row.id === plan.replace)?.name;
   return replacing === undefined ? plan : { ...plan, replacing };
 }
 
+/** Deletes a created key that failed its login, saying how that went. */
+async function removeFailed(session: PasswordSession, id: number): Promise<string> {
+  return session.remove(id).then(
+    () => 'it was deleted',
+    (failure: unknown) => `deleting it failed too (${messageOf(failure)}); delete key ${id} on the system's API Keys page`,
+  );
+}
+
+/**
+ * A replaced key is kept whatever happens: the config that records it no
+ * longer works, but setup run again over it replaces the same key.
+ */
+const KEPT_REPLACED =
+  'its old value no longer works either. It was kept, since the config records it: run setup again to replace it';
+
 /**
  * The password path: log in, create (or replace) the user's key, and log in
- * with it. Answers undefined when the user goes back to pasting a key. A key
- * that fails its login is deleted before this returns.
+ * with it. Answers undefined when the user goes back to pasting a key. A
+ * created key that fails its login is deleted before this returns; a replaced
+ * one is kept.
  */
 async function mintKey(
   io: EnrollIo,
   target: PinnedSpec,
   options: EnrollOptions,
   keyEnv: string | undefined,
-): Promise<{ username: string; apiKey: string; created: CreatedKey; clientName?: string } | undefined> {
+): Promise<{ username: string; apiKey: string; created: CreatedKey; clientName?: string; hostId?: string } | undefined> {
   const timeoutMs = options.timeoutMs ?? 10_000;
   const secrets: string[] = [];
   const pins = await installPins([target]);
@@ -642,20 +668,21 @@ async function mintKey(
       return undefined;
     }
     const rows = await net(() => open.keys());
+    const hostId = await hostIdOf(open);
     const clientName = options.clientName ?? (await clientNameFor(io, options));
-    const plan = planKey(rows, clientName, username, target, options);
+    const plan = planKey(rows, clientName, username, target, hostId, options);
+    const { replace } = plan;
     io.write(keyNotice(target.name, plan, username, keyEnv));
-    if (!(await io.confirm('  Create the key?', true))) {
+    if (!(await io.confirm(replace === undefined ? '  Create the key?' : '  Replace the key?', true))) {
       return undefined;
     }
     // Before the create, so nothing asked here can strand a key just made.
     const others = otherKeys(rows, username, {
-      ...(plan.replace !== undefined ? { replacing: plan.replace } : {}),
+      ...(replace !== undefined ? { replacing: replace } : {}),
       ...(options.keepKeys !== undefined ? { keep: options.keepKeys } : {}),
-      inUse: onHosts(options.keysInUse, target),
+      inUse: onSystem(options.keysInUse, target, hostId),
     });
     await offerOtherKeys(io, open, target.name, username, others);
-    const { replace } = plan;
     const answer = await net(() =>
       replace === undefined ? open.create(plan.name, username) : open.reset(replace, plan.name),
     );
@@ -667,18 +694,24 @@ async function mintKey(
       const client = await within(factory(spec), timeoutMs, 'Logging in with the new key', (late) => late.close());
       client.close();
     } catch (error) {
-      const removal = await open.remove(id).then(
-        () => 'it was deleted',
-        (failure: unknown) => `deleting it failed too (${messageOf(failure)}); delete key ${id} on the system's API Keys page`,
-      );
+      const removal = replace === undefined ? await removeFailed(open, id) : KEPT_REPLACED;
       throw new EnrollmentFailure(`the new key "${plan.name}" did not log in (${messageOf(error)}), and ${removal}`);
     }
-    io.write(`  ✓ Created API key "${plan.name}" for "${username}" and logged in with it.\n`);
+    io.write(
+      `  ✓ ${replace === undefined ? 'Created' : 'Replaced'} API key "${plan.name}" for "${username}" and logged in with it.\n`,
+    );
     return {
       username,
       apiKey: key,
-      created: { id, name: plan.name, ...(keyhash !== undefined ? { keyhash } : {}), spec },
+      created: {
+        id,
+        name: plan.name,
+        ...(keyhash !== undefined ? { keyhash } : {}),
+        spec,
+        ...(replace !== undefined ? { replaced: true } : {}),
+      },
       ...(options.clientName === undefined ? { clientName } : {}),
+      ...(hostId !== undefined ? { hostId } : {}),
     };
   } catch (error) {
     if (!(error instanceof EnrollmentFailure)) {
@@ -723,6 +756,7 @@ export async function enrollSystem(io: EnrollIo, options: EnrollOptions): Promis
       username,
       ...(keyEnv === undefined ? { apiKey } : { apiKeyEnv: keyEnv }),
       ...(apiKeyId !== undefined ? { apiKeyId } : {}),
+      ...(minted?.hostId !== undefined ? { hostId: minted.hostId } : {}),
       ...(target.tlsFingerprint !== undefined ? { tlsFingerprint: target.tlsFingerprint } : {}),
     },
     apiKey,

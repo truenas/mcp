@@ -48,6 +48,8 @@ export interface ConfiguredSystem extends SystemSpec {
    * setup replaces (`key-identity.ts`).
    */
   apiKeyId?: number;
+  /** The system's `system.host_id` as setup read it, which tells the system apart from its hosts. */
+  hostId?: string;
 }
 
 /**
@@ -216,6 +218,7 @@ function parseSystem(value: unknown, label: string, env: KeyEnvironment): Config
       'apiKey',
       'apiKeyEnv',
       'apiKeyId',
+      'hostId',
       'uuid',
       'readOnly',
       'tlsFingerprint',
@@ -254,6 +257,9 @@ function parseSystem(value: unknown, label: string, env: KeyEnvironment): Config
       throw new Error(`${label}.apiKeyId must be a positive integer`);
     }
     spec.apiKeyId = value['apiKeyId'] as number;
+  }
+  if (value['hostId'] !== undefined) {
+    spec.hostId = requireString(value['hostId'], `${label}.hostId`);
   }
   const readOnly = optionalBoolean(value['readOnly'], `${label}.readOnly`);
   if (readOnly !== undefined) {

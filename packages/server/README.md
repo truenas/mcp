@@ -111,9 +111,16 @@ For each system, `init` offers two ways to get the API key it needs:
    is never read again.
 
    Running `init` again over the same config replaces the key the config
-   records for a system on the same host, by its id, as long as that key
-   still belongs to the user and is named `truenas-mcp (…)`: its old value
-   stops working, and it is renamed for the client name if that changed. The
+   records for the same system, by its id, as long as that key still
+   belongs to the user and is named `truenas-mcp (…)`: its old value stops
+   working, and it is renamed for the client name if that changed. The
+   system is known by its TrueNAS host id (`hostId`), which `init` reads
+   where the user may (it takes the `READONLY_ADMIN` role), so it is found
+   whether you give its host name or its IP address; where either run
+   could not read it, by a host the two share. If `init` stops after
+   replacing the key and before writing the config, it keeps that key and
+   says so: the old config no longer works, and running `init` again
+   replaces the same key once more. The
    id is read from the key itself (a TrueNAS key is `<id>-<secret>`) where
    the config predates `apiKeyId`. Without such a record (a new config, or
    one since lost) `init` creates a new key beside the others rather than
@@ -180,6 +187,9 @@ with `--config` / `TRUENAS_MCP_CONFIG`):
   `<id>-<secret>`) where `apiKeyId` is missing or says another, rewriting
   the file as `new_nas` does, and only notes on stderr a file it cannot
   write.
+- `hostId` (optional, per system): the system's TrueNAS host id
+  (`system.host_id`), which `init` and `new_nas` write where the user may
+  read it, so a later setup knows the system by whichever host reaches it.
 - `clientName` (optional): what the keys `init` and `new_nas` create are
   named for, `truenas-mcp (<clientName>)`, at most 64 characters. The first
   of them to create a key writes it.

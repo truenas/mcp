@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clientNameProblem, parseConfig } from '@/config';
-import { keyIdOf, migrateKeyIds, priorInstall, recordedKeys } from '@/key-identity';
+import { isOnSystem, keyIdOf, migrateKeyIds, priorInstall, recordedKeys } from '@/key-identity';
 
 let dir: string;
 let path: string;
@@ -48,16 +48,31 @@ describe('recordedKeys', () => {
     const config = parseConfig(
       JSON.stringify({
         systems: [
-          { ...A, apiKeyId: 4 },
+          { ...A, apiKeyId: 4, hostId: 'nas-a' },
           { ...A, name: 'b', host: 'b.local', apiKey: 'pasted', apiKeyId: 4 },
           { ...A, name: 'c', apiKey: 'pasted' },
         ],
       }),
     );
     expect(recordedKeys(config)).toEqual([
-      { hostnames: ['a.local'], apiKeyId: 12 },
+      { hostnames: ['a.local'], hostId: 'nas-a', apiKeyId: 12 },
       { hostnames: ['b.local'], apiKeyId: 4 },
     ]);
+  });
+});
+
+describe('isOnSystem', () => {
+  const key = { hostnames: ['nas.local'], hostId: 'nas-a', apiKeyId: 3 };
+
+  it('matches by host id where both sides know it, whatever the hosts', () => {
+    expect(isOnSystem(key, ['10.0.0.5'], 'nas-a')).toBe(true);
+    expect(isOnSystem(key, ['nas.local'], 'nas-b')).toBe(false);
+  });
+
+  it('matches by a shared host where either side has no host id', () => {
+    expect(isOnSystem(key, ['10.0.0.5', 'nas.local'], undefined)).toBe(true);
+    expect(isOnSystem({ hostnames: ['nas.local'], apiKeyId: 3 }, ['nas.local'], 'nas-a')).toBe(true);
+    expect(isOnSystem(key, ['10.0.0.5'], undefined)).toBe(false);
   });
 });
 
@@ -124,6 +139,15 @@ describe('migrateKeyIds', () => {
     migrateKeyIds(config, path);
     expect(readFileSync(path, 'utf8')).not.toContain('FROMENV');
     expect(JSON.parse(readFileSync(path, 'utf8'))).toMatchObject({ systems: [{ apiKeyEnv: 'A_KEY', apiKeyId: 3 }] });
+  });
+
+  it('notes that the rewrite narrowed a file others could read', () => {
+    if (process.platform === 'win32') return;
+    writeFileSync(path, JSON.stringify({ systems: [A] }));
+    chmodSync(path, 0o644);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    migrateKeyIds(parseConfig(readFileSync(path, 'utf8'), path), path);
+    expect(error).toHaveBeenCalledWith(`Note: saving the API key ids rewrote ${path} as mode 600, so others can no longer read it`);
   });
 
   it('leaves a config with nothing to add untouched', () => {
