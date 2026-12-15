@@ -18,7 +18,8 @@ import {
 } from '@truenas/mcp-base';
 import { firstValueFrom } from 'rxjs';
 import { askPin, type CertificateReader, type PinStepIo } from '@/certificate';
-import { envNameProblem } from '@/config';
+import { clientNameProblem, envNameProblem } from '@/config';
+import { CLIENT_NAME_ENV, inContainer, isOnSystem, keyIdOf, type PriorKey, type RecordedKey } from '@/key-identity';
 import { installPins } from '@/pinning';
 import { openPasswordSession, type PasswordSession, type SessionOpener } from '@/password-session';
 
@@ -47,6 +48,10 @@ export interface SystemEntry {
   /** Exactly one of the key, or the environment variable the server reads it from. */
   apiKey?: string;
   apiKeyEnv?: string;
+  /** The key's id on the system, which a later setup replaces. */
+  apiKeyId?: number;
+  /** The system's `system.host_id`, which a later setup reaching it by another host matches. */
+  hostId?: string;
   tlsFingerprint?: string;
   allowSelfSigned?: boolean;
   readOnly?: boolean;
@@ -62,6 +67,13 @@ export interface CreatedKey {
   /** As the create answered it, when it did. */
   keyhash?: string;
   spec: PinnedSpec;
+  /**
+   * A key the config being replaced records, reset here rather than created:
+   * never deleted. `host-id` where the system was known by its host id, which
+   * a later setup over that config reads again; `host` where the old key's
+   * login proved it, which the reset ends, so a later setup cannot find it.
+   */
+  replaced?: 'host-id' | 'host';
 }
 
 export interface Enrolled {
@@ -71,6 +83,8 @@ export interface Enrolled {
   /** Neither trusted by this machine nor pinned. */
   unverified: boolean;
   created?: CreatedKey;
+  /** The client name a created key was named for, where the options gave none: the caller saves it. */
+  clientName?: string;
 }
 
 export interface EnrollOptions {
@@ -90,8 +104,16 @@ export interface EnrollOptions {
   /** Logs in with the new key to prove it; defaults to the core's factory. */
   clientFactory?: ClientFactory;
   openSession?: SessionOpener;
-  /** Named in the key's name; defaults to this machine's host name. */
+  /** What created keys are named for, as the config records it; without it, {@link clientNameFor} decides. */
+  clientName?: string;
+  /** Injectable for tests; defaults to this machine's host name. */
   localHostname?: string;
+  /** Injectable for tests; defaults to whether this process runs in a container. */
+  inContainer?: boolean;
+  /** Keys the config being replaced records, one of which setup replaces rather than adding a key. */
+  replaceKeys?: readonly PriorKey[];
+  /** Keys other systems in the config use, never offered for deletion. */
+  keysInUse?: readonly RecordedKey[];
   /**
    * Keys created earlier in the same run, never replaced: two entries can be
    * one system reached by two hosts.
@@ -372,8 +394,38 @@ async function logInToCreate(
   }
 }
 
-export function keyName(localHostname: string): string {
-  return `truenas-mcp (${localHostname})`;
+export function keyName(clientName: string): string {
+  return `truenas-mcp (${clientName})`;
+}
+
+/**
+ * What created keys are named for, where the config records nothing yet: the
+ * variable {@link CLIENT_NAME_ENV}, else this machine's host name. The user
+ * names it in a container, whose host name is new on every run, or where
+ * neither is a name the config accepts.
+ */
+async function clientNameFor(io: EnrollIo, options: EnrollOptions): Promise<string> {
+  const fromEnv = process.env[CLIENT_NAME_ENV]?.trim();
+  if (fromEnv !== undefined && fromEnv !== '') {
+    const problem = clientNameProblem(fromEnv);
+    if (problem === undefined) {
+      return fromEnv;
+    }
+    io.write(`  ${CLIENT_NAME_ENV} cannot name this install: ${problem}.\n`);
+  }
+  const container = options.inContainer ?? inContainer();
+  const local = options.localHostname ?? hostname();
+  if (!container && clientNameProblem(local) === undefined) {
+    return local;
+  }
+  io.write(
+    (container
+      ? '  truenas-mcp runs in a container here, whose host name changes on every run.\n'
+      : "  This machine's host name is too long to name this install.\n") +
+      '  Name this install: the API keys it creates are named "truenas-mcp (<name>)", and\n' +
+      `  the config keeps the name. ${CLIENT_NAME_ENV} gives it without asking.\n`,
+  );
+  return io.ask('  Name for this install', { placeholder: 'e.g. laptop-docker', validate: clientNameProblem });
 }
 
 /** A key as `api_key.query` lists it; only these fields are read. */
@@ -382,6 +434,7 @@ interface KeyRow {
   name: string;
   username?: unknown;
   keyhash?: unknown;
+  created_at?: unknown;
 }
 
 /** What identifies a created key in a later listing. */
@@ -413,71 +466,107 @@ function keyRows(rows: unknown): KeyRow[] {
   );
 }
 
+/** A name {@link keyName} gives, with or without {@link chooseKey}'s suffix. */
+const OUR_KEY = /^truenas-mcp \(.*\)( #\d+)?$/;
+
 /**
- * The name the new key takes, and the key it replaces: this user's key under
- * the first name that is free or theirs. Middleware refuses a taken name. A
- * key in `keep` is never replaced, only passed over.
+ * The name the new key takes, and the key it replaces. That is a key the
+ * config being replaced records by id (`replaceable`), where it is still this
+ * user's, named as ours, and not in `keep`; renamed to the first name that is
+ * free or its own. Without one, the key is new, under the first free name.
+ * Middleware refuses a taken name, whoever holds it.
  */
 export function chooseKey(
   rows: unknown,
   base: string,
   username: string,
   keep: readonly KeptKey[] = [],
+  replaceable: readonly number[] = [],
 ): { name: string; replace?: number } {
   const keys = keyRows(rows);
+  const prior = keys.find(
+    (row) => replaceable.includes(row.id) && row.username === username && OUR_KEY.test(row.name) && !isKept(row, keep),
+  );
   for (let n = 1; ; n++) {
     const name = n === 1 ? base : `${base} #${n}`;
     const row = keys.find((key) => key.name === name);
-    if (row === undefined) {
-      return { name };
-    }
-    if (row.username === username && !isKept(row, keep)) {
-      return { name, replace: row.id };
+    if (row === undefined || row === prior) {
+      return prior === undefined ? { name } : { name, replace: prior.id };
     }
   }
 }
 
-/** A name {@link keyName} gives, with or without {@link chooseKey}'s suffix. */
-const OUR_KEY = /^truenas-mcp \(.*\)( #\d+)?$/;
+/** A key of this user's named as ours, besides the one setup creates or replaces. */
+export interface OtherKey {
+  id: number;
+  name: string;
+  /** When it was created, where the listing says. */
+  created?: string;
+  /** Created earlier in this run, or recorded for another system in the config. */
+  inUse: boolean;
+}
 
-/**
- * This user's other keys named as ours: left by setup on a machine since
- * renamed, by another machine, or for another system by another host name.
- * Nothing here can tell which of them are still in use.
- */
-export function otherKeys(
-  rows: unknown,
-  name: string,
-  username: string,
-  keep: readonly KeptKey[] = [],
-): { id: number; name: string }[] {
-  return keyRows(rows)
-    .filter((row) => row.username === username && row.name !== name && OUR_KEY.test(row.name) && !isKept(row, keep))
-    .map(({ id, name: other }) => ({ id, name: other }));
+/** `created_at` as middleware sends a datetime, `{ $date: <ms> }`, in UTC to the minute. */
+function createdOf(row: KeyRow): string | undefined {
+  const ms = (row.created_at as { $date?: unknown } | null | undefined)?.$date;
+  return typeof ms === 'number' && Number.isFinite(ms)
+    ? `${new Date(ms).toISOString().slice(0, 16).replace('T', ' ')} UTC`
+    : undefined;
 }
 
 /**
- * Lists the user's other keys and offers to delete each, keeping it unless
- * told otherwise. A deletion that fails is reported and passed over.
+ * This user's other keys named as ours: left by setup under another name, by
+ * another machine or container, or by a config since lost. Middleware records
+ * no last use, so only those this install's config records are known in use.
+ */
+export function otherKeys(
+  rows: unknown,
+  username: string,
+  options: { replacing?: number; keep?: readonly KeptKey[]; inUse?: readonly number[] } = {},
+): OtherKey[] {
+  return keyRows(rows)
+    .filter((row) => row.username === username && row.id !== options.replacing && OUR_KEY.test(row.name))
+    .map((row) => {
+      const created = createdOf(row);
+      return {
+        id: row.id,
+        name: row.name,
+        ...(created !== undefined ? { created } : {}),
+        inUse: isKept(row, options.keep ?? []) || (options.inUse ?? []).includes(row.id),
+      };
+    });
+}
+
+function describeKey(key: OtherKey): string {
+  const created = key.created === undefined ? '' : `, created ${key.created}`;
+  return `    "${key.name}" (id ${key.id}${created})${key.inUse ? ': in use by this config, kept' : ''}\n`;
+}
+
+/**
+ * Lists the user's other keys and offers to delete each one this config does
+ * not use, keeping it unless told otherwise. A deletion that fails is reported
+ * and passed over.
  */
 async function offerOtherKeys(
   io: EnrollIo,
   session: PasswordSession,
   system: string,
   username: string,
-  others: readonly { id: number; name: string }[],
+  others: readonly OtherKey[],
 ): Promise<void> {
-  if (others.length === 0) {
+  const unused = others.filter((key) => !key.inUse);
+  if (unused.length === 0) {
     return;
   }
   io.write(
     `  "${username}" also has ${others.length === 1 ? 'this key' : 'these keys'} from truenas-mcp on "${system}":\n` +
-      others.map((key) => `    "${key.name}" (id ${key.id})\n`).join('') +
-      `  Setup under an earlier host name, or on another machine, may have made ${others.length === 1 ? 'it' : 'them'}.\n` +
-      '  Delete only a key nothing uses: a truenas-mcp that still does, here or elsewhere,\n' +
-      '  stops working.\n',
+      others.map(describeKey).join('') +
+      '  Setup under another name, on another machine or in another container, or with a\n' +
+      `  config since lost, may have made ${others.length === 1 ? 'it' : 'them'}. TrueNAS does not record when a key was last\n` +
+      '  used. Delete only a key nothing uses: a truenas-mcp that still does, here or\n' +
+      '  elsewhere, stops working.\n',
   );
-  for (const key of others) {
+  for (const key of unused) {
     if (!(await io.confirm(`  Delete "${key.name}"?`, false))) {
       continue;
     }
@@ -500,15 +589,16 @@ function keyOf(answer: unknown, name: string): { id: number; key: string; keyhas
 
 function keyNotice(
   system: string,
-  plan: { name: string; replace?: number },
+  plan: { name: string; replace?: number; replacing?: string },
   username: string,
   keyEnv: string | undefined,
 ): string {
+  const renamed = plan.replacing === undefined || plan.replacing === plan.name ? '' : ` (renamed "${plan.name}")`;
   const what =
     plan.replace === undefined
       ? `An API key named "${plan.name}" will be created on "${system}" on your behalf`
-      : `The API key "${plan.name}" on "${system}" will be replaced on your behalf, and its\n` +
-        '  current value will stop working';
+      : `The API key "${plan.replacing ?? plan.name}"${renamed} on "${system}", which the config\n` +
+        '  records, will be replaced on your behalf, and its current value will stop working';
   const kept =
     keyEnv === undefined
       ? 'It is written to\n  the config file; the password is not.\n'
@@ -519,17 +609,107 @@ function keyNotice(
   );
 }
 
+/** The ids of the recorded keys on the system setup is reaching. */
+function onSystem(keys: readonly RecordedKey[] | undefined, target: PinnedSpec, hostId: string | undefined): number[] {
+  return (keys ?? []).filter((key) => isOnSystem(key, target.hostnames, hostId)).map((key) => key.apiKeyId);
+}
+
+/** The system's host id, or undefined where the user may not read it (it takes READONLY_ADMIN). */
+async function hostIdOf(session: PasswordSession, timeoutMs: number): Promise<string | undefined> {
+  const id = await within(session.hostId(), timeoutMs, 'Reading the host id').catch(() => undefined);
+  return typeof id === 'string' && id !== '' ? id : undefined;
+}
+
+/**
+ * The ids of the recorded keys setup may replace: on the same system by its
+ * host id, or, where either side has none, on a shared host and proved by the
+ * key the old config holds still logging in there, since after a reinstall
+ * the same id on the same host can be another install's key.
+ */
+async function replaceableKeys(
+  target: PinnedSpec,
+  hostId: string | undefined,
+  options: EnrollOptions,
+  factory: ClientFactory,
+  timeoutMs: number,
+): Promise<Map<number, 'host-id' | 'host'>> {
+  const ids = new Map<number, 'host-id' | 'host'>();
+  for (const key of options.replaceKeys ?? []) {
+    if (!isOnSystem(key, target.hostnames, hostId)) {
+      continue;
+    }
+    if (key.hostId !== undefined && hostId !== undefined) {
+      ids.set(key.apiKeyId, 'host-id');
+    } else if (await logsIn(key, target, factory, timeoutMs)) {
+      ids.set(key.apiKeyId, 'host');
+    }
+  }
+  return ids;
+}
+
+/** Whether the old key logs in on a host the old entry lists, the only ones it was ever sent to. */
+async function logsIn(key: PriorKey, target: PinnedSpec, factory: ClientFactory, timeoutMs: number): Promise<boolean> {
+  if (key.apiKey === undefined) {
+    return false;
+  }
+  try {
+    // Never empty: a key is tried only on a system that shares a host with it.
+    const hostnames = target.hostnames.filter((host) => key.hostnames.includes(host));
+    const spec = { ...target, hostnames, username: key.username, apiKey: key.apiKey };
+    const client = await within(factory(spec), timeoutMs, 'Logging in with the old key', (late) => late.close());
+    client.close();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** What the new key is named and which key it replaces, with that key's name as listed. */
+function planKey(
+  rows: unknown,
+  clientName: string,
+  username: string,
+  replaceable: readonly number[],
+  options: EnrollOptions,
+): { name: string; replace?: number; replacing?: string } {
+  const plan = chooseKey(rows, keyName(clientName), username, options.keepKeys, replaceable);
+  const replacing = keyRows(rows).find((row) => row.id === plan.replace)?.name;
+  return replacing === undefined ? plan : { ...plan, replacing };
+}
+
+/** Deletes a created key that failed its login, saying how that went. */
+async function removeFailed(session: PasswordSession, id: number): Promise<string> {
+  return session.remove(id).then(
+    () => 'it was deleted',
+    (failure: unknown) => `deleting it failed too (${messageOf(failure)}); delete key ${id} on the system's API Keys page`,
+  );
+}
+
+/**
+ * A replaced key is kept whatever happens. `init`, the only setup that
+ * replaces one, run again replaces it only where the system was known by its
+ * host id; otherwise it creates a new key and offers this one for deletion,
+ * so the message says which.
+ */
+export function keptReplaced(how: 'host-id' | 'host'): string {
+  return how === 'host-id'
+    ? 'It was kept, since the config records it: run "init" again to replace it once more'
+    : 'It was kept, but the config records no host id for the system, so "init" run again cannot\n' +
+        "  tell it is this install's: it creates a new key and offers this one for deletion";
+}
+
 /**
  * The password path: log in, create (or replace) the user's key, and log in
- * with it. Answers undefined when the user goes back to pasting a key. A key
- * that fails its login is deleted before this returns.
+ * with it. Answers undefined when the user goes back to pasting a key. A
+ * created key that fails its login is deleted before this returns; a replaced
+ * one is kept.
  */
 async function mintKey(
   io: EnrollIo,
   target: PinnedSpec,
   options: EnrollOptions,
   keyEnv: string | undefined,
-): Promise<{ username: string; apiKey: string; created: CreatedKey } | undefined> {
+): Promise<{ username: string; apiKey: string; created: CreatedKey; clientName?: string; hostId?: string } | undefined> {
   const timeoutMs = options.timeoutMs ?? 10_000;
   const secrets: string[] = [];
   const pins = await installPins([target]);
@@ -541,33 +721,53 @@ async function mintKey(
       return undefined;
     }
     const rows = await net(() => open.keys());
-    const plan = chooseKey(rows, keyName(options.localHostname ?? hostname()), username, options.keepKeys);
+    const hostId = await hostIdOf(open, timeoutMs);
+    const factory = pins.wrap(options.clientFactory ?? defaultClientFactory);
+    const replaceable = await replaceableKeys(target, hostId, options, factory, timeoutMs);
+    const clientName = options.clientName ?? (await clientNameFor(io, options));
+    const plan = planKey(rows, clientName, username, [...replaceable.keys()], options);
+    const { replace } = plan;
+    const replaced = replace === undefined ? undefined : replaceable.get(replace);
     io.write(keyNotice(target.name, plan, username, keyEnv));
-    if (!(await io.confirm('  Create the key?', true))) {
+    if (!(await io.confirm(replace === undefined ? '  Create the key?' : '  Replace the key?', true))) {
       return undefined;
     }
     // Before the create, so nothing asked here can strand a key just made.
-    await offerOtherKeys(io, open, target.name, username, otherKeys(rows, plan.name, username, options.keepKeys));
-    const answer = await net(() => (plan.replace === undefined ? open.create(plan.name, username) : open.reset(plan.replace)));
+    const others = otherKeys(rows, username, {
+      ...(replace !== undefined ? { replacing: replace } : {}),
+      ...(options.keepKeys !== undefined ? { keep: options.keepKeys } : {}),
+      inUse: onSystem(options.keysInUse, target, hostId),
+    });
+    await offerOtherKeys(io, open, target.name, username, others);
+    const answer = await net(() =>
+      replace === undefined ? open.create(plan.name, username) : open.reset(replace, plan.name),
+    );
     const { id, key, keyhash } = keyOf(answer, plan.name);
     secrets.push(key);
     const spec: PinnedSpec = { ...target, username, apiKey: key };
     try {
-      const factory = pins.wrap(options.clientFactory ?? defaultClientFactory);
       const client = await within(factory(spec), timeoutMs, 'Logging in with the new key', (late) => late.close());
       client.close();
     } catch (error) {
-      const removal = await open.remove(id).then(
-        () => 'it was deleted',
-        (failure: unknown) => `deleting it failed too (${messageOf(failure)}); delete key ${id} on the system's API Keys page`,
-      );
+      const removal =
+        replaced === undefined ? await removeFailed(open, id) : `its old value no longer works either. ${keptReplaced(replaced)}`;
       throw new EnrollmentFailure(`the new key "${plan.name}" did not log in (${messageOf(error)}), and ${removal}`);
     }
-    io.write(`  ✓ Created API key "${plan.name}" for "${username}" and logged in with it.\n`);
+    io.write(
+      `  ✓ ${replace === undefined ? 'Created' : 'Replaced'} API key "${plan.name}" for "${username}" and logged in with it.\n`,
+    );
     return {
       username,
       apiKey: key,
-      created: { id, name: plan.name, ...(keyhash !== undefined ? { keyhash } : {}), spec },
+      created: {
+        id,
+        name: plan.name,
+        ...(keyhash !== undefined ? { keyhash } : {}),
+        spec,
+        ...(replaced !== undefined ? { replaced } : {}),
+      },
+      ...(options.clientName === undefined ? { clientName } : {}),
+      ...(hostId !== undefined ? { hostId } : {}),
     };
   } catch (error) {
     if (!(error instanceof EnrollmentFailure)) {
@@ -604,17 +804,21 @@ export async function enrollSystem(io: EnrollIo, options: EnrollOptions): Promis
     minted = await mintKey(io, target, options, keyEnv);
   }
   const { username, apiKey } = minted ?? (await askPastedKey(io, options));
+  const apiKeyId = minted?.created.id ?? keyIdOf(apiKey);
   return {
     entry: {
       name,
       ...(hostnames.length === 1 ? { host: hostnames[0] } : { hostnames }),
       username,
       ...(keyEnv === undefined ? { apiKey } : { apiKeyEnv: keyEnv }),
+      ...(apiKeyId !== undefined ? { apiKeyId } : {}),
+      ...(minted?.hostId !== undefined ? { hostId: minted.hostId } : {}),
       ...(target.tlsFingerprint !== undefined ? { tlsFingerprint: target.tlsFingerprint } : {}),
     },
     apiKey,
     unverified: pin.kind === 'unverified',
     ...(minted ? { created: minted.created } : {}),
+    ...(minted?.clientName !== undefined ? { clientName: minted.clientName } : {}),
   };
 }
 
