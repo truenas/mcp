@@ -44,10 +44,14 @@ describe('clientNameProblem', () => {
 });
 
 describe('recordedKeys', () => {
-  it('takes the recorded id over the one the key shows, and skips a system with neither', () => {
+  it('takes the id the key shows over a recorded one, which serves a key that shows none', () => {
     const config = parseConfig(
       JSON.stringify({
-        systems: [A, { ...A, name: 'b', host: 'b.local', apiKeyId: 4 }, { ...A, name: 'c', apiKey: 'pasted' }],
+        systems: [
+          { ...A, apiKeyId: 4 },
+          { ...A, name: 'b', host: 'b.local', apiKey: 'pasted', apiKeyId: 4 },
+          { ...A, name: 'c', apiKey: 'pasted' },
+        ],
       }),
     );
     expect(recordedKeys(config)).toEqual([
@@ -91,15 +95,27 @@ describe('priorInstall', () => {
 });
 
 describe('migrateKeyIds', () => {
-  it('saves the id each key shows where the config has none, in the file and the running config', () => {
-    const raw = { systems: [A, { ...A, name: 'b', apiKeyId: 4 }, { ...A, name: 'c', apiKey: 'pasted' }] };
+  it('saves the id each key shows where the config has none or another, in the file and the running config', () => {
+    const raw = {
+      systems: [
+        A,
+        { ...A, name: 'b', apiKeyId: 4 },
+        { ...A, name: 'c', apiKey: 'pasted', apiKeyId: 5 },
+        { ...A, name: 'd', apiKey: 'pasted' },
+      ],
+    };
     writeFileSync(path, JSON.stringify(raw), { mode: 0o600 });
     const config = parseConfig(readFileSync(path, 'utf8'), path);
     migrateKeyIds(config, path);
     expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({
-      systems: [{ ...A, apiKeyId: 12 }, { ...A, name: 'b', apiKeyId: 4 }, { ...A, name: 'c', apiKey: 'pasted' }],
+      systems: [
+        { ...A, apiKeyId: 12 },
+        { ...A, name: 'b', apiKeyId: 12 },
+        { ...A, name: 'c', apiKey: 'pasted', apiKeyId: 5 },
+        { ...A, name: 'd', apiKey: 'pasted' },
+      ],
     });
-    expect(config.systems.map((system) => system.apiKeyId)).toEqual([12, 4, undefined]);
+    expect(config.systems.map((system) => system.apiKeyId)).toEqual([12, 12, 5, undefined]);
   });
 
   it('reads a key from its variable, and never writes the key', () => {

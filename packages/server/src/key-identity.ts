@@ -34,10 +34,13 @@ export interface RecordedKey {
   apiKeyId: number;
 }
 
-/** The keys a parsed config records, by `apiKeyId` or else from the key itself. */
+/**
+ * The keys a parsed config records: by the id the key itself shows, which a
+ * key pasted in by hand since keeps true, or else by `apiKeyId`.
+ */
 export function recordedKeys(config: ServerConfig): RecordedKey[] {
   return config.systems.flatMap((system) => {
-    const apiKeyId = system.apiKeyId ?? keyIdOf(system.apiKey);
+    const apiKeyId = keyIdOf(system.apiKey) ?? system.apiKeyId;
     return apiKeyId === undefined ? [] : [{ hostnames: system.hostnames, apiKeyId }];
   });
 }
@@ -69,15 +72,16 @@ export function priorInstall(
 }
 
 /**
- * Saves the `apiKeyId` of each system that has none and whose key shows it,
- * so a config written before setup recorded ids is replaced by id on its next
- * setup. Best effort: a config it cannot write is only reported.
+ * Saves the id each system's key shows as its `apiKeyId` where that has none
+ * or another, so a config written before setup recorded ids, or whose key was
+ * pasted in by hand since, is replaced by the right id on its next setup.
+ * Best effort: a config it cannot write is only reported.
  */
 export function migrateKeyIds(config: ServerConfig, path: string): void {
   const ids = new Map<string, number>();
   for (const system of config.systems) {
-    const id = system.apiKeyId === undefined ? keyIdOf(system.apiKey) : undefined;
-    if (id !== undefined) {
+    const id = keyIdOf(system.apiKey);
+    if (id !== undefined && id !== system.apiKeyId) {
       ids.set(system.name, id);
     }
   }

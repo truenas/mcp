@@ -539,15 +539,15 @@ describe('clientName and apiKeyId', () => {
     return path;
   }
 
-  it('records ids only on the named systems that have none, keeping the rest', () => {
+  it('records ids on the named systems, keeping the rest', () => {
     const path = file({
       auditLog: '/tmp/a.jsonl',
-      systems: [system, { ...system, name: 'b', apiKeyId: 2 }, { ...system, name: 'c' }],
+      systems: [system, { ...system, name: 'b', apiKeyId: 2 }, { ...system, name: 'c', apiKeyId: 3 }],
     });
     recordKeyIds(path, new Map([['a', 7], ['b', 9]]));
     expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({
       auditLog: '/tmp/a.jsonl',
-      systems: [{ ...system, apiKeyId: 7 }, { ...system, name: 'b', apiKeyId: 2 }, { ...system, name: 'c' }],
+      systems: [{ ...system, apiKeyId: 7 }, { ...system, name: 'b', apiKeyId: 9 }, { ...system, name: 'c', apiKeyId: 3 }],
     });
     expect(readdirSync(join(path, '..'))).toEqual(['config.json']);
   });

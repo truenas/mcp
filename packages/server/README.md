@@ -176,9 +176,10 @@ with `--config` / `TRUENAS_MCP_CONFIG`):
   otherwise).
 - `apiKeyId` (optional, per system): the id on the system of its key, which
   `init` replaces when it is run again. `init` and `new_nas` write it; when
-  the server starts, it adds the id of each key that shows one and has
-  none, rewriting the file as `new_nas` does, and only notes on stderr a
-  file it cannot write.
+  the server starts, it writes the id each key shows (a TrueNAS key is
+  `<id>-<secret>`) where `apiKeyId` is missing or says another, rewriting
+  the file as `new_nas` does, and only notes on stderr a file it cannot
+  write.
 - `clientName` (optional): what the keys `init` and `new_nas` create are
   named for, `truenas-mcp (<clientName>)`, at most 64 characters. The first
   of them to create a key writes it.

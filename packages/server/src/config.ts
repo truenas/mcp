@@ -455,13 +455,13 @@ export function appendSystemToFile(path: string, entry: { name: string }, client
   });
 }
 
-/** Sets `apiKeyId` on each named system in the config file at `path` that has none. */
+/** Sets `apiKeyId` on each named system in the config file at `path`. */
 export function recordKeyIds(path: string, ids: ReadonlyMap<string, number>): void {
   rewriteFile(path, (raw) => ({
     ...raw,
     systems: raw.systems.map((entry) => {
       const id = ids.get(entry['name'] as string);
-      return id === undefined || entry['apiKeyId'] !== undefined ? entry : { ...entry, apiKeyId: id };
+      return id === undefined ? entry : { ...entry, apiKeyId: id };
     }),
   }));
 }
