@@ -449,14 +449,42 @@ function rewriteFile(path: string, change: (raw: RawConfig, current: ServerConfi
  * client name its key was named for where the file has none yet.
  */
 export function appendSystemToFile(path: string, entry: { name: string }, clientName?: string): void {
+  addSystemsToFile(path, [{ entry }], clientName);
+}
+
+/** A system to add, in its on-disk shape, in place of the entry `replaces` names where it names one. */
+export interface AddedSystem {
+  entry: { name: string };
+  replaces?: string;
+}
+
+/**
+ * Adds systems to the config file at `path` in one rewrite: each in place of
+ * the entry it replaces, or else after the rest. Every other entry and
+ * top-level key is kept as it is on disk, and the client name is added where
+ * the file has none yet.
+ */
+export function addSystemsToFile(path: string, added: readonly AddedSystem[], clientName?: string): void {
   rewriteFile(path, (raw, current) => {
-    if (current.systems.some((system) => system.name === entry.name)) {
-      throw new Error(`${path} already has a system named "${entry.name}"`);
+    const replacing = new Map(added.flatMap((system) => (system.replaces === undefined ? [] : [[system.replaces, system.entry]])));
+    for (const name of replacing.keys()) {
+      if (!current.systems.some((system) => system.name === name)) {
+        throw new Error(`${path} no longer has the system "${name}" to replace`);
+      }
+    }
+    const kept = current.systems.filter((system) => !replacing.has(system.name)).map((system) => system.name);
+    for (const { entry } of added) {
+      if (kept.includes(entry.name)) {
+        throw new Error(`${path} already has a system named "${entry.name}"`);
+      }
     }
     return {
       ...raw,
       ...(clientName !== undefined && current.clientName === undefined ? { clientName } : {}),
-      systems: [...raw.systems, entry],
+      systems: [
+        ...raw.systems.map((entry) => replacing.get(entry['name'] as string) ?? entry),
+        ...added.filter((system) => system.replaces === undefined).map((system) => system.entry),
+      ],
     };
   });
 }

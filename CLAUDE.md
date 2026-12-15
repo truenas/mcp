@@ -47,7 +47,7 @@ scripts/docker-context.mjs  the Docker image's build context: both packages as t
 .claude/review-prompt.md  what the Claude Review check is told to look for, per package
 RELEASING.md              how a commit title becomes a release, and the NPM_TOKEN it waits for
 packages/base/            the core; see its CLAUDE.md
-packages/server/src/      cli, config, init, enrollment and password-session (init's per-system questions and its password path), key-identity (the client name and key ids that tie an install to its keys), new-nas and web-prompt (the runtime tool adding a system, and the loopback page it asks on), run (connect and serve), server (MCP wiring), gate (elicitation), content (file downloads), transfers (files put onto a system from a URL), console (VM serial consoles), pinning and certificate (TLS pins), proxy and socks (the proxy from the environment, and the SOCKS5 client), audit, trace, shutdown
+packages/server/src/      cli, config, init, init-mode and same-system (whether init adds to a config or starts over, and a system the config already has), enrollment and password-session (init's per-system questions and its password path), key-identity (the client name and key ids that tie an install to its keys), new-nas and web-prompt (the runtime tool adding a system, and the loopback page it asks on), run (connect and serve), server (MCP wiring), gate (elicitation), content (file downloads), transfers (files put onto a system from a URL), console (VM serial consoles), pinning and certificate (TLS pins), proxy and socks (the proxy from the environment, and the SOCKS5 client), audit, trace, shutdown
 packages/server/Dockerfile  the image published as ghcr.io/truenas/mcp (RELEASING.md)
 packages/server/tests/    tier 2 (dist.spec.ts, stdio.spec.ts, fixtures/), tier 3 (hosts/), tier 4 (truenas/), tier 5 (claude-truenas/), docker/ (the image), helpers/, release/ (.releaserc.json)
 packages/server/docs/testing-plan.md  the test tiers and the coverage policy
@@ -356,6 +356,16 @@ network use or stdio handling change.
   stderr a file it cannot write, or whose owner or mode the rewrite would
   change. A key the user has that the config does not
   record is listed for deletion, never matched by name.
+- **`init` over an existing config adds to it or starts over** (`init-mode.ts`):
+  it asks, or `--add` and `--replace` (`--force`) say. Starting over is the
+  replacing described above. Adding keeps every entry, key and top-level
+  setting, asks only per-system questions, and writes the file once, at the
+  end, through the same rewrite as `new_nas`, so nothing on disk changes
+  before then. A system the config already has, known as above by `hostId`
+  or else a shared host (`same-system.ts`; a pasted key is used to read the
+  host id), is replaced in place or skipped. Its key is never reset: a key
+  created for it supersedes the recorded one, which is deleted only after
+  the write; a pasted key leaves the old one, which `init` names.
 - **`new_nas` adds a system at runtime** (`new-nas.ts`): whether it is
   read-only, then enrollment's questions, asked on a page served on
   `127.0.0.1` at a random path (`web-prompt.ts`) that the host opens through

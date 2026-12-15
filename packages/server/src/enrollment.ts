@@ -19,9 +19,18 @@ import {
 import { firstValueFrom } from 'rxjs';
 import { askPin, type CertificateReader, type PinStepIo } from '@/certificate';
 import { clientNameProblem, envNameProblem } from '@/config';
-import { CLIENT_NAME_ENV, inContainer, isOnSystem, keyIdOf, type PriorKey, type RecordedKey } from '@/key-identity';
+import {
+  CLIENT_NAME_ENV,
+  inContainer,
+  isOnSystem,
+  keyIdOf,
+  type PriorKey,
+  type PriorSystem,
+  type RecordedKey,
+} from '@/key-identity';
 import { installPins } from '@/pinning';
 import { openPasswordSession, type PasswordSession, type SessionOpener } from '@/password-session';
+import { askSameSystem } from '@/same-system';
 
 export interface AskOptions {
   def?: string;
@@ -74,6 +83,12 @@ export interface CreatedKey {
    * login proved it, which the reset ends, so a later setup cannot find it.
    */
   replaced?: 'host-id' | 'host';
+  /**
+   * The id of the key the entry this one replaces records, which this key
+   * takes the place of: deleted only once the config is written, so a setup
+   * that stops first leaves the config on disk working.
+   */
+  supersedes?: number;
 }
 
 export interface Enrolled {
@@ -85,6 +100,8 @@ export interface Enrolled {
   created?: CreatedKey;
   /** The client name a created key was named for, where the options gave none: the caller saves it. */
   clientName?: string;
+  /** The system in {@link EnrollOptions.existing} the user chose to replace with this entry. */
+  replaces?: PriorSystem;
 }
 
 export interface EnrollOptions {
@@ -119,6 +136,13 @@ export interface EnrollOptions {
    * one system reached by two hosts.
    */
   keepKeys?: readonly KeptKey[];
+  /**
+   * The systems of a config being added to. Setup reaching one asks whether
+   * to replace its entry or skip the system (`same-system.ts`), and replaces
+   * no key in place: a key it creates supersedes the one that entry records.
+   * Takes the place of {@link replaceKeys}.
+   */
+  existing?: readonly PriorSystem[];
   /** Cap on each connection the password path opens, default 10s. */
   timeoutMs?: number;
 }
@@ -592,6 +616,7 @@ function keyNotice(
   plan: { name: string; replace?: number; replacing?: string },
   username: string,
   keyEnv: string | undefined,
+  superseding?: { key: string; entry: string },
 ): string {
   const renamed = plan.replacing === undefined || plan.replacing === plan.name ? '' : ` (renamed "${plan.name}")`;
   const what =
@@ -599,13 +624,18 @@ function keyNotice(
       ? `An API key named "${plan.name}" will be created on "${system}" on your behalf`
       : `The API key "${plan.replacing ?? plan.name}"${renamed} on "${system}", which the config\n` +
         '  records, will be replaced on your behalf, and its current value will stop working';
+  const supersedes =
+    superseding === undefined
+      ? ''
+      : `  It takes the place of "${superseding.key}", the key the entry for "${superseding.entry}" holds,\n` +
+        '  which is deleted once the config is written.\n';
   const kept =
     keyEnv === undefined
       ? 'It is written to\n  the config file; the password is not.\n'
       : `It is shown to\n  you once, to keep as ${keyEnv}; neither it nor the password is written.\n`;
   return (
     `  ${what}. It belongs to "${username}" and carries every permission\n` +
-    `  "${username}" has: anyone holding it can do whatever that user can. ${kept}`
+    `  "${username}" has: anyone holding it can do whatever that user can. ${kept}${supersedes}`
   );
 }
 
@@ -629,12 +659,12 @@ async function hostIdOf(session: PasswordSession, timeoutMs: number): Promise<st
 async function replaceableKeys(
   target: PinnedSpec,
   hostId: string | undefined,
-  options: EnrollOptions,
+  keys: readonly PriorKey[],
   factory: ClientFactory,
   timeoutMs: number,
 ): Promise<Map<number, 'host-id' | 'host'>> {
   const ids = new Map<number, 'host-id' | 'host'>();
-  for (const key of options.replaceKeys ?? []) {
+  for (const key of keys) {
     if (!isOnSystem(key, target.hostnames, hostId)) {
       continue;
     }
@@ -698,6 +728,58 @@ export function keptReplaced(how: 'host-id' | 'host'): string {
         "  tell it is this install's: it creates a new key and offers this one for deletion";
 }
 
+/** Whether setup has asked if the system is one the config being added to has, and the answer. */
+interface SameAnswer {
+  asked: boolean;
+  same?: PriorSystem;
+}
+
+/** Asks {@link askSameSystem} once per system, in add mode only. */
+async function sameAs(
+  io: EnrollIo,
+  target: PinnedSpec,
+  hostId: string | undefined,
+  options: EnrollOptions,
+  answer: SameAnswer,
+): Promise<PriorSystem | undefined> {
+  if (options.existing !== undefined && !answer.asked) {
+    answer.same = await askSameSystem(io, target.name, target.hostnames, hostId, options.existing);
+    answer.asked = true;
+  }
+  return answer.same;
+}
+
+/**
+ * The key to create or replace. In add mode none is replaced in place: a key
+ * the replaced entry records, which would have been, is superseded instead,
+ * under a name of its own while both exist.
+ */
+function planMint(
+  rows: unknown,
+  clientName: string,
+  username: string,
+  replaceable: ReadonlyMap<number, 'host-id' | 'host'>,
+  options: EnrollOptions,
+): { plan: { name: string; replace?: number; replacing?: string }; supersedes?: { id: number; name: string } } {
+  const found = planKey(rows, clientName, username, [...replaceable.keys()], options);
+  if (options.existing === undefined) {
+    return { plan: found };
+  }
+  const { name } = chooseKey(rows, keyName(clientName), username, options.keepKeys);
+  return {
+    plan: { name },
+    ...(found.replace !== undefined ? { supersedes: { id: found.replace, name: found.replacing ?? found.name } } : {}),
+  };
+}
+
+/** The key the replaced entry records, unless another entry the config keeps records it too, as one NAS under two hosts can. */
+function supersedable(same: PriorSystem | undefined, existing: readonly PriorSystem[]): PriorKey[] {
+  const key = same?.key;
+  return key === undefined || existing.some((system) => system !== same && system.key?.apiKeyId === key.apiKeyId)
+    ? []
+    : [key];
+}
+
 /**
  * The password path: log in, create (or replace) the user's key, and log in
  * with it. Answers undefined when the user goes back to pasting a key. A
@@ -709,6 +791,7 @@ async function mintKey(
   target: PinnedSpec,
   options: EnrollOptions,
   keyEnv: string | undefined,
+  sameAnswer: SameAnswer,
 ): Promise<{ username: string; apiKey: string; created: CreatedKey; clientName?: string; hostId?: string } | undefined> {
   const timeoutMs = options.timeoutMs ?? 10_000;
   const secrets: string[] = [];
@@ -722,19 +805,30 @@ async function mintKey(
     }
     const rows = await net(() => open.keys());
     const hostId = await hostIdOf(open, timeoutMs);
+    const same = await sameAs(io, target, hostId, options, sameAnswer);
+    const priorKeys = options.existing === undefined ? (options.replaceKeys ?? []) : supersedable(same, options.existing);
     const factory = pins.wrap(options.clientFactory ?? defaultClientFactory);
-    const replaceable = await replaceableKeys(target, hostId, options, factory, timeoutMs);
+    const replaceable = await replaceableKeys(target, hostId, priorKeys, factory, timeoutMs);
     const clientName = options.clientName ?? (await clientNameFor(io, options));
-    const plan = planKey(rows, clientName, username, [...replaceable.keys()], options);
+    const { plan, supersedes } = planMint(rows, clientName, username, replaceable, options);
     const { replace } = plan;
     const replaced = replace === undefined ? undefined : replaceable.get(replace);
-    io.write(keyNotice(target.name, plan, username, keyEnv));
+    io.write(
+      keyNotice(
+        target.name,
+        plan,
+        username,
+        keyEnv,
+        supersedes === undefined || same === undefined ? undefined : { key: supersedes.name, entry: same.name },
+      ),
+    );
     if (!(await io.confirm(replace === undefined ? '  Create the key?' : '  Replace the key?', true))) {
       return undefined;
     }
     // Before the create, so nothing asked here can strand a key just made.
+    const replacing = replace ?? supersedes?.id;
     const others = otherKeys(rows, username, {
-      ...(replace !== undefined ? { replacing: replace } : {}),
+      ...(replacing !== undefined ? { replacing } : {}),
       ...(options.keepKeys !== undefined ? { keep: options.keepKeys } : {}),
       inUse: onSystem(options.keysInUse, target, hostId),
     });
@@ -765,6 +859,7 @@ async function mintKey(
         ...(keyhash !== undefined ? { keyhash } : {}),
         spec,
         ...(replaced !== undefined ? { replaced } : {}),
+        ...(supersedes !== undefined ? { supersedes: supersedes.id } : {}),
       },
       ...(options.clientName === undefined ? { clientName } : {}),
       ...(hostId !== undefined ? { hostId } : {}),
@@ -797,13 +892,20 @@ export async function enrollSystem(io: EnrollIo, options: EnrollOptions): Promis
     ...(pin.kind === 'pinned' ? { tlsFingerprint: pin.fingerprint } : {}),
   };
   const keyEnv = await askKeyEnv(io, name, options);
+  const answer: SameAnswer = { asked: false };
   let minted: Awaited<ReturnType<typeof mintKey>>;
   if (pin.kind === 'unverified') {
     io.write('  Logging in with a password needs a pinned or trusted certificate, so paste an API key.\n');
   } else if (await choosePasswordPath(io, name)) {
-    minted = await mintKey(io, target, options, keyEnv);
+    minted = await mintKey(io, target, options, keyEnv, answer);
   }
   const { username, apiKey } = minted ?? (await askPastedKey(io, options));
+  let hostId = minted?.hostId;
+  if (minted === undefined && options.existing !== undefined) {
+    // Only where the answer decides something: a pasted key is otherwise first used once the config is written.
+    hostId = await pastedHostId({ ...target, username, apiKey }, options);
+    await sameAs(io, target, hostId, options, answer);
+  }
   const apiKeyId = minted?.created.id ?? keyIdOf(apiKey);
   return {
     entry: {
@@ -812,14 +914,62 @@ export async function enrollSystem(io: EnrollIo, options: EnrollOptions): Promis
       username,
       ...(keyEnv === undefined ? { apiKey } : { apiKeyEnv: keyEnv }),
       ...(apiKeyId !== undefined ? { apiKeyId } : {}),
-      ...(minted?.hostId !== undefined ? { hostId: minted.hostId } : {}),
+      ...(hostId !== undefined ? { hostId } : {}),
       ...(target.tlsFingerprint !== undefined ? { tlsFingerprint: target.tlsFingerprint } : {}),
     },
     apiKey,
     unverified: pin.kind === 'unverified',
     ...(minted ? { created: minted.created } : {}),
     ...(minted?.clientName !== undefined ? { clientName: minted.clientName } : {}),
+    ...(answer.same !== undefined ? { replaces: answer.same } : {}),
   };
+}
+
+/**
+ * The system's host id, read with a pasted key, or undefined where that key
+ * cannot read it: it takes READONLY_ADMIN, the system may be unreachable, or
+ * its certificate unverified, which fails before the key is sent.
+ */
+async function pastedHostId(spec: PinnedSpec, options: EnrollOptions): Promise<string | undefined> {
+  const timeoutMs = options.timeoutMs ?? 10_000;
+  const pins = await installPins([spec]);
+  try {
+    const factory = pins.wrap(options.clientFactory ?? defaultClientFactory);
+    const client = await within(factory(spec), timeoutMs, 'Logging in with the key', (late) => late.close());
+    try {
+      const id = await within(firstValueFrom(client.api.call('system.host_id', [])), timeoutMs, 'Reading the host id');
+      return typeof id === 'string' && id !== '' ? id : undefined;
+    } finally {
+      client.close();
+    }
+  } catch {
+    return undefined;
+  } finally {
+    await pins.restore();
+  }
+}
+
+/** Deletes the key `id` on a system, logging in as `spec`, whose key may be another of the same user's. */
+export async function deleteKey(
+  spec: PinnedSpec,
+  id: number,
+  clientFactory: ClientFactory = defaultClientFactory,
+  timeoutMs = 10_000,
+): Promise<void> {
+  const pins = await installPins([spec]);
+  try {
+    const factory = pins.wrap(clientFactory);
+    const client = await within(factory(spec), timeoutMs, 'Logging in with the key', (late) => late.close());
+    try {
+      await within(firstValueFrom(client.api.call('api_key.delete', [id])), timeoutMs, 'Deleting the key');
+    } finally {
+      client.close();
+    }
+  } catch (error) {
+    throw new Error(redact(messageOf(error), [spec.apiKey]));
+  } finally {
+    await pins.restore();
+  }
 }
 
 /** Deletes a key {@link enrollSystem} created, logging in with that key. */
@@ -828,18 +978,5 @@ export async function deleteCreatedKey(
   clientFactory: ClientFactory = defaultClientFactory,
   timeoutMs = 10_000,
 ): Promise<void> {
-  const pins = await installPins([created.spec]);
-  try {
-    const factory = pins.wrap(clientFactory);
-    const client = await within(factory(created.spec), timeoutMs, 'Logging in with the key', (late) => late.close());
-    try {
-      await within(firstValueFrom(client.api.call('api_key.delete', [created.id])), timeoutMs, 'Deleting the key');
-    } finally {
-      client.close();
-    }
-  } catch (error) {
-    throw new Error(redact(messageOf(error), [created.spec.apiKey]));
-  } finally {
-    await pins.restore();
-  }
+  await deleteKey(created.spec, created.id, clientFactory, timeoutMs);
 }

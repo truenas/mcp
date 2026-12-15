@@ -89,9 +89,34 @@ npx -y @truenas/mcp init
 ```
 
 It writes `~/.config/truenas-mcp/config.json` unless `--config <path>` or
-`TRUENAS_MCP_CONFIG` names another file, and asks before replacing one that
-exists. For a second install beside an existing one, pass `--config` here
-and to the server.
+`TRUENAS_MCP_CONFIG` names another file. For a second install beside an
+existing one, pass `--config` here and to the server.
+
+Where a config is already there, `init` asks what to do with it:
+
+1. **Add to it** (the default): keep its systems, their keys, its
+   `clientName` and the rest of its settings, and set up more systems
+   beside them. `init` asks nothing about read-only mode or the audit log,
+   which the config keeps as they are.
+2. **Start over**: set up every system again, and replace the config once
+   done, as described below.
+
+`--add` and `--replace` (or `--force`) choose without asking, as a script or
+a container may need. A file that is not a config `init` can read is only
+ever replaced, after asking; `--add` refuses it.
+
+When a system being added is one the config already has, `init` says so
+and asks whether to replace that entry with the new one or skip the system
+(the default). It knows the system by its TrueNAS host id, which it reads
+once it has logged in or been given a key, so the same NAS is found whether
+you give its host name or its IP address; where either side has no host id,
+it goes by a host the two entries share. Replacing an entry never resets its
+key in place: the password path creates a new key, and the key the old
+entry holds is deleted only once the config is written, so an `init` that
+stops first leaves the config and every key it records working. A key
+pasted for the new entry leaves the old one on the system, and `init` names
+it so you can delete it once nothing uses it. Either way, the config is
+written once, at the end, and a system skipped creates nothing.
 
 For each system, `init` offers two ways to get the API key it needs:
 
@@ -110,7 +135,7 @@ For each system, `init` offers two ways to get the API key it needs:
    one. The config keeps it as `clientName`, and from then on the host name
    is never read again.
 
-   Running `init` again over the same config replaces the key the config
+   Starting over with `init` on the same config replaces the key the config
    records for the same system, by its id, as long as that key still
    belongs to the user and is named `truenas-mcp (…)`: its old value stops
    working, and it is renamed for the client name if that changed. The
@@ -516,11 +541,16 @@ docker run -it --rm --init --user "$(id -u):$(id -g)" \
   -v ~/.config/truenas-mcp:/config ghcr.io/truenas/mcp:latest init
 ```
 
+**To add a system to that config later,** run the same command with
+`--add` after `init`. It keeps every system the config has and their
+keys, and sets up only the new one; without `--add` it asks whether to
+add or start over.
+
 **`new_nas` works only with `--network host`, on Linux.** Its page listens
 on `127.0.0.1` in the container and answers only that address, so your
 browser cannot reach it through a published port. Host networking shares the
 machine's loopback with the container; Docker Desktop on macOS and Windows
-does not, so there, add systems with `init` or by hand.
+does not, so there, add systems with `init --add` or by hand.
 
 **The server stops when its host closes stdin**, as hosts built on the MCP
 SDK do first when they stop a server (then SIGTERM after two seconds, and

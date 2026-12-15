@@ -112,6 +112,13 @@ describe('cli', () => {
     expect(stdout).toContain('Input ended before setup finished — aborting.');
   }, 30_000);
 
+  it('refuses init with both --add and --replace, before asking anything', async () => {
+    const { code, stdout, stderr } = await cli(['init', '--add', '--force', '--config', join(dir, 'config.json')]);
+    expect(code).toBe(1);
+    expect(stderr).toContain('init takes --add or --replace, not both');
+    expect(stdout).toBe('');
+  }, 30_000);
+
   it('serve fails at startup on an unusable --trace path, before connecting', async () => {
     const configPath = join(dir, 'config.json');
     writeFileSync(

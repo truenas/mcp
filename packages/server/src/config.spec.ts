@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { Role } from '@truenas/mcp-base';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  addSystemsToFile,
   appendSystemToFile,
   configRoleMapper,
   defaultConfigPath,
@@ -500,6 +501,50 @@ describe('appendSystemToFile', () => {
     }
     expect(readdirSync(dir)).toEqual(['config.json']);
     expect(systemsInFile(path).names).toEqual(['a']);
+  });
+});
+
+describe('addSystemsToFile', () => {
+  let dir: string;
+  const c = { name: 'c', host: 'c.local', username: 'admin', apiKey: 'k3' };
+
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  function file(content: unknown): string {
+    dir = mkdtempSync(join(tmpdir(), 'tnmcp-add-'));
+    const path = join(dir, 'config.json');
+    writeFileSync(path, JSON.stringify(content));
+    return path;
+  }
+
+  it('puts each system in place of the one it replaces, adds the rest after, and keeps the others', () => {
+    const b = { name: 'b', host: 'b.local', username: 'admin', apiKey: 'k2' };
+    const path = file({ systems: [system, b], tools: ['system_info'] });
+    const again = { name: 'a2', host: '10.0.0.5', username: 'admin', apiKey: 'k4' };
+    addSystemsToFile(path, [{ entry: c }, { entry: again, replaces: 'a' }], 'laptop');
+    expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({
+      clientName: 'laptop',
+      systems: [again, b, c],
+      tools: ['system_info'],
+    });
+  });
+
+  it('lets a system take the name of the one it replaces', () => {
+    const path = file({ systems: [system] });
+    addSystemsToFile(path, [{ entry: { ...c, name: 'a' }, replaces: 'a' }]);
+    expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({ systems: [{ ...c, name: 'a' }] });
+  });
+
+  it.each([
+    ['a system the file no longer has', [{ entry: c, replaces: 'gone' }], /no longer has the system "gone" to replace/],
+    ['a name a system it keeps has', [{ entry: { ...c, name: 'a' } }], /already has a system named "a"/],
+  ])('refuses to replace %s, leaving the file as it was', (_case, added, message) => {
+    const path = file({ systems: [system] });
+    const before = readFileSync(path, 'utf8');
+    expect(() => addSystemsToFile(path, added)).toThrow(message);
+    expect(readFileSync(path, 'utf8')).toBe(before);
   });
 });
 

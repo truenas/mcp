@@ -89,11 +89,16 @@ describe('priorInstall', () => {
         ],
       }),
     );
+    const a = { hostnames: ['a.local'], apiKeyId: 12, username: 'admin', apiKey: '12-SECRET' };
+    const b = { hostnames: ['b.local'], apiKeyId: 5, username: 'admin', apiKey: '5-FROMENV' };
     expect(priorInstall(path, { B_KEY: '5-FROMENV' })).toEqual({
       clientName: 'docker-a',
-      keys: [
-        { hostnames: ['a.local'], apiKeyId: 12, username: 'admin', apiKey: '12-SECRET' },
-        { hostnames: ['b.local'], apiKeyId: 5, username: 'admin', apiKey: '5-FROMENV' },
+      keys: [a, b],
+      // Each system, with the key it records where it records one.
+      systems: [
+        { name: 'a', hostnames: ['a.local'], key: a },
+        { name: 'b', hostnames: ['b.local'], apiKeyEnv: 'B_KEY', key: b },
+        { name: 'c', hostnames: ['c.local'], apiKeyEnv: 'C_KEY' },
       ],
     });
   });
@@ -105,7 +110,7 @@ describe('priorInstall', () => {
     if (content !== undefined) {
       writeFileSync(path, content);
     }
-    expect(priorInstall(path, {})).toEqual({ keys: [] });
+    expect(priorInstall(path, {})).toEqual({ keys: [], systems: [] });
   });
 });
 
