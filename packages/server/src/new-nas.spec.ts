@@ -533,7 +533,7 @@ describe('new_nas', () => {
     expect(onDisk()).toEqual(EXISTING);
   });
 
-  describe('in a container', () => {
+  describe('in a container or out of one', () => {
     const NETWORK_HOST = 'can be reached only where the container runs with --network host on Linux';
     const INIT = 'add systems with "init" in a terminal: "docker run -it … init"';
 
