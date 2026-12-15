@@ -55,7 +55,11 @@ export function recordedKeys(config: ServerConfig): RecordedKey[] {
  * host id where both sides know it, so another host for the same system still
  * matches, else by a host they share.
  */
-export function isOnSystem(key: RecordedKey, hostnames: readonly string[], hostId: string | undefined): boolean {
+export function isOnSystem(
+  key: RecordedKey | PriorSystem,
+  hostnames: readonly string[],
+  hostId: string | undefined,
+): boolean {
   return key.hostId !== undefined && hostId !== undefined
     ? key.hostId === hostId
     : key.hostnames.some((host) => hostnames.includes(host));
@@ -68,35 +72,56 @@ export interface PriorKey extends RecordedKey {
   apiKey?: string;
 }
 
+/** A system the config `init` adds to has, and the key it records, where it records one. */
+export interface PriorSystem {
+  name: string;
+  hostnames: readonly string[];
+  hostId?: string;
+  /** The variable the entry reads its key from, where it names one. */
+  apiKeyEnv?: string;
+  key?: PriorKey;
+}
+
+/** What `init` reads from the config at its path, where one is there to read. */
+export interface PriorInstall {
+  clientName?: string;
+  keys: PriorKey[];
+  systems: PriorSystem[];
+}
+
 /**
- * The client name and recorded keys of the config `init` is about to replace,
- * or none where there is no readable one. A key the config only names a
- * variable for counts where this process has the variable.
+ * The client name, systems and recorded keys of the config at `path`, or none
+ * where there is no readable one. A key the config only names a variable for
+ * counts where this process has the variable.
  */
-export function priorInstall(
-  path: string,
-  env: Record<string, string | undefined> = process.env,
-): { clientName?: string; keys: PriorKey[] } {
+export function priorInstall(path: string, env: Record<string, string | undefined> = process.env): PriorInstall {
   let config: ServerConfig;
   try {
     config = parseConfig(readFileSync(path, 'utf8'), path, false);
   } catch {
-    return { keys: [] };
+    return { keys: [], systems: [] };
   }
-  for (const system of config.systems) {
+  const systems = config.systems.map((system): PriorSystem => {
     if (system.apiKeyEnv !== undefined) {
       system.apiKey = env[system.apiKeyEnv] ?? '';
     }
-  }
+    const [key] = recordedKeys({ systems: [system] }).map((recorded) => ({
+      ...recorded,
+      username: system.username,
+      ...(system.apiKey !== '' ? { apiKey: system.apiKey } : {}),
+    }));
+    return {
+      name: system.name,
+      hostnames: system.hostnames,
+      ...(system.hostId !== undefined ? { hostId: system.hostId } : {}),
+      ...(system.apiKeyEnv !== undefined ? { apiKeyEnv: system.apiKeyEnv } : {}),
+      ...(key !== undefined ? { key } : {}),
+    };
+  });
   return {
     ...(config.clientName !== undefined ? { clientName: config.clientName } : {}),
-    keys: config.systems.flatMap((system) =>
-      recordedKeys({ systems: [system] }).map((key) => ({
-        ...key,
-        username: system.username,
-        ...(system.apiKey !== '' ? { apiKey: system.apiKey } : {}),
-      })),
-    ),
+    keys: systems.flatMap((system) => (system.key === undefined ? [] : [system.key])),
+    systems,
   };
 }
 

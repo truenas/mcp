@@ -71,6 +71,9 @@ directory there, and run it as the user who owns that directory.
      -v ~/.config/truenas-mcp:/config ghcr.io/truenas/mcp:latest init
    ```
 
+   To add a system later, run it again with `init --add`, which keeps the
+   systems the config has and their keys.
+
 2. Point your MCP host at `docker`. For Claude Desktop, with your own home
    directory, and the numbers `id -u` and `id -g` print, since a host runs
    no shell to work them out:

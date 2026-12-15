@@ -20,7 +20,9 @@ Usage:
 
 Options:
   -c, --config <path>  Config file (default: $TRUENAS_MCP_CONFIG, then ${defaultConfigPath()})
-      --force          init: overwrite an existing config file without asking
+      --add            init: add systems to an existing config file without asking
+      --replace        init: start over, replacing an existing config file, without asking
+                       (--force is the same)
       --trace <path>   Append every MCP JSON-RPC frame (both directions) to a
                        JSONL file (also via $TRUENAS_MCP_TRACE)
   -h, --help           Show this help
@@ -36,6 +38,8 @@ async function main(): Promise<void> {
     allowPositionals: true,
     options: {
       config: { type: 'string', short: 'c' },
+      add: { type: 'boolean' },
+      replace: { type: 'boolean' },
       force: { type: 'boolean' },
       trace: { type: 'string' },
       help: { type: 'boolean', short: 'h' },
@@ -57,12 +61,16 @@ async function main(): Promise<void> {
 
   const configPath = resolveConfigPath(values.config);
   if (command === 'init') {
+    const replace = values.replace === true || values.force === true;
+    if (values.add === true && replace) {
+      throw new Error('init takes --add or --replace, not both');
+    }
     // init's connections go through the SOCKS proxy the server would take.
     const socks = await installSocksProxy();
     if (socks !== undefined) {
       console.error(socksNote(socks.proxy));
     }
-    const ok = await runInit({ path: configPath, force: values.force });
+    const ok = await runInit({ path: configPath, force: replace, add: values.add === true });
     // Exit explicitly: an abandoned connect's retrying sockets would keep the
     // event loop alive. Flush stdout first, since process.exit can drop pipe writes.
     await new Promise((resolve) => process.stdout.write('', () => resolve(undefined)));

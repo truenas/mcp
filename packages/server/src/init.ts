@@ -12,6 +12,7 @@ import {
   constants,
   existsSync,
   mkdirSync,
+  realpathSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
@@ -20,7 +21,7 @@ import { createInterface } from 'node:readline/promises';
 import { Writable } from 'node:stream';
 import { SystemRegistry, connectSystems, defaultClientFactory, type ClientFactory } from '@truenas/mcp-base';
 import type { CertificateReader } from '@/certificate';
-import { expandTilde, parseConfig } from '@/config';
+import { addSystemsToFile, expandTilde, parseConfig } from '@/config';
 import {
   deleteCreatedKey,
   enrollSystem,
@@ -31,9 +32,11 @@ import {
   type Enrolled,
   type SystemEntry,
 } from '@/enrollment';
+import { chooseMode, retireReplaced } from '@/init-mode';
 import { inContainer, priorInstall } from '@/key-identity';
 import type { SessionOpener } from '@/password-session';
 import { installPins } from '@/pinning';
+import { SkippedSystemError } from '@/same-system';
 
 /** Interactive input (stdin) ended before the questions were answered. */
 export class InputEndedError extends Error {
@@ -45,8 +48,10 @@ export class InputEndedError extends Error {
 export interface InitOptions {
   /** Where to write the config file. */
   path: string;
-  /** Overwrite an existing file without asking. */
+  /** Start over without asking, replacing an existing config once done. */
   force?: boolean;
+  /** Add to an existing config without asking; fails where it cannot be read. */
+  add?: boolean;
   /** Injectable I/O for tests; defaults to stdin/stdout. */
   input?: NodeJS.ReadableStream;
   output?: NodeJS.WritableStream;
@@ -174,12 +179,11 @@ export async function runInit(options: InitOptions): Promise<boolean> {
   const created: CreatedKey[] = [];
   let written = false;
   try {
-    if (existsSync(options.path) && options.force !== true) {
-      if (!(await confirm(`${options.path} already exists — overwrite it?`, false))) {
-        write('Aborted — the existing config was left untouched.\n');
-        return false;
-      }
+    const mode = await chooseMode(options.path, options, { write, ask, confirm });
+    if (mode === undefined) {
+      return false;
     }
+    const adding = mode === 'add';
     // Fail on an unwritable destination before the API key is typed in.
     try {
       mkdirSync(dirname(options.path), { recursive: true });
@@ -188,43 +192,66 @@ export async function runInit(options: InitOptions): Promise<boolean> {
         return false;
       }
       accessSync(existsSync(options.path) ? options.path : dirname(options.path), constants.W_OK);
+      if (adding) {
+        // An added config is written beside the file and renamed over it.
+        accessSync(dirname(realpathSync(options.path)), constants.W_OK);
+      }
     } catch (error) {
       write(`Cannot write ${options.path}: ${error instanceof Error ? error.message : String(error)}\n`);
       return false;
     }
-    write(`Creating ${options.path}\n\n`);
-    // The keys the file being replaced records are replaced by id, under its client name.
+    write(adding ? `Adding to ${options.path}\n\n` : `Creating ${options.path}\n\n`);
+    // Starting over, the keys the file being replaced records are replaced by
+    // id; adding, they are kept but for an entry the user replaces. Either
+    // way, under the file's client name.
     const prior = priorInstall(options.path);
     let clientName = prior.clientName;
+    // The systems an added config keeps, less those this run replaces.
+    const existing = adding ? [...prior.systems] : [];
 
     // Each with its key, held here whether or not its entry holds it.
     const systems: Enrolled[] = [];
     const entries: SystemEntry[] = [];
     // Systems with neither a trusted certificate, a pin nor allowSelfSigned.
     const unverified: string[] = [];
+    const taken = (name: string): boolean =>
+      entries.some((entry) => entry.name === name) || existing.some((system) => system.name === name);
     do {
-      write(entries.length === 0 ? 'First TrueNAS system:\n' : `System ${entries.length + 1}:\n`);
-      const enrolled = await enrollSystem(
-        { write, ask, confirm },
-        {
-          taken: (name) => entries.some((entry) => entry.name === name),
-          keyEnvTaken: (name) => entries.some((entry) => entry.apiKeyEnv === name),
-          ...(entries.length === 0 ? { defaultName: 'truenas' } : {}),
-          defaultUsername: 'truenas_admin',
-          readCertificate: options.readCertificate,
-          clientFactory: options.clientFactory,
-          openSession: options.openSession,
-          ...(clientName !== undefined ? { clientName } : {}),
-          localHostname: options.localHostname,
-          inContainer: options.inContainer,
-          replaceKeys: prior.keys,
-          keepKeys: created,
-          timeoutMs: options.verifyTimeoutMs,
-        },
-      );
+      write(adding ? 'System to add:\n' : entries.length === 0 ? 'First TrueNAS system:\n' : `System ${entries.length + 1}:\n`);
+      let enrolled: Enrolled;
+      try {
+        enrolled = await enrollSystem(
+          { write, ask, confirm },
+          {
+            taken,
+            keyEnvTaken: (name) =>
+              entries.some((entry) => entry.apiKeyEnv === name) || existing.some((system) => system.apiKeyEnv === name),
+            ...(entries.length === 0 && !taken('truenas') ? { defaultName: 'truenas' } : {}),
+            defaultUsername: 'truenas_admin',
+            readCertificate: options.readCertificate,
+            clientFactory: options.clientFactory,
+            openSession: options.openSession,
+            ...(clientName !== undefined ? { clientName } : {}),
+            localHostname: options.localHostname,
+            inContainer: options.inContainer,
+            ...(adding ? { existing, keysInUse: prior.keys } : { replaceKeys: prior.keys }),
+            keepKeys: created,
+            timeoutMs: options.verifyTimeoutMs,
+          },
+        );
+      } catch (error) {
+        if (!(error instanceof SkippedSystemError)) {
+          throw error;
+        }
+        write(`  ${error.message}.\n`);
+        continue;
+      }
       systems.push(enrolled);
       entries.push(enrolled.entry);
       clientName ??= enrolled.clientName;
+      if (enrolled.replaces !== undefined) {
+        existing.splice(existing.indexOf(enrolled.replaces), 1);
+      }
       if (enrolled.unverified) {
         if (await confirmSelfSigned(enrolled.entry.name, { write, confirm })) {
           enrolled.entry.allowSelfSigned = true;
@@ -237,22 +264,12 @@ export async function runInit(options: InitOptions): Promise<boolean> {
       }
     } while (await confirm('Add another system?', false));
 
-    write('\nRead-only mode offers only the tools that change nothing on any system.\n');
-    const readOnly = await confirm('Read-only mode?', false);
-
-    const auditLog = await ask(
-      'JSONL audit log path (a file, e.g. ~/.local/state/truenas-mcp/audit.jsonl; empty = audit to stderr)',
-      {
-        required: false,
-        validate: (value) => {
-          const expanded = expandTilde(value);
-          if (existsSync(expanded) && statSync(expanded).isDirectory()) {
-            return `${value} is a directory — enter a path for the JSONL file itself`;
-          }
-          return undefined;
-        },
-      },
-    );
+    if (adding && entries.length === 0) {
+      write(`\nNothing to add — ${options.path} was left as it was.\n`);
+      return true;
+    }
+    // An added config keeps its own read-only mode and audit log.
+    const { readOnly, auditLog } = adding ? { readOnly: false, auditLog: '' } : await askWhole(write, ask, confirm);
 
     const text = `${JSON.stringify(
       {
@@ -273,12 +290,30 @@ export async function runInit(options: InitOptions): Promise<boolean> {
       systems: parsed.systems.map((system) => ({ ...system, apiKey: keys.get(system.name) ?? system.apiKey })),
     };
 
-    mkdirSync(dirname(options.path), { recursive: true });
-    writeFileSync(options.path, text, { mode: 0o600 });
-    written = true;
-    if (process.platform !== 'win32') {
-      // writeFileSync's mode only applies on creation; enforce it on overwrite too.
-      chmodSync(options.path, 0o600);
+    if (adding) {
+      try {
+        // Read again and renamed over, so the systems it has, and any new_nas added meanwhile, are kept.
+        addSystemsToFile(
+          options.path,
+          systems.map((enrolled) => ({
+            entry: enrolled.entry,
+            ...(enrolled.replaces !== undefined ? { replaces: enrolled.replaces.name } : {}),
+          })),
+          clientName,
+        );
+      } catch (error) {
+        write(`\n✗ Could not add to ${options.path}: ${error instanceof Error ? error.message : String(error)}\n`);
+        return false;
+      }
+      written = true;
+    } else {
+      mkdirSync(dirname(options.path), { recursive: true });
+      writeFileSync(options.path, text, { mode: 0o600 });
+      written = true;
+      if (process.platform !== 'win32') {
+        // writeFileSync's mode only applies on creation; enforce it on overwrite too.
+        chmodSync(options.path, 0o600);
+      }
     }
     const keyEnvs = entries.flatMap((entry) => (entry.apiKeyEnv === undefined ? [] : [entry.apiKeyEnv]));
     write(
@@ -286,6 +321,8 @@ export async function runInit(options: InitOptions): Promise<boolean> {
         ? `\nWrote ${options.path} (mode 600)\n`
         : `\nWrote ${options.path} (mode 600 — it contains API keys)\n`,
     );
+    // Only now, with the config that records them gone, may the keys replaced entries held go.
+    await retireReplaced(systems, write, options);
     if (keyEnvs.length > 0) {
       // Only now, with the config written, is a created key no longer deleted on failure.
       write(systems.map((enrolled) => keyEnvNotice(enrolled)).join(''));
@@ -315,7 +352,7 @@ export async function runInit(options: InitOptions): Promise<boolean> {
       }
     }
 
-    if (await confirm('Verify connectivity to the configured system(s) now?', true)) {
+    if (await confirm(`Verify connectivity to the ${adding ? 'added' : 'configured'} system(s) now?`, true)) {
       const timeoutMs = options.verifyTimeoutMs ?? 10_000;
       const registry = new SystemRegistry();
       const pins = await installPins(config.systems);
@@ -391,6 +428,30 @@ export async function runInit(options: InitOptions): Promise<boolean> {
       await deleteCreated(created, write, options);
     }
   }
+}
+
+/** The questions about the whole config, asked only when starting over. */
+async function askWhole(
+  write: (text: string) => void,
+  ask: (question: string, options?: AskOptions) => Promise<string>,
+  confirm: (question: string, def: boolean) => Promise<boolean>,
+): Promise<{ readOnly: boolean; auditLog: string }> {
+  write('\nRead-only mode offers only the tools that change nothing on any system.\n');
+  const readOnly = await confirm('Read-only mode?', false);
+  const auditLog = await ask(
+    'JSONL audit log path (a file, e.g. ~/.local/state/truenas-mcp/audit.jsonl; empty = audit to stderr)',
+    {
+      required: false,
+      validate: (value) => {
+        const expanded = expandTilde(value);
+        if (existsSync(expanded) && statSync(expanded).isDirectory()) {
+          return `${value} is a directory — enter a path for the JSONL file itself`;
+        }
+        return undefined;
+      },
+    },
+  );
+  return { readOnly, auditLog };
 }
 
 /** Asks whether a system nothing verifies may present any certificate. */
