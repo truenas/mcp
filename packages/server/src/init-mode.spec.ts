@@ -132,14 +132,50 @@ describe('init over an existing config', () => {
     expect(statSync(path).mode & 0o777).toBe(0o600);
   });
 
-  it('starts over when told to, as it always did', async () => {
-    earlier();
-    const { ok } = await run(['2', 'nas-b', 'b.local', '', '2', '', 'k', 'n', '', '', 'n']);
+  // Starting over: one system by a pasted key, no more systems, read-only and audit log as default.
+  const START_OVER = ['nas-b', 'b.local', '', '2', '', 'k', 'n', '', ''];
+  const NAS_B = { name: 'nas-b', host: 'b.local', username: 'truenas_admin', apiKey: 'k' };
+
+  it('starts over when told to, keeping the settings it does not ask about by default', async () => {
+    earlier({ ...EARLIER, requireElicitation: false });
+    const { ok, transcript } = await run(['2', ...START_OVER, '', 'n']);
     expect(ok).toBe(true);
+    expect(transcript).toContain(
+      'The config being replaced also sets:\n  "requireElicitation": false\n  "tools": ["system_info"]\n',
+    );
     expect(written()).toEqual({
       clientName: 'docker-a',
-      systems: [{ name: 'nas-b', host: 'b.local', username: 'truenas_admin', apiKey: 'k' }],
+      systems: [NAS_B],
+      tools: ['system_info'],
+      requireElicitation: false,
     });
+  });
+
+  it('drops those settings when told to, saying what the new config does instead', async () => {
+    earlier({ ...EARLIER, requireElicitation: false });
+    const { ok, transcript } = await run(['2', ...START_OVER, 'n', 'n']);
+    expect(ok).toBe(true);
+    expect(transcript).toContain(
+      'The new config leaves them out: mutating calls need form elicitation, and every tool is offered.',
+    );
+    expect(written()).toEqual({ clientName: 'docker-a', systems: [NAS_B] });
+  });
+
+  it('asks the same with --replace', async () => {
+    earlier({ systems: EARLIER.systems, requireElicitation: false });
+    const { ok, transcript } = await run([...START_OVER, '', 'n'], { force: true });
+    expect(ok).toBe(true);
+    expect(transcript).toContain('The config being replaced also sets:\n  "requireElicitation": false\n');
+    expect(transcript).not.toContain('"tools"');
+    expect(written()).toEqual({ systems: [NAS_B], requireElicitation: false });
+  });
+
+  it('asks nothing more where the config being replaced sets neither', async () => {
+    earlier({ systems: EARLIER.systems });
+    const { ok, transcript } = await run(['2', ...START_OVER, 'n']);
+    expect(ok).toBe(true);
+    expect(transcript).not.toContain('also sets');
+    expect(written()).toEqual({ systems: [NAS_B] });
   });
 
   it('leaves the config as it is when told to stop', async () => {

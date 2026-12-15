@@ -1,13 +1,13 @@
 /**
- * Whether `init` starts a config over or adds to the one at its path, and,
- * once an added config is written, what becomes of the keys the entries it
- * replaced held. A config is only ever changed by that one write, so `init`
+ * Whether `init` starts a config over or adds to the one at its path, which
+ * of its settings starting over carries, and, once an added config is
+ * written, what becomes of the keys the entries it replaced held. A config is only ever changed by that one write, so `init`
  * stopping before it leaves the file and every key it records working.
  */
 
 import { existsSync, readFileSync } from 'node:fs';
 import type { ClientFactory } from '@truenas/mcp-base';
-import { parseConfig } from '@/config';
+import { parseConfig, type ServerConfig } from '@/config';
 import { deleteKey, type AskOptions, type Enrolled } from '@/enrollment';
 import { recordedKeys } from '@/key-identity';
 
@@ -74,6 +74,48 @@ export async function chooseMode(
     return undefined;
   }
   return choice === '1' ? 'add' : 'replace';
+}
+
+/** The top-level settings starting over asks nothing about, and so carries over unless told not to. */
+export type CarriedSettings = Pick<ServerConfig, 'requireElicitation' | 'tools'>;
+
+/** What leaving each setting out means for the new config. */
+const WITHOUT: Record<keyof CarriedSettings, string> = {
+  requireElicitation: 'mutating calls need form elicitation',
+  tools: 'every tool is offered',
+};
+
+/** The carried settings the config at `path` sets; none where it cannot be read. */
+export function carriedSettings(path: string): CarriedSettings {
+  try {
+    const { requireElicitation, tools } = parseConfig(readFileSync(path, 'utf8'), path, false);
+    return {
+      ...(requireElicitation !== undefined ? { requireElicitation } : {}),
+      ...(tools !== undefined ? { tools } : {}),
+    };
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Names each setting the config being replaced sets that starting over does
+ * not ask about, with its value, and asks whether the new config keeps them;
+ * the settings it keeps.
+ */
+export async function keepSettings(settings: CarriedSettings, io: Omit<ModeIo, 'ask'>): Promise<CarriedSettings> {
+  const keys = (Object.keys(WITHOUT) as (keyof CarriedSettings)[]).filter((key) => settings[key] !== undefined);
+  if (keys.length === 0) {
+    return {};
+  }
+  io.write(
+    `\nThe config being replaced also sets:\n${keys.map((key) => `  "${key}": ${JSON.stringify(settings[key])}\n`).join('')}`,
+  );
+  if (await io.confirm(keys.length === 1 ? 'Keep it in the new config?' : 'Keep them in the new config?', true)) {
+    return settings;
+  }
+  io.write(`  The new config leaves ${keys.length === 1 ? 'it' : 'them'} out: ${keys.map((key) => WITHOUT[key]).join(', and ')}.\n`);
+  return {};
 }
 
 /** The key ids the config at `path` records, or undefined where it cannot be read. */
