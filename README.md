@@ -19,8 +19,10 @@ The server is one consumer of the base; the TrueNAS Connect UI is another.
 
 ## Installation
 
-You need Node.js 22 or later. The server is published to npm as
-`@truenas/mcp`, and `npx` runs it without a separate install.
+The server is published to npm as `@truenas/mcp`, which needs Node.js 22 or
+later, and as a Docker image, `ghcr.io/truenas/mcp`, which needs only Docker
+([below](#with-docker)). With Node.js, `npx` runs it without a separate
+install.
 
 1. Create the config file, which names your TrueNAS systems and holds their
    API keys:
@@ -53,6 +55,50 @@ You need Node.js 22 or later. The server is published to npm as
 
 To run the server from a checkout of this repository instead, see
 [Development](#development).
+
+### With Docker
+
+Without Node.js, or to keep the server in a container, run the image
+instead. It reads its config from `/config`, so mount the config's
+directory there, and run it as the user who owns that directory.
+
+1. Create the config file with `init`, which asks its questions in a
+   terminal and so needs `-it`:
+
+   ```bash
+   mkdir -p ~/.config/truenas-mcp   # else Docker creates it, owned by root
+   docker run -it --rm --init --user "$(id -u):$(id -g)" \
+     -v ~/.config/truenas-mcp:/config ghcr.io/truenas/mcp:latest init
+   ```
+
+2. Point your MCP host at `docker`. For Claude Desktop, with your own home
+   directory, and the numbers `id -u` and `id -g` print, since a host runs
+   no shell to work them out:
+
+   ```json
+   {
+     "mcpServers": {
+       "truenas": {
+         "command": "docker",
+         "args": [
+           "run", "-i", "--rm", "--init",
+           "--user", "501:20",
+           "-v", "/Users/me/.config/truenas-mcp:/config",
+           "ghcr.io/truenas/mcp:latest"
+         ]
+       }
+     }
+   }
+   ```
+
+   Serve with `-i` and never `-t`: the server speaks MCP over stdin and
+   stdout, which a TTY would corrupt.
+
+The server README's [Docker](packages/server/README.md#docker) section has
+the rest: what each flag is for, passing keys with `-e`, mounting
+directories for the audit log and the trace, and what does not work in a
+container (`.local` names, and `new_nas` outside `--network host` on
+Linux).
 
 ## Development
 
