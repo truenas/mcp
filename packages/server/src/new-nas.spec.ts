@@ -119,6 +119,7 @@ async function setup(options: Setup = {}) {
     readCertificate: presented(true),
     openSession: open,
     localHostname: 'laptop',
+    inContainer: false,
     timeoutMs: 200,
     audit: { record: (event) => void audit.push(event) },
     // Up until the walk below has seen the finished page.
@@ -209,10 +210,13 @@ describe('new_nas', () => {
     expect(registry.names()).toEqual(['old', 'nas2']);
     expect(registry.get('nas2').client).toBeDefined();
     expect(config.systems.map((system) => system.name)).toEqual(['old', 'nas2']);
+    // With the key's id, and the client name the file had none of.
     expect(onDisk()).toEqual({
       ...EXISTING,
-      systems: [...EXISTING.systems, { name: 'nas2', host: 'nas2.local', username: 'bob', apiKey: NEW_KEY }],
+      clientName: 'laptop',
+      systems: [...EXISTING.systems, { name: 'nas2', host: 'nas2.local', username: 'bob', apiKey: NEW_KEY, apiKeyId: 7 }],
     });
+    expect(config.clientName).toBe('laptop');
     if (process.platform !== 'win32') {
       expect(statSync(path).mode & 0o777).toBe(0o600);
     }
@@ -288,6 +292,33 @@ describe('new_nas', () => {
     expect(session.create).toHaveBeenCalledWith(KEY_NAME, 'bob');
   });
 
+  it("names the key for the config's client name, and never offers another system's key for deletion", async () => {
+    writeFileSync(
+      path,
+      JSON.stringify({
+        ...EXISTING,
+        clientName: 'docker-a',
+        systems: [...EXISTING.systems, { name: 'same', host: 'nas2.local', username: 'bob', apiKey: '4-SAME' }],
+      }),
+    );
+    const { callTool, session } = await setup({
+      answers: [...LOGIN, CREATE, [/Delete "truenas-mcp \(gone\)"\?/, 'no']],
+      beforeWalk: () =>
+        session.keys.mockResolvedValue([
+          { id: 4, name: 'truenas-mcp (docker-a)', username: 'bob' },
+          { id: 5, name: 'truenas-mcp (gone)', username: 'bob' },
+        ]),
+    });
+    const { result, page } = await callTool();
+    expect(result.isError).toBeUndefined();
+    // The other system's key is neither replaced nor offered.
+    expect(session.reset).not.toHaveBeenCalled();
+    expect(session.create).toHaveBeenCalledWith('truenas-mcp (docker-a) #2', 'bob');
+    expect(page?.html).toContain('(id 4): in use by this config, kept');
+    expect(session.remove).not.toHaveBeenCalled();
+    expect(onDisk()).toMatchObject({ clientName: 'docker-a' });
+  });
+
   it('adds a system read-only when the user asks, saving and enforcing it', async () => {
     const { callTool, config } = await setup({
       answers: [[/Make this system read-only\?/, 'yes'], ...LOGIN.slice(1), CREATE],
@@ -298,7 +329,9 @@ describe('new_nas', () => {
     expect(result.isError).toBeUndefined();
     expect(text).toContain('It is read-only: every tool that would change it is refused.');
     expect(text).not.toContain('"readOnly": true on its entry');
-    expect(onDisk().systems[1]).toEqual({ name: 'nas2', host: 'nas2.local', username: 'bob', apiKey: NEW_KEY, readOnly: true });
+    expect(onDisk().systems[1]).toEqual({
+      name: 'nas2', host: 'nas2.local', username: 'bob', apiKey: NEW_KEY, apiKeyId: 7, readOnly: true,
+    });
     expect(config.systems[1]).toMatchObject({ name: 'nas2', readOnly: true });
     expect(await mapper.roleFor('nas2')).toBe(Role.ReadOnly);
     expect(parseConfig(readFileSync(path, 'utf8'), path).systems[1]?.readOnly).toBe(true);
@@ -338,7 +371,10 @@ describe('new_nas', () => {
       hostnames: ['a.local', 'b.local'],
       username: 'alice',
       apiKey: PASTED,
+      apiKeyId: 9,
     });
+    // No key was named for it.
+    expect(onDisk()['clientName']).toBeUndefined();
   });
 
   it('names a variable for the key in the config, showing a created key only on the page', async () => {
@@ -357,7 +393,7 @@ describe('new_nas', () => {
     expect(page?.html).toContain('as NAS2_KEY');
     // Shown before the system is saved, so a page closed afterwards cannot lose it.
     expect(page?.html.indexOf(NEW_KEY)).toBeLessThan(page?.html.indexOf('✓ Added') ?? -1);
-    expect(onDisk().systems[1]).toEqual({ name: 'nas2', host: 'nas2.local', username: 'bob', apiKeyEnv: 'NAS2_KEY' });
+    expect(onDisk().systems[1]).toEqual({ name: 'nas2', host: 'nas2.local', username: 'bob', apiKeyEnv: 'NAS2_KEY', apiKeyId: 7 });
     expect(readFileSync(path, 'utf8')).not.toContain(NEW_KEY);
     // Connected now with the key enrollment holds, though NAS2_KEY is unset here.
     expect(factory).toHaveBeenLastCalledWith(expect.objectContaining({ name: 'nas2', apiKey: NEW_KEY }));

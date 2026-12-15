@@ -47,7 +47,7 @@ scripts/docker-context.mjs  the Docker image's build context: both packages as t
 .claude/review-prompt.md  what the Claude Review check is told to look for, per package
 RELEASING.md              how a commit title becomes a release, and the NPM_TOKEN it waits for
 packages/base/            the core; see its CLAUDE.md
-packages/server/src/      cli, config, init, enrollment and password-session (init's per-system questions and its password path), new-nas and web-prompt (the runtime tool adding a system, and the loopback page it asks on), run (connect and serve), server (MCP wiring), gate (elicitation), content (file downloads), transfers (files put onto a system from a URL), console (VM serial consoles), pinning and certificate (TLS pins), proxy and socks (the proxy from the environment, and the SOCKS5 client), audit, trace, shutdown
+packages/server/src/      cli, config, init, enrollment and password-session (init's per-system questions and its password path), key-identity (the client name and key ids that tie an install to its keys), new-nas and web-prompt (the runtime tool adding a system, and the loopback page it asks on), run (connect and serve), server (MCP wiring), gate (elicitation), content (file downloads), transfers (files put onto a system from a URL), console (VM serial consoles), pinning and certificate (TLS pins), proxy and socks (the proxy from the environment, and the SOCKS5 client), audit, trace, shutdown
 packages/server/Dockerfile  the image published as ghcr.io/truenas/mcp (RELEASING.md)
 packages/server/tests/    tier 2 (dist.spec.ts, stdio.spec.ts, fixtures/), tier 3 (hosts/), tier 4 (truenas/), tier 5 (claude-truenas/), docker/ (the image), helpers/, release/ (.releaserc.json)
 packages/server/docs/testing-plan.md  the test tiers and the coverage policy
@@ -336,6 +336,19 @@ network use or stdio handling change.
   goes on. Every
   file the server writes (the config from `init` and `new_nas`, the audit
   log, the trace) is created mode `0600`.
+- **A key setup creates is found again by its id, never its name**
+  (`key-identity.ts`). Its name is `truenas-mcp (<clientName>)`, the
+  config's top-level `clientName`, which the first key created fixes: from
+  `TRUENAS_MCP_CLIENT_NAME`, else the host name, except in a container,
+  whose host name changes on every run, where the user is asked. Each
+  system's `apiKeyId` records its key; `init` replaces only a key the config
+  it overwrites records for a system on the same host, and only while it is
+  still the user's and named as ours, and `new_nas` replaces none. A key
+  string is `<id>-<secret>`, so a config without ids is read for them: by
+  `init` from the config it replaces, and by `runServer` at startup, which
+  writes them into the file (as `new_nas` writes it) and only notes on
+  stderr a file it cannot write. A key the user has that the config does not
+  record is listed for deletion, never matched by name.
 - **`new_nas` adds a system at runtime** (`new-nas.ts`): whether it is
   read-only, then enrollment's questions, asked on a page served on
   `127.0.0.1` at a random path (`web-prompt.ts`) that the host opens through

@@ -10,6 +10,7 @@ import {
   listingRole,
   loadConfig,
   parseConfig,
+  recordKeyIds,
   resolveConfigPath,
   systemsInFile,
   type ServerConfig,
@@ -499,5 +500,64 @@ describe('appendSystemToFile', () => {
     }
     expect(readdirSync(dir)).toEqual(['config.json']);
     expect(systemsInFile(path).names).toEqual(['a']);
+  });
+});
+
+describe('clientName and apiKeyId', () => {
+  let dir: string | undefined;
+
+  afterEach(() => {
+    if (dir !== undefined) {
+      rmSync(dir, { recursive: true, force: true });
+      dir = undefined;
+    }
+  });
+
+  it('reads both', () => {
+    const config = parseConfig(JSON.stringify({ clientName: 'laptop', systems: [{ ...system, apiKeyId: 3 }] }));
+    expect(config.clientName).toBe('laptop');
+    expect(config.systems[0]?.apiKeyId).toBe(3);
+  });
+
+  it.each([0, -1, 1.5, '3', null])('refuses an apiKeyId of %j', (apiKeyId) => {
+    expect(() => parseConfig(JSON.stringify({ systems: [{ ...system, apiKeyId }] }))).toThrow(
+      'config: systems[0].apiKeyId must be a positive integer',
+    );
+  });
+
+  it('refuses an empty clientName', () => {
+    expect(() => parseConfig(JSON.stringify({ clientName: '', systems: [] }))).toThrow(
+      'config: clientName must be a non-empty string',
+    );
+  });
+
+  function file(content: unknown): string {
+    const made = mkdtempSync(join(tmpdir(), 'tnmcp-ids-'));
+    dir = made;
+    const path = join(made, 'config.json');
+    writeFileSync(path, JSON.stringify(content));
+    return path;
+  }
+
+  it('records ids only on the named systems that have none, keeping the rest', () => {
+    const path = file({
+      auditLog: '/tmp/a.jsonl',
+      systems: [system, { ...system, name: 'b', apiKeyId: 2 }, { ...system, name: 'c' }],
+    });
+    recordKeyIds(path, new Map([['a', 7], ['b', 9]]));
+    expect(JSON.parse(readFileSync(path, 'utf8'))).toEqual({
+      auditLog: '/tmp/a.jsonl',
+      systems: [{ ...system, apiKeyId: 7 }, { ...system, name: 'b', apiKeyId: 2 }, { ...system, name: 'c' }],
+    });
+    expect(readdirSync(join(path, '..'))).toEqual(['config.json']);
+  });
+
+  it('adds the client name with a system only where the file has none', () => {
+    const added = { name: 'b', host: 'b.local', username: 'admin', apiKey: 'k2' };
+    const path = file({ systems: [system] });
+    appendSystemToFile(path, added, 'laptop');
+    expect(systemsInFile(path).clientName).toBe('laptop');
+    appendSystemToFile(path, { ...added, name: 'c' }, 'desktop');
+    expect(systemsInFile(path).clientName).toBe('laptop');
   });
 });

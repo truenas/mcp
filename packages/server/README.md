@@ -97,17 +97,32 @@ For each system, `init` offers two ways to get the API key it needs:
 
 1. **Log in with a username and password** (the default). `init` logs in as
    that user, asking for a two-factor code if the system wants one, creates an
-   API key for the same user named `truenas-mcp (<this machine's host name>)`,
-   logs in with the new key to prove it works, and writes the key to the
-   config. The password is never stored. The key carries **every permission
-   that user has** on the system, so for a least-privilege setup, log in as a
-   less-privileged user or paste a key instead. Running `init` again replaces
-   that user's key of the same name, and its old value stops working. The
-   user's other `truenas-mcp (…)` keys — named for this machine before a
-   rename, made on another machine, or suffixed `#2` and on — are not
-   replaced, so before creating the key `init` lists them and offers to
-   delete each, keeping it unless you say otherwise: delete only one that
-   nothing uses any more. A key
+   API key for the same user named `truenas-mcp (<client name>)`, logs in
+   with the new key to prove it works, and writes the key to the config with
+   its id on the system (`apiKeyId`). The password is never stored. The key
+   carries **every permission that user has** on the system, so for a
+   least-privilege setup, log in as a less-privileged user or paste a key
+   instead.
+
+   The client name names this install. The first setup takes it from
+   `TRUENAS_MCP_CLIENT_NAME`, or else this machine's host name, except in a
+   container, whose host name is new on every run, where `init` asks for
+   one. The config keeps it as `clientName`, and from then on the host name
+   is never read again.
+
+   Running `init` again over the same config replaces the key the config
+   records for a system on the same host, by its id, as long as that key
+   still belongs to the user and is named `truenas-mcp (…)`: its old value
+   stops working, and it is renamed for the client name if that changed. The
+   id is read from the key itself (a TrueNAS key is `<id>-<secret>`) where
+   the config predates `apiKeyId`. Without such a record (a new config, or
+   one since lost) `init` creates a new key beside the others rather than
+   guess which one is this install's by its name. Before creating or
+   replacing the key, it lists the user's other `truenas-mcp (…)` keys with
+   when each was created, marks those another system in the config uses,
+   and offers to delete each of the rest, keeping it unless you say
+   otherwise: delete only one that nothing uses any more. TrueNAS does not
+   record when a key was last used. A key
    created in a run that ends before the config is written is deleted again.
    This path is offered only once the system's certificate is pinned or
    trusted by this machine, so the password never crosses an unverified
@@ -159,6 +174,14 @@ with `--config` / `TRUENAS_MCP_CONFIG`):
   or empty stops the server with an error naming the system and the variable.
   A file holding keys holds credentials: `chmod 600` it (the server warns
   otherwise).
+- `apiKeyId` (optional, per system): the id on the system of its key, which
+  `init` replaces when it is run again. `init` and `new_nas` write it; when
+  the server starts, it adds the id of each key that shows one and has
+  none, rewriting the file as `new_nas` does, and only notes on stderr a
+  file it cannot write.
+- `clientName` (optional): what the keys `init` and `new_nas` create are
+  named for, `truenas-mcp (<clientName>)`. The first of them to create a key
+  writes it.
 - `auditLog` is optional; without it audit events go to stderr.
 - `requireElicitation` (optional, **defaults to `true`**): refuse mutating
   tools when the connected MCP client does not support form elicitation. Set it to
@@ -291,8 +314,11 @@ name a variable for the key rather than hold it. Then you answer the same
 questions `init` asks for one system: its name and host, whether to
 pin its certificate, whether the config holds the key or names a variable for
 it, and either a username and password (and two-factor code) for a new API
-key, or an API key to paste. Like `init`, it offers to delete that user's
-other `truenas-mcp (…)` keys before creating the new one. Passwords, codes and keys go from
+key, or an API key to paste. Its key is named for the config's
+`clientName`, which it writes if the config has none. It never replaces a
+key: the system is a new one. Like `init`, it offers to delete that user's
+other `truenas-mcp (…)` keys before creating the new one, but not one
+another system in the config uses. Passwords, codes and keys go from
 your browser to the server only, never through the model. A system whose
 certificate is neither trusted nor pinned is refused. Once the key is
 verified, the system is connected, written into the config file (every other
@@ -424,6 +450,12 @@ updates it, or name a release's version in its place to choose one.
 - **Use an IP address or a DNS name** for each system. Names like
   `truenas.local`, TrueNAS's default, are resolved by mDNS, which a container
   does not do.
+- **Name the install for its keys.** A container's host name is new on
+  every run, so `init` asks for a name to call the keys it creates,
+  `truenas-mcp (<name>)`, and keeps it in the config; pass
+  `-e TRUENAS_MCP_CLIENT_NAME=<name>` to give it without being asked. Since
+  the config on the mounted directory records each key's id, running `init`
+  again in a new container replaces the same key.
 - **Paths in the config are the container's.** Point `auditLog` at a mounted
   directory with an absolute path, as `--trace` below; `~` is not your home
   directory in the container. `iso_download` holds the whole ISO under

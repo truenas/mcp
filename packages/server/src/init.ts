@@ -30,6 +30,7 @@ import {
   type Enrolled,
   type SystemEntry,
 } from '@/enrollment';
+import { priorInstall } from '@/key-identity';
 import type { SessionOpener } from '@/password-session';
 import { installPins } from '@/pinning';
 
@@ -62,6 +63,8 @@ export interface InitOptions {
   openSession?: SessionOpener;
   /** Injectable for tests; defaults to this machine's host name, which names created keys. */
   localHostname?: string;
+  /** Injectable for tests; defaults to whether this process runs in a container. */
+  inContainer?: boolean;
 }
 
 /** Returns false when aborted or when the post-write verification failed. */
@@ -189,6 +192,9 @@ export async function runInit(options: InitOptions): Promise<boolean> {
       return false;
     }
     write(`Creating ${options.path}\n\n`);
+    // The keys the file being replaced records are replaced by id, under its client name.
+    const prior = priorInstall(options.path);
+    let clientName = prior.clientName;
 
     // Each with its key, held here whether or not its entry holds it.
     const systems: Enrolled[] = [];
@@ -207,13 +213,17 @@ export async function runInit(options: InitOptions): Promise<boolean> {
           readCertificate: options.readCertificate,
           clientFactory: options.clientFactory,
           openSession: options.openSession,
+          ...(clientName !== undefined ? { clientName } : {}),
           localHostname: options.localHostname,
+          inContainer: options.inContainer,
+          replaceKeys: prior.keys,
           keepKeys: created,
           timeoutMs: options.verifyTimeoutMs,
         },
       );
       systems.push(enrolled);
       entries.push(enrolled.entry);
+      clientName ??= enrolled.clientName;
       if (enrolled.unverified) {
         if (await confirmSelfSigned(enrolled.entry.name, { write, confirm })) {
           enrolled.entry.allowSelfSigned = true;
@@ -245,6 +255,7 @@ export async function runInit(options: InitOptions): Promise<boolean> {
 
     const text = `${JSON.stringify(
       {
+        ...(clientName !== undefined ? { clientName } : {}),
         systems: entries,
         ...(readOnly ? { readOnly: true } : {}),
         ...(auditLog ? { auditLog } : {}),

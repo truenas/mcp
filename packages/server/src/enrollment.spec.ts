@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -84,6 +84,7 @@ async function run(
     output,
     readCertificate: presented(true),
     localHostname: 'laptop',
+    inContainer: false,
     ...options,
   });
   return { ok, transcript: Buffer.concat(chunks).toString() };
@@ -105,8 +106,10 @@ describe('init with a password', () => {
     const { factory, close } = fakeFactory();
     const { ok, transcript } = await run([...LOGIN, '', ...REST], { openSession: open, clientFactory: factory });
     expect(ok).toBe(true);
+    // The key's id, and the name it was named for, so a later run replaces this key.
     expect(written()).toEqual({
-      systems: [{ name: 'truenas', host: 'nas.local', username: 'truenas_admin', apiKey: NEW_KEY }],
+      clientName: 'laptop',
+      systems: [{ name: 'truenas', host: 'nas.local', username: 'truenas_admin', apiKey: NEW_KEY, apiKeyId: 7 }],
     });
     expect(session.login).toHaveBeenCalledWith('truenas_admin', PASSWORD);
     expect(session.create).toHaveBeenCalledWith(KEY_NAME, 'truenas_admin');
@@ -264,17 +267,113 @@ describe('init with a password', () => {
     expect(written()).toMatchObject({ systems: [{ apiKey: 'pasted' }] });
   });
 
-  it('replaces the key an earlier run created for the same user', async () => {
+  /** A config an earlier run wrote, which this run replaces. */
+  function earlier(system: Record<string, unknown>, top: Record<string, unknown> = {}): void {
+    writeFileSync(path, JSON.stringify({ ...top, systems: [{ name: 'truenas', username: 'truenas_admin', ...system }] }));
+  }
+
+  it('replaces the key the config it replaces records, by id, under the name the config keeps', async () => {
+    earlier({ host: 'nas.local', apiKey: '3-OLD', apiKeyId: 3 }, { clientName: 'docker-a' });
     const { session, open } = fakeSession({
-      keys: [{ id: 3, name: KEY_NAME, username: 'truenas_admin' }],
+      keys: [{ id: 3, name: 'truenas-mcp (b6350e4480b7)', username: 'truenas_admin' }],
     });
     const { factory } = fakeFactory();
-    const { ok, transcript } = await run([...LOGIN, '', ...REST], { openSession: open, clientFactory: factory });
+    const { ok, transcript } = await run([...LOGIN, '', ...REST], { openSession: open, clientFactory: factory, force: true });
     expect(ok).toBe(true);
-    expect(session.reset).toHaveBeenCalledWith(3);
+    // Renamed for the client name, which the host name no longer decides.
+    expect(session.reset).toHaveBeenCalledWith(3, 'truenas-mcp (docker-a)');
     expect(session.create).not.toHaveBeenCalled();
-    expect(transcript).toContain(`The API key "${KEY_NAME}" on "truenas" will be replaced`);
-    expect(written()).toMatchObject({ systems: [{ apiKey: RESET_KEY }] });
+    expect(transcript).toContain(
+      'The API key "truenas-mcp (b6350e4480b7)" (renamed "truenas-mcp (docker-a)") on "truenas", which the config\n  records, will be replaced',
+    );
+    expect(transcript).not.toContain('also has');
+    expect(written()).toMatchObject({ clientName: 'docker-a', systems: [{ apiKey: RESET_KEY, apiKeyId: 3 }] });
+  });
+
+  it('reads the id of a key from the key itself where the config predates ids', async () => {
+    earlier({ host: 'nas.local', apiKey: '3-OLD' });
+    const { session, open } = fakeSession({ keys: [{ id: 3, name: KEY_NAME, username: 'truenas_admin' }] });
+    const { factory } = fakeFactory();
+    const { ok } = await run([...LOGIN, '', ...REST], { openSession: open, clientFactory: factory, force: true });
+    expect(ok).toBe(true);
+    expect(session.reset).toHaveBeenCalledWith(3, KEY_NAME);
+  });
+
+  it.each([
+    ['on another host', 'elsewhere.local', { id: 3, name: KEY_NAME, username: 'truenas_admin' }, ['']],
+    ["of another user's", 'nas.local', { id: 3, name: KEY_NAME, username: 'alice' }, []],
+    ['not named as ours', 'nas.local', { id: 3, name: 'backup script', username: 'truenas_admin' }, []],
+  ])('replaces no recorded key %s, and creates one beside it', async (_case, host, key, keepListed) => {
+    earlier({ host, apiKey: '3-OLD' });
+    const { session, open } = fakeSession({ keys: [key] });
+    const { factory } = fakeFactory();
+    // Create the key, and keep any listed for deletion.
+    const { ok } = await run([...LOGIN, '', ...keepListed, ...REST], { openSession: open, clientFactory: factory, force: true });
+    expect(ok).toBe(true);
+    expect(session.reset).not.toHaveBeenCalled();
+    expect(session.create).toHaveBeenCalled();
+    expect(session.remove).not.toHaveBeenCalled();
+  });
+
+  it('replaces no key it has no record of, even one under its own name, and offers it for deletion', async () => {
+    const { session, open } = fakeSession({
+      keys: [{ id: 3, name: KEY_NAME, username: 'truenas_admin', created_at: { $date: Date.UTC(2026, 0, 2, 3, 4) } }],
+    });
+    const { factory } = fakeFactory();
+    // Create the key, keep the old one by default.
+    const { ok, transcript } = await run([...LOGIN, '', '', ...REST], { openSession: open, clientFactory: factory });
+    expect(ok).toBe(true);
+    expect(session.reset).not.toHaveBeenCalled();
+    expect(session.create).toHaveBeenCalledWith(`${KEY_NAME} #2`, 'truenas_admin');
+    expect(transcript).toContain(`"${KEY_NAME}" (id 3, created 2026-01-02 03:04 UTC)\n`);
+    expect(transcript).toContain('TrueNAS does not record when a key was last\n  used');
+    expect(session.remove).not.toHaveBeenCalled();
+  });
+
+  describe('naming the install', () => {
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    it('asks for a name in a container, whose host name changes, and keeps it in the config', async () => {
+      const { session, open } = fakeSession();
+      const { factory } = fakeFactory();
+      const { ok, transcript } = await run([...LOGIN, 'laptop-docker', '', ...REST], {
+        openSession: open,
+        clientFactory: factory,
+        localHostname: '46efdad25ef8',
+        inContainer: true,
+      });
+      expect(ok).toBe(true);
+      expect(transcript).toContain('truenas-mcp runs in a container here');
+      expect(session.create).toHaveBeenCalledWith('truenas-mcp (laptop-docker)', 'truenas_admin');
+      expect(written()).toMatchObject({ clientName: 'laptop-docker' });
+    });
+
+    it('takes the name from TRUENAS_MCP_CLIENT_NAME without asking', async () => {
+      vi.stubEnv('TRUENAS_MCP_CLIENT_NAME', ' ci-runner ');
+      const { session, open } = fakeSession();
+      const { factory } = fakeFactory();
+      const { ok, transcript } = await run([...LOGIN, '', ...REST], {
+        openSession: open,
+        clientFactory: factory,
+        inContainer: true,
+      });
+      expect(ok).toBe(true);
+      expect(transcript).not.toContain('Name for this install');
+      expect(session.create).toHaveBeenCalledWith('truenas-mcp (ci-runner)', 'truenas_admin');
+      expect(written()).toMatchObject({ clientName: 'ci-runner' });
+    });
+
+    it('asks for no name where no key is created', async () => {
+      // name, host, the key in the file, paste a key, username, key.
+      const { ok, transcript } = await run(['', 'nas.local', '', '2', '', '1-pasted', ...REST], { inContainer: true });
+      expect(ok).toBe(true);
+      expect(transcript).not.toContain('Name for this install');
+      expect(written()).toEqual({
+        systems: [{ name: 'truenas', host: 'nas.local', username: 'truenas_admin', apiKey: '1-pasted', apiKeyId: 1 }],
+      });
+    });
   });
 
   it("offers to delete the user's keys left under another host name, keeping each by default", async () => {
@@ -333,16 +432,22 @@ describe('init with a password', () => {
     ]);
   });
 
-  it("replaces another system's own earlier key under the name this run already used", async () => {
+  it('marks a key created earlier in the same run as in use, and offers only the others', async () => {
     const { session, open } = fakeSession();
-    session.keys
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([{ id: 7, name: KEY_NAME, username: 'truenas_admin', keyhash: 'old-hash' }]);
+    session.keys.mockResolvedValueOnce([]).mockResolvedValueOnce([
+      { id: 7, name: KEY_NAME, username: 'truenas_admin', keyhash: 'hash-7' },
+      { id: 4, name: 'truenas-mcp (old-laptop)', username: 'truenas_admin' },
+    ]);
     const { factory } = fakeFactory();
-    const { ok } = await run([...LOGIN, '', 'y', ...SECOND, ...REST], { openSession: open, clientFactory: factory });
+    // The second system: create, keep the old key.
+    const { ok, transcript } = await run([...LOGIN, '', 'y', ...SECOND, '', ...REST], {
+      openSession: open,
+      clientFactory: factory,
+    });
     expect(ok).toBe(true);
-    expect(session.reset).toHaveBeenCalledWith(7);
-    expect(written()).toMatchObject({ systems: [{ apiKey: NEW_KEY }, { apiKey: RESET_KEY }] });
+    expect(transcript).toContain(`"${KEY_NAME}" (id 7): in use by this config, kept`);
+    expect(transcript).not.toContain(`Delete "${KEY_NAME}"?`);
+    expect(transcript).toContain('Delete "truenas-mcp (old-laptop)"?');
   });
 
   it.each([
@@ -483,7 +588,8 @@ describe('init keeping the key in an environment variable', () => {
     });
     expect(ok).toBe(true);
     expect(written()).toEqual({
-      systems: [{ name: 'truenas', host: 'nas.local', username: 'truenas_admin', apiKeyEnv: VARIABLE }],
+      clientName: 'laptop',
+      systems: [{ name: 'truenas', host: 'nas.local', username: 'truenas_admin', apiKeyEnv: VARIABLE, apiKeyId: 7 }],
     });
     expect(readFileSync(path, 'utf8')).not.toContain(NEW_KEY);
     expect(transcript).toContain(`It is shown to\n  you once, to keep as ${VARIABLE}`);
@@ -542,47 +648,57 @@ describe('init keeping the key in an environment variable', () => {
 });
 
 describe('otherKeys', () => {
-  it("lists the user's other keys named as ours, but not the new key's name or one kept", () => {
+  it("lists the user's other keys named as ours but the one replaced, marking those in use", () => {
     const rows = [
       { id: 1, name: KEY_NAME, username: 'bob' },
-      { id: 2, name: 'truenas-mcp (old)', username: 'bob', keyhash: 'h2' },
-      { id: 3, name: 'truenas-mcp (old) #3', username: 'bob' },
+      { id: 2, name: 'truenas-mcp (old)', username: 'bob', keyhash: 'h2', created_at: { $date: Date.UTC(2026, 4, 6, 7, 8, 9) } },
+      { id: 3, name: 'truenas-mcp (old) #3', username: 'bob', created_at: 'not a date' },
       { id: 4, name: 'truenas-mcp (old)x', username: 'bob' },
       { id: 5, name: 'truenas-mcp (gone)', username: 'bob', keyhash: 'h5' },
+      { id: 6, name: 'truenas-mcp (theirs)', username: 'alice' },
+      { id: 8, name: 'truenas-mcp (other system)', username: 'bob' },
     ];
-    expect(otherKeys(rows, KEY_NAME, 'bob', [{ id: 5, name: 'truenas-mcp (gone)', keyhash: 'h5' }])).toEqual([
-      { id: 2, name: 'truenas-mcp (old)' },
-      { id: 3, name: 'truenas-mcp (old) #3' },
+    expect(
+      otherKeys(rows, 'bob', { replacing: 1, keep: [{ id: 5, name: 'truenas-mcp (gone)', keyhash: 'h5' }], inUse: [8] }),
+    ).toEqual([
+      { id: 2, name: 'truenas-mcp (old)', created: '2026-05-06 07:08 UTC', inUse: false },
+      { id: 3, name: 'truenas-mcp (old) #3', inUse: false },
+      { id: 5, name: 'truenas-mcp (gone)', inUse: true },
+      { id: 8, name: 'truenas-mcp (other system)', inUse: true },
     ]);
   });
 });
 
 describe('chooseKey', () => {
-  it('takes a free name, or the first suffix another user does not hold', () => {
+  it('takes the first name no key holds, replacing nothing without a record', () => {
     expect(chooseKey([], KEY_NAME, 'bob')).toEqual({ name: KEY_NAME });
     expect(
       chooseKey(
         [
           { id: 1, name: KEY_NAME, username: 'alice' },
-          { id: 2, name: `${KEY_NAME} #2`, username: 'carol' },
-          { id: 3, name: `${KEY_NAME} #3`, username: 'bob' },
-          { name: `${KEY_NAME} #4` },
+          { id: 2, name: `${KEY_NAME} #2`, username: 'bob' },
+          { name: `${KEY_NAME} #3` },
         ],
         KEY_NAME,
         'bob',
       ),
-    ).toEqual({ name: `${KEY_NAME} #3`, replace: 3 });
-    expect(chooseKey([{ id: 1, name: KEY_NAME, username: 'alice' }], KEY_NAME, 'bob')).toEqual({
-      name: `${KEY_NAME} #2`,
-    });
-    // Without a hash on both sides, a kept key is matched by id and name.
-    const kept = [{ id: 1, name: KEY_NAME }];
-    expect(chooseKey([{ id: 1, name: KEY_NAME, username: 'bob' }], KEY_NAME, 'bob', kept)).toEqual({
-      name: `${KEY_NAME} #2`,
-    });
-    expect(chooseKey([{ id: 2, name: KEY_NAME, username: 'bob' }], KEY_NAME, 'bob', kept)).toEqual({
+    ).toEqual({ name: `${KEY_NAME} #3` });
+  });
+
+  it("replaces a recorded key that is still the user's and named as ours, renaming it to a free name", () => {
+    const rows = [
+      { id: 1, name: KEY_NAME, username: 'alice' },
+      { id: 2, name: 'truenas-mcp (b6350e4480b7)', username: 'bob' },
+    ];
+    expect(chooseKey(rows, KEY_NAME, 'bob', [], [9, 2])).toEqual({ name: `${KEY_NAME} #2`, replace: 2 });
+    // Under the name it already has.
+    expect(chooseKey([{ id: 2, name: KEY_NAME, username: 'bob' }], KEY_NAME, 'bob', [], [2])).toEqual({
       name: KEY_NAME,
       replace: 2,
+    });
+    // Never a key created earlier in the run.
+    expect(chooseKey(rows, KEY_NAME, 'bob', [{ id: 2, name: 'truenas-mcp (b6350e4480b7)' }], [2])).toEqual({
+      name: `${KEY_NAME} #2`,
     });
   });
 });

@@ -18,6 +18,7 @@ import { createAuditSink } from '@/audit';
 import { configRoleMapper, fileCredentialProvider, listingRole, type ServerConfig } from '@/config';
 import { shellConsoleFactory } from '@/console';
 import { downloadReaderFactory } from '@/content';
+import { migrateKeyIds } from '@/key-identity';
 import { newNasTool } from '@/new-nas';
 import { installPins, type CertificateChangedError } from '@/pinning';
 import { installSocksProxy, proxyNotes } from '@/proxy';
@@ -46,6 +47,8 @@ export async function runServer(config: ServerConfig, options: RunServerOptions)
     // An unusable path must fail here, before anything is serving.
     prepareTraceFile(options.tracePath);
   }
+  // Before anything connects, so setup's next run finds each key by its id.
+  migrateKeyIds(config, options.configPath);
 
   // Also never restored. A refusal at startup is the system's reason for
   // being unavailable; one after it, when a socket reconnects, is reported

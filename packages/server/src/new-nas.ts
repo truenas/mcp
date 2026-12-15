@@ -36,6 +36,7 @@ import {
   type CreatedKey,
   type Enrolled,
 } from '@/enrollment';
+import { recordedKeys } from '@/key-identity';
 import type { SessionOpener } from '@/password-session';
 import { installPins, pinsByHost, type CertificateChangedError } from '@/pinning';
 import { openWebPrompt, type WebPrompt, type WebPromptNotice, type WebPromptOptions } from '@/web-prompt';
@@ -55,6 +56,7 @@ export interface NewNasDeps {
   readCertificate?: CertificateReader;
   openSession?: SessionOpener;
   localHostname?: string;
+  inContainer?: boolean;
   /** Cap on each connection, default 10s. */
   timeoutMs?: number;
   page?: Pick<WebPromptOptions, 'timeoutMs' | 'graceMs'>;
@@ -113,6 +115,7 @@ function specOf({ entry, apiKey }: Enrolled): ConfiguredSystem {
     username: entry.username,
     apiKey,
     ...(entry.apiKeyEnv !== undefined ? { apiKeyEnv: entry.apiKeyEnv } : {}),
+    ...(entry.apiKeyId !== undefined ? { apiKeyId: entry.apiKeyId } : {}),
     ...(entry.tlsFingerprint !== undefined ? { tlsFingerprint: entry.tlsFingerprint } : {}),
     ...(entry.readOnly === true ? { readOnly: true } : {}),
   };
@@ -150,7 +153,7 @@ async function addSystem(enrolled: Enrolled, deps: NewNasDeps): Promise<void> {
       // Connected after all: closed, since nothing will register it.
       () => connecting.closeAll(),
     );
-    appendSystemToFile(deps.configPath, entry);
+    appendSystemToFile(deps.configPath, entry, enrolled.clientName);
   } catch (error) {
     for (const client of clients) {
       try {
@@ -164,6 +167,9 @@ async function addSystem(enrolled: Enrolled, deps: NewNasDeps): Promise<void> {
   }
   deps.registry.add(connecting.get(spec.name));
   deps.config.systems.push(spec);
+  if (deps.config.clientName === undefined && enrolled.clientName !== undefined) {
+    deps.config.clientName = enrolled.clientName;
+  }
 }
 
 /** What the call did, for the model: never the key, only its name and owner. */
@@ -324,6 +330,7 @@ async function enroll(
         (error: unknown) => prompt.abort(`The host could not open the page (${messageOf(error)}); nothing was added.`),
       );
     const readOnly = await askReadOnly(prompt);
+    const clientName = onDisk.clientName ?? deps.config.clientName;
     const answered = await enrollSystem(prompt, {
       taken: (name) => deps.registry.names().includes(name) || onDisk.names.includes(name),
       keyEnvTaken: (name) =>
@@ -334,7 +341,10 @@ async function enroll(
       readCertificate: deps.readCertificate,
       clientFactory: deps.clientFactory,
       openSession: deps.openSession,
+      ...(clientName !== undefined ? { clientName } : {}),
       localHostname: deps.localHostname,
+      inContainer: deps.inContainer,
+      keysInUse: recordedKeys(deps.config),
       timeoutMs: deps.timeoutMs,
     });
     enrolled = readOnly ? { ...answered, entry: { ...answered.entry, readOnly: true } } : answered;

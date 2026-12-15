@@ -43,6 +43,11 @@ export interface ConfiguredSystem extends SystemSpec {
    * instead of holding the key.
    */
   apiKeyEnv?: string;
+  /**
+   * The id on the system of the key setup made or was given, which a later
+   * setup replaces (`key-identity.ts`).
+   */
+  apiKeyId?: number;
 }
 
 /**
@@ -68,6 +73,8 @@ export interface ServerConfig {
    * is the host's own tool-call prompt.
    */
   requireElicitation?: boolean;
+  /** What the API keys setup creates are named for, `truenas-mcp (<clientName>)`. */
+  clientName?: string;
 }
 
 export function defaultConfigPath(): string {
@@ -201,6 +208,7 @@ function parseSystem(value: unknown, label: string, env: KeyEnvironment): Config
       'username',
       'apiKey',
       'apiKeyEnv',
+      'apiKeyId',
       'uuid',
       'readOnly',
       'tlsFingerprint',
@@ -233,6 +241,12 @@ function parseSystem(value: unknown, label: string, env: KeyEnvironment): Config
   };
   if (value['uuid'] !== undefined) {
     spec.uuid = requireString(value['uuid'], `${label}.uuid`);
+  }
+  if (value['apiKeyId'] !== undefined) {
+    if (!Number.isSafeInteger(value['apiKeyId']) || (value['apiKeyId'] as number) < 1) {
+      throw new Error(`${label}.apiKeyId must be a positive integer`);
+    }
+    spec.apiKeyId = value['apiKeyId'] as number;
   }
   const readOnly = optionalBoolean(value['readOnly'], `${label}.readOnly`);
   if (readOnly !== undefined) {
@@ -316,7 +330,7 @@ export function parseConfig(
     throw new Error(`${source} must be a JSON object`);
   }
   rejectTopLevelAllowSelfSigned(raw, source);
-  rejectUnknownKeys(raw, ['systems', 'auditLog', 'requireElicitation', 'readOnly', 'tools'], source);
+  rejectUnknownKeys(raw, ['systems', 'auditLog', 'requireElicitation', 'readOnly', 'tools', 'clientName'], source);
   const systems = raw['systems'];
   // Empty is allowed: the server starts, and new_nas adds the first system.
   if (!Array.isArray(systems)) {
@@ -347,6 +361,9 @@ export function parseConfig(
   if (requireElicitation !== undefined) {
     config.requireElicitation = requireElicitation;
   }
+  if (raw['clientName'] !== undefined) {
+    config.clientName = requireString(raw['clientName'], `${source}: clientName`);
+  }
   return config;
 }
 
@@ -369,29 +386,31 @@ export function loadConfig(path: string, env: KeyEnvironment = process.env): Ser
   return parseConfig(text, path, env);
 }
 
-/** The systems' names, and the variables their keys are read from, in the config file at `path` as it is on disk now. */
-export function systemsInFile(path: string): { names: string[]; keyEnvs: string[] } {
-  const { systems } = parseConfig(readFileSync(path, 'utf8'), path, false);
+/**
+ * The systems' names, the variables their keys are read from, and the client
+ * name, in the config file at `path` as it is on disk now.
+ */
+export function systemsInFile(path: string): { names: string[]; keyEnvs: string[]; clientName?: string } {
+  const { systems, clientName } = parseConfig(readFileSync(path, 'utf8'), path, false);
   return {
     names: systems.map((system) => system.name),
     keyEnvs: systems.flatMap((system) => (system.apiKeyEnv === undefined ? [] : [system.apiKeyEnv])),
+    ...(clientName !== undefined ? { clientName } : {}),
   };
 }
 
+type RawConfig = Record<string, unknown> & { systems: Record<string, unknown>[] };
+
 /**
- * Adds one system, in its on-disk shape, to the config file at `path`, keeping
+ * Rewrites the config file at `path` with what `change` makes of it, keeping
  * every other entry and key. The new text goes to a file beside it, mode 0600,
  * which is renamed over it, so nothing ever reads half a config.
  */
-export function appendSystemToFile(path: string, entry: { name: string }): void {
+function rewriteFile(path: string, change: (raw: RawConfig, current: ServerConfig) => RawConfig): void {
   const target = realpathSync(path);
   const text = readFileSync(target, 'utf8');
   const current = parseConfig(text, path, false);
-  if (current.systems.some((system) => system.name === entry.name)) {
-    throw new Error(`${path} already has a system named "${entry.name}"`);
-  }
-  const raw = JSON.parse(text) as { systems: unknown[] };
-  const next = `${JSON.stringify({ ...raw, systems: [...raw.systems, entry] }, null, 2)}\n`;
+  const next = `${JSON.stringify(change(JSON.parse(text) as RawConfig, current), null, 2)}\n`;
   parseConfig(next, path, false);
   const temporary = `${target}.${randomBytes(6).toString('hex')}.tmp`;
   try {
@@ -405,6 +424,34 @@ export function appendSystemToFile(path: string, entry: { name: string }): void 
     rmSync(temporary, { force: true });
     throw error;
   }
+}
+
+/**
+ * Adds one system, in its on-disk shape, to the config file at `path`, and the
+ * client name its key was named for where the file has none yet.
+ */
+export function appendSystemToFile(path: string, entry: { name: string }, clientName?: string): void {
+  rewriteFile(path, (raw, current) => {
+    if (current.systems.some((system) => system.name === entry.name)) {
+      throw new Error(`${path} already has a system named "${entry.name}"`);
+    }
+    return {
+      ...raw,
+      ...(clientName !== undefined && current.clientName === undefined ? { clientName } : {}),
+      systems: [...raw.systems, entry],
+    };
+  });
+}
+
+/** Sets `apiKeyId` on each named system in the config file at `path` that has none. */
+export function recordKeyIds(path: string, ids: ReadonlyMap<string, number>): void {
+  rewriteFile(path, (raw) => ({
+    ...raw,
+    systems: raw.systems.map((entry) => {
+      const id = ids.get(entry['name'] as string);
+      return id === undefined || entry['apiKeyId'] !== undefined ? entry : { ...entry, apiKeyId: id };
+    }),
+  }));
 }
 
 /** The file holds API keys; warn on stderr if others can read it. */
