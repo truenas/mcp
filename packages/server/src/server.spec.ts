@@ -498,6 +498,18 @@ describe('new_nas', () => {
     expect(parseResults(text(read))).toEqual([{ system: 'a', status: 'SUCCESS', value: 'a-healthy' }]);
   });
 
+  it('with no system configured in a container, points at init and names new_nas only with host networking', async () => {
+    const newNas = { ...stub(), inContainer: true };
+    const { client } = await setup({ newNas, systems: [] });
+    const result = await client.callTool({ name: 'pool_status', arguments: {} });
+    expect((result as CallToolResult).isError).toBe(true);
+    expect(text(result)).toMatch(/^No TrueNAS system is configured yet .* running in a container/);
+    expect(text(result)).toContain('add systems with "init" in a terminal: "docker run -it … init"');
+    expect(text(result)).toContain('"new_nas" tool can add one only where the container runs with --network host on Linux');
+    expect(text(result)).not.toContain('used straight away');
+    expect(newNas.call).not.toHaveBeenCalled();
+  });
+
   it('with no system configured and new_nas not offered, points at the config file', async () => {
     const { client } = await setup({ newNas: stub(), systems: [], listRole: Role.ReadOnly });
     const result = await client.callTool({ name: 'pool_status', arguments: {} });

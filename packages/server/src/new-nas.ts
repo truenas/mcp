@@ -36,7 +36,7 @@ import {
   type CreatedKey,
   type Enrolled,
 } from '@/enrollment';
-import { recordedKeys } from '@/key-identity';
+import { inContainer, recordedKeys } from '@/key-identity';
 import type { SessionOpener } from '@/password-session';
 import { installPins, pinsByHost, type CertificateChangedError } from '@/pinning';
 import { openWebPrompt, type WebPrompt, type WebPromptNotice, type WebPromptOptions } from '@/web-prompt';
@@ -64,6 +64,8 @@ export interface NewNasDeps {
 
 export interface NewNas {
   tool: McpTool;
+  /** Whether the server runs in a container, where the page is out of reach without host networking. */
+  inContainer?: boolean;
   /** `signal` is the request's: the host cancelled the call, or stopped waiting for it. */
   call(server: Server, args: Record<string, unknown>, signal?: AbortSignal): Promise<CallToolResult>;
 }
@@ -90,6 +92,25 @@ const TOOL: McpTool = {
   },
   annotations: { readOnlyHint: false, destructiveHint: true },
 };
+
+/** How a system is added in a container, where `init` needs a terminal of its own. */
+export const INIT_IN_CONTAINER =
+  'add systems with "init" in a terminal: "docker run -it … init", with the same config volume ' +
+  'and user as the server, then restart the server.';
+
+/**
+ * The page listens on the container's own loopback, which only `--network
+ * host` on Linux shares with the user's machine. The server cannot tell
+ * whether that is in use, so it says so rather than hide the tool.
+ */
+const IN_CONTAINER =
+  'truenas-mcp is running in a container, so the page new_nas opens can be reached only where ' +
+  `the container runs with --network host on Linux. Otherwise ${INIT_IN_CONTAINER}`;
+
+/** Fixed when the tool is made, so `tools/list` stays the same for the session. */
+function advertised(container: boolean): McpTool {
+  return container ? { ...TOOL, description: `${TOOL.description} ${IN_CONTAINER}` } : TOOL;
+}
 
 function textResult(text: string, isError = false): CallToolResult {
   return { content: [{ type: 'text', text }], ...(isError ? { isError: true } : {}) };
@@ -302,6 +323,7 @@ async function enroll(
   const abandoned = (): boolean => signal?.aborted === true;
   signal?.addEventListener('abort', abandon, { once: true });
   const elicitationId = randomUUID();
+  const where = deps.inContainer === true ? ` ${IN_CONTAINER}` : '';
   let enrolled: Enrolled | undefined;
   try {
     // A cancel that came while the page was opening, before the listener.
@@ -317,18 +339,22 @@ async function enroll(
           elicitationId,
           url: prompt.url,
           message:
-            'TrueNAS MCP wants to add a TrueNAS system. Open this page, served by truenas-mcp on ' +
-            'this machine, to enter its address and credentials; they go to truenas-mcp only.',
+            deps.inContainer === true
+              ? 'TrueNAS MCP wants to add a TrueNAS system. Open this page, served by truenas-mcp, ' +
+                `to enter its address and credentials; they go to truenas-mcp only.${where}`
+              : 'TrueNAS MCP wants to add a TrueNAS system. Open this page, served by truenas-mcp on ' +
+                'this machine, to enter its address and credentials; they go to truenas-mcp only.',
         },
         { timeout: deps.page?.timeoutMs ?? 10 * 60 * 1000 },
       )
       .then(
         (result) => {
           if (result.action !== 'accept') {
-            prompt.abort('The user did not open the page; nothing was added.');
+            prompt.abort(`The user did not open the page; nothing was added.${where}`);
           }
         },
-        (error: unknown) => prompt.abort(`The host could not open the page (${messageOf(error)}); nothing was added.`),
+        (error: unknown) =>
+          prompt.abort(`The host could not open the page (${messageOf(error)}); nothing was added.${where}`),
       );
     const readOnly = await askReadOnly(prompt);
     const clientName = onDisk.clientName ?? deps.config.clientName;
@@ -372,10 +398,12 @@ async function enroll(
 }
 
 /** The tool, for `createServer` to offer where the config is not read-only. */
-export function newNasTool(deps: NewNasDeps): NewNas {
+export function newNasTool(options: NewNasDeps): NewNas {
+  const deps = { ...options, inContainer: options.inContainer ?? inContainer() };
   let busy = false;
   return {
-    tool: TOOL,
+    tool: advertised(deps.inContainer),
+    inContainer: deps.inContainer,
     async call(server, args, signal) {
       if (server.getClientCapabilities()?.elicitation?.url === undefined) {
         return textResult(
