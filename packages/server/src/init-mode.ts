@@ -9,6 +9,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import type { ClientFactory } from '@truenas/mcp-base';
 import { parseConfig } from '@/config';
 import { deleteKey, type AskOptions, type Enrolled } from '@/enrollment';
+import { recordedKeys } from '@/key-identity';
 
 /** `add` keeps the config's systems and adds to them; `replace` writes a new config over it. */
 export type InitMode = 'add' | 'replace';
@@ -75,21 +76,36 @@ export async function chooseMode(
   return choice === '1' ? 'add' : 'replace';
 }
 
+/** The key ids the config at `path` records, or undefined where it cannot be read. */
+function recordedIds(path: string): number[] | undefined {
+  try {
+    return recordedKeys(parseConfig(readFileSync(path, 'utf8'), path, false)).map((key) => key.apiKeyId);
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Once an added config is written: deletes each key a created one
  * supersedes, and names any other key a replaced entry held, which is left
- * where it is, since nothing here proves it is this install's alone.
+ * where it is, since nothing here proves it is this install's alone. A key
+ * the written config still records, as a pasted key may be, is neither.
  */
 export async function retireReplaced(
+  path: string,
   systems: readonly Enrolled[],
   write: (text: string) => void,
   options: { clientFactory?: ClientFactory; verifyTimeoutMs?: number },
 ): Promise<void> {
+  const recorded = recordedIds(path);
+  if (recorded === undefined) {
+    return;
+  }
   for (const { entry, created, replaces } of systems) {
-    if (replaces === undefined) {
+    const old = replaces?.key?.apiKeyId;
+    if (replaces === undefined || (old !== undefined && recorded.includes(old))) {
       continue;
     }
-    const old = replaces.key?.apiKeyId;
     if (created?.supersedes !== undefined) {
       try {
         await deleteKey(created.spec, created.supersedes, options.clientFactory, options.verifyTimeoutMs);

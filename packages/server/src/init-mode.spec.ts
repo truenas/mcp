@@ -273,6 +273,33 @@ describe('adding a system the config already has', () => {
     expect(written().systems).toMatchObject([{ name: 'nas-ip', apiKey: NEW_KEY }]);
   });
 
+  it('neither supersedes nor deletes a key another entry it keeps records, as one NAS under two hosts', async () => {
+    const byIp = { ...EARLIER.systems[0], name: 'truenas-ip', host: '10.0.0.9' };
+    earlier({ ...EARLIER, systems: [...EARLIER.systems, byIp] });
+    const { session, open } = fakeSession({ keys: [OLD_ROW] });
+    const { factory, deleted } = fakeFactory();
+    // Replace the first entry, create the key; the old one is in use by the other, so not offered.
+    const { ok, transcript } = await run([...LOGIN_BY_IP, '1', '', ...DONE], {
+      add: true,
+      openSession: open,
+      clientFactory: factory,
+    });
+    expect(ok).toBe(true);
+    expect(session.create).toHaveBeenCalledWith(`${KEY_NAME} #2`, 'truenas_admin');
+    expect(transcript).not.toContain('It takes the place of');
+    expect(deleted).toEqual([]);
+    expect(written().systems.map((system) => system.name)).toEqual(['nas-ip', 'truenas-ip']);
+    expect(transcript).not.toContain('is still on');
+  });
+
+  it('says nothing of the old key where the key pasted for the new entry is that key', async () => {
+    earlier();
+    const { ok, transcript } = await run(['nas-ip', '10.0.0.5', '', '2', '', '3-OLD', '1', ...DONE], { add: true });
+    expect(ok).toBe(true);
+    expect(written().systems).toMatchObject([{ name: 'nas-ip', apiKey: '3-OLD', apiKeyId: 3 }]);
+    expect(transcript).not.toContain('is still on');
+  });
+
   it('reads the host id with a pasted key, and leaves the key the replaced entry held where it is', async () => {
     earlier();
     const { ok, transcript } = await run(['nas-ip', '10.0.0.5', '', '2', '', '9-PASTED', '1', ...DONE], { add: true });

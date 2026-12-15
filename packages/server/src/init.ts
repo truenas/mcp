@@ -321,8 +321,6 @@ export async function runInit(options: InitOptions): Promise<boolean> {
         ? `\nWrote ${options.path} (mode 600)\n`
         : `\nWrote ${options.path} (mode 600 — it contains API keys)\n`,
     );
-    // Only now, with the config that records them gone, may the keys replaced entries held go.
-    await retireReplaced(systems, write, options);
     if (keyEnvs.length > 0) {
       // Only now, with the config written, is a created key no longer deleted on failure.
       write(systems.map((enrolled) => keyEnvNotice(enrolled)).join(''));
@@ -332,6 +330,8 @@ export async function runInit(options: InitOptions): Promise<boolean> {
           'see "Keeping keys out of the config file" in the README.\n',
       );
     }
+    // Only now, with the config that recorded them replaced and each new key shown, may the old keys go.
+    await retireReplaced(options.path, systems, write, options);
 
     if (config.auditLog !== undefined) {
       // The runtime sink fails quietly, so probe the target now as it will write.

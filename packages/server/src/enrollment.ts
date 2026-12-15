@@ -728,12 +728,6 @@ export function keptReplaced(how: 'host-id' | 'host'): string {
         "  tell it is this install's: it creates a new key and offers this one for deletion";
 }
 
-/**
- * The password path: log in, create (or replace) the user's key, and log in
- * with it. Answers undefined when the user goes back to pasting a key. A
- * created key that fails its login is deleted before this returns; a replaced
- * one is kept.
- */
 /** Whether setup has asked if the system is one the config being added to has, and the answer. */
 interface SameAnswer {
   asked: boolean;
@@ -778,6 +772,20 @@ function planMint(
   };
 }
 
+/** The key the replaced entry records, unless another entry the config keeps records it too, as one NAS under two hosts can. */
+function supersedable(same: PriorSystem | undefined, existing: readonly PriorSystem[]): PriorKey[] {
+  const key = same?.key;
+  return key === undefined || existing.some((system) => system !== same && system.key?.apiKeyId === key.apiKeyId)
+    ? []
+    : [key];
+}
+
+/**
+ * The password path: log in, create (or replace) the user's key, and log in
+ * with it. Answers undefined when the user goes back to pasting a key. A
+ * created key that fails its login is deleted before this returns; a replaced
+ * one is kept.
+ */
 async function mintKey(
   io: EnrollIo,
   target: PinnedSpec,
@@ -798,7 +806,7 @@ async function mintKey(
     const rows = await net(() => open.keys());
     const hostId = await hostIdOf(open, timeoutMs);
     const same = await sameAs(io, target, hostId, options, sameAnswer);
-    const priorKeys = options.existing === undefined ? (options.replaceKeys ?? []) : same?.key ? [same.key] : [];
+    const priorKeys = options.existing === undefined ? (options.replaceKeys ?? []) : supersedable(same, options.existing);
     const factory = pins.wrap(options.clientFactory ?? defaultClientFactory);
     const replaceable = await replaceableKeys(target, hostId, priorKeys, factory, timeoutMs);
     const clientName = options.clientName ?? (await clientNameFor(io, options));
