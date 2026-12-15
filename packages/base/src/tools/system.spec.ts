@@ -31,15 +31,22 @@ describe('system_info', () => {
     ...over,
   });
 
-  const reported = async (answer: unknown): Promise<Record<string, unknown>> => {
-    const { ctx } = fakeSystem({ ['system.info']: answer });
+  const VERSION = '28.0.0-MASTER+20261022-175229';
+
+  const reported = async (
+    answer: unknown,
+    version: unknown = VERSION,
+    failures: Partial<Record<string, unknown>> = {},
+  ): Promise<Record<string, unknown>> => {
+    const { ctx } = failingSystem({ ['system.info']: answer, ['system.version_short']: version }, failures);
     return (await systemInfo.handler(ctx, {})) as Record<string, unknown>;
   };
 
   it('reports uptime in seconds and the version without a prefix, and nothing it did not name', async () => {
     expect(await reported(info())).toStrictEqual({
       hostname: 'nas',
-      version: '28.0.0-MASTER+20261022-175229',
+      version: VERSION,
+      version_error: null,
       uptime_seconds: 328_566.117921,
       model: 'AMD EPYC 7302P 16-Core Processor',
       cores: 32,
@@ -49,11 +56,25 @@ describe('system_info', () => {
     });
   });
 
+  it('takes the version from system.version_short, the read system_update_status makes, not system.info', async () => {
+    const { ctx, call } = failingSystem({
+      ['system.info']: info({ version: 'TrueNAS-28.0.0' }),
+      ['system.version_short']: VERSION,
+    });
+    expect(await systemInfo.handler(ctx, {})).toMatchObject({ version: VERSION });
+    expect(call.mock.calls.map((args) => args[0]).sort()).toEqual(['system.info', 'system.version_short']);
+  });
+
+  it('keeps the rest when the version could not be read, and says why', async () => {
+    expect(
+      await reported(info(), undefined, { ['system.version_short']: new Error('connection reset') }),
+    ).toMatchObject({ hostname: 'nas', version: null, version_error: 'connection reset' });
+  });
+
   it('reports a field that is missing or of the wrong type as null, keeping every key', async () => {
     const result = await reported(
       info({
         hostname: undefined,
-        version: '',
         uptime_seconds: '19:16:06.117921',
         model: 7,
         cores: Number.NaN,
@@ -61,10 +82,12 @@ describe('system_info', () => {
         physmem: '32 GiB',
         timezone: undefined,
       }),
+      '',
     );
     expect(result).toStrictEqual({
       hostname: null,
       version: null,
+      version_error: null,
       uptime_seconds: null,
       model: null,
       cores: null,
@@ -75,8 +98,8 @@ describe('system_info', () => {
   });
 
   it('reports an answer that is not a record as every field null', async () => {
-    const result = await reported(null);
-    expect(Object.keys(result)).toHaveLength(8);
+    const result = await reported(null, null);
+    expect(Object.keys(result)).toHaveLength(9);
     expect(Object.values(result).every((value) => value === null)).toBe(true);
   });
 });

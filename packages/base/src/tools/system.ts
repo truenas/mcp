@@ -29,21 +29,39 @@ import { tasksRecentRuns } from '@/tools/tasks';
 import { vmsList } from '@/tools/vms';
 import { upsStep } from '@/tools/web-ui';
 
+interface VersionAttempt {
+  value: string | null;
+  error: string | null;
+}
+
 /**
- * `version` is `system.version_short` in the middleware's `system.info`, the
- * spelling `update.status` compares its `new_version` against, so it matches
- * `system_update_status`'s `current_version` (confirmed on 27 and 28 only).
+ * The running version, for every tool that reports it. `system.version_short`
+ * is what `update.status` compares its `new_version` against;
+ * `system.version` adds a product prefix. `update.status` never reports the
+ * running version (its `current_version` is the train). A failure is returned,
+ * not thrown, so losing the version loses no other answer.
  */
+async function readVersion(system: SystemHandle): Promise<VersionAttempt> {
+  try {
+    const version = await firstValueFrom(system.client.api.call('system.version_short'));
+    return { value: textOrNull(version), error: null };
+  } catch (reason) {
+    return { value: null, error: errorText(reason) };
+  }
+}
+
+/** `version` comes from {@link readVersion}, not `system.info`, so it is `system_update_status`'s by construction. */
 export const systemInfo: ReadOnlyTool = {
   name: 'system_info',
   description:
     'Basic information about a TrueNAS system. `hostname` is its host name. ' +
-    '`version` is the TrueNAS version it is running, spelled as ' +
-    '`system_update_status` spells `current_version` and `new_version` (for ' +
-    'example `25.10.1`, with no product prefix), so the three compare as text. ' +
-    '`uptime_seconds` is the time since it booted, in seconds. `model` is the ' +
-    "CPU's model name. `cores` counts logical CPUs (hardware threads) and " +
-    '`physical_cores` the physical cores beneath them. `memory_bytes` is ' +
+    '`version` is the TrueNAS version it is running, from the same read as ' +
+    "`system_update_status`'s `current_version` and spelled as its " +
+    '`new_version` is (for example `25.10.1`, with no product prefix), so they ' +
+    'compare as text; `version_error` is what the system said when that read ' +
+    'failed. `uptime_seconds` is the time since it booted, in seconds. `model` ' +
+    "is the CPU's model name. `cores` counts logical CPUs (hardware threads) " +
+    'and `physical_cores` the physical cores beneath them. `memory_bytes` is ' +
     'physical memory, not what is free. `timezone` is the system time zone ' +
     'setting. A field the system did not answer with a value of the expected ' +
     'type is null.',
@@ -51,10 +69,15 @@ export const systemInfo: ReadOnlyTool = {
   requiredRole: Role.ReadOnly,
   mutating: false,
   async handler({ system }) {
-    const info = recordOrNull(await firstValueFrom(system.client.api.call('system.info'))) ?? {};
+    const [answer, version] = await Promise.all([
+      firstValueFrom(system.client.api.call('system.info')),
+      readVersion(system),
+    ]);
+    const info = recordOrNull(answer) ?? {};
     return {
       hostname: textOrNull(info['hostname']),
-      version: textOrNull(info['version']),
+      version: version.value,
+      version_error: version.error,
       uptime_seconds: numberOrNull(info['uptime_seconds']),
       model: textOrNull(info['model']),
       cores: numberOrNull(info['cores']),
@@ -66,27 +89,6 @@ export const systemInfo: ReadOnlyTool = {
 };
 
 const NO_STATUS = 'the system reported no update status';
-
-interface VersionAttempt {
-  value: string | null;
-  error: string | null;
-}
-
-/**
- * `update.status` never reports the running version (its `current_version` is
- * the train), so it is a second read. `system.version_short` is what
- * `update.status` compares its `new_version` against; `system.version` adds a
- * product prefix. A failure is returned, not thrown, so losing the version
- * does not lose the update answer.
- */
-async function readVersion(system: SystemHandle): Promise<VersionAttempt> {
-  try {
-    const version = await firstValueFrom(system.client.api.call('system.version_short'));
-    return { value: textOrNull(version), error: null };
-  } catch (reason) {
-    return { value: null, error: errorText(reason) };
-  }
-}
 
 /**
  * One seam so the payload type is inferred from the client: the generated

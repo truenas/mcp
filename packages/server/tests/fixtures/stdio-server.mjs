@@ -59,6 +59,8 @@ function fakeClient(name) {
         switch (method) {
           case 'system.info':
             return of({ hostname: name, version: '25.10.0' });
+          case 'system.version_short':
+            return of('25.10.0');
           case 'pool.snapshot.create': {
             // params is the ApiCallParams tuple: [{ dataset, name, recursive }].
             const [snapshot] = params ?? [];
