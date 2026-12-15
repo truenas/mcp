@@ -553,7 +553,7 @@ async function offerOtherKeys(
     `  "${username}" also has ${others.length === 1 ? 'this key' : 'these keys'} from truenas-mcp on "${system}":\n` +
       others.map(describeKey).join('') +
       '  Setup under another name, on another machine or in another container, or with a\n' +
-      '  config since lost, may have made them. TrueNAS does not record when a key was last\n' +
+      `  config since lost, may have made ${others.length === 1 ? 'it' : 'them'}. TrueNAS does not record when a key was last\n` +
       '  used. Delete only a key nothing uses: a truenas-mcp that still does, here or\n' +
       '  elsewhere, stops working.\n',
   );
