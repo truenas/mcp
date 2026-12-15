@@ -360,9 +360,9 @@ network use or stdio handling change.
   it asks, or `--add` and `--replace` (`--force`) say. Starting over is the
   replacing described above; it asks the read-only and audit log questions
   again, and offers to keep the old config's `requireElicitation` and
-  `tools`, naming their values, since it asks nothing about them. Adding keeps every entry, key and top-level
-  setting, asks only per-system questions, and writes the file once, at the
-  end, through the same rewrite as `new_nas`, so nothing on disk changes
+  `tools`, naming their values, since it asks nothing about them. Adding
+  keeps every entry, key and top-level setting, asks only per-system
+  questions, and writes the file once, at the end, through the same rewrite as `new_nas`, so nothing on disk changes
   before then. A system the config already has, known as above by `hostId`
   or else a shared host (`same-system.ts`; a pasted key is used to read the
   host id), is replaced in place or skipped. Its key is never reset: a key
