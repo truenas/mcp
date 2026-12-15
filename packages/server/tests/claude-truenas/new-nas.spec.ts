@@ -98,12 +98,14 @@ describe.skipIf(claudeMissing() !== null || skipReason() !== null)('tier 5: Clau
 
     const config = JSON.parse(readFileSync(session.configPath, 'utf8')) as { systems: Record<string, unknown>[] };
     const saved = config.systems.map(({ apiKey, ...rest }) => ({ ...rest, holdsKey: apiKey === target.apiKey }));
+    // Exact, so an unexpected field such as a credential fails it; a pasted key records its id but no hostId.
     expect(saved).toEqual([
       {
         name: ADDED,
         host: target.host,
         username: target.username,
         holdsKey: true,
+        apiKeyId: expect.any(Number) as unknown,
         ...(target.allowSelfSigned ? { tlsFingerprint: expect.any(String) as unknown } : {}),
       },
     ]);
