@@ -82,16 +82,19 @@ either side that no push would.
    (Features, Bug Fixes, Performance Improvements, Code Refactoring, Reverts),
    and comments on the issues and pull requests it shipped.
 
-5. Once `release` has published both packages, the `image` job pushes the
-   Docker image, `ghcr.io/truenas/mcp:<version>` and `latest`, for
-   linux/amd64 and linux/arm64 (see [The Docker image](#the-docker-image)).
+5. Once `release` has passed, the `image` job pushes the Docker image,
+   `ghcr.io/truenas/mcp:<version>`, and `latest` when it is the newest
+   release, for linux/amd64 and linux/arm64 (see
+   [The Docker image](#the-docker-image)).
 
 The tag is pushed before either publish, so if a publish fails a re-run
 releases nothing: from the tag, set both workspaces' `version` to the
 release's (`yarn workspaces foreach --all --no-private version <version>`),
 build, and publish whichever package is missing by hand, the base first.
-That release gets no image: a re-run publishes nothing, so it pushes none,
-and the next release's image is the next one pushed.
+That release gets no image, nor does one whose `yarn release` failed after
+publishing, as where the GitHub release could not be made: a re-run
+publishes nothing, so it pushes none, and the next release's image is the
+next one pushed.
 
 ## The Docker image
 
@@ -106,11 +109,15 @@ because a release created with `GITHUB_TOKEN` starts no other workflow. It
 holds only `contents: read` and `packages: write`, with which
 `GITHUB_TOKEN` pushes to ghcr.io.
 
-- **Only once the npm publish succeeds.** `release` hands `image` a version
-  only where its own `yarn release` tagged the commit in that attempt,
-  which means both packages were published, so the image starts at once,
-  without waiting for npm to serve them. A re-run of `release` finds the tag
-  already there and publishes nothing, so it pushes no image.
+- **Only once `yarn release` succeeds.** `release` hands `image` a version
+  only where its own `yarn release` tagged the commit in that attempt and
+  passed, which means both packages were published, so the image starts at
+  once, without waiting for npm to serve them. Where `yarn release` failed,
+  even after publishing, and on a re-run of `release`, which finds the tag
+  already there and publishes nothing, no image is pushed.
+- **`latest` only for the newest release.** The job reads the repository's
+  `v*` tags as it runs, so a re-run after a newer release has shipped
+  pushes the version alone.
 - **The image holds what npm serves.** It packs the tagged commit with both
   workspaces set to the release's version, as `yarn npm publish` packed
   them, so the files match the npm packages. It does not download them from

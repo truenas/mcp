@@ -45,8 +45,8 @@ jobs:
       # The server's tier 2 runs against dist/, so it must come after build.
       - run: yarn test:dist
 
-  # The Docker image, built from this checkout's packages as the release
-  # builds it from npm's, and run the way the server's README tells a host
+  # The Docker image, built from this checkout's packages as `image` builds
+  # it from the release's, and run the way the server's README tells a host
   # to (packages/server/tests/docker/). It gates the release like verify.
   docker:
     name: docker
@@ -253,9 +253,11 @@ jobs:
           YARN_NPM_PUBLISH_PROVENANCE: 'true'
           NPM_CONFIG_PROVENANCE: 'true'
       # The version for `image`: only one `yarn release` tagged in this
-      # attempt, which means it published both packages, or the step above
-      # would have failed. The image goes ahead at once, without waiting for
-      # npm to serve them. A re-run publishes nothing, so it pushes no image.
+      # attempt, and only where the step above passed, which means both
+      # packages are published. The image goes ahead at once, without
+      # waiting for npm to serve them. Where that step failed, even after
+      # publishing (the GitHub release, say), and on a re-run, which
+      # publishes nothing, no image is pushed (RELEASING.md).
       - name: Find the version this attempt released
         id: tag
         if: env.HAS_RELEASE_CONFIG == 'true' && env.HAS_NPM_TOKEN == 'true'
@@ -271,11 +273,10 @@ jobs:
 
   # The Docker image of the release `release` just published, pushed to
   # ghcr.io from this run because a release made with GITHUB_TOKEN starts no
-  # other workflow. That release is the newest, so it is also `latest`. It is
-  # a job of its own so that it holds `packages: write` without `release`'s
-  # write and OIDC permissions, and so that where only the image failed,
-  # re-running the run's failed jobs re-runs it alone, with the version
-  # `release` gave it.
+  # other workflow. It is a job of its own so that it holds `packages: write`
+  # without `release`'s write and OIDC permissions, and so that where only
+  # the image failed, re-running the run's failed jobs re-runs it alone,
+  # with the version `release` gave it.
   image:
     name: image
     needs: release
@@ -315,10 +316,21 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - uses: docker/setup-qemu-action@v4
       - uses: docker/setup-buildx-action@v4
+      # `latest` only for the newest release: a re-run of this job after a
+      # newer release has shipped must not move it back.
+      - name: Choose the tags
+        id: tags
+        run: |
+          newest=$(git ls-remote --tags --refs origin 'v*' | sed 's|.*refs/tags/||' | sort -V | tail -n 1)
+          tags="${IMAGE}:${VERSION}"
+          if [ "v${VERSION}" = "$newest" ]; then
+            tags="${tags},${IMAGE}:latest"
+          fi
+          echo "tags=${tags}" >> "$GITHUB_OUTPUT"
       - uses: docker/build-push-action@v7
         with:
           context: ${{ runner.temp }}/image
           file: packages/server/Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: ${{ env.IMAGE }}:${{ env.VERSION }},${{ env.IMAGE }}:latest
+          tags: ${{ steps.tags.outputs.tags }}
