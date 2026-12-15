@@ -525,11 +525,59 @@ describe('new_nas', () => {
     ['cancels', 'cancel', 'The user did not open the page'],
     ['fails', 'error', 'The host could not open the page'],
   ] as const)('adds nothing when the host %s the page', async (_case, action, message) => {
-    const { callTool } = await setup({ action });
+    const { callTool } = await setup({ action, deps: { inContainer: false } });
     const { result, text } = await callTool();
     expect(result.isError).toBe(true);
     expect(text).toContain(message);
+    expect(text).not.toContain('--network host');
     expect(onDisk()).toEqual(EXISTING);
+  });
+
+  describe('in a container or out of one', () => {
+    const NETWORK_HOST = 'can be reached only where the container runs with --network host on Linux';
+    const INIT = 'add systems with "init" in a terminal: "docker run -it … init"';
+
+    it('says in its description that the page needs host networking, and outside one does not', async () => {
+      const descriptionOf = async (inContainer: boolean): Promise<string | undefined> => {
+        const { client } = await setup({ deps: { inContainer } });
+        return (await client.listTools()).tools.find((tool) => tool.name === 'new_nas')?.description;
+      };
+      const outside = await descriptionOf(false);
+      const inside = await descriptionOf(true);
+      expect(outside).not.toContain('container');
+      expect(inside).toContain(`${outside} truenas-mcp is running in a container`);
+      expect(inside).toContain(NETWORK_HOST);
+      expect(inside).toContain(INIT);
+    });
+
+    it('does not say the page is on this machine, and says how else to add a system', async () => {
+      const { callTool, elicited } = await setup({ action: 'decline', deps: { inContainer: true } });
+      await callTool();
+      expect(elicited).toEqual([expect.objectContaining({ mode: 'url' })]);
+      expect(elicited[0]?.message).not.toContain('this machine');
+      expect(elicited[0]?.message).toContain(NETWORK_HOST);
+      expect(elicited[0]?.message).toContain(INIT);
+    });
+
+    it('says outside one that the page is on this machine', async () => {
+      const { callTool, elicited } = await setup({ answers: [...LOGIN, CREATE], deps: { inContainer: false } });
+      await callTool();
+      expect(elicited[0]?.message).toContain('served by truenas-mcp on this machine');
+      expect(elicited[0]?.message).not.toContain('container');
+    });
+
+    it.each([
+      ['declines', 'decline', 'The user did not open the page; nothing was added.'],
+      ['fails', 'error', 'no browser); nothing was added.'],
+    ] as const)('says why the page may not have opened when the host %s it', async (_case, action, message) => {
+      const { callTool } = await setup({ action, deps: { inContainer: true } });
+      const { result, text } = await callTool();
+      expect(result.isError).toBe(true);
+      expect(text).toContain(`${message} truenas-mcp is running in a container`);
+      expect(text).toContain(NETWORK_HOST);
+      expect(text).toContain(INIT);
+      expect(onDisk()).toEqual(EXISTING);
+    });
   });
 
   it('deletes the created key when the system then fails to connect', async () => {
