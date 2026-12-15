@@ -400,11 +400,15 @@ describe('init with a password', () => {
 
   describe('a replaced key', () => {
     const OLD = { host: 'nas.local', apiKey: '3-OLD', apiKeyId: 3 };
+    const RECORDED = { id: 3, name: KEY_NAME, username: 'truenas_admin' };
+    // The old key stops logging in once the key is reset.
+    const resetting = (factory: ClientFactory): ClientFactory => (spec: SystemSpec) =>
+      spec.apiKey === '3-OLD' ? Promise.reject(new Error('revoked')) : factory(spec);
 
-    it('is kept when input ends before the config is written, which says to run init again', async () => {
-      earlier(OLD);
+    it('is kept when input ends before the config is written, and replaced again by the next init', async () => {
+      earlier({ ...OLD, hostId: HOST_ID });
       const before = readFileSync(path, 'utf8');
-      const { open } = fakeSession({ keys: [{ id: 3, name: KEY_NAME, username: 'truenas_admin' }] });
+      const { open } = fakeSession({ keys: [RECORDED] });
       const { factory, call } = fakeFactory();
       const { ok, transcript } = await run([...LOGIN, ''], { openSession: open, clientFactory: factory, force: true });
       expect(ok).toBe(false);
@@ -412,11 +416,46 @@ describe('init with a password', () => {
       expect(transcript).toContain(`The API key "${KEY_NAME}" on "truenas" was replaced`);
       expect(transcript).toContain('run "init" again to replace it once more');
       expect(readFileSync(path, 'utf8')).toBe(before);
+
+      const again = fakeSession({ keys: [RECORDED] });
+      const next = await run([...LOGIN, '', ...REST], {
+        openSession: again.open,
+        clientFactory: resetting(factory),
+        force: true,
+      });
+      expect(next.ok).toBe(true);
+      expect(again.session.reset).toHaveBeenCalledWith(3, KEY_NAME);
+      expect(again.session.create).not.toHaveBeenCalled();
     });
 
-    it('is kept when it fails to log in', async () => {
+    it('is kept when input ends with no host id recorded, which says the next init creates a new key', async () => {
       earlier(OLD);
-      const { session, open } = fakeSession({ keys: [{ id: 3, name: KEY_NAME, username: 'truenas_admin' }] });
+      const { open } = fakeSession({ keys: [RECORDED] });
+      const { factory } = fakeFactory();
+      const { ok, transcript } = await run([...LOGIN, ''], { openSession: open, clientFactory: factory, force: true });
+      expect(ok).toBe(false);
+      expect(transcript).toContain(`The API key "${KEY_NAME}" on "truenas" was replaced`);
+      expect(transcript).not.toContain('replace it once more');
+      expect(transcript).toContain('it creates a new key and offers this one for deletion');
+
+      // Create the key, keep the replaced one.
+      const again = fakeSession({ keys: [RECORDED] });
+      const next = await run([...LOGIN, '', '', ...REST], {
+        openSession: again.open,
+        clientFactory: resetting(factory),
+        force: true,
+      });
+      expect(next.ok).toBe(true);
+      expect(again.session.reset).not.toHaveBeenCalled();
+      expect(again.session.create).toHaveBeenCalledWith(`${KEY_NAME} #2`, 'truenas_admin');
+    });
+
+    it.each([
+      ['a host id', { hostId: HOST_ID }, 'It was kept, since the config records it'],
+      ['no host id', {}, 'it creates a new key and offers this one for deletion'],
+    ])('is kept when it fails to log in, with %s recorded', async (_case, recorded, says) => {
+      earlier({ ...OLD, ...recorded });
+      const { session, open } = fakeSession({ keys: [RECORDED] });
       const { factory } = fakeFactory();
       const refusingReset: ClientFactory = (spec: SystemSpec) =>
         spec.apiKey === RESET_KEY ? Promise.reject(new Error('refused')) : factory(spec);
@@ -427,7 +466,7 @@ describe('init with a password', () => {
       });
       expect(ok).toBe(true);
       expect(session.remove).not.toHaveBeenCalled();
-      expect(transcript).toContain('It was kept, since the config records it');
+      expect(transcript).toContain(says);
     });
   });
 

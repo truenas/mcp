@@ -67,8 +67,13 @@ export interface CreatedKey {
   /** As the create answered it, when it did. */
   keyhash?: string;
   spec: PinnedSpec;
-  /** A key the config being replaced records, reset here rather than created: never deleted. */
-  replaced?: boolean;
+  /**
+   * A key the config being replaced records, reset here rather than created:
+   * never deleted. `host-id` where the system was known by its host id, which
+   * a later setup over that config reads again; `host` where the old key's
+   * login proved it, which the reset ends, so a later setup cannot find it.
+   */
+  replaced?: 'host-id' | 'host';
 }
 
 export interface Enrolled {
@@ -627,14 +632,16 @@ async function replaceableKeys(
   options: EnrollOptions,
   factory: ClientFactory,
   timeoutMs: number,
-): Promise<number[]> {
-  const ids: number[] = [];
+): Promise<Map<number, 'host-id' | 'host'>> {
+  const ids = new Map<number, 'host-id' | 'host'>();
   for (const key of options.replaceKeys ?? []) {
     if (!isOnSystem(key, target.hostnames, hostId)) {
       continue;
     }
-    if ((key.hostId !== undefined && hostId !== undefined) || (await logsIn(key, target, factory, timeoutMs))) {
-      ids.push(key.apiKeyId);
+    if (key.hostId !== undefined && hostId !== undefined) {
+      ids.set(key.apiKeyId, 'host-id');
+    } else if (await logsIn(key, target, factory, timeoutMs)) {
+      ids.set(key.apiKeyId, 'host');
     }
   }
   return ids;
@@ -676,11 +683,16 @@ async function removeFailed(session: PasswordSession, id: number): Promise<strin
 }
 
 /**
- * A replaced key is kept whatever happens: the config that records it no
- * longer works, but setup run again over it replaces the same key.
+ * A replaced key is kept whatever happens. Setup run again replaces it only
+ * where the system was known by its host id; otherwise it creates a new key
+ * and offers this one for deletion, so the message says which.
  */
-const KEPT_REPLACED =
-  'its old value no longer works either. It was kept, since the config records it: run setup again to replace it';
+export function keptReplaced(how: 'host-id' | 'host', command = 'setup'): string {
+  return how === 'host-id'
+    ? `It was kept, since the config records it: run ${command} again to replace it once more`
+    : `It was kept, but the config records no host id for the system, so ${command} run again cannot\n` +
+        "  tell it is this install's: it creates a new key and offers this one for deletion";
+}
 
 /**
  * The password path: log in, create (or replace) the user's key, and log in
@@ -709,8 +721,9 @@ async function mintKey(
     const factory = pins.wrap(options.clientFactory ?? defaultClientFactory);
     const replaceable = await replaceableKeys(target, hostId, options, factory, timeoutMs);
     const clientName = options.clientName ?? (await clientNameFor(io, options));
-    const plan = planKey(rows, clientName, username, replaceable, options);
+    const plan = planKey(rows, clientName, username, [...replaceable.keys()], options);
     const { replace } = plan;
+    const replaced = replace === undefined ? undefined : replaceable.get(replace);
     io.write(keyNotice(target.name, plan, username, keyEnv));
     if (!(await io.confirm(replace === undefined ? '  Create the key?' : '  Replace the key?', true))) {
       return undefined;
@@ -732,7 +745,8 @@ async function mintKey(
       const client = await within(factory(spec), timeoutMs, 'Logging in with the new key', (late) => late.close());
       client.close();
     } catch (error) {
-      const removal = replace === undefined ? await removeFailed(open, id) : KEPT_REPLACED;
+      const removal =
+        replaced === undefined ? await removeFailed(open, id) : `its old value no longer works either. ${keptReplaced(replaced)}`;
       throw new EnrollmentFailure(`the new key "${plan.name}" did not log in (${messageOf(error)}), and ${removal}`);
     }
     io.write(
@@ -746,7 +760,7 @@ async function mintKey(
         name: plan.name,
         ...(keyhash !== undefined ? { keyhash } : {}),
         spec,
-        ...(replace !== undefined ? { replaced: true } : {}),
+        ...(replaced !== undefined ? { replaced } : {}),
       },
       ...(options.clientName === undefined ? { clientName } : {}),
       ...(hostId !== undefined ? { hostId } : {}),

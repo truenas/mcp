@@ -348,7 +348,8 @@ network use or stdio handling change.
   logs in, and only while it is still the user's and named as ours, and
   `new_nas` replaces none. A replaced key
   is never deleted, even when setup stops before writing the config, since
-  that config still records it. A key
+  that config still records it; setup then says whether `init` run again
+  finds it, which only a match by `hostId` survives. A key
   string is `<id>-<secret>`, so a config without ids is read for them: by
   `init` from the config it replaces, and by `runServer` at startup, which
   writes them into the file (as `new_nas` writes it) and only notes on

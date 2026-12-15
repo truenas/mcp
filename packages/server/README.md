@@ -122,8 +122,11 @@ For each system, `init` offers two ways to get the API key it needs:
    system reinstalled at the same address can give the same id to another
    key. If `init` stops after
    replacing the key and before writing the config, it keeps that key and
-   says so: the old config no longer works, and running `init` again
-   replaces the same key once more. The
+   says so: the old config no longer works. Where the old config records
+   the system's host id, running `init` again replaces the same key once
+   more. Where it does not, the old key that proved the match no longer
+   logs in, so running `init` again creates a new key and offers the
+   replaced one for deletion. The
    id is read from the key itself (a TrueNAS key is `<id>-<secret>`) where
    the config predates `apiKeyId`. Without such a record (a new config, or
    one since lost) `init` creates a new key beside the others rather than

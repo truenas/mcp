@@ -25,6 +25,7 @@ import {
   deleteCreatedKey,
   enrollSystem,
   keyEnvNotice,
+  keptReplaced,
   type AskOptions,
   type CreatedKey,
   type Enrolled,
@@ -406,7 +407,7 @@ async function confirmSelfSigned(
 /**
  * Deletes the keys created for a config that was never written; a key nobody
  * holds only piles up. A key replaced in place is kept, since the config left
- * on disk records it and running `init` again replaces it once more.
+ * on disk records it, saying whether running `init` again finds it.
  */
 async function deleteCreated(
   created: readonly CreatedKey[],
@@ -414,10 +415,10 @@ async function deleteCreated(
   options: InitOptions,
 ): Promise<void> {
   for (const key of created) {
-    if (key.replaced === true) {
+    if (key.replaced !== undefined) {
       write(
         `The API key "${key.name}" on "${key.spec.name}" was replaced, so the key the existing config holds for it\n` +
-          'no longer works. The key was kept: run "init" again to replace it once more.\n',
+          `no longer works. ${keptReplaced(key.replaced, '"init"')}.\n`,
       );
       continue;
     }
