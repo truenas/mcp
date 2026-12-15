@@ -63,6 +63,7 @@ directory there, and run it as the user who owns that directory.
    terminal and so needs `-it`:
 
    ```bash
+   mkdir -p ~/.config/truenas-mcp   # else Docker creates it, owned by root
    docker run -it --rm --init --user "$(id -u):$(id -g)" \
      -v ~/.config/truenas-mcp:/config ghcr.io/truenas/mcp:latest init
    ```
