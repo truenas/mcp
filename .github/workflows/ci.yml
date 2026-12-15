@@ -164,9 +164,6 @@ jobs:
   # without NPM_TOKEN (they run first, even in a dry run); otherwise the
   # step's log shows the failure. A secret can't be read in a job-level
   # `if:`, hence the HAS_NPM_TOKEN env.
-  #
-  # A release also pushes the Docker image to ghcr.io as $IMAGE, with
-  # GITHUB_TOKEN and the job's `packages: write`.
   release:
     name: release
     needs: [verify, docker, hosts, appliance]
@@ -186,11 +183,12 @@ jobs:
       pull-requests: write
       # npm provenance.
       id-token: write
-      # The image on ghcr.io.
-      packages: write
+    outputs:
+      # The version this commit is released as, for `image`; empty when it is
+      # not a release.
+      version: ${{ steps.tag.outputs.version }}
     env:
       HAS_NPM_TOKEN: ${{ secrets.NPM_TOKEN != '' }}
-      IMAGE: ghcr.io/truenas/mcp
     steps:
       - uses: actions/checkout@v4
         with:
@@ -236,6 +234,12 @@ jobs:
         run: yarn release --dry-run
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # Whether the commit was tagged before this attempt, as on a re-run,
+      # where `yarn release` finds its tag and publishes nothing.
+      - name: Note the tag before releasing
+        id: before
+        if: env.HAS_RELEASE_CONFIG == 'true' && env.HAS_NPM_TOKEN == 'true'
+        run: echo "tag=$(git tag --points-at HEAD --list 'v*' | sort -V | tail -n 1)" >> "$GITHUB_OUTPUT"
       # Yarn reads the token as YARN_NPM_AUTH_TOKEN and prefers it to any other
       # credential, so the job's OIDC token only signs provenance.
       - name: Release
@@ -248,66 +252,73 @@ jobs:
           # Yarn's npmPublishProvenance, and npm's own for a publish through npm.
           YARN_NPM_PUBLISH_PROVENANCE: 'true'
           NPM_CONFIG_PROVENANCE: 'true'
-      # The image of the release this commit is tagged with, pushed here
-      # because a release made with GITHUB_TOKEN starts no other workflow.
-      # semantic-release tags the commit before it publishes, so where the
-      # push failed after npm published, a re-run releases nothing and this
-      # finds the tag and pushes the image the registry lacks. `latest` moves
-      # only to the newest release.
-      - name: Find the image to push
-        id: image
+      # The version for `image`: only one `yarn release` tagged in this
+      # attempt, which means it published both packages, or the step above
+      # would have failed. The image goes ahead at once, without waiting for
+      # npm to serve them. A re-run publishes nothing, so it pushes no image.
+      - name: Find the version this attempt released
+        id: tag
         if: env.HAS_RELEASE_CONFIG == 'true' && env.HAS_NPM_TOKEN == 'true'
         run: |
           tag=$(git tag --points-at HEAD --list 'v*' | sort -V | tail -n 1)
-          if [ -z "$tag" ]; then
-            echo "::notice::This commit is not a release, so no image is pushed."
+          if [ -z "$tag" ] || [ "$tag" = "$BEFORE" ]; then
+            echo "::notice::This attempt released nothing, so no image is pushed."
             exit 0
           fi
-          tags="${IMAGE}:${tag#v}"
-          if [ "$tag" = "$(git tag --list 'v*' | sort -V | tail -n 1)" ]; then
-            tags="${tags},${IMAGE}:latest"
-          fi
           echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
-          echo "tags=${tags}" >> "$GITHUB_OUTPUT"
-      - if: steps.image.outputs.version != ''
-        uses: docker/login-action@v4
+        env:
+          BEFORE: ${{ steps.before.outputs.tag }}
+
+  # The Docker image of the release `release` just published, pushed to
+  # ghcr.io from this run because a release made with GITHUB_TOKEN starts no
+  # other workflow. That release is the newest, so it is also `latest`. It is
+  # a job of its own so that it holds `packages: write` without `release`'s
+  # write and OIDC permissions, and so that where only the image failed,
+  # re-running the run's failed jobs re-runs it alone, with the version
+  # `release` gave it.
+  image:
+    name: image
+    needs: release
+    if: >-
+      !cancelled()
+      && needs.release.result == 'success'
+      && needs.release.outputs.version != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/truenas/mcp
+      VERSION: ${{ needs.release.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: corepack enable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: yarn
+      # No dependency build scripts, as in `release`; packing builds both
+      # packages (prepack).
+      - run: yarn install --immutable --mode=skip-build
+      # This commit packed at the release's version, as `yarn npm publish`
+      # packed it, so the image holds the files npm serves, without fetching
+      # them from npm, which can take minutes to serve a new version.
+      - run: |
+          yarn workspaces foreach --all --no-private version "$VERSION"
+          node scripts/docker-context.mjs "$RUNNER_TEMP/image"
+      - uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Check the registry for the image
-        id: registry
-        if: steps.image.outputs.version != ''
-        run: |
-          if docker buildx imagetools inspect "${IMAGE}:${VERSION}" >/dev/null 2>&1; then
-            echo "::notice::${IMAGE}:${VERSION} is already pushed."
-          else
-            echo "push=true" >> "$GITHUB_OUTPUT"
-          fi
-        env:
-          VERSION: ${{ steps.image.outputs.version }}
-      # From the tarballs npm serves for the release, so the image holds
-      # exactly what was published. npm can take a few minutes to serve a
-      # version it has just published.
-      - if: steps.registry.outputs.push == 'true'
-        run: |
-          for attempt in 1 2 3 4 5 6; do
-            node scripts/docker-context.mjs "$RUNNER_TEMP/image" "$VERSION" && exit 0
-            echo "npm does not serve ${VERSION} yet; trying again in 30 seconds."
-            sleep 30
-          done
-          exit 1
-        env:
-          VERSION: ${{ steps.image.outputs.version }}
-      - if: steps.registry.outputs.push == 'true'
-        uses: docker/setup-qemu-action@v4
-      - if: steps.registry.outputs.push == 'true'
-        uses: docker/setup-buildx-action@v4
-      - if: steps.registry.outputs.push == 'true'
-        uses: docker/build-push-action@v7
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
         with:
           context: ${{ runner.temp }}/image
           file: packages/server/Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: ${{ steps.image.outputs.tags }}
+          tags: ${{ env.IMAGE }}:${{ env.VERSION }},${{ env.IMAGE }}:latest
