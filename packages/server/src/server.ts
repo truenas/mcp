@@ -151,7 +151,7 @@ export function createServer({
     return newNasOffered
       ? 'No TrueNAS system is configured yet — nothing was executed. Add one with the ' +
           '"new_nas" tool, and it can be used straight away.'
-      :'No TrueNAS system is configured — nothing was executed. Add one to "systems" in the ' +
+      : 'No TrueNAS system is configured — nothing was executed. Add one to "systems" in the ' +
           'config file ("truenas-mcp init" writes one), then restart the server.';
   }
 

@@ -525,7 +525,7 @@ describe('new_nas', () => {
     ['cancels', 'cancel', 'The user did not open the page'],
     ['fails', 'error', 'The host could not open the page'],
   ] as const)('adds nothing when the host %s the page', async (_case, action, message) => {
-    const { callTool } = await setup({ action });
+    const { callTool } = await setup({ action, deps: { inContainer: false } });
     const { result, text } = await callTool();
     expect(result.isError).toBe(true);
     expect(text).toContain(message);
@@ -560,7 +560,7 @@ describe('new_nas', () => {
     });
 
     it('says outside one that the page is on this machine', async () => {
-      const { callTool, elicited } = await setup({ answers: [...LOGIN, CREATE] });
+      const { callTool, elicited } = await setup({ answers: [...LOGIN, CREATE], deps: { inContainer: false } });
       await callTool();
       expect(elicited[0]?.message).toContain('served by truenas-mcp on this machine');
       expect(elicited[0]?.message).not.toContain('container');
