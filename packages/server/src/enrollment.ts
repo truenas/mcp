@@ -18,8 +18,8 @@ import {
 } from '@truenas/mcp-base';
 import { firstValueFrom } from 'rxjs';
 import { askPin, type CertificateReader, type PinStepIo } from '@/certificate';
-import { envNameProblem } from '@/config';
-import { CLIENT_NAME_ENV, clientNameProblem, inContainer, keyIdOf, type RecordedKey } from '@/key-identity';
+import { clientNameProblem, envNameProblem } from '@/config';
+import { CLIENT_NAME_ENV, inContainer, keyIdOf, type RecordedKey } from '@/key-identity';
 import { installPins } from '@/pinning';
 import { openPasswordSession, type PasswordSession, type SessionOpener } from '@/password-session';
 
@@ -391,19 +391,28 @@ export function keyName(clientName: string): string {
 
 /**
  * What created keys are named for, where the config records nothing yet: the
- * variable {@link CLIENT_NAME_ENV}, else this machine's host name, except in a
- * container, whose host name is new on every run, where the user names it.
+ * variable {@link CLIENT_NAME_ENV}, else this machine's host name. The user
+ * names it in a container, whose host name is new on every run, or where
+ * neither is a name the config accepts.
  */
 async function clientNameFor(io: EnrollIo, options: EnrollOptions): Promise<string> {
   const fromEnv = process.env[CLIENT_NAME_ENV]?.trim();
-  if (fromEnv !== undefined && fromEnv !== '' && clientNameProblem(fromEnv) === undefined) {
-    return fromEnv;
+  if (fromEnv !== undefined && fromEnv !== '') {
+    const problem = clientNameProblem(fromEnv);
+    if (problem === undefined) {
+      return fromEnv;
+    }
+    io.write(`  ${CLIENT_NAME_ENV} cannot name this install: ${problem}.\n`);
   }
-  if (!(options.inContainer ?? inContainer())) {
-    return options.localHostname ?? hostname();
+  const container = options.inContainer ?? inContainer();
+  const local = options.localHostname ?? hostname();
+  if (!container && clientNameProblem(local) === undefined) {
+    return local;
   }
   io.write(
-    '  truenas-mcp runs in a container here, whose host name changes on every run.\n' +
+    (container
+      ? '  truenas-mcp runs in a container here, whose host name changes on every run.\n'
+      : "  This machine's host name is too long to name this install.\n") +
       '  Name this install: the API keys it creates are named "truenas-mcp (<name>)", and\n' +
       `  the config keeps the name. ${CLIENT_NAME_ENV} gives it without asking.\n`,
   );

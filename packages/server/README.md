@@ -180,8 +180,8 @@ with `--config` / `TRUENAS_MCP_CONFIG`):
   none, rewriting the file as `new_nas` does, and only notes on stderr a
   file it cannot write.
 - `clientName` (optional): what the keys `init` and `new_nas` create are
-  named for, `truenas-mcp (<clientName>)`. The first of them to create a key
-  writes it.
+  named for, `truenas-mcp (<clientName>)`, at most 64 characters. The first
+  of them to create a key writes it.
 - `auditLog` is optional; without it audit events go to stderr.
 - `requireElicitation` (optional, **defaults to `true`**): refuse mutating
   tools when the connected MCP client does not support form elicitation. Set it to

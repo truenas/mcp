@@ -127,6 +127,13 @@ function optionalBoolean(value: unknown, label: string): boolean | undefined {
   return value as boolean | undefined;
 }
 
+/** Longest `clientName`, so every key name it makes fits middleware's 200 characters. */
+const MAX_CLIENT_NAME = 64;
+
+export function clientNameProblem(name: string): string | undefined {
+  return name.length > MAX_CLIENT_NAME ? `At most ${MAX_CLIENT_NAME} characters` : undefined;
+}
+
 /** The tool the server offers besides the catalog's: adding a system at runtime (`new-nas.ts`). */
 export const NEW_NAS = 'new_nas';
 
@@ -362,7 +369,12 @@ export function parseConfig(
     config.requireElicitation = requireElicitation;
   }
   if (raw['clientName'] !== undefined) {
-    config.clientName = requireString(raw['clientName'], `${source}: clientName`);
+    const clientName = requireString(raw['clientName'], `${source}: clientName`);
+    const problem = clientNameProblem(clientName);
+    if (problem !== undefined) {
+      throw new Error(`${source}: clientName: ${problem}`);
+    }
+    config.clientName = clientName;
   }
   return config;
 }

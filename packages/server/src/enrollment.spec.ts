@@ -365,6 +365,22 @@ describe('init with a password', () => {
       expect(written()).toMatchObject({ clientName: 'ci-runner' });
     });
 
+    it('asks for a name where the variable and the host name are both too long', async () => {
+      vi.stubEnv('TRUENAS_MCP_CLIENT_NAME', 'x'.repeat(65));
+      const { session, open } = fakeSession();
+      const { factory } = fakeFactory();
+      const { ok, transcript } = await run([...LOGIN, 'y'.repeat(65), 'short', '', ...REST], {
+        openSession: open,
+        clientFactory: factory,
+        localHostname: 'h'.repeat(65),
+      });
+      expect(ok).toBe(true);
+      expect(transcript).toContain('TRUENAS_MCP_CLIENT_NAME cannot name this install: At most 64 characters.');
+      expect(transcript).toContain("This machine's host name is too long to name this install.");
+      expect(session.create).toHaveBeenCalledWith('truenas-mcp (short)', 'truenas_admin');
+      expect(written()).toMatchObject({ clientName: 'short' });
+    });
+
     it('asks for no name where no key is created', async () => {
       // name, host, the key in the file, paste a key, username, key.
       const { ok, transcript } = await run(['', 'nas.local', '', '2', '', '1-pasted', ...REST], { inContainer: true });

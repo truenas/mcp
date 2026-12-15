@@ -2,8 +2,8 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { parseConfig } from '@/config';
-import { clientNameProblem, keyIdOf, migrateKeyIds, priorInstall, recordedKeys } from '@/key-identity';
+import { clientNameProblem, parseConfig } from '@/config';
+import { keyIdOf, migrateKeyIds, priorInstall, recordedKeys } from '@/key-identity';
 
 let dir: string;
 let path: string;
@@ -27,13 +27,19 @@ describe('keyIdOf', () => {
     expect(keyIdOf('SECRET')).toBeUndefined();
     expect(keyIdOf('')).toBeUndefined();
     expect(keyIdOf('x12-SECRET')).toBeUndefined();
+    // Never an id the config would refuse.
+    expect(keyIdOf('0-SECRET')).toBeUndefined();
+    expect(keyIdOf('99999999999999999999-SECRET')).toBeUndefined();
   });
 });
 
 describe('clientNameProblem', () => {
-  it('refuses a name too long for a key name', () => {
+  it('refuses a name too long for a key name, as the config does', () => {
     expect(clientNameProblem('laptop')).toBeUndefined();
     expect(clientNameProblem('x'.repeat(65))).toBe('At most 64 characters');
+    expect(() => parseConfig(JSON.stringify({ clientName: 'x'.repeat(65), systems: [] }))).toThrow(
+      'config: clientName: At most 64 characters',
+    );
   });
 });
 

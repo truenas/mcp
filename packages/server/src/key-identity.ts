@@ -12,20 +12,15 @@ import { parseConfig, recordKeyIds, type ServerConfig } from '@/config';
 /** Names the install where no config does yet, as in a container. */
 export const CLIENT_NAME_ENV = 'TRUENAS_MCP_CLIENT_NAME';
 
-/** Longest client name; middleware caps a key's name at 200 characters. */
-const MAX_CLIENT_NAME = 64;
-
 /**
  * The id of the key a TrueNAS API key string belongs to: middleware makes
  * every key `<id>-<secret>`, and reads the id back from it the same way.
+ * Only an id the config could record counts.
  */
 export function keyIdOf(apiKey: string): number | undefined {
   const match = /^(\d+)-./.exec(apiKey);
-  return match === null ? undefined : Number(match[1]);
-}
-
-export function clientNameProblem(name: string): string | undefined {
-  return name.length > MAX_CLIENT_NAME ? `At most ${MAX_CLIENT_NAME} characters` : undefined;
+  const id = match === null ? undefined : Number(match[1]);
+  return id !== undefined && Number.isSafeInteger(id) && id > 0 ? id : undefined;
 }
 
 /** Docker and Podman each leave a file at the root of a container they run. */
