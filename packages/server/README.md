@@ -71,6 +71,13 @@ Installed into a project folder instead (`npm install @truenas/mcp@0.1.8`),
 the command is `node_modules/.bin/truenas-mcp` there; give an MCP host its
 full path.
 
+Or, without Node.js, pull the Docker image, tagged with each release's
+version and `latest`, and run it as [Docker](#docker) describes:
+
+```bash
+docker pull ghcr.io/truenas/mcp:<version>
+```
+
 ### Creating the config file
 
 The quickest way to create the config file is the interactive helper — it
