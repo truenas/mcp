@@ -82,32 +82,49 @@ either side that no push would.
    (Features, Bug Fixes, Performance Improvements, Code Refactoring, Reverts),
    and comments on the issues and pull requests it shipped.
 
-5. Pushes the Docker image, `ghcr.io/truenas/mcp:<version>`, and `latest`
-   when it is the newest release, for linux/amd64 and linux/arm64 (see
+5. Once `release` has passed, the `image` job pushes the Docker image,
+   `ghcr.io/truenas/mcp:<version>`, and `latest` when it is the newest
+   release, for linux/amd64 and linux/arm64 (see
    [The Docker image](#the-docker-image)).
 
 The tag is pushed before either publish, so if a publish fails a re-run
 releases nothing: from the tag, set both workspaces' `version` to the
 release's (`yarn workspaces foreach --all --no-private version <version>`),
 build, and publish whichever package is missing by hand, the base first.
-Then re-run the job to push the image.
+That release gets no image, nor does one whose `yarn release` failed after
+publishing, as where the GitHub release could not be made: a re-run
+publishes nothing, so it pushes none, and the next release's image is the
+next one pushed.
 
 ## The Docker image
 
 `packages/server/Dockerfile` installs the two packages from tarballs into a
 `node:24-slim` image and runs `truenas-mcp` as the `node` user.
 `scripts/docker-context.mjs <dir> [<version>]` puts the tarballs in `<dir>`,
-the build context: with a version, the ones npm serves for it; without one,
-packed from the checkout.
+the build context: without a version, packed from the checkout; with one,
+the ones npm serves for it, to rebuild a published release's image by hand.
 
-The `release` job pushes the image after `yarn release`, from npm's
-tarballs, so it holds exactly what was published; it waits up to three
-minutes for npm to serve a version it has just published. It pushes in the
-same job because a release created with `GITHUB_TOKEN` starts no other
-workflow, and `GITHUB_TOKEN` pushes to ghcr.io with the job's
-`packages: write`. The step reads the version from the `v*` tag on the
-commit and skips when the registry already has it, so where the push failed
-after npm published, re-running the job pushes it.
+The `image` job in `ci.yml` pushes it, after `release`, in the same run,
+because a release created with `GITHUB_TOKEN` starts no other workflow. It
+holds only `contents: read` and `packages: write`, with which
+`GITHUB_TOKEN` pushes to ghcr.io.
+
+- **Only once `yarn release` succeeds.** `release` hands `image` a version
+  only where its own `yarn release` tagged the commit in that attempt and
+  passed, which means both packages were published, so the image starts at
+  once, without waiting for npm to serve them. Where `yarn release` failed,
+  even after publishing, and on a re-run of `release`, which finds the tag
+  already there and publishes nothing, no image is pushed.
+- **`latest` only for the newest release.** The job reads the repository's
+  `v*` tags as it runs, so a re-run after a newer release has shipped
+  pushes the version alone.
+- **The image holds what npm serves.** It packs the tagged commit with both
+  workspaces set to the release's version, as `yarn npm publish` packed
+  them, so the files match the npm packages. It does not download them from
+  npm, which can take several minutes to serve a new version.
+- **A failed push is re-run alone.** Where only `image` failed, re-running
+  the run's failed jobs re-runs it alone, with the version `release` gave
+  it.
 
 The `docker` job in `ci.yml`, on every pull request and push, builds the
 image from the checkout and runs `yarn workspace @truenas/mcp run test:docker`

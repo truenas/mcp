@@ -1,7 +1,8 @@
 // `node scripts/docker-context.mjs <dir> [<version>]`: the build context of
-// packages/server/Dockerfile, both packages as npm tarballs in <dir>. With a
-// version they are the ones npm serves for it, so a release's image holds
-// exactly what it published; without one they are packed from this checkout.
+// packages/server/Dockerfile, both packages as npm tarballs in <dir>. Without
+// a version they are packed from this checkout, at the version its
+// package.json files hold, which the release sets first; with one they are
+// the ones npm serves for it, to rebuild a published release's image by hand.
 // See RELEASING.md.
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, renameSync } from 'node:fs';

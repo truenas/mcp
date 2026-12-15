@@ -43,7 +43,7 @@ package.json              the root scripts; each runs across both workspaces
 .releaserc.json           semantic-release: release rules, header patterns, the two-package publish
 scripts/release.mjs       `yarn release`: the starting tag and the npm token check, then semantic-release
 scripts/docker-context.mjs  the Docker image's build context: both packages as tarballs, packed here or from npm
-.github/workflows/        ci.yml (verify and docker; after verify, tier 4 on a PR, tier 5 too where it changes the suites, and tiers 3–5 then the release and its image on a push to main), truenas-appliance.yml (tiers 4–5), pr-title.yml, claude.yml (review), nightly-hosts.yml (tier 3)
+.github/workflows/        ci.yml (verify and docker; after verify, tier 4 on a PR, tier 5 too where it changes the suites, and tiers 3–5 then the release, then its image, on a push to main), truenas-appliance.yml (tiers 4–5), pr-title.yml, claude.yml (review), nightly-hosts.yml (tier 3)
 .claude/review-prompt.md  what the Claude Review check is told to look for, per package
 RELEASING.md              how a commit title becomes a release, and the NPM_TOKEN it waits for
 packages/base/            the core; see its CLAUDE.md
@@ -82,11 +82,12 @@ TRUENAS_MCP_IMAGE=truenas-mcp:dev yarn workspace @truenas/mcp run test:docker
 ```
 
 `test:docker` skips without `TRUENAS_MCP_IMAGE`. The `docker` job in
-`ci.yml` runs it on every PR and push, and the release waits for it; the
-`release` job builds the image again from the tarballs npm serves for the
-release and pushes it to `ghcr.io/truenas/mcp` (`RELEASING.md`). The
-server's README documents running it; keep that section true when the
-server's files, network use or stdio handling change.
+`ci.yml` runs it on every PR and push, and the release waits for it. Once
+`release` has published both packages, the `image` job builds the image
+again from the tagged commit packed at that version and pushes it to
+`ghcr.io/truenas/mcp` (`RELEASING.md`). The server's README
+documents running it; keep that section true when the server's files,
+network use or stdio handling change.
 
 ## What a newcomer gets wrong
 
