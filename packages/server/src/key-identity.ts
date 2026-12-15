@@ -104,7 +104,8 @@ export function priorInstall(
  * Saves the id each system's key shows as its `apiKeyId` where that has none
  * or another, so a config written before setup recorded ids, or whose key was
  * pasted in by hand since, is replaced by the right id on its next setup.
- * Best effort: a config it cannot write, or another user owns, is only reported.
+ * Best effort: a config it cannot write, or whose owner or mode the rewrite
+ * would change, is only reported.
  */
 export function migrateKeyIds(config: ServerConfig, path: string, uid = process.getuid?.()): void {
   const ids = new Map<string, number>();
@@ -117,14 +118,11 @@ export function migrateKeyIds(config: ServerConfig, path: string, uid = process.
   if (ids.size === 0) {
     return;
   }
-  if (!ownedHere(path, uid)) {
-    // The rewrite would give the file this process's user, locking its owner out.
-    console.error(
-      `Note: did not save the API key ids to ${path}, which another user owns; setup reads them from the keys instead`,
-    );
+  const left = whyLeft(path, uid);
+  if (left !== undefined) {
+    console.error(`Note: did not save the API key ids to ${path}, ${left}; setup reads them from the keys instead`);
     return;
   }
-  const broad = broadlyReadable(path);
   try {
     recordKeyIds(path, ids);
   } catch (error) {
@@ -134,10 +132,6 @@ export function migrateKeyIds(config: ServerConfig, path: string, uid = process.
     );
     return;
   }
-  if (broad) {
-    // loadConfig has already warned that others can read it.
-    console.error(`Note: saving the API key ids rewrote ${path} as mode 600, so others can no longer read it`);
-  }
   for (const system of config.systems) {
     const id = ids.get(system.name);
     if (id !== undefined) {
@@ -146,19 +140,22 @@ export function migrateKeyIds(config: ServerConfig, path: string, uid = process.
   }
 }
 
-/** Whether this process's user owns the file, as on any platform without uids. */
-function ownedHere(path: string, uid: number | undefined): boolean {
-  try {
-    return uid === undefined || statSync(path).uid === uid;
-  } catch {
-    return true;
+/**
+ * Why the file is left as it is, where the rewrite, a new file mode 600 of
+ * this process's user, would change who may read it; undefined otherwise, as
+ * on a platform without uids.
+ */
+function whyLeft(path: string, uid: number | undefined): string | undefined {
+  if (uid === undefined) {
+    return undefined;
   }
-}
-
-function broadlyReadable(path: string): boolean {
   try {
-    return process.platform !== 'win32' && (statSync(path).mode & 0o077) !== 0;
+    const { uid: owner, mode } = statSync(path);
+    if (owner !== uid) {
+      return 'which another user owns';
+    }
+    return (mode & 0o077) === 0 ? undefined : 'which others may read, since a rewrite would make it mode 600';
   } catch {
-    return false;
+    return undefined;
   }
 }

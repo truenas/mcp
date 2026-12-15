@@ -134,7 +134,9 @@ describe('migrateKeyIds', () => {
   });
 
   it('reads a key from its variable, and never writes the key', () => {
-    writeFileSync(path, JSON.stringify({ systems: [{ name: 'a', host: 'a.local', username: 'admin', apiKeyEnv: 'A_KEY' }] }));
+    writeFileSync(path, JSON.stringify({ systems: [{ name: 'a', host: 'a.local', username: 'admin', apiKeyEnv: 'A_KEY' }] }), {
+      mode: 0o600,
+    });
     const config = parseConfig(readFileSync(path, 'utf8'), path, { A_KEY: '3-FROMENV' });
     migrateKeyIds(config, path);
     expect(readFileSync(path, 'utf8')).not.toContain('FROMENV');
@@ -155,13 +157,19 @@ describe('migrateKeyIds', () => {
     );
   });
 
-  it('notes that the rewrite narrowed a file others could read', () => {
+  it('leaves a file others may read as it is, rather than narrow it, and says so', () => {
     if (process.platform === 'win32') return;
     writeFileSync(path, JSON.stringify({ systems: [A] }));
-    chmodSync(path, 0o644);
+    chmodSync(path, 0o640);
+    const before = readFileSync(path, 'utf8');
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    migrateKeyIds(parseConfig(readFileSync(path, 'utf8'), path), path);
-    expect(error).toHaveBeenCalledWith(`Note: saving the API key ids rewrote ${path} as mode 600, so others can no longer read it`);
+    migrateKeyIds(parseConfig(before, path), path);
+    expect(readFileSync(path, 'utf8')).toBe(before);
+    expect(statSync(path).mode & 0o777).toBe(0o640);
+    expect(error).toHaveBeenCalledWith(
+      `Note: did not save the API key ids to ${path}, which others may read, since a rewrite would make it mode 600; ` +
+        'setup reads them from the keys instead',
+    );
   });
 
   it('leaves a config with nothing to add untouched', () => {
@@ -175,7 +183,7 @@ describe('migrateKeyIds', () => {
     // Root writes into a read-only directory anyway.
     if (process.platform === 'win32' || process.getuid?.() === 0) return;
     const text = JSON.stringify({ systems: [A] });
-    writeFileSync(path, text);
+    writeFileSync(path, text, { mode: 0o600 });
     const config = parseConfig(text, path);
     const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     chmodSync(dir, 0o500);

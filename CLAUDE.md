@@ -353,8 +353,8 @@ network use or stdio handling change.
   string is `<id>-<secret>`, so a config without ids is read for them: by
   `init` from the config it replaces, and by `runServer` at startup, which
   writes them into the file (as `new_nas` writes it) and only notes on
-  stderr a file it cannot write or that another user owns, which the
-  rewrite would hand to its own user. A key the user has that the config does not
+  stderr a file it cannot write, or whose owner or mode the rewrite would
+  change. A key the user has that the config does not
   record is listed for deletion, never matched by name.
 - **`new_nas` adds a system at runtime** (`new-nas.ts`): whether it is
   read-only, then enrollment's questions, asked on a page served on
