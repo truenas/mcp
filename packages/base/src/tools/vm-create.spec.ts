@@ -485,10 +485,10 @@ describe('vm_create', () => {
 
     it('reports the MAC the device answered with, not the one it was sent', async () => {
       const result = await run(
-        { devices: [{ value: {} }, { value: { attributes: { type: 'E1000', mac: '02:00:00:aa:bb:cc' } } }] },
-        { nic_mac: '02-00-00-AA-BB-CC', iso_path: undefined },
+        { devices: [{ value: {} }, { value: { attributes: { type: 'E1000', mac: '02:00:00:dd:ee:ff' } } }] },
+        { nic_mac: '02:00:00:aa:bb:cc', iso_path: undefined },
       );
-      expect((result['created_devices'] as Record<string, unknown>[])[1]).toMatchObject({ mac: '02:00:00:aa:bb:cc' });
+      expect((result['created_devices'] as Record<string, unknown>[])[1]).toMatchObject({ mac: '02:00:00:dd:ee:ff' });
     });
 
     it('fails only where vm.create itself is refused, and then makes nothing else', async () => {
