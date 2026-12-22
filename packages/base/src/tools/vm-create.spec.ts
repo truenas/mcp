@@ -192,6 +192,28 @@ describe('vm_create', () => {
     expect(vmCreate.normalizeArgs?.(args())).toMatchObject({ boot_order: 'cdrom_first' });
   });
 
+  describe.each(['02:00:00:aa:bb:cc', '02:00:00:AA:BB:CC', '02-00-00-AA-BB-CC', '020000aabbcc', '0200:00-AAbb:cc'])(
+    'given the MAC %s',
+    (given) => {
+      const mac = '02:00:00:aa:bb:cc';
+
+      it('normalizes, plans and sends it in lower case with colons, and reports it so in `requested`', async () => {
+        expect(vmCreate.normalizeArgs?.(args({ nic_mac: given }))).toMatchObject({ nic_mac: mac });
+
+        const nicStep = (await plan({}, { nic_mac: given }))[2];
+        expect(nicStep.params).toEqual([expect.objectContaining({ attributes: expect.objectContaining({ mac }) })]);
+        expect(nicStep.description).toContain(`Its MAC address is ${mac};`);
+
+        const { ctx, call } = createSystem();
+        const result = (await vmCreate.execute(ctx, args({ nic_mac: given }))) as Record<string, unknown>;
+        expect(call.mock.calls[2][1]).toEqual([
+          expect.objectContaining({ attributes: expect.objectContaining({ dtype: 'NIC', mac }) }),
+        ]);
+        expect(result['requested']).toMatchObject({ nic_mac: mac });
+      });
+    },
+  );
+
   describe('plan', () => {
     it('names every call execute makes, in order, with autostart and ensure_display_device sent as false', async () => {
       const steps = await plan({}, { bootloader: 'UEFI', description: 'test runner' });
@@ -263,7 +285,7 @@ describe('vm_create', () => {
       expect(steps[1].description).toContain('THE GUEST SEES IT ONLY WITH A VIRTIO DRIVER');
       expect(steps[1].description).toContain('It is sent with `order` 1000.');
       expect(steps[2].description).toContain('`type` VIRTIO, a paravirtual card');
-      expect(steps[2].description).toContain('Its MAC address is 02:00:00:aa:bb:cc, as given');
+      expect(steps[2].description).toContain('Its MAC address is 02:00:00:aa:bb:cc; whether anything else');
       expect(steps[3].description).toContain('`boot_order` disk_first puts the disk before the CD-ROM.');
       expect(steps[3].description).toContain('usually passes over a disk with nothing bootable on it');
     });
@@ -463,10 +485,10 @@ describe('vm_create', () => {
 
     it('reports the MAC the device answered with, not the one it was sent', async () => {
       const result = await run(
-        { devices: [{ value: {} }, { value: { attributes: { type: 'E1000', mac: '02:00:00:aa:bb:cc' } } }] },
-        { nic_mac: '02-00-00-AA-BB-CC', iso_path: undefined },
+        { devices: [{ value: {} }, { value: { attributes: { type: 'E1000', mac: '02:00:00:dd:ee:ff' } } }] },
+        { nic_mac: '02:00:00:aa:bb:cc', iso_path: undefined },
       );
-      expect((result['created_devices'] as Record<string, unknown>[])[1]).toMatchObject({ mac: '02:00:00:aa:bb:cc' });
+      expect((result['created_devices'] as Record<string, unknown>[])[1]).toMatchObject({ mac: '02:00:00:dd:ee:ff' });
     });
 
     it('fails only where vm.create itself is refused, and then makes nothing else', async () => {

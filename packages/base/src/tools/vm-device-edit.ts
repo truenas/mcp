@@ -38,7 +38,9 @@ import {
   countArg,
   diskBusSentence,
   libvirtVmById,
+  macArg,
   nicSentence,
+  plainMac,
   plannedDatasetRead,
   readDevice,
   readPoolSpace,
@@ -80,24 +82,6 @@ const HARDWARE: TimingWords = {
 /** Null counts as not given, so a host that fills every optional field with null is not refused. */
 function given(args: Record<string, unknown>): string[] {
   return Object.keys(args).filter((key) => args[key] != null);
-}
-
-/**
- * Lower case with colons. libvirt parses no other spelling, and an update is
- * stored as sent, so another one would stop the machine from starting.
- */
-function macArg(args: Record<string, unknown>): string | null {
-  const mac = textArg(args, 'nic_mac', false);
-  if (mac === null) return null;
-  if (!VM_NIC_MAC.test(mac)) {
-    throw new Error(`"nic_mac" must be six two-digit hex bytes, such as "00:a0:98:11:22:33"; "${mac}" is not`);
-  }
-  return plainMac(mac);
-}
-
-function plainMac(mac: string): string {
-  const digits = mac.replace(/[:-]/g, '').toLowerCase();
-  return (digits.match(/../g) ?? []).join(':');
 }
 
 /** The middleware's `zvol_name_to_path`. */
