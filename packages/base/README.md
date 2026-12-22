@@ -126,10 +126,10 @@ confirmation UX, audit sinks) enters through injected interfaces.
   asked for VIRTIO), the NIC's model (E1000 unless asked for VIRTIO) and MAC,
   and with an ISO which of the CD-ROM and the disk boots first, sent as each
   device's `order`; a name with anything but letters, digits and `_` fails
-  the plan, as TrueNAS would refuse it. It sends `cpu_mode` HOST-PASSTHROUGH
-  unless asked for another, where TrueNAS's own default is a generic CPU that
-  some current guests will not boot on; CUSTOM takes a `cpu_model` the system
-  offers.
+  the plan, as TrueNAS would refuse it. It takes `cpu_mode`, and with
+  CUSTOM a `cpu_model` the system offers. With neither it sends neither, so
+  TrueNAS's own default applies: currently a generic CPU that some current
+  guests will not boot on, which the plan warns of.
   `vm_update` changes one machine's virtual sockets, cores, threads, memory,
   CPU mode and model or autostart, sending only the fields named, except that
   a host CPU mode also clears the stored model, which TrueNAS requires. Its plan states each one as it is

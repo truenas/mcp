@@ -41,8 +41,15 @@ export function cpuModelWord(cpu: VmCpu): string | null {
 }
 
 /** Refused at argument time, so the rule holds whatever the system stores. */
-export function checkModelMode(mode: VmCpuMode, model: string | null): void {
-  if (model !== null && mode !== 'CUSTOM') {
+export function checkModelMode(mode: VmCpuMode | null, model: string | null): void {
+  if (model === null) return;
+  if (mode === null) {
+    throw new Error(
+      '"cpu_model" can be named only with "cpu_mode" CUSTOM, and this call names no "cpu_mode": send "cpu_mode" ' +
+        'CUSTOM with it',
+    );
+  }
+  if (mode !== 'CUSTOM') {
     throw new Error(
       `"cpu_model" can be named only with "cpu_mode" CUSTOM, and this call's mode is ${mode}: TrueNAS refuses a ` +
         'model in any other mode',
@@ -94,6 +101,10 @@ export async function checkCpuModel(ctx: ToolContext, model: string, arch: strin
 const GENERIC_CPU =
   'NO CPU MODEL IS SET, SO THE GUEST GETS A BASIC GENERIC CPU (`qemu64` on x86) THAT SOME CURRENT OPERATING ' +
   'SYSTEMS WILL NOT BOOT ON; one that will not can read as `RUNNING` with an empty console.';
+
+/** {@link GENERIC_CPU} as an approval card's one line. */
+export const GENERIC_CPU_CAUTION =
+  'The guest gets a basic generic CPU that some current operating systems will not boot on.';
 
 /** What the guest gets, from the mode and `model`, {@link cpuModelWord}'s word. */
 export function guestCpuSentence(mode: string, model: string | null): string {

@@ -19,6 +19,7 @@ import {
   incusVms,
   isNotFound,
   numberOrNull,
+  optionalCaution,
   plainPathArg,
   plural,
   recordOrNull,
@@ -31,6 +32,7 @@ import {
   checkCpuModel,
   checkModelMode,
   cpuModelWord,
+  GENERIC_CPU_CAUTION,
   guestCpuSentence,
   VM_CPU_MODES,
   type VmCpu,
@@ -2223,7 +2225,8 @@ interface VmCreateArgs {
   vcpus: number;
   cores: number;
   threads: number;
-  cpuMode: VmCpuMode;
+  /** Null where none is named: TrueNAS's default applies. */
+  cpuMode: VmCpuMode | null;
   /** Null where none is named; only ever set with CUSTOM. */
   cpuModel: string | null;
   /** No unit asserted; see {@link vmMemorySentence}. */
@@ -2241,7 +2244,12 @@ interface VmCreateArgs {
   bootOrder: VmBootOrder | null;
 }
 
-export function choiceArg<T extends string>(args: Record<string, unknown>, key: string, choices: Record<T, true>, fallback: T): T {
+export function choiceArg<T extends string, F extends T | null>(
+  args: Record<string, unknown>,
+  key: string,
+  choices: Record<T, true>,
+  fallback: F,
+): T | F {
   const value = args[key];
   if (value == null) return fallback;
   if (typeof value !== 'string' || !Object.hasOwn(choices, value)) {
@@ -2335,7 +2343,7 @@ function parseVmCreateArgs(args: Record<string, unknown>): VmCreateArgs {
     throw new Error('"boot_order" orders the disk against the CD-ROM, and no "iso_path" was given, so there is none');
   }
   const nicMac = macArg(args);
-  const cpuMode = choiceArg(args, 'cpu_mode', VM_CPU_MODES, 'HOST-PASSTHROUGH');
+  const cpuMode = choiceArg(args, 'cpu_mode', VM_CPU_MODES, null);
   const cpuModel = textArg(args, 'cpu_model', false);
   checkModelMode(cpuMode, cpuModel);
   return {
@@ -2382,7 +2390,7 @@ function vmCreateRequested(args: VmCreateArgs): Record<string, unknown> {
 }
 
 // `description` and `bootloader` are omitted when not given: neither is declared nullable.
-// `cpu_mode` is always sent: the middleware's own default is CUSTOM with no model.
+// `cpu_mode` and `cpu_model` are too, so TrueNAS's own default applies, whatever a later version makes it.
 function vmCreateParams(args: VmCreateArgs): CallParams<ApiSurface, 'vm.create'> {
   return [
     {
@@ -2391,7 +2399,7 @@ function vmCreateParams(args: VmCreateArgs): CallParams<ApiSurface, 'vm.create'>
       vcpus: args.vcpus,
       cores: args.cores,
       threads: args.threads,
-      cpu_mode: args.cpuMode,
+      ...(args.cpuMode === null ? {} : { cpu_mode: args.cpuMode }),
       ...(args.cpuModel === null ? {} : { cpu_model: args.cpuModel }),
       memory: args.memory,
       ...(args.bootloader === null ? {} : { bootloader: args.bootloader }),
@@ -2606,9 +2614,22 @@ export function zvolSpaceSentence(pool: string, volsize: number, space: PoolSpac
   return `${against} ${share} ${ZVOL_RESERVATION_UNCONFIRMED}`;
 }
 
+/** TrueNAS's default is read from the middleware's `vm.create` model, 25.10 to 28.0, not from the system. */
 function cpuModeSentence(args: VmCreateArgs): string {
+  if (args.cpuMode === null) {
+    return (
+      "No `cpu_mode` is sent, so TrueNAS's default applies: currently CUSTOM with no model (read from the TrueNAS " +
+      `implementation, not from this system). ${guestCpuSentence('CUSTOM', 'none')} \`cpu_mode\` HOST-PASSTHROUGH ` +
+      "gives the guest this system's own CPU instead."
+    );
+  }
   const model = args.cpuModel === null ? 'none' : `"${args.cpuModel}"`;
   return `\`cpu_mode\` ${args.cpuMode}. ${guestCpuSentence(args.cpuMode, model)}`;
+}
+
+function cpuCaution(args: VmCreateArgs): string | undefined {
+  const generic = args.cpuModel === null && (args.cpuMode === null || args.cpuMode === 'CUSTOM');
+  return generic ? GENERIC_CPU_CAUTION : undefined;
 }
 
 function vmCpuSentence(args: VmCreateArgs): string {
@@ -2732,11 +2753,11 @@ export const vmCreate: MutatingTool = {
     'Creates one new virtual machine on the libvirt-backed `vm` stack of a TrueNAS system ' +
     'with one disk on a NEW zvol, one network interface and optionally one CD-ROM holding an ' +
     'ISO, and LEAVES IT STOPPED. Two-phase: without a confirmation_token it returns a plan for user ' +
-    'approval; with one it makes the machine. `name` takes letters, digits and _ only, as TrueNAS requires. ' +
+    'approval; with one it makes the VM. `name` takes letters, digits and _ only, as TrueNAS requires. ' +
     '`vcpus`, `cores` and `threads` are sockets, cores per socket and threads per core; the machine sees their ' +
-    "product. `cpu_mode` defaults to HOST-PASSTHROUGH, the system's exact CPU (TrueNAS's own default is a generic " +
-    'one some guests will not boot on); if the machine may move to other hardware, use CUSTOM with a ' +
-    '`cpu_model`. `memory` CARRIES NO UNIT: `vms_list` reads it as MiB (unconfirmed). ' +
+    "product. `cpu_mode` omitted is TrueNAS's default, currently a generic CPU SOME CURRENT GUESTS WILL NOT BOOT ON: " +
+    "use HOST-PASSTHROUGH, the system's own CPU, for most, or CUSTOM with a `cpu_model` if it may move to " +
+    'other hardware. `memory` CARRIES NO UNIT: `vms_list` reads it as MiB (unconfirmed). ' +
     "`bootloader` omitted is the system's default. `zvol_name`'s " +
     'PARENT DATASET MUST EXIST AND THE NAME MUST NOT. `zvol_volsize` is bytes, and THE PLAN STATES IT AGAINST ' +
     "THE POOL'S FREE SPACE. `disk_bus` defaults to AHCI, emulated SATA; VIRTIO, which needs a virtio driver, " +
@@ -2750,7 +2771,7 @@ export const vmCreate: MutatingTool = {
     'name. THIS IS TWO TO FOUR CALLS — `vm.create`, then one `vm.device.create` per device — AND A DEVICE ' +
     'CALL THAT FAILS AFTER THE MACHINE EXISTS DOES NOT FAIL THE TOOL AND IS NOT ROLLED BACK; the result says ' +
     'what was made. `destructiveness` is `reversible` as nothing is deleted or changed, but undoing it ' +
-    'means deleting a virtual machine and a zvol, and NO TOOL HERE DOES EITHER.',
+    'means deleting a machine and a zvol, and NO TOOL HERE DOES EITHER.',
   resultGuidance: VM_CREATE_GUIDANCE,
   inputSchema: {
     type: 'object',
@@ -2767,8 +2788,9 @@ export const vmCreate: MutatingTool = {
       cpu_mode: {
         type: 'string',
         enum: Object.keys(VM_CPU_MODES),
-        default: 'HOST-PASSTHROUGH',
-        description: "The guest's CPU: the system's own, one modelled on it, or CUSTOM. Default HOST-PASSTHROUGH.",
+        description:
+          "The guest's CPU: the system's own, one modelled on it, or CUSTOM. Omitted, none is sent and TrueNAS's " +
+          'default applies, currently CUSTOM with no model.',
       },
       cpu_model: {
         type: 'string',
@@ -2878,6 +2900,7 @@ export const vmCreate: MutatingTool = {
           'false, so the machine is not started now and does not start when the system boots; `vm_start` ' +
           'starts it. `ensure_display_device` IS SENT AS false, so no display device, and so no console ' +
           `password, is asked for. ${VM_CREATE_PARTIAL}`,
+        ...optionalCaution(cpuCaution(args)),
       },
       ...devices.map((device) => ({
         method: 'vm.device.create',

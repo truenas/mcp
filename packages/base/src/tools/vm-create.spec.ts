@@ -151,7 +151,7 @@ describe('vm_create', () => {
     [{ nic_mac: '00:a0:98:11:22' }, '"nic_mac" must be six two-digit hex bytes'],
     [{ nic_mac: '' }, '"nic_mac" must be non-empty'],
     [{ cpu_mode: 'host' }, '"cpu_mode" must be one of HOST-PASSTHROUGH, HOST-MODEL, CUSTOM'],
-    [{ cpu_model: 'Haswell' }, '"cpu_model" can be named only with "cpu_mode" CUSTOM'],
+    [{ cpu_model: 'Haswell' }, 'names no "cpu_mode": send "cpu_mode" CUSTOM with it'],
     [{ cpu_model: 'Haswell', cpu_mode: 'HOST-MODEL' }, "this call's mode is HOST-MODEL"],
     [{ cpu_model: '', cpu_mode: 'CUSTOM' }, '"cpu_model" must be non-empty'],
     [{ boot_order: 'net_first' }, '"boot_order" must be one of disk_first, cdrom_first'],
@@ -181,7 +181,7 @@ describe('vm_create', () => {
       vcpus: 1,
       cores: 1,
       threads: 1,
-      cpu_mode: 'HOST-PASSTHROUGH',
+      cpu_mode: null,
       cpu_model: null,
       memory: 8192,
       bootloader: null,
@@ -242,7 +242,6 @@ describe('vm_create', () => {
           vcpus: 1,
           cores: 4,
           threads: 1,
-          cpu_mode: 'HOST-PASSTHROUGH',
           memory: 8192,
           bootloader: 'UEFI',
           autostart: false,
@@ -319,11 +318,23 @@ describe('vm_create', () => {
       expect(steps.map((step) => step.description).join(' ')).not.toContain('boot_order');
     });
 
-    it('says the guest sees the system\'s own CPU by default, and reads no model list', async () => {
+    it('sends no CPU field where none is given, and warns what TrueNAS\'s default gives the guest', async () => {
       const { ctx, call } = createSystem();
       const [create] = await vmCreate.plan(ctx, args());
-      expect(create.description).toContain("`cpu_mode` HOST-PASSTHROUGH. The guest sees this system's own CPU");
+      const [params] = create.params as Record<string, unknown>[];
+      expect(params).not.toHaveProperty('cpu_mode');
+      expect(params).not.toHaveProperty('cpu_model');
+      expect(create.description).toContain("TrueNAS's default applies: currently CUSTOM with no model");
+      expect(create.description).toContain('BASIC GENERIC CPU (`qemu64` on x86)');
+      expect(create.caution).toContain('some current operating systems will not boot on');
       expect(call.mock.calls.map(([method]) => method)).not.toContain('vm.cpu_model_choices');
+    });
+
+    it('sends HOST-PASSTHROUGH as given, and says the guest sees the system\'s own CPU, with no caution', async () => {
+      const [create] = await plan({}, { cpu_mode: 'HOST-PASSTHROUGH' });
+      expect(create.params).toEqual([expect.objectContaining({ cpu_mode: 'HOST-PASSTHROUGH' })]);
+      expect(create.description).toContain("`cpu_mode` HOST-PASSTHROUGH. The guest sees this system's own CPU");
+      expect(create).not.toHaveProperty('caution');
     });
 
     it('allows CUSTOM with no model, and says the guest gets a basic generic CPU', async () => {
@@ -332,6 +343,7 @@ describe('vm_create', () => {
       expect(create.params).toEqual([expect.not.objectContaining({ cpu_model: expect.anything() })]);
       expect(create.description).toContain('BASIC GENERIC CPU (`qemu64` on x86)');
       expect(create.description).toContain('WILL NOT BOOT ON');
+      expect(create.caution).toContain('basic generic CPU');
     });
 
     it('sends a model the system offers with CUSTOM, and says it is not proof of its features', async () => {
@@ -341,6 +353,7 @@ describe('vm_create', () => {
       expect(create.params).toEqual([expect.objectContaining({ cpu_mode: 'CUSTOM', cpu_model: 'Haswell' })]);
       expect(create.description).toContain('The guest gets the CPU model "Haswell"');
       expect(create.description).toContain('not proof the guest has them');
+      expect(create).not.toHaveProperty('caution');
     });
 
     it('says HOST-MODEL is modelled on the system\'s own CPU', async () => {
@@ -501,6 +514,22 @@ describe('vm_create', () => {
         { kind: 'NIC', device_id: 22, order: 1002, nic_type: 'E1000', nic_attach: 'br0', mac: '00:a0:98:11:22:33' },
         { kind: 'CDROM', device_id: 23, order: 1000, path: '/mnt/tank/isos/installer.iso' },
       ]);
+    });
+
+    it('sends the CPU mode given, or no CPU field, and reports what was asked for', async () => {
+      const sent = async (over: Record<string, unknown>) => {
+        const { ctx, call } = createSystem();
+        const result = (await vmCreate.execute(ctx, args(over))) as Record<string, unknown>;
+        return { params: (call.mock.calls[0][1] as unknown[])[0], requested: result['requested'] };
+      };
+      const none = await sent({});
+      expect(none.params).not.toHaveProperty('cpu_mode');
+      expect(none.params).not.toHaveProperty('cpu_model');
+      expect(none.requested).toMatchObject({ cpu_mode: null, cpu_model: null });
+
+      const host = await sent({ cpu_mode: 'HOST-PASSTHROUGH' });
+      expect(host.params).toMatchObject({ cpu_mode: 'HOST-PASSTHROUGH' });
+      expect(host.requested).toMatchObject({ cpu_mode: 'HOST-PASSTHROUGH', cpu_model: null });
     });
 
     it('reports a device that failed after the machine was made, without throwing, and still makes the rest', async () => {

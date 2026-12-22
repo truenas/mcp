@@ -54,12 +54,13 @@ needs('virtualization', 'pool').describe('vm_update on a real TrueNAS system', (
   it('sets a CPU model, then clears it by moving to HOST-PASSTHROUGH in one call', async () => {
     const admin = journey.admin();
     const id = machine.id();
+    const before = await admin.vm(machine.name);
     const custom = await journey.actThenRead({
       tool: 'vm_update',
       args: { vm: id, cpu_mode: 'CUSTOM', cpu_model: MODEL },
       planned: async (plan) => {
         expect(plan).toContain(`\`cpu_model\`: none → "${MODEL}".`);
-        expect(await admin.vm(machine.name)).toMatchObject({ cpuMode: 'CUSTOM', cpuModel: null });
+        expect(await admin.vm(machine.name)).toEqual(before);
       },
       reads: { id, cpu_mode: 'CUSTOM', cpu_model: MODEL, cpu_model_reported: true },
     });
