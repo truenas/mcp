@@ -20,6 +20,8 @@ describe('vms_list', () => {
     vcpus: 1,
     cores: 2,
     threads: 2,
+    cpu_mode: 'CUSTOM',
+    cpu_model: 'Haswell',
     memory: 4096,
     min_memory: null,
     autostart: true,
@@ -92,6 +94,9 @@ describe('vms_list', () => {
           domain_state: 'RUNNING',
           vcpus: 4,
           cpu_set: null,
+          cpu_mode: 'CUSTOM',
+          cpu_model: 'Haswell',
+          cpu_model_reported: true,
           memory_bytes: 4294967296,
           min_memory_bytes: null,
           autostart: true,
@@ -104,6 +109,9 @@ describe('vms_list', () => {
           domain_state: null,
           vcpus: 4,
           cpu_set: null,
+          cpu_mode: null,
+          cpu_model: null,
+          cpu_model_reported: null,
           memory_bytes: 8589934592,
           min_memory_bytes: null,
           autostart: false,
@@ -149,6 +157,14 @@ describe('vms_list', () => {
     expect(await oneInstance({ cpu: '1,3' })).toMatchObject({ vcpus: null, cpu_set: '1,3' });
     expect(await oneInstance({ cpu: '4' })).toMatchObject({ vcpus: 4, cpu_set: null });
     expect(await oneInstance({ cpu: null })).toMatchObject({ vcpus: null, cpu_set: null });
+  });
+
+  it('tells a VM with no CPU model set apart from a model it could not read', async () => {
+    expect(await oneVm({ cpu_model: null })).toMatchObject({ cpu_model: null, cpu_model_reported: true });
+    for (const cpu_model of [undefined, 7]) {
+      expect(await oneVm({ cpu_model })).toMatchObject({ cpu_model: null, cpu_model_reported: false });
+    }
+    expect(await oneVm({ cpu_mode: undefined })).toMatchObject({ cpu_mode: null });
   });
 
   it('distinguishes a stopped VM from one in an error state', async () => {
@@ -253,6 +269,9 @@ describe('vms_list', () => {
       'domain_state',
       'vcpus',
       'cpu_set',
+      'cpu_mode',
+      'cpu_model',
+      'cpu_model_reported',
       'memory_bytes',
       'min_memory_bytes',
       'autostart',

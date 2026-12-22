@@ -126,15 +126,20 @@ confirmation UX, audit sinks) enters through injected interfaces.
   asked for VIRTIO), the NIC's model (E1000 unless asked for VIRTIO) and MAC,
   and with an ISO which of the CD-ROM and the disk boots first, sent as each
   device's `order`; a name with anything but letters, digits and `_` fails
-  the plan, as TrueNAS would refuse it.
-  `vm_update` changes one machine's virtual sockets, cores, threads, memory or
-  autostart, sending only the fields named. Its plan states each one as it is
+  the plan, as TrueNAS would refuse it. It sends `cpu_mode` HOST-PASSTHROUGH
+  unless asked for another, where TrueNAS's own default is a generic CPU that
+  some current guests will not boot on; CUSTOM takes a `cpu_model` the system
+  offers.
+  `vm_update` changes one machine's virtual sockets, cores, threads, memory,
+  CPU mode and model or autostart, sending only the fields named, except that
+  a host CPU mode also clears the stored model, which TrueNAS requires. Its plan states each one as it is
   now and as it will be, and the vCPU total the machine sees before and after.
-  It never starts, stops or restarts the machine: new vCPU and memory values
-  take effect at its next start, so a running machine keeps its current ones
+  It never starts, stops or restarts the machine: new vCPU, memory and CPU
+  mode values take effect at its next start, so a running machine keeps its current ones
   until then, which the plan and the result say. Its plan fails where the
   middleware would refuse the change: memory below the machine's memory floor,
-  or a vCPU total a pinned machine's `cpuset` does not count. The result is the
+  a vCPU total a pinned machine's `cpuset` does not count, or a CPU model
+  outside CUSTOM or not offered. The result is the
   machine as the update answered with it.
   `vm_device_order_set` changes one device's `order`, its place in the
   machine's boot sequence, so a machine installed from a CD-ROM can boot its

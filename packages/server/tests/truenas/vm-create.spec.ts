@@ -7,7 +7,7 @@ import { SYSTEM } from './session';
 /**
  * Tier 4, a create journey (journey.ts): vm_create planned, confirmed and
  * read back off a real TrueNAS through vms_list, vm_devices and the suite's
- * own client. The machine has one vCPU, 256 MiB, a disk on a new 16 MiB zvol
+ * own client. The machine has the default CPU mode, one vCPU, 256 MiB, a disk on a new 16 MiB zvol
  * under a dataset the spec makes in the test pool, and a NIC on the system's
  * interface whose name sorts first; it is left stopped and has nothing to boot. It
  * needs `virtualization`, as pairings.ts has it for every VM tool: whether
@@ -44,6 +44,7 @@ needs('virtualization', 'pool').describe('vm_create on a real TrueNAS system', (
       planned: async (plan) => {
         expect(plan).toContain(`- [${SYSTEM}] Create the virtual machine "${name}" on the \`vm\` stack: `);
         expect(plan).toContain(`\`memory\` ${VM_MEMORY_MIB}, sent as given`);
+        expect(plan).toContain("`cpu_mode` HOST-PASSTHROUGH. The guest sees this system's own CPU");
         expect(plan).toContain('`autostart` IS SENT AS false');
         expect(plan).toContain(`- [${SYSTEM}] Add a disk on a NEW zvol "${zvol}", which this call creates`);
         expect(plan).toContain(`- [${SYSTEM}] Add a network interface attached to host interface "${nic}"`);
@@ -55,6 +56,9 @@ needs('virtualization', 'pool').describe('vm_create on a real TrueNAS system', (
         source: 'vm',
         state: 'STOPPED',
         vcpus: 1,
+        cpu_mode: 'HOST-PASSTHROUGH',
+        cpu_model: null,
+        cpu_model_reported: true,
         memory_bytes: VM_MEMORY_MIB * 1024 * 1024,
         autostart: false,
       },
@@ -89,7 +93,14 @@ needs('virtualization', 'pool').describe('vm_create on a real TrueNAS system', (
     );
     expect(own).toHaveLength(2);
 
-    expect(await admin.vm(name)).toMatchObject({ id, vcpus: 1, memory: VM_MEMORY_MIB, autostart: false });
+    expect(await admin.vm(name)).toMatchObject({
+      id,
+      vcpus: 1,
+      memory: VM_MEMORY_MIB,
+      cpuMode: 'HOST-PASSTHROUGH',
+      cpuModel: null,
+      autostart: false,
+    });
     expect(await admin.datasetType(zvol)).toBe('VOLUME');
     expect(await admin.vmDiskPaths(id)).toEqual([`/dev/zvol/${zvol}`]);
   });

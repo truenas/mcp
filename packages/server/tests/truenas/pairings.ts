@@ -101,7 +101,7 @@ export const PAIRINGS: Record<string, Pairing> = {
     field: 'vms[].vcpus',
     key: 'id',
     needs: VM,
-    note: 'also memory_bytes and autostart',
+    note: 'also memory_bytes, cpu_mode, cpu_model and autostart',
   },
   vm_device_order_set: { read: 'vm_devices', field: 'devices[].order', key: 'id', needs: VM },
   vm_device_add: { read: 'vm_devices', field: 'devices[].id', needs: VM },

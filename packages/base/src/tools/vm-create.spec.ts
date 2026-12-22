@@ -29,6 +29,7 @@ describe('vm_create', () => {
     stat?: Answer;
     created?: Answer;
     devices?: Answer[];
+    cpuModels?: Answer;
     /** Answer `pool.dataset.query` with every row, as a middleware that dropped the filter would. */
     dropFilter?: boolean;
   }
@@ -58,6 +59,7 @@ describe('vm_create', () => {
     let device = 0;
     const call = vi.fn((method: string, params: unknown[]) => {
       if (method === 'filesystem.stat') return emit(options.stat ?? { value: { type: 'FILE' } });
+      if (method === 'vm.cpu_model_choices') return emit(options.cpuModels ?? { value: { Haswell: 'Haswell' } });
       if (method === 'vm.create') return emit(options.created ?? { value: { id: 7, name: 'runner', autostart: false } });
       if (method === 'vm.device.create') {
         const answer = deviceAnswers[device];
@@ -101,7 +103,7 @@ describe('vm_create', () => {
     expect(vmCreate.resultGuidance).toBeDefined();
   });
 
-  it('has no autostart, cpu_mode, command_line_args, passthrough, display or existing-disk field', () => {
+  it('has no autostart, CPU pinning, command_line_args, passthrough, display or existing-disk field', () => {
     const schema = vmCreate.inputSchema as { properties: Record<string, unknown>; required: string[] };
     expect(Object.keys(schema.properties)).toEqual([
       'name',
@@ -109,6 +111,8 @@ describe('vm_create', () => {
       'vcpus',
       'cores',
       'threads',
+      'cpu_mode',
+      'cpu_model',
       'memory',
       'bootloader',
       'zvol_name',
@@ -126,7 +130,9 @@ describe('vm_create', () => {
   it.each([
     ['autostart', true],
     ['ensure_display_device', true],
-    ['cpu_mode', 'HOST-PASSTHROUGH'],
+    ['cpuset', '0-3'],
+    ['nodeset', '0'],
+    ['pin_vcpus', true],
     ['command_line_args', '-x'],
     ['pptdev', 'pci_0000_01_00_0'],
     ['display', {}],
@@ -144,6 +150,10 @@ describe('vm_create', () => {
     [{ nic_type: 'RTL8139' }, '"nic_type" must be one of E1000, VIRTIO'],
     [{ nic_mac: '00:a0:98:11:22' }, '"nic_mac" must be six two-digit hex bytes'],
     [{ nic_mac: '' }, '"nic_mac" must be non-empty'],
+    [{ cpu_mode: 'host' }, '"cpu_mode" must be one of HOST-PASSTHROUGH, HOST-MODEL, CUSTOM'],
+    [{ cpu_model: 'Haswell' }, '"cpu_model" can be named only with "cpu_mode" CUSTOM'],
+    [{ cpu_model: 'Haswell', cpu_mode: 'HOST-MODEL' }, "this call's mode is HOST-MODEL"],
+    [{ cpu_model: '', cpu_mode: 'CUSTOM' }, '"cpu_model" must be non-empty'],
     [{ boot_order: 'net_first' }, '"boot_order" must be one of disk_first, cdrom_first'],
     [{ boot_order: 'disk_first', iso_path: undefined }, 'no "iso_path" was given'],
     [{ description: '' }, '"description" must be non-empty'],
@@ -171,6 +181,8 @@ describe('vm_create', () => {
       vcpus: 1,
       cores: 1,
       threads: 1,
+      cpu_mode: 'HOST-PASSTHROUGH',
+      cpu_model: null,
       memory: 8192,
       bootloader: null,
       zvol_name: 'tank/vms/runner-disk',
@@ -230,6 +242,7 @@ describe('vm_create', () => {
           vcpus: 1,
           cores: 4,
           threads: 1,
+          cpu_mode: 'HOST-PASSTHROUGH',
           memory: 8192,
           bootloader: 'UEFI',
           autostart: false,
@@ -304,6 +317,43 @@ describe('vm_create', () => {
       const steps = await plan({}, { iso_path: undefined });
       expect(steps.slice(1).map((step) => (step.params as { order: number }[])[0].order)).toEqual([1001, 1002]);
       expect(steps.map((step) => step.description).join(' ')).not.toContain('boot_order');
+    });
+
+    it('says the guest sees the system\'s own CPU by default, and reads no model list', async () => {
+      const { ctx, call } = createSystem();
+      const [create] = await vmCreate.plan(ctx, args());
+      expect(create.description).toContain("`cpu_mode` HOST-PASSTHROUGH. The guest sees this system's own CPU");
+      expect(call.mock.calls.map(([method]) => method)).not.toContain('vm.cpu_model_choices');
+    });
+
+    it('allows CUSTOM with no model, and says the guest gets a basic generic CPU', async () => {
+      const [create] = await plan({}, { cpu_mode: 'CUSTOM' });
+      expect(create.params).toEqual([expect.objectContaining({ cpu_mode: 'CUSTOM' })]);
+      expect(create.params).toEqual([expect.not.objectContaining({ cpu_model: expect.anything() })]);
+      expect(create.description).toContain('BASIC GENERIC CPU (`qemu64` on x86)');
+      expect(create.description).toContain('WILL NOT BOOT ON');
+    });
+
+    it('sends a model the system offers with CUSTOM, and says it is not proof of its features', async () => {
+      const { ctx, call } = createSystem();
+      const [create] = await vmCreate.plan(ctx, args({ cpu_mode: 'CUSTOM', cpu_model: 'Haswell' }));
+      expect(call).toHaveBeenCalledWith('vm.cpu_model_choices', []);
+      expect(create.params).toEqual([expect.objectContaining({ cpu_mode: 'CUSTOM', cpu_model: 'Haswell' })]);
+      expect(create.description).toContain('The guest gets the CPU model "Haswell"');
+      expect(create.description).toContain('not proof the guest has them');
+    });
+
+    it('says HOST-MODEL is modelled on the system\'s own CPU', async () => {
+      expect((await plan({}, { cpu_mode: 'HOST-MODEL' }))[0].description).toContain('a CPU modelled on');
+    });
+
+    it.each([
+      [{ value: { Haswell: 'Haswell', EPYC: 'EPYC' } }, 'no CPU model named "Zen9". It offers: Haswell, EPYC'],
+      [{ value: {} }, 'It offers: none'],
+      [{ fails: new Error('denied') }, 'vm.cpu_model_choices failed: denied'],
+      [{ value: ['Zen9'] }, 'something other than a map'],
+    ])('fails on a model it cannot find in the list the system answers with: %o', async (cpuModels, message) => {
+      await expect(plan({ cpuModels }, { cpu_mode: 'CUSTOM', cpu_model: 'Zen9' })).rejects.toThrow(message);
     });
 
     it('states memory with no unit asserted', async () => {
