@@ -140,7 +140,9 @@ confirmation UX, audit sinks) enters through injected interfaces.
   disk while the image stays attached. It sends `order` alone, detaches and
   deletes nothing, and takes effect at the machine's next start. Its plan names
   the device by kind and path as well as id, its order now and requested, and
-  the machine's whole resulting sequence.
+  the machine's whole sequence. Where another device of the machine already has
+  the requested order, the plan names it and says TrueNAS may renumber the
+  machine's other devices; the result lists the orders they have afterwards.
   Every tool that takes one virtual machine names it `vm`. The power tools,
   `vm_clone` and `vm_update` still accept `id`, their former name for it, as a
   deprecated alias for one release, and refuse a call that passes both; their
