@@ -16,7 +16,7 @@ import {
 } from '@truenas/mcp-base';
 import { NEW_NAS } from '@/config';
 import { ElicitationGate, renderPlan } from '@/gate';
-import type { NewNas } from '@/new-nas';
+import { INIT_IN_CONTAINER, type NewNas } from '@/new-nas';
 import { VERSION } from '@/version';
 
 export interface ServerDeps {
@@ -140,6 +140,14 @@ export function createServer({
 
   /** A config may start with no systems, so the first can be added with `new_nas`. */
   function noSystems(): string {
+    if (newNasOffered && newNas?.inContainer === true) {
+      return (
+        'No TrueNAS system is configured yet — nothing was executed. truenas-mcp is running in ' +
+        `a container, so ${INIT_IN_CONTAINER} The "new_nas" tool can add one only where the ` +
+        'container runs with --network host on Linux, since the page it opens is served inside ' +
+        'the container.'
+      );
+    }
     return newNasOffered
       ? 'No TrueNAS system is configured yet — nothing was executed. Add one with the ' +
           '"new_nas" tool, and it can be used straight away.'

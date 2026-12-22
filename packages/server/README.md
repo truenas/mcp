@@ -553,7 +553,11 @@ add or start over.
 on `127.0.0.1` in the container and answers only that address, so your
 browser cannot reach it through a published port. Host networking shares the
 machine's loopback with the container; Docker Desktop on macOS and Windows
-does not, so there, add systems with `init --add` or by hand.
+does not, so there, add systems with `init --add` or by hand. The server
+cannot tell whether host networking is in use, so in a container it still
+offers `new_nas` and says so itself: in the tool's description, in the
+prompt that opens the page, when the page is not opened, and, with no system
+configured, in its answer to every other tool, which points to `init`.
 
 **The server stops when its host closes stdin**, as hosts built on the MCP
 SDK do first when they stop a server (then SIGTERM after two seconds, and
