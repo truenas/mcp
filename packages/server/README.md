@@ -99,7 +99,10 @@ Where a config is already there, `init` asks what to do with it:
    beside them. `init` asks nothing about read-only mode or the audit log,
    which the config keeps as they are.
 2. **Start over**: set up every system again, and replace the config once
-   done, as described below.
+   done, as described below. It asks about read-only mode and the audit log
+   again. Where the old config sets `requireElicitation` or `tools`, which
+   it does not ask about, it shows their values and keeps them unless you
+   say not to.
 
 `--add` and `--replace` (or `--force`) choose without asking, as a script or
 a container may need. A file that is not a config `init` can read is only
