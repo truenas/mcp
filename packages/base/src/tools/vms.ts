@@ -803,7 +803,7 @@ export const vmDevices: ReadOnlyTool = {
     '`attributes` and `dtype` are BOTH null where the device\'s configuration ' +
     'could not be read at all; such a row is still listed rather than dropped, ' +
     'because a shorter list would say the machine does not have that device, ' +
-    'which is exactly the wrong answer to give about a VM that will not start. ' +
+    'which is the wrong answer to give about a VM that will not start. ' +
     'Every field is null where the system reported no value this tool could ' +
     'read, AND FOR NEARLY ALL OF THEM THAT IS ALSO WHAT THE DEVICE ITSELF ' +
     'RECORDS WHEN NOTHING IS CONFIGURED — this API declares almost every field ' +
@@ -827,8 +827,8 @@ export const vmDevices: ReadOnlyTool = {
     'the two stacks and `source` is what tells them apart. This ' +
     'tool reports configuration and not liveness: it does not say whether a ' +
     'device is currently in use, whether the host still has the hardware, or ' +
-    'why a VM failed to start — `vm_logs` is what carries that. It does not ' +
-    'attach, detach or reconfigure anything. NO field beyond those named here ' +
+    'why a VM failed to start — `vm_logs` is what carries that. It changes ' +
+    'nothing: `vm_device_add`, `vm_device_update` and `vm_device_detach` do. NO field beyond those named here ' +
     'is returned, whatever a later TrueNAS release adds to any device kind.',
   inputSchema: { type: 'object', properties: {} },
   requiredRole: Role.ReadOnly,
@@ -2164,19 +2164,19 @@ export const vmClone: MutatingTool = {
 
 type VmCreateFields = CallParams<ApiSurface, 'vm.create'>[0];
 
-type VmDeviceCreateFields = CallParams<ApiSurface, 'vm.device.create'>[0];
+export type VmDeviceCreateFields = CallParams<ApiSurface, 'vm.device.create'>[0];
 
 type VmBootloader = NonNullable<VmCreateFields['bootloader']>;
 
 const VM_BOOTLOADERS: Record<VmBootloader, true> = { UEFI: true, UEFI_CSM: true };
 
-type VmDiskBus = NonNullable<Extract<VmDeviceCreateFields['attributes'], { dtype: 'DISK' }>['type']>;
+export type VmDiskBus = NonNullable<Extract<VmDeviceCreateFields['attributes'], { dtype: 'DISK' }>['type']>;
 
-const VM_DISK_BUSES: Record<VmDiskBus, true> = { AHCI: true, VIRTIO: true };
+export const VM_DISK_BUSES: Record<VmDiskBus, true> = { AHCI: true, VIRTIO: true };
 
-type VmNicType = NonNullable<Extract<VmDeviceCreateFields['attributes'], { dtype: 'NIC' }>['type']>;
+export type VmNicType = NonNullable<Extract<VmDeviceCreateFields['attributes'], { dtype: 'NIC' }>['type']>;
 
-const VM_NIC_TYPES: Record<VmNicType, true> = { E1000: true, VIRTIO: true };
+export const VM_NIC_TYPES: Record<VmNicType, true> = { E1000: true, VIRTIO: true };
 
 type VmBootOrder = 'disk_first' | 'cdrom_first';
 
@@ -2186,7 +2186,7 @@ const VM_BOOT_ORDERS: Record<VmBootOrder, true> = { disk_first: true, cdrom_firs
 const VM_NAME = /^[A-Za-z0-9_]+$/;
 
 // The middleware's pattern for a NIC's `mac`.
-const VM_NIC_MAC = /^([0-9A-Fa-f]{2}[:-]?){5}[0-9A-Fa-f]{2}$/;
+export const VM_NIC_MAC = /^([0-9A-Fa-f]{2}[:-]?){5}[0-9A-Fa-f]{2}$/;
 
 // A warning threshold, not a ZFS limit.
 const ZVOL_FREE_FLOOR = 0.2;
@@ -2214,7 +2214,7 @@ interface VmCreateArgs {
   bootOrder: VmBootOrder | null;
 }
 
-function choiceArg<T extends string>(args: Record<string, unknown>, key: string, choices: Record<T, true>, fallback: T): T {
+export function choiceArg<T extends string>(args: Record<string, unknown>, key: string, choices: Record<T, true>, fallback: T): T {
   const value = args[key];
   if (value == null) return fallback;
   if (typeof value !== 'string' || !Object.hasOwn(choices, value)) {
@@ -2223,7 +2223,7 @@ function choiceArg<T extends string>(args: Record<string, unknown>, key: string,
   return value as T;
 }
 
-function countArg(args: Record<string, unknown>, key: string, fallback: number | null): number {
+export function countArg(args: Record<string, unknown>, key: string, fallback: number | null): number {
   const value = args[key];
   if (value == null && fallback !== null) return fallback;
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) {
@@ -2233,7 +2233,7 @@ function countArg(args: Record<string, unknown>, key: string, fallback: number |
 }
 
 /** Empty text is refused, not read as none. */
-function textArg(args: Record<string, unknown>, key: string, required: boolean): string | null {
+export function textArg(args: Record<string, unknown>, key: string, required: boolean): string | null {
   const value = args[key];
   if (value == null && !required) return null;
   if (typeof value !== 'string' || value === '') {
@@ -2267,7 +2267,8 @@ function parseVmCreateArgs(args: Record<string, unknown>): VmCreateArgs {
     args,
     ['devices', 'path', 'zvol', 'display', 'pptdev', 'usb'],
     'the only devices made are one disk on a NEW zvol, one NIC and an optional CDROM; an existing zvol or ' +
-      'file as a disk, a display device and passthrough are not',
+      'file as a disk, a display device and passthrough are not. `vm_device_add` attaches an existing zvol, or ' +
+      'another disk or NIC, once the machine is made',
   );
   const name = textArg(args, 'name', true) as string;
   if (!VM_NAME.test(name)) {
@@ -2414,7 +2415,7 @@ async function datasetNamed(ctx: ToolContext, name: string): Promise<Record<stri
   return rows.map(recordOrNull).find((held) => held !== null && textOrNull(held['id']) === name) ?? null;
 }
 
-async function plannedDatasetRead(
+export async function plannedDatasetRead(
   ctx: ToolContext,
   name: string,
   what: string,
@@ -2433,7 +2434,7 @@ async function plannedDatasetRead(
  * free. A failed read refuses too: the device call it guards comes after the
  * machine is made. An unreadable parent `type` does not refuse.
  */
-async function checkNewZvol(ctx: ToolContext, zvolName: string, taken: string): Promise<string> {
+export async function checkNewZvol(ctx: ToolContext, zvolName: string, taken: string): Promise<string> {
   const parent = zvolName.slice(0, zvolName.lastIndexOf('/'));
   const parentRow = await plannedDatasetRead(ctx, parent, 'Parent dataset');
   if (parentRow === null) {
@@ -2452,7 +2453,7 @@ async function checkNewZvol(ctx: ToolContext, zvolName: string, taken: string): 
 }
 
 /** A listing that could not be read refuses, for {@link checkNewZvol}'s reason. */
-async function checkNicAttach(ctx: ToolContext, nicAttach: string): Promise<void> {
+export async function checkNicAttach(ctx: ToolContext, nicAttach: string): Promise<void> {
   let rows: unknown;
   try {
     rows = await firstValueFrom(ctx.system.client.api.query('interface.query'));
@@ -2477,7 +2478,7 @@ async function checkNicAttach(ctx: ToolContext, nicAttach: string): Promise<void
 }
 
 /** Refuses a failed stat or a directory; an unreadable `type` does not refuse. */
-async function checkIsoPath(ctx: ToolContext, isoPath: string): Promise<string | null> {
+export async function checkIsoPath(ctx: ToolContext, isoPath: string): Promise<string | null> {
   let answer: unknown;
   try {
     answer = await firstValueFrom(ctx.system.client.api.call('filesystem.stat', [isoPath]));
@@ -2501,7 +2502,7 @@ interface PoolSpace {
 }
 
 /** A supporting read: its failure is stated, never fails the plan. */
-async function readPoolSpace(ctx: ToolContext, pool: string): Promise<PoolSpace> {
+export async function readPoolSpace(ctx: ToolContext, pool: string): Promise<PoolSpace> {
   try {
     const rows = await firstValueFrom(ctx.system.client.api.query('pool.query', [['name', '=', pool]]));
     const row = rows.find((candidate) => textOrNull(candidate.name) === pool);
@@ -2521,7 +2522,7 @@ const ZVOL_RESERVATION_UNCONFIRMED =
  * refuses depends on the unconfirmed reservation behaviour. `ifRefused` says
  * what a refusal would cost.
  */
-function zvolSpaceSentence(pool: string, volsize: number, space: PoolSpace, ifRefused: string): string {
+export function zvolSpaceSentence(pool: string, volsize: number, space: PoolSpace, ifRefused: string): string {
   const asked = `The zvol is ${bytesText(volsize)}`;
   if (space.error !== null || space.free === null) {
     return (
@@ -2578,14 +2579,14 @@ function vmBootloaderSentence(bootloader: VmBootloader | null): string {
     : `\`bootloader\` ${bootloader}.`;
 }
 
-function diskBusSentence(bus: VmDiskBus): string {
+export function diskBusSentence(bus: VmDiskBus): string {
   return bus === 'VIRTIO'
     ? '`type` VIRTIO, a paravirtual disk: THE GUEST SEES IT ONLY WITH A VIRTIO DRIVER, which an installer ' +
         "without one (Windows's, for one) does not have; `disk_bus` AHCI is an emulated SATA controller instead."
     : '`type` AHCI, an emulated SATA controller.';
 }
 
-function nicSentence(args: VmCreateArgs): string {
+export function nicSentence(args: Pick<VmCreateArgs, 'nicType' | 'nicMac'>): string {
   const model =
     args.nicType === 'VIRTIO'
       ? '`type` VIRTIO, a paravirtual card the guest needs a virtio driver for.'
@@ -2617,7 +2618,7 @@ function bootOrderSentence(bootOrder: VmBootOrder): string {
 const VM_CREATE_PARTIAL =
   'THIS IS THE FIRST OF SEVERAL CALLS AND NOTHING IS ROLLED BACK: once it has answered the machine exists, and ' +
   'a device call below that fails leaves it with fewer devices than this plan names. That is reported, with ' +
-  '`complete` false, and not undone — NO TOOL IN THIS CATALOG DELETES A VIRTUAL MACHINE OR A ZVOL.';
+  '`complete` false, and not undone; `vm_device_add` can add the missing device — NO TOOL IN THIS CATALOG DELETES A VIRTUAL MACHINE OR A ZVOL.';
 
 const ON_THE_NEW_MACHINE =
   'on the machine the `vm.create` call above makes — `vm` is the id that call answers with, which does not ' +
@@ -2664,7 +2665,7 @@ const VM_CREATE_GUIDANCE =
   'the answer, never copied from what was sent, and null where the answer carried none. `failed_devices` lists ' +
   'every device that was not made, with its `kind` and the `error` that stopped it. `complete` is true only ' +
   'where the id was read and every device was made. WHERE `complete` IS FALSE THE MACHINE STILL EXISTS, with ' +
-  'fewer devices than were asked for: nothing is rolled back, and no tool in this catalog deletes a virtual ' +
+  'fewer devices than were asked for (`vm_device_add` can add a missing one): nothing is rolled back, and no tool in this catalog deletes a virtual ' +
   'machine or a zvol. A null `vm_id` is the call answering without an id this tool could read, so no device ' +
   'was attempted — it is NOT evidence that no machine was made; `vms_list` is how to check.';
 
@@ -2685,13 +2686,12 @@ export const vmCreate: MutatingTool = {
     'start on. `nic_attach` must be an interface `network_interfaces` names, and `iso_path` a file ' +
     '`filesystem.stat` reads. Every check is made at plan time and NOT AGAIN. `autostart` AND ' +
     '`ensure_display_device` ARE ALWAYS SENT AS false: the machine does not start now or at boot (`vm_start` ' +
-    'starts it), and no display device, which would carry a console password, is made. An existing disk, a ' +
+    'starts it), and no display device, which would carry a console password, is made. An existing zvol as a disk (`vm_device_add` attaches one), a ' +
     'display, passthrough, CPU mode or pinning, command-line arguments, secure boot and TPM are refused by ' +
     'name. THIS IS TWO TO FOUR CALLS — `vm.create`, then one `vm.device.create` per device — AND A DEVICE ' +
     'CALL THAT FAILS AFTER THE MACHINE EXISTS DOES NOT FAIL THE TOOL AND IS NOT ROLLED BACK; the result says ' +
-    'what was made. `destructiveness` is `reversible` because nothing is deleted or changed, which MUST NOT be ' +
-    'read as "this catalog can undo it": that means deleting a virtual machine and a zvol, and NO TOOL HERE ' +
-    'DOES EITHER.',
+    'what was made. `destructiveness` is `reversible` because nothing is deleted or changed, but undoing it ' +
+    'means deleting a virtual machine and a zvol, and NO TOOL HERE DOES EITHER.',
   resultGuidance: VM_CREATE_GUIDANCE,
   inputSchema: {
     type: 'object',
@@ -2769,7 +2769,7 @@ export const vmCreate: MutatingTool = {
     const parent = await checkNewZvol(
       ctx,
       args.zvolName,
-      'This tool makes a NEW zvol and does not attach an existing one, which would give it a second writer',
+      'This tool makes a NEW zvol and does not attach an existing one; `vm_device_add` does, on a machine already made',
     );
     await checkNicAttach(ctx, args.nicAttach);
     const isoType = args.isoPath === null ? null : await checkIsoPath(ctx, args.isoPath);
@@ -3011,8 +3011,8 @@ export const vmDiskImageImport: MutatingTool = {
     'CONVERTS, which is why it is made first. That, and how the direction of the conversion is decided, are ' +
     'read from the TrueNAS middleware\'s implementation and are not stated on this API surface. A CONVERSION ' +
     'THAT FAILS AFTER THE ZVOL WAS MADE DOES NOT FAIL THE TOOL AND IS NOT ROLLED BACK: the result names the ' +
-    'zvol and says what happened. Converting into an existing zvol, exporting a zvol to an image, getting an ' +
-    'image onto the system and attaching the zvol to a virtual machine are not done here. `destructiveness` is ' +
+    'zvol and says what happened. `vm_device_add` then attaches the zvol to a machine. Converting into ' +
+    'an existing zvol, exporting a zvol and getting an image onto the system are not done here. `destructiveness` is ' +
     '`reversible` because nothing is deleted or changed, and that MUST NOT be read as "this catalog can undo ' +
     'it": undoing this means deleting a zvol, and NO TOOL HERE DOES THAT.',
   resultGuidance: VM_DISK_IMAGE_IMPORT_GUIDANCE,

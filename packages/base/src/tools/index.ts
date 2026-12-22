@@ -123,6 +123,7 @@ import {
   tasksRecentRuns,
 } from '@/tools/tasks';
 import { vmConsoleRead, vmConsoleWrite } from '@/tools/vm-console';
+import { vmDeviceAdd, vmDeviceDetach, vmDeviceUpdate } from '@/tools/vm-device-edit';
 import { vmDeviceOrderSet } from '@/tools/vm-device-order';
 import { vmGuestAddresses } from '@/tools/vm-guest-addresses';
 import { vmMemory } from '@/tools/vm-memory';
@@ -267,6 +268,9 @@ export function createDefaultCatalog(): ToolCatalog {
   catalog.register(vmDiskImageImport);
   catalog.register(vmUpdate);
   catalog.register(vmDeviceOrderSet);
+  catalog.register(vmDeviceAdd);
+  catalog.register(vmDeviceUpdate);
+  catalog.register(vmDeviceDetach);
   catalog.register(vmConsoleWrite);
   catalog.register(isoDownload);
   catalog.register(systemUpdateApply);
@@ -399,8 +403,11 @@ export {
   vmConsoleRead,
   vmConsoleWrite,
   vmCreate,
+  vmDeviceAdd,
+  vmDeviceDetach,
   vmDeviceOrderSet,
   vmDevices,
+  vmDeviceUpdate,
   vmDiskImageImport,
   vmGuestAddresses,
   vmLogs,

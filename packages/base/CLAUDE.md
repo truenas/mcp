@@ -46,6 +46,7 @@ src/tools/app-folder-access.ts  app_install's folders weighed for the run-as use
 src/tools/web-ui.ts   the web UI step a tool names where it stops at a password or a permission
 src/tools/task-effects.ts  what a task deletes each run, for the plans that enable, reschedule or run it
 src/tools/schedule.ts  a cron schedule in words, for the task and scrub task tools
+src/tools/vm-device-rows.ts  reading and naming VM devices, for vm-device-order.ts and vm-device-edit.ts
 src/tools/account-admins.ts  whether a lock or a groups change leaves an account able to administer
 src/testing/          fixtures the specs import, the catalog budget and the plan-summary check; not the library
 src/index.ts          the public barrel — an export here is a contract

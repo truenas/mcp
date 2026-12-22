@@ -2,8 +2,19 @@ import type { CallParams } from '@truenas/api-client';
 import { firstValueFrom } from 'rxjs';
 import { Role } from '@/interfaces';
 import { RESERVED_ARGS } from '@/catalog/reserved-args';
-import type { ApiSurface, MutatingTool, PlanStep, ToolContext } from '@/catalog/tool';
-import { agreement, errorText, numberOrNull, recordOrNull, refuseArgs, requiredId, textOrNull } from '@/tools/common';
+import type { ApiSurface, MutatingTool, PlanStep } from '@/catalog/tool';
+import { agreement, recordOrNull, refuseArgs, requiredId } from '@/tools/common';
+import {
+  attemptDevices,
+  DEVICE_IDS_FROM,
+  deviceLabel,
+  deviceWhat,
+  listedDevice,
+  readVm,
+  timingSentence,
+  type TimingWords,
+  vmLabel,
+} from '@/tools/vm-device-rows';
 import { readDevice, type VmDeviceRow } from '@/tools/vms';
 
 /*
@@ -21,8 +32,6 @@ interface VmDeviceOrderArgs {
 
 const VM_DEVICE_ORDER_ARGS: readonly string[] = ['id', 'order', ...RESERVED_ARGS];
 
-const DEVICE_IDS_FROM = ' — the `id` `vm_devices` reports for the device, not the `vm` it belongs to.';
-
 function parseVmDeviceOrderArgs(args: Record<string, unknown>): VmDeviceOrderArgs {
   refuseArgs(
     args,
@@ -39,59 +48,6 @@ function parseVmDeviceOrderArgs(args: Record<string, unknown>): VmDeviceOrderArg
 
 function vmDeviceUpdateParams(args: VmDeviceOrderArgs): CallParams<ApiSurface, 'vm.device.update'> {
   return [args.id, { order: args.order }];
-}
-
-/** Every device on the system; the id is matched on the response, never trusted to a filter. */
-async function readDevices(ctx: ToolContext): Promise<VmDeviceRow[]> {
-  const rows: unknown = await firstValueFrom(ctx.system.client.api.query('vm.device.query'));
-  if (!Array.isArray(rows)) throw new Error('the system answered with something other than a list of devices');
-  return rows.map(readDevice);
-}
-
-interface VmReading {
-  name: string | null;
-  state: string | null;
-}
-
-/** Caught: the name and state only describe; neither refuses anything. */
-async function readVm(ctx: ToolContext, id: number): Promise<VmReading> {
-  try {
-    const rows = await firstValueFrom(ctx.system.client.api.query('vm.query', [['id', '=', id]]));
-    const row = rows.find((candidate) => numberOrNull(candidate.id) === id);
-    if (row === undefined) return { name: null, state: null };
-    return { name: textOrNull(row.name), state: textOrNull(recordOrNull(row.status)?.['state']) };
-  } catch {
-    return { name: null, state: null };
-  }
-}
-
-/** What a device is attached to or backed by, in the terms `vm_devices` reports. */
-function deviceWhat(device: VmDeviceRow): string {
-  const held = (device.attributes ?? {}) as Record<string, unknown>;
-  const path = textOrNull(held['path']);
-  switch (device.dtype) {
-    case 'CDROM':
-      return path === null ? 'a CD-ROM whose image could not be read' : `the CD-ROM with image ${path}`;
-    case 'DISK':
-    case 'RAW':
-      return path === null ? `a ${device.dtype} device whose path could not be read` : `the disk ${path}`;
-    case 'NIC': {
-      const attach = textOrNull(held['nic_attach']);
-      return attach === null ? 'a NIC' : `the NIC on ${attach}`;
-    }
-    case null:
-      return 'a device whose kind could not be read';
-    default:
-      return `a ${device.dtype} device`;
-  }
-}
-
-function deviceLabel(device: VmDeviceRow): string {
-  return `${deviceWhat(device)} (device id ${device.id ?? 'unknown'})`;
-}
-
-function vmLabel(vm: number, reading: VmReading): string {
-  return `the virtual machine ${reading.name === null ? '(the system reported no name)' : `"${reading.name}"`} (id ${vm})`;
 }
 
 /** Ascending `order`, an unread order last, ties by device id. */
@@ -117,67 +73,16 @@ function sequenceSentence(devices: readonly VmDeviceRow[], changed: number): str
   );
 }
 
-function timingSentence(reading: VmReading): string {
-  const rule =
-    ' THE NEW ORDER TAKES EFFECT THE NEXT TIME THE MACHINE STARTS: TrueNAS builds the machine from its stored ' +
-    'devices each time it starts (unconfirmed on a live system), and this tool does not start, stop or restart it.';
-  if (reading.state === null) {
-    return `${rule} Its state could not be read when this plan was made, so whether it is running now is not established.`;
-  }
-  if (reading.state === 'STOPPED') {
-    return `${rule} It read as \`STOPPED\` when this plan was made, so its next start uses the new order.`;
-  }
-  return (
-    `${rule} It read as \`${reading.state}\` when this plan was made, so IT KEEPS ITS CURRENT BOOT SEQUENCE UNTIL ` +
-    'IT IS STARTED AGAIN — `vm_restart`, or `vm_stop` then `vm_start`; a reboot from inside the guest is not that.'
-  );
-}
+const ORDER_TIMING: TimingWords = {
+  takes: 'THE NEW ORDER TAKES',
+  next: 'uses the new order',
+  keeps: 'BOOT SEQUENCE',
+};
 
 function orderChange(current: number | null, requested: number): string {
   if (current === null) return `Its \`order\` could not be read now; it is set to ${requested}.`;
   if (current === requested) return `Its \`order\` is already ${requested}, so it is sent unchanged.`;
   return `Its \`order\` goes from ${current} to ${requested}.`;
-}
-
-/** Plan-time: an unread listing or a device not in it refuses, since the plan could name nothing. */
-async function plannedDevice(
-  ctx: ToolContext,
-  args: VmDeviceOrderArgs,
-): Promise<{ device: VmDeviceRow; vm: number; siblings: VmDeviceRow[] }> {
-  let devices: VmDeviceRow[];
-  try {
-    devices = await readDevices(ctx);
-  } catch (reason) {
-    throw new Error(`The virtual machine devices could not be listed, so nothing is changed: ${errorText(reason)}`, {
-      cause: reason,
-    });
-  }
-  const device = devices.find((candidate) => candidate.id === args.id);
-  if (device === undefined) {
-    throw new Error(`No virtual machine device has id ${args.id} on this system${DEVICE_IDS_FROM}`);
-  }
-  if (device.vm === null) {
-    throw new Error(
-      `Device ${args.id} names no virtual machine this tool could read, so the plan could not say whose boot ` +
-        'sequence it changes. Nothing is changed.',
-    );
-  }
-  const vm = device.vm;
-  return { device, vm, siblings: devices.filter((candidate) => candidate.vm === vm) };
-}
-
-interface DeviceAttempt {
-  devices: VmDeviceRow[] | null;
-  error: string | null;
-}
-
-/** Caught: a read either side of the update must neither cancel nor fail it. */
-async function attemptDevices(ctx: ToolContext): Promise<DeviceAttempt> {
-  try {
-    return { devices: await readDevices(ctx), error: null };
-  } catch (reason) {
-    return { devices: null, error: errorText(reason) };
-  }
 }
 
 const VM_DEVICE_ORDER_GUIDANCE =
@@ -200,7 +105,8 @@ export const vmDeviceOrderSet: MutatingTool = {
     'TrueNAS system. Two-phase: called without a confirmation_token it returns a plan for user approval; called ' +
     'with one it sends the change. Its use: after a guest is installed from a CD-ROM, give the CD-ROM a higher ' +
     '`order` than the disk, so the machine boots the installed disk and the image stays attached for a later ' +
-    'reinstall. `id` is the DEVICE\'S `id` as `vm_devices` reports it, NOT the machine\'s; only libvirt-backed ' +
+    'reinstall; `vm_device_detach` ejects it instead. `id` is the DEVICE\'S `id` as `vm_devices` reports it, ' +
+    'NOT the machine\'s; only libvirt-backed ' +
     'machines have devices there. TrueNAS tries devices lowest `order` first; `vm_create` gives its NIC 1002 ' +
     'and its disk 1001, except that with a CD-ROM, whichever of the two its `boot_order` puts first (the CD-ROM ' +
     'unless asked) gets 1000. The plan names the device by kind and ' +
@@ -238,7 +144,7 @@ export const vmDeviceOrderSet: MutatingTool = {
   },
   async plan(ctx, rawArgs): Promise<PlanStep[]> {
     const args = parseVmDeviceOrderArgs(rawArgs);
-    const { device, vm, siblings } = await plannedDevice(ctx, args);
+    const { device, vm, siblings } = await listedDevice(ctx, args.id);
     const reading = await readVm(ctx, vm);
     const after = siblings.map((sibling) => (sibling.id === args.id ? { ...sibling, order: args.order } : sibling));
     const machine = vmLabel(vm, reading);
@@ -262,7 +168,7 @@ export const vmDeviceOrderSet: MutatingTool = {
           `${machine}. ${orderChange(device.order, args.order)} Only \`order\` is sent: the device stays ` +
           'attached, nothing is deleted, and the same call with its earlier order puts it back.' +
           sequenceSentence(after, args.id) +
-          timingSentence(reading),
+          timingSentence(reading.state, ORDER_TIMING),
         summary: `Set the boot order of ${deviceWhat(device)} on ${machine} to ${args.order}`,
         kind: 'change',
       },
