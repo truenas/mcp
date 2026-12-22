@@ -117,7 +117,10 @@ describe('tools that run on one system per call (truenas-mcp#73)', () => {
     'user_update',
     'vm_clone',
     'vm_console_write',
+    'vm_device_add',
+    'vm_device_detach',
     'vm_device_order_set',
+    'vm_device_update',
     'vm_restart',
     'vm_start',
     'vm_stop',
@@ -149,7 +152,7 @@ describe('tools that run on one system per call (truenas-mcp#73)', () => {
 });
 
 describe('createDefaultCatalog', () => {
-  it('registers the one hundred and twenty-nine sketch tools', () => {
+  it('registers the one hundred and thirty-two sketch tools', () => {
     expect(createDefaultCatalog().list(Role.Full).map((t) => t.name)).toEqual([
       'system_info',
       'system_update_status',
@@ -276,6 +279,9 @@ describe('createDefaultCatalog', () => {
       'vm_disk_image_import',
       'vm_update',
       'vm_device_order_set',
+      'vm_device_add',
+      'vm_device_update',
+      'vm_device_detach',
       'vm_console_write',
       'iso_download',
       'system_update_apply',
@@ -302,6 +308,14 @@ describe('createDefaultCatalog', () => {
 
   it('advertises vm_create, vm_disk_image_import, vm_update, vm_device_order_set and iso_download to a full-access credential only', () => {
     for (const name of ['vm_create', 'vm_disk_image_import', 'vm_update', 'vm_device_order_set', 'iso_download']) {
+      expect(createDefaultCatalog().list(Role.Full).map((t) => t.name)).toContain(name);
+      expect(createDefaultCatalog().list(Role.Sharing).map((t) => t.name)).not.toContain(name);
+      expect(createDefaultCatalog().list(Role.ReadOnly).map((t) => t.name)).not.toContain(name);
+    }
+  });
+
+  it('advertises vm_device_add, vm_device_update and vm_device_detach to a full-access credential only', () => {
+    for (const name of ['vm_device_add', 'vm_device_update', 'vm_device_detach']) {
       expect(createDefaultCatalog().list(Role.Full).map((t) => t.name)).toContain(name);
       expect(createDefaultCatalog().list(Role.Sharing).map((t) => t.name)).not.toContain(name);
       expect(createDefaultCatalog().list(Role.ReadOnly).map((t) => t.name)).not.toContain(name);

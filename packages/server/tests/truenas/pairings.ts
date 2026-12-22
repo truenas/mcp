@@ -104,6 +104,20 @@ export const PAIRINGS: Record<string, Pairing> = {
     note: 'also memory_bytes and autostart',
   },
   vm_device_order_set: { read: 'vm_devices', field: 'devices[].order', key: 'id', needs: VM },
+  vm_device_add: { read: 'vm_devices', field: 'devices[].id', needs: VM },
+  vm_device_update: {
+    read: 'vm_devices',
+    field: 'devices[].attributes',
+    key: 'id',
+    needs: VM,
+    note: "a CD-ROM's path, or a NIC's nic_attach, type and mac",
+  },
+  vm_device_detach: {
+    read: 'vm_devices',
+    field: 'devices[].id',
+    needs: VM,
+    note: 'the device is no longer listed; a zvol left behind is in storage_list_datasets',
+  },
   vm_start: { read: 'vms_list', field: 'vms[].state', key: 'id', needs: VM },
   vm_stop: { read: 'vms_list', field: 'vms[].state', key: 'id', needs: VM },
   vm_restart: {

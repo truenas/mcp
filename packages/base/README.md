@@ -65,7 +65,7 @@ confirmation UX, audit sinks) enters through injected interfaces.
   `dataset_set_property`, `dataset_create`, `dataset_rename`, `dataset_set_permissions`, `disk_identify`,
   `certificate_csr_create`, `alert_class_set`, `app_upgrade`, `app_rollback`,
   `app_start`, `app_stop`, `apps_pool_set`, `app_install`, `vm_create`, `vm_disk_image_import`, `vm_update`,
-  `vm_device_order_set`,
+  `vm_device_order_set`, `vm_device_add`, `vm_device_update`, `vm_device_detach`,
   `iso_download`, `system_update_apply`, `boot_environment_activate`, `system_reboot`,
   `job_abort` — and the two mutating tools registered
   `destructiveness: 'irreversible'`. `pool_create` creates a data pool from disks that
@@ -87,7 +87,8 @@ confirmation UX, audit sinks) enters through injected interfaces.
   talking to, a job on TrueNAS 25.10 and a synchronous call on 27 and later,
   which its result says rather than flattening.
   The three VM power tools, together with `vm_clone`, `vm_create`, `vm_update`,
-  `vm_device_order_set` and `vm_console_write`, are the catalog's only mutations
+  `vm_device_order_set`, `vm_device_add`, `vm_device_update`, `vm_device_detach`
+  and `vm_console_write`, are the catalog's only mutations
   over the libvirt-backed `vm` stack, the current one on every supported
   version, and the power tools between them are
   what makes
@@ -143,13 +144,28 @@ confirmation UX, audit sinks) enters through injected interfaces.
   the machine's whole sequence. Where another device of the machine already has
   the requested order, the plan names it and says TrueNAS may renumber the
   machine's other devices; the result lists the orders they have afterwards.
+  `vm_device_add` adds one device to an existing machine: a disk on a new zvol,
+  a disk on a zvol that exists (such as one `vm_disk_image_import` made), a NIC
+  or a CD-ROM. Its plan fails where any machine `vm_devices` lists already has
+  the zvol, naming that machine, and where that could not be read, since two
+  running guests writing to one zvol corrupt it; `execute` checks it again. It
+  sends no `order` unless asked for one, and refuses one the machine already
+  uses, so no other device is renumbered.
+  `vm_device_update` swaps a CD-ROM's image, or changes a NIC's interface, model
+  or MAC address, sending only what is named.
+  `vm_device_detach` detaches a disk, CD-ROM or NIC, which is also how an ISO is
+  ejected. It always sends `zvol`, `raw_file` and `force` as false, so no
+  storage is deleted, and refuses a request to delete it; its plan names the
+  zvol or file left behind, and fails for a running or suspended machine, as
+  TrueNAS would refuse it. An add or a change takes effect at the machine's
+  next start. Display devices and USB and PCI passthrough are outside all three.
   Every tool that takes one virtual machine names it `vm`. The power tools,
   `vm_clone` and `vm_update` still accept `id`, their former name for it, as a
   deprecated alias for one release, and refuse a call that passes both; their
   schemas advertise only `vm`, so a host that validates arguments against the
   schema refuses `id` before the tool sees it;
-  `vm_device_order_set`'s `id` is a device's, not a machine's, and keeps its
-  name.
+  the `id` of `vm_device_order_set`, `vm_device_update` and `vm_device_detach` is
+  a device's, not a machine's, and keeps its name.
   `vm_disk_image_import` converts a qcow2, qed, raw, vdi, vhdx or vmdk image
   already on the system into a new zvol. The middleware converts only into a
   zvol that exists, so the tool makes it first with `pool.dataset.create` and
