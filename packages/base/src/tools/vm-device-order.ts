@@ -3,7 +3,7 @@ import { firstValueFrom } from 'rxjs';
 import { Role } from '@/interfaces';
 import { RESERVED_ARGS } from '@/catalog/reserved-args';
 import type { ApiSurface, MutatingTool, PlanStep } from '@/catalog/tool';
-import { agreement, recordOrNull, refuseArgs, requiredId } from '@/tools/common';
+import { agreement, optionalCaution, recordOrNull, refuseArgs, requiredId } from '@/tools/common';
 import {
   attemptDevices,
   DEVICE_IDS_FROM,
@@ -22,7 +22,10 @@ import { readDevice, type VmDeviceRow } from '@/tools/vms';
  * `vm.device.update` with `order` alone. TrueNAS boots a machine's devices in
  * ascending `order` and builds the machine from its stored devices at each
  * start (unconfirmed on a live system), so a change waits for the next start.
- * Nothing is detached or deleted, and the earlier value puts it back.
+ * Nothing is detached or deleted, and the earlier value puts the device back.
+ * Where another device of the machine has the order sent, the middleware
+ * (`_reorder_devices` in `plugins/vm/vm_device_crud.py`, unconfirmed on a live
+ * system) gives the machine's other devices new orders until none is shared.
  */
 
 interface VmDeviceOrderArgs {
@@ -56,7 +59,49 @@ function bootSequence(devices: readonly VmDeviceRow[]): VmDeviceRow[] {
   return [...devices].sort((a, b) => rank(a) - rank(b) || (a.id ?? 0) - (b.id ?? 0));
 }
 
-function sequenceSentence(devices: readonly VmDeviceRow[], changed: number): string {
+/** The machine's other devices that have the requested order, and those whose order could not be read. */
+interface OrderHolders {
+  same: VmDeviceRow[];
+  unread: VmDeviceRow[];
+}
+
+function orderHolders(siblings: readonly VmDeviceRow[], args: VmDeviceOrderArgs): OrderHolders {
+  const others = siblings.filter((sibling) => sibling.id !== args.id);
+  return {
+    same: others.filter((other) => other.order === args.order),
+    unread: others.filter((other) => other.order === null),
+  };
+}
+
+function renumberSentence({ same, unread }: OrderHolders, order: number): string {
+  if (same.length > 0) {
+    return (
+      ` ORDER ${order} IS ALREADY THAT OF ${same.map(deviceLabel).join(' and ')}, SO TRUENAS MAY RENUMBER THE ` +
+      "MACHINE'S OTHER DEVICES, any of them, so that no two share an order (read from the TrueNAS implementation, " +
+      'unconfirmed on a live system). Setting this device back does not undo that. An order no other device of ' +
+      'the machine has avoids it.'
+    );
+  }
+  if (unread.length > 0) {
+    return (
+      ` The order of ${unread.map(deviceLabel).join(' and ')} could not be read, so whether another device already ` +
+      `has order ${order} is NOT established; if one does, TrueNAS may renumber the machine's other devices ` +
+      '(unconfirmed on a live system).'
+    );
+  }
+  return '';
+}
+
+function renumberCaution({ same, unread }: OrderHolders, order: number): string | undefined {
+  if (same.length > 0) {
+    const have = same.length === 1 ? 'has' : 'have';
+    return `TrueNAS may renumber the machine's other devices: ${same.map(deviceWhat).join(' and ')} already ${have} order ${order}`;
+  }
+  if (unread.length > 0) return `Whether another device of the machine already has order ${order} is not established`;
+  return undefined;
+}
+
+function sequenceSentence(devices: readonly VmDeviceRow[], changed: number, collides: boolean): string {
   const lines = bootSequence(devices).map(
     (device, index) =>
       `${index + 1}. ${device.dtype ?? 'unknown kind'}, ${deviceLabel(device)}, order ${device.order ?? 'unreadable'}` +
@@ -66,8 +111,12 @@ function sequenceSentence(devices: readonly VmDeviceRow[], changed: number): str
   const tie = new Set(orders).size < orders.length
     ? ' Two or more devices share an order; which of them TrueNAS puts first is NOT established here, and they are listed by device id.'
     : '';
+  const sequence = collides
+    ? ` WITH THIS CHANGE AND BEFORE ANY RENUMBERING THE MACHINE'S DEVICES ARE, LOWEST ORDER FIRST: ${lines.join('; ')}. ` +
+      'The sequence renumbering leaves is NOT established here.'
+    : ` AFTER THIS CHANGE THE MACHINE'S DEVICES RUN, LOWEST ORDER FIRST: ${lines.join('; ')}.${tie}`;
   return (
-    ` AFTER THIS CHANGE THE MACHINE'S DEVICES RUN, LOWEST ORDER FIRST: ${lines.join('; ')}.${tie} The firmware ` +
+    `${sequence} The firmware ` +
     'tries the bootable ones (disks, CD-ROMs, NICs) in that sequence, and under UEFI usually passes over a disk ' +
     'with nothing bootable on it (both unconfirmed on a live system).'
   );
@@ -95,8 +144,9 @@ const VM_DEVICE_ORDER_GUIDANCE =
   "every device of the device's machine as listed immediately after the call, lowest `order` first, an " +
   'unreadable order last and ties by device id; it is null where that listing failed, with ' +
   '`sequence_read_error` naming why, or where no machine could be read off `device`. It is the stored ' +
-  'configuration: a machine that was running when the call was made still runs on its previous sequence ' +
-  'until it is next started, and the plan said whether it was running.';
+  'configuration, with any new order TrueNAS gave another device of the machine because it had the order sent; ' +
+  'the plan listed the orders those devices had when it was made. A machine that was running when the call was ' +
+  'made still runs on its previous sequence until it is next started, and the plan said whether it was running.';
 
 export const vmDeviceOrderSet: MutatingTool = {
   name: 'vm_device_order_set',
@@ -110,14 +160,15 @@ export const vmDeviceOrderSet: MutatingTool = {
     'machines have devices there. TrueNAS tries devices lowest `order` first; `vm_create` gives its NIC 1002 ' +
     'and its disk 1001, except that with a CD-ROM, whichever of the two its `boot_order` puts first (the CD-ROM ' +
     'unless asked) gets 1000. The plan names the device by kind and ' +
-    "path as well as id, states its order now and as requested, and lists the machine's whole resulting " +
-    'sequence. ONLY `order` IS SENT: nothing is attached, detached or deleted, and no other setting changes. ' +
+    "path as well as id, states its order now and as requested, and lists the machine's whole " +
+    'sequence. ONLY `order` IS SENT: nothing is attached, detached or deleted. WHERE ANOTHER DEVICE OF THE ' +
+    'MACHINE HAS THAT `order`, TRUENAS MAY RENUMBER THE OTHERS; the plan names it, and an unused `order` avoids it. ' +
     'THE MACHINE IS NOT STARTED, STOPPED OR RESTARTED: the new order takes effect the next time it starts, so ' +
     'a running machine keeps its current sequence until `vm_restart` or `vm_stop` and `vm_start`, and the plan ' +
     'says which case it is. Those effects are read from the TrueNAS implementation and not checked against a ' +
     'live system. The system may validate the whole device again and refuse, for example a CD-ROM whose image ' +
     'is gone, which leaves it unchanged. THE PLAN FAILS for a device id the system does not list. ' +
-    '`destructiveness` is `reversible`: the same call with the earlier order puts it back.',
+    '`destructiveness` is `reversible`: the same call with the earlier order puts that device back, not any renumbered.',
   resultGuidance: VM_DEVICE_ORDER_GUIDANCE,
   inputSchema: {
     type: 'object',
@@ -148,6 +199,8 @@ export const vmDeviceOrderSet: MutatingTool = {
     const reading = await readVm(ctx, vm);
     const after = siblings.map((sibling) => (sibling.id === args.id ? { ...sibling, order: args.order } : sibling));
     const machine = vmLabel(vm, reading);
+    const holders = orderHolders(siblings, args);
+    const collides = holders.same.length > 0;
     return [
       {
         method: 'vm.device.query',
@@ -167,9 +220,11 @@ export const vmDeviceOrderSet: MutatingTool = {
           `Change the boot order of ${deviceLabel(device)}, a ${device.dtype ?? 'device of unread kind'} of ` +
           `${machine}. ${orderChange(device.order, args.order)} Only \`order\` is sent: the device stays ` +
           'attached, nothing is deleted, and the same call with its earlier order puts it back.' +
-          sequenceSentence(after, args.id) +
+          renumberSentence(holders, args.order) +
+          sequenceSentence(after, args.id, collides) +
           timingSentence(reading.state, ORDER_TIMING),
         summary: `Set the boot order of ${deviceWhat(device)} on ${machine} to ${args.order}`,
+        ...optionalCaution(renumberCaution(holders, args.order)),
         kind: 'change',
       },
     ];

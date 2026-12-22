@@ -141,7 +141,9 @@ confirmation UX, audit sinks) enters through injected interfaces.
   disk while the image stays attached. It sends `order` alone, detaches and
   deletes nothing, and takes effect at the machine's next start. Its plan names
   the device by kind and path as well as id, its order now and requested, and
-  the machine's whole resulting sequence.
+  the machine's whole sequence. Where another device of the machine already has
+  the requested order, the plan names it and says TrueNAS may renumber the
+  machine's other devices; the result lists the orders they have afterwards.
   `vm_device_add` adds one device to an existing machine: a disk on a new zvol,
   a disk on a zvol that exists (such as one `vm_disk_image_import` made), a NIC
   or a CD-ROM. Its plan fails where any machine `vm_devices` lists already has

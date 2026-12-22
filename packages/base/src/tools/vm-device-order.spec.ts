@@ -78,6 +78,8 @@ describe('vm_device_order_set', () => {
   it('says the machine is not restarted and nothing is detached', () => {
     expect(vmDeviceOrderSet.description).toContain('THE MACHINE IS NOT STARTED, STOPPED OR RESTARTED');
     expect(vmDeviceOrderSet.description).toContain('nothing is attached, detached or deleted');
+    expect(vmDeviceOrderSet.description).toContain('TRUENAS MAY RENUMBER THE OTHERS');
+    expect(vmDeviceOrderSet.description).not.toContain('no other setting changes');
   });
 
   describe('normalizeArgs', () => {
@@ -135,8 +137,48 @@ describe('vm_device_order_set', () => {
       expect(text).not.toContain('share an order');
     });
 
-    it('says which of two devices sharing an order goes first is not established', async () => {
-      expect(await planText({ id: 7, order: 1001 })).toContain('share an order');
+    it('says which of two other devices sharing an order goes first is not established', async () => {
+      const text = await planText({ id: 7, order: 1003 }, { devices: [{ rows: [cdrom(), disk, { ...nic, order: 1001 }] }] });
+      expect(text).toContain('Two or more devices share an order');
+      expect(text).not.toContain('RENUMBER');
+    });
+
+    it('names a device that has the requested order, and says the others may be renumbered', async () => {
+      const step = (await plan({ id: 7, order: 1001 }))[1];
+      expect(step.params).toEqual([7, { order: 1001 }]);
+      expect(step.description).toContain(
+        'ORDER 1001 IS ALREADY THAT OF the disk /dev/zvol/tank/vms/builder-disk (device id 8), SO TRUENAS MAY RENUMBER',
+      );
+      expect(step.description).toContain('BEFORE ANY RENUMBERING');
+      expect(step.description).not.toContain('AFTER THIS CHANGE');
+      expect(step.caution).toBe(
+        "TrueNAS may renumber the machine's other devices: the disk /dev/zvol/tank/vms/builder-disk already has order 1001",
+      );
+    });
+
+    it('names every device that has the requested order', async () => {
+      const rows = [cdrom(), disk, { ...nic, order: 1001 }];
+      const step = (await plan({ id: 7, order: 1001 }, { devices: [{ rows }] }))[1];
+      expect(step.description).toContain('builder-disk (device id 8) and the NIC on br0 (device id 9), SO TRUENAS');
+      expect(step.caution).toContain('builder-disk and the NIC on br0 already have order 1001');
+    });
+
+    it('says so too where the order is the one the device already has', async () => {
+      const text = await planText({ id: 7, order: 1000 }, { devices: [{ rows: [cdrom(), { ...disk, order: 1000 }] }] });
+      expect(text).toContain('so it is sent unchanged');
+      expect(text).toContain('ORDER 1000 IS ALREADY THAT OF the disk');
+    });
+
+    it("cautions of nothing where only another machine's device has the order", async () => {
+      const step = (await plan({ id: 7, order: 1 }))[1];
+      expect(step.caution).toBeUndefined();
+      expect(step.description).not.toMatch(/renumber/i);
+    });
+
+    it('says a collision is not established where another order could not be read', async () => {
+      const step = (await plan({ id: 7, order: 1003 }, { devices: [{ rows: [cdrom(), { ...disk, order: null }] }] }))[1];
+      expect(step.description).toContain('whether another device already has order 1003 is NOT established');
+      expect(step.caution).toBe('Whether another device of the machine already has order 1003 is not established');
     });
 
     it('lists a device whose order or kind is unreadable, last', async () => {
@@ -238,6 +280,21 @@ describe('vm_device_order_set', () => {
         sequence_read_error: null,
       });
       expect((result['boot_sequence'] as { id: number }[]).map((device) => device.id)).toEqual([8, 9, 7]);
+    });
+
+    it('reports the new order of another device the system renumbered', async () => {
+      const after = [cdrom({ order: 1001 }), { ...disk, order: 1002 }, { ...nic, order: 1003 }, elsewhere];
+      const { ctx } = system({
+        devices: [{ rows: [cdrom(), disk, nic, elsewhere] }, { rows: after }],
+        answer: cdrom({ order: 1001 }),
+      });
+      const result = (await vmDeviceOrderSet.execute(ctx, { id: 7, order: 1001 })) as Record<string, unknown>;
+      expect(result['confirmed']).toBe(true);
+      expect((result['boot_sequence'] as { id: number; order: number }[]).map(({ id, order }) => [id, order])).toEqual([
+        [7, 1001],
+        [8, 1002],
+        [9, 1003],
+      ]);
     });
 
     it('reports confirmed false where the answer holds another order', async () => {
