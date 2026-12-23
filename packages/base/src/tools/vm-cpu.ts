@@ -35,9 +35,14 @@ export function vmCpuOf(entry: { cpu_mode?: unknown; cpu_model?: unknown }): VmC
   };
 }
 
-/** The stored model as one comparable word: `none` where none is set, null where it was not read. */
+/** A model as one comparable word: quoted, or `none` where none is set. */
+export function modelWord(model: string | null): string {
+  return model === null ? 'none' : `"${model}"`;
+}
+
+/** The stored model as {@link modelWord}'s word, null where it was not read. */
 export function cpuModelWord(cpu: VmCpu): string | null {
-  return cpu.cpu_model_reported === true ? (cpu.cpu_model === null ? 'none' : `"${cpu.cpu_model}"`) : null;
+  return cpu.cpu_model_reported === true ? modelWord(cpu.cpu_model) : null;
 }
 
 /** Refused at argument time, so the rule holds whatever the system stores. */
@@ -106,7 +111,7 @@ const GENERIC_CPU =
 export const GENERIC_CPU_CAUTION =
   'The guest gets a basic generic CPU that some current operating systems will not boot on.';
 
-/** What the guest gets, from the mode and `model`, {@link cpuModelWord}'s word. */
+/** What the guest gets, from the mode and `model`, {@link modelWord}'s word or null where it was not read. */
 export function guestCpuSentence(mode: string, model: string | null): string {
   switch (mode) {
     case 'HOST-PASSTHROUGH':
@@ -124,7 +129,7 @@ export function guestCpuSentence(mode: string, model: string | null): string {
           'some current operating systems will not boot on.'
         );
       }
-      if (model === 'none') return GENERIC_CPU;
+      if (model === modelWord(null)) return GENERIC_CPU;
       return (
         `The guest gets the CPU model ${model}. A model with features this system's own CPU lacks still starts, ` +
         'without those features, so naming it is not proof the guest has them (read from the TrueNAS ' +

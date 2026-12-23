@@ -34,6 +34,7 @@ import {
   cpuModelWord,
   GENERIC_CPU_CAUTION,
   guestCpuSentence,
+  modelWord,
   VM_CPU_MODES,
   type VmCpu,
   type VmCpuMode,
@@ -198,8 +199,8 @@ export const vmsList: ReadOnlyTool = {
     'that set verbatim, as the system spelled it (`0-3`, `1,3`), and the ' +
     'number of CPUs it comes to is not counted here. `cpu_set` is null on `vm` ' +
     'and null wherever `vcpus` is a count. `cpu_mode` and `cpu_model` are the ' +
-    'CPU a `vm` guest is given; `cpu_model_reported` true is a null model meaning none set. `memory_bytes` is the memory the VM ' +
-    'is allocated, IN BYTES ON BOTH STACKS: the `vm` stack stores this figure ' +
+    'CPU a `vm` guest is given; a null model with `cpu_model_reported` true ' +
+    'means none set. `memory_bytes` is the memory the VM is allocated, IN BYTES ON BOTH STACKS: the `vm` stack stores this figure ' +
     'in MiB and it is converted here, so the two are directly comparable. ' +
     '`min_memory_bytes` is the floor of a memory range where one is set — the ' +
     'VM is guaranteed that much and may be given up to `memory_bytes` — and is ' +
@@ -2619,12 +2620,11 @@ function cpuModeSentence(args: VmCreateArgs): string {
   if (args.cpuMode === null) {
     return (
       "No `cpu_mode` is sent, so TrueNAS's default applies: currently CUSTOM with no model (read from the TrueNAS " +
-      `implementation, not from this system). ${guestCpuSentence('CUSTOM', 'none')} \`cpu_mode\` HOST-PASSTHROUGH ` +
+      `implementation, not from this system). ${guestCpuSentence('CUSTOM', modelWord(null))} \`cpu_mode\` HOST-PASSTHROUGH ` +
       "gives the guest this system's own CPU instead."
     );
   }
-  const model = args.cpuModel === null ? 'none' : `"${args.cpuModel}"`;
-  return `\`cpu_mode\` ${args.cpuMode}. ${guestCpuSentence(args.cpuMode, model)}`;
+  return `\`cpu_mode\` ${args.cpuMode}. ${guestCpuSentence(args.cpuMode, modelWord(args.cpuModel))}`;
 }
 
 function cpuCaution(args: VmCreateArgs): string | undefined {
@@ -3456,10 +3456,10 @@ function vmCpuChange(args: VmUpdateArgs, now: VmConfig, arch: string | null): st
   if (args.cpu_mode === undefined && args.cpu_model === undefined) return '';
   const mode = args.cpu_mode === undefined ? '' : vmFieldChange<string>('cpu_mode', now.cpu_mode, args.cpu_mode);
   const stored = cpuModelWord(now);
-  const sent = args.cpu_model === undefined ? null : args.cpu_model === null ? 'none' : `"${args.cpu_model}"`;
+  const sent = args.cpu_model === undefined ? null : modelWord(args.cpu_model);
   const model = sent === null ? '' : vmFieldChange('cpu_model', stored, sent);
   const cleared =
-    sent === 'none' && now.cpu_model !== null ? ` THE STORED MODEL "${now.cpu_model}" IS CLEARED.` : '';
+    args.cpu_model === null && now.cpu_model !== null ? ` THE STORED MODEL "${now.cpu_model}" IS CLEARED.` : '';
   const nextMode = args.cpu_mode ?? now.cpu_mode;
   const guest =
     nextMode === null
@@ -3504,7 +3504,7 @@ function vmUpdateConfirmed(sent: VmUpdateArgs, vm: VmConfig): boolean | null {
   const got: Record<string, string | number | boolean | null> = {};
   // A null model is a value sent, so it is compared as a word.
   if (sent.cpu_model !== undefined) {
-    wanted['cpu_model'] = sent.cpu_model === null ? 'none' : `"${sent.cpu_model}"`;
+    wanted['cpu_model'] = modelWord(sent.cpu_model);
     got['cpu_model'] = cpuModelWord(vm);
   }
   for (const key of [...VM_CPU_FIELDS, 'memory', 'cpu_mode', 'autostart'] as const) {
