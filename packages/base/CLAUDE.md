@@ -407,9 +407,11 @@ families.
   UNKNOWN. An `ops` operation already started is not torn down. The ceiling
   sits above the longest tool; a tool needing longer moves it deliberately.
 - A request whose socket closes before the answer fails at once with the
-  client's `ConnectionLostError`, and `fanOut` words that UNKNOWN on `execute`
-  too. A tool that rewords a mutating call's failure passes the original as
-  the new error's `cause`, or that is lost.
+  client's `ConnectionLostError`. On `execute`, one that may change the system
+  gives the system up too, so the outcome is UNKNOWN whatever the tool made of
+  the error. A lost read is the tool's to report. `api.call` counts as a
+  change unless its method is in `CALL_READS` (`system-deadline.ts`): add a
+  read `execute` makes there, and never a method that changes anything.
 - `connectAvailableSystems` registers a system that failed to connect as an
   `UnavailableSystem` (reason with the API key cut out, and when it was
   tried), with a `Reconnect` that connects it afresh, side channels included;
