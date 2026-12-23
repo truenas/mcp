@@ -1473,12 +1473,12 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@truenas/api-client@npm:^14.0.0":
-  version: 14.0.0
-  resolution: "@truenas/api-client@npm:14.0.0"
+"@truenas/api-client@npm:^16.0.3":
+  version: 16.0.3
+  resolution: "@truenas/api-client@npm:16.0.3"
   peerDependencies:
     rxjs: ^7.8.0
-  checksum: 10c0/ea73c6e567545b547c4c48867450e9c751abe9990f87a3e900ab6c00ea50622742776c5516e359ebff5690b093573813b30f92430b8ce966372d727d193e570a
+  checksum: 10c0/96e5d180f03b2788353fa10d2060daac5ed46b0bb9c37eabf3b19c7635613c4f7b68df6bf29b2d7088e22f60575410232d63cda6f5187bc7b59a5f6055558b59
   languageName: node
   linkType: hard
 
@@ -1496,7 +1496,7 @@ __metadata:
   resolution: "@truenas/mcp-base@workspace:packages/base"
   dependencies:
     "@eslint/js": "npm:^9.18.0"
-    "@truenas/api-client": "npm:^14.0.0"
+    "@truenas/api-client": "npm:^16.0.3"
     "@truenas/eslint-rules": "github:truenas/tn-common-typescript#workspace=@truenas/eslint-rules&commit=f681ed31eb8c0aeb3fe81b65f033bba73b90e171"
     "@types/node": "npm:^22.0.0"
     "@vitest/coverage-v8": "npm:^3.0.0"
@@ -1508,7 +1508,7 @@ __metadata:
     typescript-eslint: "npm:^8.20.0"
     vitest: "npm:^3.0.0"
   peerDependencies:
-    "@truenas/api-client": ^14.0.0
+    "@truenas/api-client": ^16.0.3
     rxjs: ^7.8.0
   languageName: unknown
   linkType: soft
@@ -1519,7 +1519,7 @@ __metadata:
   dependencies:
     "@eslint/js": "npm:^9.18.0"
     "@modelcontextprotocol/sdk": "npm:^1.29.0"
-    "@truenas/api-client": "npm:^14.0.0"
+    "@truenas/api-client": "npm:^16.0.3"
     "@truenas/eslint-rules": "github:truenas/tn-common-typescript#workspace=@truenas/eslint-rules&commit=f681ed31eb8c0aeb3fe81b65f033bba73b90e171"
     "@truenas/mcp-base": "workspace:*"
     "@types/node": "npm:^22.0.0"

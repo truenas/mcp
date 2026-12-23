@@ -380,11 +380,13 @@ describe('dataset_rename', () => {
       });
     });
 
-    it('passes a rejected rename through, naming the dataset', async () => {
-      const failing = renameSystem({ failures: { 'pool.dataset.rename': new Error('[EBUSY] dataset is busy') } });
-      await expect(datasetRename.execute(failing.ctx, ARGS)).rejects.toThrow(
-        'Renaming dataset "tank/projects" to "tank/archive/projects" failed: [EBUSY] dataset is busy',
-      );
+    it('passes a rejected rename through, naming the dataset and keeping the cause', async () => {
+      const busy = new Error('[EBUSY] dataset is busy');
+      const failing = renameSystem({ failures: { 'pool.dataset.rename': busy } });
+      await expect(datasetRename.execute(failing.ctx, ARGS)).rejects.toMatchObject({
+        message: 'Renaming dataset "tank/projects" to "tank/archive/projects" failed: [EBUSY] dataset is busy',
+        cause: busy,
+      });
     });
   });
 });

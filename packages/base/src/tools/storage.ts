@@ -2964,7 +2964,7 @@ export const datasetRename: MutatingTool = {
     try {
       await firstValueFrom(ctx.system.client.api.call('pool.dataset.rename', renameParams(request)));
     } catch (reason) {
-      throw new Error(`Renaming dataset "${dataset}" to "${newName}" failed: ${errorText(reason)}`);
+      throw new Error(`Renaming dataset "${dataset}" to "${newName}" failed: ${errorText(reason)}`, { cause: reason });
     }
     // The call answers `null`, so the outcome is read. The rename has landed by
     // here, so this read may not fail the tool.

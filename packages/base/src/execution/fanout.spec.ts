@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { TrueNasApiClient } from '@truenas/api-client';
+import { ConnectionLostError, TrueNasApiClient } from '@truenas/api-client';
 import { firstValueFrom, lastValueFrom, NEVER, of, switchMap } from 'rxjs';
 import { fanOut, succeeded } from '@/execution/fanout';
 
@@ -85,6 +85,23 @@ describe('fanOut', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('reports a mutation whose connection was lost as an unknown outcome, reworded by the tool or not', async () => {
+    const lost = new ConnectionLostError('pool.dataset.rename');
+    const reworded = new Error(`Renaming failed: ${lost.message}`, { cause: lost });
+    const unknown =
+      `${lost.message}. The outcome there is UNKNOWN: the change may or may not have been applied, ` +
+      'and an operation already under way is left to finish. Read its current state before retrying.';
+    const run = async (error: Error, mutation: boolean) => {
+      const [result] = await fanOut([system('a')], () => Promise.reject(error), { mutation });
+      return result.status === 'ERROR' && result.error.message;
+    };
+
+    expect(await run(lost, true)).toBe(unknown);
+    expect(await run(reworded, true)).toBe(`Renaming failed: ${unknown}`);
+    expect(await run(lost, false)).toBe(lost.message);
+    expect(await run(new Error('refused'), true)).toBe('refused');
   });
 
   it('reports a system given up on even where the tool swallowed the failure', async () => {

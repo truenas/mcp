@@ -1,3 +1,4 @@
+import { ConnectionLostError } from '@truenas/api-client';
 import { SystemHandle } from '@/catalog/tool';
 import { observeJobs } from '@/execution/job-outcomes';
 import { guardSystem } from '@/execution/system-deadline';
@@ -48,8 +49,8 @@ export function toSystemError(error: unknown): SystemError {
 
 export interface FanOutOptions {
   /**
-   * The call changes the systems. A system given up on part-way is then
-   * reported as an unknown outcome rather than as a plain failure, since its
+   * The call changes the systems. A system given up on part-way, or whose
+   * connection was lost before it answered, is then reported as an unknown outcome rather than as a plain failure, since its
    * change may already have been applied.
    */
   mutation?: boolean;
@@ -101,7 +102,9 @@ async function runGuarded<T>(
       ...(failures.length > 0 ? { jobFailures: failures } : {}),
     };
   } catch (error) {
-    result = { system: handle.name, status: 'ERROR', error: toSystemError(error) };
+    const failure = toSystemError(error);
+    if (mutation && lostConnection(error)) failure.message += `.${UNKNOWN_OUTCOME}`;
+    result = { system: handle.name, status: 'ERROR', error: failure };
   } finally {
     guard.release();
   }
@@ -110,13 +113,26 @@ async function runGuarded<T>(
   return reason === null ? result : notResponding(handle.name, reason, mutation);
 }
 
+/** What a mutation whose answer never came leaves the caller to do. */
+const UNKNOWN_OUTCOME =
+  ' The outcome there is UNKNOWN: the change may or may not have been applied, ' +
+  'and an operation already under way is left to finish. Read its current state before retrying.';
+
+/**
+ * Whether a call failed because its socket closed before the answer, which the
+ * client reports at once rather than leaving to the response deadline. A tool
+ * that rewords a mutation's failure keeps the client's error as the `cause`.
+ */
+function lostConnection(error: unknown): boolean {
+  return (
+    error instanceof ConnectionLostError || (error instanceof Error && error.cause instanceof ConnectionLostError)
+  );
+}
+
 /** The ERROR entry for a system given up on, saying what that leaves unknown. */
 function notResponding(system: string, reason: string, mutation: boolean): SystemResult<never> {
   const message =
     `System "${system}" did not respond: ${reason}. No new request is made to it for this call.` +
-    (mutation
-      ? ' The outcome there is UNKNOWN: the change may or may not have been applied, ' +
-        'and an operation already under way is left to finish. Read its current state before retrying.'
-      : '');
+    (mutation ? UNKNOWN_OUTCOME : '');
   return { system, status: 'ERROR', error: { message, errname: null, errno: null } };
 }

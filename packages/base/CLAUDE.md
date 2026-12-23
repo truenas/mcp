@@ -406,6 +406,10 @@ families.
   never sent later) and reports an `ERROR`; on `execute` it says the outcome is
   UNKNOWN. An `ops` operation already started is not torn down. The ceiling
   sits above the longest tool; a tool needing longer moves it deliberately.
+- A request whose socket closes before the answer fails at once with the
+  client's `ConnectionLostError`, and `fanOut` words that UNKNOWN on `execute`
+  too. A tool that rewords a mutating call's failure passes the original as
+  the new error's `cause`, or that is lost.
 - `connectAvailableSystems` registers a system that failed to connect as an
   `UnavailableSystem` (reason with the API key cut out, and when it was
   tried), with a `Reconnect` that connects it afresh, side channels included;
