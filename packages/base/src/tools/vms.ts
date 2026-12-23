@@ -19,6 +19,7 @@ import {
   incusVms,
   isNotFound,
   numberOrNull,
+  optionalCaution,
   plainPathArg,
   plural,
   recordOrNull,
@@ -27,6 +28,18 @@ import {
   WATCH_ERROR_GUIDANCE,
   watchJob,
 } from '@/tools/common';
+import {
+  checkCpuModel,
+  checkModelMode,
+  cpuModelWord,
+  GENERIC_CPU_CAUTION,
+  guestCpuSentence,
+  modelWord,
+  VM_CPU_MODES,
+  type VmCpu,
+  type VmCpuMode,
+  vmCpuOf,
+} from '@/tools/vm-cpu';
 import { readVmMemoryFit, vmMemoryFitSentence } from '@/tools/vm-memory';
 
 /*
@@ -69,7 +82,7 @@ const BYTES_PER_MIB = 1024 * 1024;
 type VmEntry = ApiSurface['call']['vm.query']['entity'];
 type VirtInstanceEntry = ApiSurface['call']['virt.instance.query']['entity'];
 
-export interface VmRow {
+export interface VmRow extends VmCpu {
   source: VmSource;
   id: string | number | null;
   name: string | null;
@@ -114,6 +127,7 @@ function fromVmStack(entry: VmEntry): VmRow {
     // Not filled from `cpuset`: `cpu_set` means "a set was given instead of a
     // count", and here the count is always stated.
     cpu_set: null,
+    ...vmCpuOf(entry),
     memory_bytes: memory === null ? null : memory * BYTES_PER_MIB,
     min_memory_bytes: minMemory === null ? null : minMemory * BYTES_PER_MIB,
     autostart: booleanOrNull(entry.autostart),
@@ -135,11 +149,23 @@ function fromVirtStack(entry: VirtInstanceEntry): VmRow {
     domain_state: null,
     vcpus: plainCount,
     cpu_set: plainCount === null ? cpu : null,
+    cpu_mode: null,
+    cpu_model: null,
+    cpu_model_reported: null,
     memory_bytes: numberOrNull(entry.memory),
     min_memory_bytes: null,
     autostart: booleanOrNull(entry.autostart),
   };
 }
+
+const VMS_LIST_GUIDANCE =
+  '`cpu_mode` and `cpu_model` are the CPU a `vm` entry\'s guest is given, as stored; a running machine keeps the ' +
+  'one it started with until its next start. `HOST-PASSTHROUGH` is the system\'s own CPU, `HOST-MODEL` one ' +
+  'modelled on it, and `CUSTOM` the model `cpu_model` names. `cpu_model_reported` splits a null `cpu_model`: TRUE ' +
+  'IS A MACHINE WITH NO MODEL SET, which under `CUSTOM` is a basic generic CPU (`qemu64` on x86) that some ' +
+  'current operating systems will not boot on, and FALSE is a model that could not be read. `vm_update` changes ' +
+  'both. All three are null on `virt_instance`, whose stack has no such fields. NO field beyond those named ' +
+  'here and in the description is returned, whatever a later TrueNAS release adds to either record.';
 
 export const vmsList: ReadOnlyTool = {
   name: 'vms_list',
@@ -172,8 +198,9 @@ export const vmsList: ReadOnlyTool = {
     'INSTANCE IS PINNED TO A SET OF HOST CPUS INSTEAD — `cpu_set` then carries ' +
     'that set verbatim, as the system spelled it (`0-3`, `1,3`), and the ' +
     'number of CPUs it comes to is not counted here. `cpu_set` is null on `vm` ' +
-    'and null wherever `vcpus` is a count. `memory_bytes` is the memory the VM ' +
-    'is allocated, IN BYTES ON BOTH STACKS: the `vm` stack stores this figure ' +
+    'and null wherever `vcpus` is a count. `cpu_mode` and `cpu_model` are the ' +
+    'CPU a `vm` guest is given; a null model with `cpu_model_reported` true ' +
+    'means none set. `memory_bytes` is the memory the VM is allocated, IN BYTES ON BOTH STACKS: the `vm` stack stores this figure ' +
     'in MiB and it is converted here, so the two are directly comparable. ' +
     '`min_memory_bytes` is the floor of a memory range where one is set — the ' +
     'VM is guaranteed that much and may be given up to `memory_bytes` — and is ' +
@@ -194,8 +221,8 @@ export const vmsList: ReadOnlyTool = {
     'the `vm` stack. This does not report a VM\'s disks, network interfaces, ' +
     'display or passthrough devices, which are `vm_devices` and are likewise ' +
     'only reported for the `vm` stack, and it does not create, start, stop or ' +
-    'change one. NO field beyond those named here ' +
-    'is returned, whatever a later TrueNAS release adds to either record.',
+    'change one.',
+  resultGuidance: VMS_LIST_GUIDANCE,
   inputSchema: { type: 'object', properties: {} },
   requiredRole: Role.ReadOnly,
   mutating: false,
@@ -2199,6 +2226,10 @@ interface VmCreateArgs {
   vcpus: number;
   cores: number;
   threads: number;
+  /** Null where none is named: TrueNAS's default applies. */
+  cpuMode: VmCpuMode | null;
+  /** Null where none is named; only ever set with CUSTOM. */
+  cpuModel: string | null;
   /** No unit asserted; see {@link vmMemorySentence}. */
   memory: number;
   bootloader: VmBootloader | null;
@@ -2214,7 +2245,12 @@ interface VmCreateArgs {
   bootOrder: VmBootOrder | null;
 }
 
-export function choiceArg<T extends string>(args: Record<string, unknown>, key: string, choices: Record<T, true>, fallback: T): T {
+export function choiceArg<T extends string, F extends T | null>(
+  args: Record<string, unknown>,
+  key: string,
+  choices: Record<T, true>,
+  fallback: F,
+): T | F {
   const value = args[key];
   if (value == null) return fallback;
   if (typeof value !== 'string' || !Object.hasOwn(choices, value)) {
@@ -2272,8 +2308,6 @@ function parseVmCreateArgs(args: Record<string, unknown>): VmCreateArgs {
   refuseArgs(
     args,
     [
-      'cpu_mode',
-      'cpu_model',
       'cpuset',
       'nodeset',
       'pin_vcpus',
@@ -2281,7 +2315,7 @@ function parseVmCreateArgs(args: Record<string, unknown>): VmCreateArgs {
       'trusted_platform_module',
       'enable_secure_boot',
     ],
-    'CPU mode and pinning, extra command-line arguments, secure boot and TPM are outside what this tool sets',
+    'CPU pinning, extra command-line arguments, secure boot and TPM are outside what this tool sets',
   );
   refuseArgs(
     args,
@@ -2310,12 +2344,17 @@ function parseVmCreateArgs(args: Record<string, unknown>): VmCreateArgs {
     throw new Error('"boot_order" orders the disk against the CD-ROM, and no "iso_path" was given, so there is none');
   }
   const nicMac = macArg(args);
+  const cpuMode = choiceArg(args, 'cpu_mode', VM_CPU_MODES, null);
+  const cpuModel = textArg(args, 'cpu_model', false);
+  checkModelMode(cpuMode, cpuModel);
   return {
     name,
     description,
     vcpus: countArg(args, 'vcpus', null),
     cores: countArg(args, 'cores', 1),
     threads: countArg(args, 'threads', 1),
+    cpuMode,
+    cpuModel,
     memory: countArg(args, 'memory', null),
     bootloader: (bootloader as VmBootloader | null | undefined) ?? null,
     zvolName,
@@ -2336,6 +2375,8 @@ function vmCreateRequested(args: VmCreateArgs): Record<string, unknown> {
     vcpus: args.vcpus,
     cores: args.cores,
     threads: args.threads,
+    cpu_mode: args.cpuMode,
+    cpu_model: args.cpuModel,
     memory: args.memory,
     bootloader: args.bootloader,
     zvol_name: args.zvolName,
@@ -2350,6 +2391,7 @@ function vmCreateRequested(args: VmCreateArgs): Record<string, unknown> {
 }
 
 // `description` and `bootloader` are omitted when not given: neither is declared nullable.
+// `cpu_mode` and `cpu_model` are too, so TrueNAS's own default applies, whatever a later version makes it.
 function vmCreateParams(args: VmCreateArgs): CallParams<ApiSurface, 'vm.create'> {
   return [
     {
@@ -2358,6 +2400,8 @@ function vmCreateParams(args: VmCreateArgs): CallParams<ApiSurface, 'vm.create'>
       vcpus: args.vcpus,
       cores: args.cores,
       threads: args.threads,
+      ...(args.cpuMode === null ? {} : { cpu_mode: args.cpuMode }),
+      ...(args.cpuModel === null ? {} : { cpu_model: args.cpuModel }),
       memory: args.memory,
       ...(args.bootloader === null ? {} : { bootloader: args.bootloader }),
       autostart: false,
@@ -2571,6 +2615,23 @@ export function zvolSpaceSentence(pool: string, volsize: number, space: PoolSpac
   return `${against} ${share} ${ZVOL_RESERVATION_UNCONFIRMED}`;
 }
 
+/** TrueNAS's default is read from the middleware's `vm.create` model, 25.10 to 28.0, not from the system. */
+function cpuModeSentence(args: VmCreateArgs): string {
+  if (args.cpuMode === null) {
+    return (
+      "No `cpu_mode` is sent, so TrueNAS's default applies: currently CUSTOM with no model (read from the TrueNAS " +
+      `implementation, not from this system). ${guestCpuSentence('CUSTOM', modelWord(null))} \`cpu_mode\` HOST-PASSTHROUGH ` +
+      "gives the guest this system's own CPU instead."
+    );
+  }
+  return `\`cpu_mode\` ${args.cpuMode}. ${guestCpuSentence(args.cpuMode, modelWord(args.cpuModel))}`;
+}
+
+function cpuCaution(args: VmCreateArgs): string | undefined {
+  const generic = args.cpuModel === null && (args.cpuMode === null || args.cpuMode === 'CUSTOM');
+  return generic ? GENERIC_CPU_CAUTION : undefined;
+}
+
 function vmCpuSentence(args: VmCreateArgs): string {
   return (
     `${plural(args.vcpus, 'virtual socket')} of ${plural(args.cores, 'core')} of ` +
@@ -2689,26 +2750,28 @@ const VM_CREATE_GUIDANCE =
 export const vmCreate: MutatingTool = {
   name: 'vm_create',
   description:
-    'Creates one new virtual machine on the libvirt-backed `vm` stack of a TrueNAS system (`source` `vm` in ' +
-    '`vms_list`) with one disk on a NEW zvol, one network interface and optionally one CD-ROM holding an ' +
-    'installer ISO, and LEAVES IT STOPPED. Two-phase: without a confirmation_token it returns a plan for user ' +
-    'approval; with one it makes the machine. `name` takes letters, digits and _ only, as TrueNAS requires. ' +
+    'Creates one new virtual machine on the libvirt-backed `vm` stack of a TrueNAS system ' +
+    'with one disk on a NEW zvol, one network interface and optionally one CD-ROM holding an ' +
+    'ISO, and LEAVES IT STOPPED. Two-phase: without a confirmation_token it returns a plan for user ' +
+    'approval; with one it makes the VM. `name` takes letters, digits and _ only, as TrueNAS requires. ' +
     '`vcpus`, `cores` and `threads` are sockets, cores per socket and threads per core; the machine sees their ' +
-    'product. `memory` CARRIES NO UNIT ON THIS API: `vms_list` reads it as MiB (unconfirmed), and it is sent ' +
-    "as given. `bootloader` omitted is the system's default, which this API does not state. `zvol_name`'s " +
+    "product. `cpu_mode` omitted is TrueNAS's default, currently a generic CPU SOME CURRENT GUESTS WILL NOT BOOT ON: " +
+    "use HOST-PASSTHROUGH, the system's own CPU, for most, or CUSTOM with a `cpu_model` if it may move to " +
+    'other hardware. `memory` CARRIES NO UNIT: `vms_list` reads it as MiB (unconfirmed). ' +
+    "`bootloader` omitted is the system's default. `zvol_name`'s " +
     'PARENT DATASET MUST EXIST AND THE NAME MUST NOT. `zvol_volsize` is bytes, and THE PLAN STATES IT AGAINST ' +
     "THE POOL'S FREE SPACE. `disk_bus` defaults to AHCI, emulated SATA; VIRTIO, which needs a virtio driver, " +
-    'suits a Linux guest, TrueNAS included. `nic_type` defaults to E1000; `nic_mac` omitted is ' +
-    'generated. `boot_order`, with `iso_path`, puts the CD-ROM (the default) or the disk first, from the first ' +
-    'start on. `nic_attach` must be an interface `network_interfaces` names, and `iso_path` a file ' +
-    '`filesystem.stat` reads. Every check is made at plan time and NOT AGAIN. `autostart` AND ' +
-    '`ensure_display_device` ARE ALWAYS SENT AS false: the machine does not start now or at boot (`vm_start` ' +
-    'starts it), and no display device, which would carry a console password, is made. An existing zvol as a disk (`vm_device_add` attaches one), a ' +
-    'display, passthrough, CPU mode or pinning, command-line arguments, secure boot and TPM are refused by ' +
+    'suits a Linux guest. `nic_type` defaults to E1000; `nic_mac` omitted is ' +
+    'generated. `boot_order`, with `iso_path`, puts the CD-ROM (the default) or the disk ' +
+    'first. `nic_attach` must be an interface `network_interfaces` names, and `iso_path` a file ' +
+    '`filesystem.stat` reads. Checks are made at plan time and NOT AGAIN. `autostart` AND ' +
+    '`ensure_display_device` ARE ALWAYS false: it does not start now or at boot (`vm_start` ' +
+    'starts it), and has no display device. An existing zvol as a disk (`vm_device_add` attaches one), a ' +
+    'display, passthrough, CPU pinning, command-line arguments, secure boot and TPM are refused by ' +
     'name. THIS IS TWO TO FOUR CALLS — `vm.create`, then one `vm.device.create` per device — AND A DEVICE ' +
     'CALL THAT FAILS AFTER THE MACHINE EXISTS DOES NOT FAIL THE TOOL AND IS NOT ROLLED BACK; the result says ' +
-    'what was made. `destructiveness` is `reversible` because nothing is deleted or changed, but undoing it ' +
-    'means deleting a virtual machine and a zvol, and NO TOOL HERE DOES EITHER.',
+    'what was made. `destructiveness` is `reversible` as nothing is deleted or changed, but undoing it ' +
+    'means deleting a machine and a zvol, and NO TOOL HERE DOES EITHER.',
   resultGuidance: VM_CREATE_GUIDANCE,
   inputSchema: {
     type: 'object',
@@ -2722,6 +2785,20 @@ export const vmCreate: MutatingTool = {
       vcpus: { type: 'integer', minimum: 1, description: 'Virtual sockets.' },
       cores: { type: 'integer', minimum: 1, default: 1, description: 'Cores per socket. Default 1.' },
       threads: { type: 'integer', minimum: 1, default: 1, description: 'Threads per core. Default 1.' },
+      cpu_mode: {
+        type: 'string',
+        enum: Object.keys(VM_CPU_MODES),
+        description:
+          "The guest's CPU: the system's own, one modelled on it, or CUSTOM. Omitted, none is sent and TrueNAS's " +
+          'default applies, currently CUSTOM with no model.',
+      },
+      cpu_model: {
+        type: 'string',
+        minLength: 1,
+        description:
+          'Only with `cpu_mode` CUSTOM: a CPU model the system offers; the plan fails for another, naming those ' +
+          'it does. Omitted with CUSTOM, the guest gets a basic generic CPU.',
+      },
       memory: {
         type: 'integer',
         minimum: 1,
@@ -2789,6 +2866,7 @@ export const vmCreate: MutatingTool = {
       'This tool makes a NEW zvol and does not attach an existing one; `vm_device_add` does, on a machine already made',
     );
     await checkNicAttach(ctx, args.nicAttach);
+    if (args.cpuModel !== null) await checkCpuModel(ctx, args.cpuModel, null);
     const isoType = args.isoPath === null ? null : await checkIsoPath(ctx, args.isoPath);
     const pool = args.zvolName.slice(0, args.zvolName.indexOf('/'));
     const space = await readPoolSpace(ctx, pool);
@@ -2818,10 +2896,11 @@ export const vmCreate: MutatingTool = {
         params: vmCreateParams(args),
         description:
           `Create the virtual machine "${args.name}" on the \`vm\` stack: ${vmCpuSentence(args)}; ` +
-          `${vmMemorySentence(args.memory)}. ${vmBootloaderSentence(args.bootloader)} \`autostart\` IS SENT AS ` +
+          `${vmMemorySentence(args.memory)}. ${cpuModeSentence(args)} ${vmBootloaderSentence(args.bootloader)} \`autostart\` IS SENT AS ` +
           'false, so the machine is not started now and does not start when the system boots; `vm_start` ' +
           'starts it. `ensure_display_device` IS SENT AS false, so no display device, and so no console ' +
           `password, is asked for. ${VM_CREATE_PARTIAL}`,
+        ...optionalCaution(cpuCaution(args)),
       },
       ...devices.map((device) => ({
         method: 'vm.device.create',
@@ -3145,8 +3224,8 @@ export const vmDiskImageImport: MutatingTool = {
 /*
  * vm_update. Read from the middleware source (`plugins/vm/crud.py`,
  * `lifecycle.py`), unconfirmed on a live system: `do_update` only writes the
- * stored row, and `start_vm` builds the domain from it, so a vCPU or memory
- * change applies at the next start; `autostart` only at the next system boot.
+ * stored row, and `start_vm` builds the domain from it, so a vCPU, memory or
+ * CPU mode change applies at the next start; `autostart` only at the next system boot.
  * `validate` refuses `min_memory` above `memory` and a pinned `cpuset` too
  * small for the new total; both are refused at plan time where read. The
  * result is read off the updated entity `vm.update` answers with.
@@ -3159,10 +3238,18 @@ interface VmUpdateArgs {
   cores?: number;
   threads?: number;
   memory?: number;
+  cpu_mode?: VmCpuMode;
+  /** Null clears the stored model. */
+  cpu_model?: string | null;
   autostart?: boolean;
 }
 
 const VM_CPU_FIELDS = ['vcpus', 'cores', 'threads'] as const;
+
+/** What the domain is built from, so a change waits for the next start. */
+const VM_HARDWARE_FIELDS = [...VM_CPU_FIELDS, 'memory', 'cpu_mode', 'cpu_model'] as const;
+
+const VM_UPDATE_FIELDS = [...VM_HARDWARE_FIELDS, 'autostart'] as const;
 
 function optionalCountArg(args: Record<string, unknown>, key: string): number | undefined {
   const value = args[key];
@@ -3173,33 +3260,51 @@ function optionalCountArg(args: Record<string, unknown>, key: string): number | 
   return value;
 }
 
-const VM_UPDATE_ARGS: readonly string[] = ['vm', 'id', ...VM_CPU_FIELDS, 'memory', 'autostart', ...RESERVED_ARGS];
+const VM_UPDATE_ARGS: readonly string[] = ['vm', 'id', ...VM_UPDATE_FIELDS, ...RESERVED_ARGS];
+
+/**
+ * A host mode always sends `cpu_model` null, whatever is stored: TrueNAS
+ * refuses the mode while a model is, and `execute` may not branch on it.
+ */
+function cpuFields(args: Record<string, unknown>): Pick<VmUpdateArgs, 'cpu_mode' | 'cpu_model'> {
+  const model = args['cpu_model'] === undefined ? undefined : textArg(args, 'cpu_model', false);
+  if (args['cpu_mode'] === undefined) return model === undefined ? {} : { cpu_model: model };
+  const mode = args['cpu_mode'];
+  if (typeof mode !== 'string' || !Object.hasOwn(VM_CPU_MODES, mode)) {
+    throw new Error(`"cpu_mode" must be one of ${Object.keys(VM_CPU_MODES).join(', ')}`);
+  }
+  const cpuMode = mode as VmCpuMode;
+  checkModelMode(cpuMode, model ?? null);
+  if (cpuMode !== 'CUSTOM') return { cpu_mode: cpuMode, cpu_model: null };
+  return model === undefined ? { cpu_mode: cpuMode } : { cpu_mode: cpuMode, cpu_model: model };
+}
 
 /** Any other key is refused by allowlist, so none is silently dropped. */
 function parseVmUpdateArgs(args: Record<string, unknown>): VmUpdateArgs {
   refuseArgs(
     args,
     Object.keys(args).filter((key) => !VM_UPDATE_ARGS.includes(key)),
-    'this tool changes only `vcpus`, `cores`, `threads`, `memory` and `autostart`',
+    'this tool changes only `vcpus`, `cores`, `threads`, `memory`, `cpu_mode`, `cpu_model` and `autostart`',
   );
   const parsed: VmUpdateArgs = { id: parseVmId(args) };
   for (const key of [...VM_CPU_FIELDS, 'memory'] as const) {
     const value = optionalCountArg(args, key);
     if (value !== undefined) parsed[key] = value;
   }
+  Object.assign(parsed, cpuFields(args));
   const autostart = args['autostart'];
   if (autostart !== undefined) {
     if (typeof autostart !== 'boolean') throw new Error('"autostart" must be a boolean');
     parsed.autostart = autostart;
   }
-  if ([...VM_CPU_FIELDS, 'memory', 'autostart'].every((key) => parsed[key as keyof VmUpdateArgs] === undefined)) {
-    throw new Error('Name at least one of "vcpus", "cores", "threads", "memory" or "autostart" to change');
+  if (VM_UPDATE_FIELDS.every((key) => parsed[key] === undefined)) {
+    throw new Error(`Name at least one of ${VM_UPDATE_FIELDS.map((key) => `"${key}"`).join(', ')} to change`);
   }
   return parsed;
 }
 
 function changesHardware(args: VmUpdateArgs): boolean {
-  return [...VM_CPU_FIELDS, 'memory'].some((key) => args[key as keyof VmUpdateArgs] !== undefined);
+  return VM_HARDWARE_FIELDS.some((key) => args[key] !== undefined);
 }
 
 function vmUpdateFields(args: VmUpdateArgs): CallParams<ApiSurface, 'vm.update'>[1] {
@@ -3208,11 +3313,13 @@ function vmUpdateFields(args: VmUpdateArgs): CallParams<ApiSurface, 'vm.update'>
     ...(args.cores === undefined ? {} : { cores: args.cores }),
     ...(args.threads === undefined ? {} : { threads: args.threads }),
     ...(args.memory === undefined ? {} : { memory: args.memory }),
+    ...(args.cpu_mode === undefined ? {} : { cpu_mode: args.cpu_mode }),
+    ...(args.cpu_model === undefined ? {} : { cpu_model: args.cpu_model }),
     ...(args.autostart === undefined ? {} : { autostart: args.autostart }),
   };
 }
 
-interface VmConfig {
+interface VmConfig extends VmCpu {
   id: number | null;
   name: string | null;
   state: string | null;
@@ -3238,6 +3345,7 @@ function vmConfigOf(entry: Partial<VmEntry>): VmConfig {
     total_vcpus: totalVcpus(entry.vcpus, entry.cores, entry.threads),
     memory: numberOrNull(entry.memory),
     min_memory: numberOrNull(entry.min_memory),
+    ...vmCpuOf(entry),
     autostart: booleanOrNull(entry.autostart),
   };
 }
@@ -3301,10 +3409,16 @@ function vmUpdateRefusal(args: VmUpdateArgs, now: VmConfig, row: VmEntry, label:
       );
     }
   }
+  if (args.cpu_mode === undefined && args.cpu_model != null && now.cpu_mode !== null && now.cpu_mode !== 'CUSTOM') {
+    return (
+      `${label} has \`cpu_mode\` ${now.cpu_mode}, and the middleware refuses a \`cpu_model\` in any mode but ` +
+      'CUSTOM; send `cpu_mode` CUSTOM with it.'
+    );
+  }
   return null;
 }
 
-function vmFieldChange(field: string, now: number | boolean | null, next: number | boolean): string {
+function vmFieldChange<T extends number | boolean | string>(field: string, now: T | null, next: T): string {
   if (now === null) return ` \`${field}\`: not readable now; set to ${next}.`;
   if (now === next) return ` \`${field}\`: already ${next}, so unchanged.`;
   return ` \`${field}\`: ${now} → ${next}.`;
@@ -3337,10 +3451,32 @@ function vmMemoryChange(args: VmUpdateArgs, now: VmConfig): string {
   );
 }
 
+/** The CPU fields sent, and what the guest gets from them with whatever is stored and not sent. */
+function vmCpuChange(args: VmUpdateArgs, now: VmConfig, arch: string | null): string {
+  if (args.cpu_mode === undefined && args.cpu_model === undefined) return '';
+  const mode = args.cpu_mode === undefined ? '' : vmFieldChange<string>('cpu_mode', now.cpu_mode, args.cpu_mode);
+  const stored = cpuModelWord(now);
+  const sent = args.cpu_model === undefined ? null : modelWord(args.cpu_model);
+  const model = sent === null ? '' : vmFieldChange('cpu_model', stored, sent);
+  const cleared =
+    args.cpu_model === null && now.cpu_model !== null ? ` THE STORED MODEL "${now.cpu_model}" IS CLEARED.` : '';
+  const nextMode = args.cpu_mode ?? now.cpu_mode;
+  const guest =
+    nextMode === null
+      ? 'The `cpu_mode` it has could not be read, and the call is refused if it is not CUSTOM and a model is named.'
+      : guestCpuSentence(nextMode, sent ?? stored);
+  const foreign =
+    arch !== null && args.cpu_mode !== undefined && args.cpu_mode !== 'CUSTOM'
+      ? ` The machine is set to the \`${arch}\` architecture; newer TrueNAS versions refuse this mode where that ` +
+        "does not match the system's own, which was not checked."
+      : '';
+  return `${mode}${model}${cleared} ${guest}${foreign}`;
+}
+
 function vmUpdateTimingSentence(args: VmUpdateArgs, now: VmConfig): string {
   if (!changesHardware(args)) return '';
   const rule =
-    'THE NEW vCPU AND MEMORY VALUES TAKE EFFECT THE NEXT TIME THE MACHINE STARTS: `vm.update` stores them and ' +
+    'THE NEW vCPU, MEMORY AND CPU MODE VALUES TAKE EFFECT THE NEXT TIME THE MACHINE STARTS: `vm.update` stores them and ' +
     'does not touch a running machine, which is built from what is stored each time it starts (read from the ' +
     'TrueNAS implementation, not checked against a live system).';
   if (now.state === null) {
@@ -3350,7 +3486,7 @@ function vmUpdateTimingSentence(args: VmUpdateArgs, now: VmConfig): string {
     return ` ${rule} It read as \`STOPPED\` when this plan was made, so nothing is running on the old values.`;
   }
   return (
-    ` ${rule} It read as \`${now.state}\` when this plan was made, so IT KEEPS ITS CURRENT vCPUs AND MEMORY ` +
+    ` ${rule} It read as \`${now.state}\` when this plan was made, so IT KEEPS ITS CURRENT vCPUs, MEMORY AND CPU MODE ` +
     'UNTIL IT IS STARTED AGAIN — `vm_restart`, or `vm_stop` then `vm_start`, which this tool does not do.'
   );
 }
@@ -3364,9 +3500,14 @@ function vmAutostartChange(args: VmUpdateArgs, now: VmConfig): string {
 }
 
 function vmUpdateConfirmed(sent: VmUpdateArgs, vm: VmConfig): boolean | null {
-  const wanted: Record<string, number | boolean> = {};
-  const got: Record<string, number | boolean | null> = {};
-  for (const key of [...VM_CPU_FIELDS, 'memory', 'autostart'] as const) {
+  const wanted: Record<string, string | number | boolean> = {};
+  const got: Record<string, string | number | boolean | null> = {};
+  // A null model is a value sent, so it is compared as a word.
+  if (sent.cpu_model !== undefined) {
+    wanted['cpu_model'] = modelWord(sent.cpu_model);
+    got['cpu_model'] = cpuModelWord(vm);
+  }
+  for (const key of [...VM_CPU_FIELDS, 'memory', 'cpu_mode', 'autostart'] as const) {
     const value = sent[key];
     if (value !== undefined) [wanted[key], got[key]] = [value, vm[key]];
   }
@@ -3388,40 +3529,40 @@ const VM_UPDATE_GUIDANCE =
   'is what the machine sees and what `vms_list` reports as `vcpus`, null where any of the three could not be ' +
   "read; `memory`, as the system stores it and NOT converted — `vms_list` reads it as MiB, TrueNAS's " +
   'documented unit, which is (unconfirmed) on this API — and `min_memory`, the memory floor, null where none ' +
-  'is set; and `autostart`. Each is null where the system stated no value this tool could read. `lookup` is ' +
+  'is set; `cpu_mode`; `cpu_model`, with `cpu_model_reported` true where a null one is a machine with no model ' +
+  'set and false where it could not be read; and `autostart`. Each is null where the system stated no value this tool could read. `lookup` is ' +
   '`FOUND`, `NOT_FOUND` (the read listed no machine with that id) or `UNREADABLE` (the read failed, with ' +
   '`lookup_error` naming why); `previous` is null under the last two, and the update is sent in all three. ' +
   '`vm` is null where the answer was not a record, which is not evidence that nothing changed — `vms_list` ' +
   'shows what the system now holds. `confirmed` is whether `vm` holds every field that was sent: FALSE IS NOT ' +
   'A SUCCESS — the call did not reject and at least one was stored as something else — and null is a `vm` ' +
-  'that is null or in which one could not be read. `pending_until_next_start` is true where a vCPU or memory ' +
-  'field was sent and the machine was not `STOPPED` before the call: IT IS STILL RUNNING ON ITS OLD vCPUs AND ' +
-  'MEMORY, and the new ones take effect when it next starts. It is false where none was sent or the machine ' +
+  'that is null or in which one could not be read. `pending_until_next_start` is true where a vCPU, memory ' +
+  'or CPU mode or model field was sent and the machine was not `STOPPED` before the call: IT IS STILL RUNNING ' +
+  'ON ITS OLD vCPUs, MEMORY AND CPU, and the new ones take effect when it next starts. It is false where none was sent or the machine ' +
   'read `STOPPED`, and null where its state was not read. `vm.state` is the state when the update answered and ' +
   'is not changed by it.';
 
 export const vmUpdate: MutatingTool = {
   name: 'vm_update',
   description:
-    "Changes one virtual machine's vCPU allocation, memory or autostart on a TrueNAS system. Two-phase: " +
+    "Changes one virtual machine's vCPU allocation, memory, CPU mode and model or autostart on a TrueNAS system. Two-phase: " +
     'called without a confirmation_token it returns a plan for user approval; called with one it sends the ' +
     'change. ONLY THE LIBVIRT-BACKED VMs CAN BE CHANGED HERE — the ones `vms_list` reports with `source` ' +
-    "`vm`; `vm` is that entry's numeric `id`. At least one of `vcpus`, `cores`, `threads`, `memory` and " +
-    '`autostart` is required, and ONLY THE FIELDS NAMED ARE SENT; every other field stays as it is. `vcpus`, ' +
+    "`vm`; `vm` is that entry's numeric `id`. At least one other field is required, and ONLY THE " +
+    'FIELDS NAMED ARE SENT, save that a host `cpu_mode` also clears the stored `cpu_model`. `vcpus`, ' +
     '`cores` and `threads` are virtual sockets, cores per socket and threads per core, as `vm_create` takes ' +
     'them, and the machine sees their product — so `vcpus` alone is NOT the total `vms_list` reports, and the ' +
-    'plan states the total before and after. `memory` CARRIES NO UNIT ON THIS API: `vms_list` reads it as MiB, ' +
-    "TrueNAS's documented unit, which is (unconfirmed) here, and the number is sent as given. The plan states " +
-    'each field as it is now and as it will be. THE MACHINE IS NOT STARTED, STOPPED OR RESTARTED: new vCPU and ' +
-    'memory values take effect the next time it starts, so a running machine keeps its current ones until ' +
+    'plan states the total before and after. `memory` CARRIES NO UNIT: `vms_list` reads it as MiB ' +
+    "(unconfirmed). `cpu_mode` HOST-PASSTHROUGH gives the guest the system's exact CPU; for a machine that may " +
+    'move to other hardware use CUSTOM with a `cpu_model`. The plan states ' +
+    'each field now and after. THE MACHINE IS NOT STARTED, STOPPED OR RESTARTED: new vCPU, memory and CPU mode ' +
+    'values take effect the next time it starts, so a running machine keeps its current ones until ' +
     '`vm_restart` or `vm_stop` and `vm_start`, and the plan says which case it is from the state it read. ' +
-    '`autostart` decides whether the machine starts when the system boots, not now. Those effects are read ' +
-    'from the TrueNAS implementation and not checked against a live system. THE PLAN FAILS — naming why — for ' +
-    'an id no machine on the `vm` stack has, for a `memory` below the memory floor (`min_memory`) the machine ' +
-    'has, and for a machine pinned to host CPUs whose count the new vCPU total would not match, since the ' +
-    'middleware refuses both; those checks are made only where the values were read, and only when the plan ' +
-    'is made. Any argument other than `vm` and those five is refused, including the name, description, ' +
-    'memory floor, CPU mode and pinning, bootloader and secure boot. `destructiveness` is `reversible`: the same call with the earlier values puts them ' +
+    '`autostart` decides whether the machine starts when the system boots, not now. THE PLAN FAILS, naming why, ' +
+    'for an id no machine on the `vm` stack has, a `memory` below its memory floor (`min_memory`), a vCPU total ' +
+    'its pinned host CPUs do not match, a `cpu_model` in a mode other than CUSTOM and one the system does not ' +
+    'offer. Any other argument is refused, including the name, description, ' +
+    'memory floor, CPU pinning, bootloader and secure boot. `destructiveness` is `reversible`: the same call with the earlier values puts them ' +
     'back.',
   resultGuidance: VM_UPDATE_GUIDANCE,
   inputSchema: {
@@ -3440,6 +3581,18 @@ export const vmUpdate: MutatingTool = {
         type: 'integer',
         minimum: 1,
         description: 'Optional; memory, sent as given. `vms_list` reads this field as MiB, which is (unconfirmed).',
+      },
+      cpu_mode: {
+        type: 'string',
+        enum: Object.keys(VM_CPU_MODES),
+        description: "Optional; the guest's CPU: the system's own, one modelled on it, or CUSTOM.",
+      },
+      cpu_model: {
+        // `oneOf`, not a type array: several provider APIs reject the latter.
+        oneOf: [{ type: 'string', minLength: 1 }, { type: 'null' }],
+        description:
+          'Optional; a CPU model the system offers, only where the mode is CUSTOM; the plan fails for another, ' +
+          'naming those it does. null clears it, which under CUSTOM leaves a basic generic CPU.',
       },
       autostart: {
         type: 'boolean',
@@ -3473,12 +3626,14 @@ export const vmUpdate: MutatingTool = {
     );
     const refusal = vmUpdateRefusal(args, now, row, label);
     if (refusal !== null) throw new Error(`${refusal} Nothing is changed.`);
+    const arch = textOrNull(row.arch_type);
+    if (args.cpu_model != null) await checkCpuModel(ctx, args.cpu_model, arch);
     return [
       {
         method: 'vm.query',
         params: vmReadParams(args.id),
         description:
-          `Read the virtual machine with id ${args.id}, to report its vCPUs, memory, autostart and state as ` +
+          `Read the virtual machine with id ${args.id}, to report its vCPUs, memory, CPU mode and model, autostart and state as ` +
           'they were immediately before the change. Changes nothing, and the change is sent whatever it answers.',
       },
       {
@@ -3492,6 +3647,7 @@ export const vmUpdate: MutatingTool = {
           (args.threads === undefined ? '' : vmFieldChange('threads', now.threads, args.threads)) +
           vmTotalSentence(args, now) +
           vmMemoryChange(args, now) +
+          vmCpuChange(args, now, arch) +
           vmAutostartChange(args, now) +
           vmUpdateTimingSentence(args, now),
       },

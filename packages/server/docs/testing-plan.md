@@ -636,9 +636,10 @@ stopping it first, then the dataset.
 - `vm_create` makes a stopped machine with a disk on a new zvol and a NIC on
   the system's interface whose name sorts first. `vms_list` shows its name, state,
   vCPUs, memory and autostart, and `vm_devices` the disk's zvol and the NIC's
-  interface.
+  interface. That machine names no CPU mode, and which one TrueNAS gave it is
+  not asserted; a second, made with `HOST-PASSTHROUGH`, reads back with it.
 - `vm_update` gives a stopped machine the spec makes two vCPUs and twice the
-  memory.
+  memory, then a CPU model, then `HOST-PASSTHROUGH`, which clears the model.
 - `vm_device_order_set` raises such a machine's disk's boot `order` by five,
   read back through `vm_devices`; the machine keeps every device.
 - `vm_device_add`, `vm_device_update` and `vm_device_detach` run in order on

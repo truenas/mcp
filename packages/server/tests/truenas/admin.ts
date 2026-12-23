@@ -208,6 +208,8 @@ export interface VmRow {
   threads: number | null;
   /** MiB, as stored. */
   memory: number | null;
+  cpuMode: string | null;
+  cpuModel: string | null;
   autostart: boolean | null;
 }
 

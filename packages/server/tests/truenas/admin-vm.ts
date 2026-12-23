@@ -67,6 +67,8 @@ export function vms(
       cores: numberOr(row['cores']),
       threads: numberOr(row['threads']),
       memory: numberOr(row['memory']),
+      cpuMode: typeof row['cpu_mode'] === 'string' ? row['cpu_mode'] : null,
+      cpuModel: typeof row['cpu_model'] === 'string' ? row['cpu_model'] : null,
       autostart: typeof row['autostart'] === 'boolean' ? row['autostart'] : null,
     };
   };
