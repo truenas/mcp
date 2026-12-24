@@ -11,13 +11,14 @@
  * read-only sweep calls, skips and counts as passing, that the suite refuses
  * to write to a boot pool and when it may create a pool, what the run did to
  * each mutating tool, which container image the suite
- * asks for, how it finds a container it created, and how its login waits out
- * the middleware's rate limit.
+ * asks for, how it finds a container it created, and how its login and the
+ * login of the server under test wait out the middleware's rate limit.
  */
 export const SYSTEM_FREE_SPECS = [
   'tests/truenas/admin-apps.spec.ts',
   'tests/truenas/api-key.spec.ts',
   'tests/truenas/capabilities.spec.ts',
+  'tests/truenas/connected-session.spec.ts',
   'tests/truenas/container-image.spec.ts',
   'tests/truenas/list-reporter.spec.ts',
   'tests/truenas/older-app-version.spec.ts',
