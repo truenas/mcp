@@ -874,9 +874,17 @@ a minute from one address, and every spec logs in again from the runner's.
 When the suite's own login is refused with EBUSY `Rate Limit Exceeded`,
 `connectAdmin` tries it again every two seconds for up to a minute
 (`tests/truenas/rate-limit.ts`), then fails with the first refusal; any other
-failure fails at once. `rate-limit.spec.ts` checks it in `yarn test`. The
-server's own login under test is not retried: it connects before it serves,
-so a wait there would hold the host's startup.
+failure fails at once. `rate-limit.spec.ts` checks it in `yarn test`.
+
+The server under test does not wait out a refusal of its own login: it
+connects before it serves, so a wait there would hold the host's startup.
+The suite does it instead (`openConnected`, `tests/truenas/connected-session.ts`).
+It asks each `dist/cli.js` it starts for `systems_connection_status`, and
+where the rate limit refused the system, closes that process and starts
+another, for the same minute, then fails with the first refusal. A system
+not connected for any other reason is not retried, and the spec's first call
+fails on it. `connected-session.spec.ts` checks it in `yarn test`. Tier 5's
+server is started by Claude Code, so its login is not retried.
 
 **The read-only sweep** (`read-only.spec.ts`) calls every tool the session's
 `tools/list` marks `readOnlyHint`, each as its own case named after the tool,

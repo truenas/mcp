@@ -9,6 +9,7 @@ import {
   type Tool,
 } from '@modelcontextprotocol/sdk/types.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { openConnected } from './connected-session';
 import { readTarget, skipReason } from './environment';
 import { revertSystem } from './journey';
 import { revertBefore } from './reset';
@@ -53,7 +54,12 @@ async function closeSession(session: Session): Promise<void> {
   }
 }
 
-async function openSession(): Promise<Session> {
+/** A session whose login the rate limit did not refuse (connected-session.ts). */
+function openSession(): Promise<Session> {
+  return openConnected(startSession, closeSession);
+}
+
+async function startSession(): Promise<Session> {
   const read = readTarget();
   if (!('target' in read)) {
     throw new Error('unreachable: the session opens only with a target');

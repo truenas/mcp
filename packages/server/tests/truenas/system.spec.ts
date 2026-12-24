@@ -6,6 +6,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { resultsBlock } from '../helpers/results';
+import { openConnected } from './connected-session';
 import { readTarget, skipReason } from './environment';
 import { assertBuilt, childEnv, collect, distCli, SYSTEM, writeConfig } from './session';
 
@@ -44,18 +45,26 @@ describe.skipIf(skipReason() !== null)('a real TrueNAS system over stdio', () =>
     writeConfig(configPath, target, auditPath);
 
     const args = [distCli, '--config', configPath, '--trace', tracePath];
-    const transport = new StdioClientTransport({
-      command: process.execPath,
-      args,
-      env: childEnv(),
-      stderr: 'pipe',
-    });
-    const stderr = collect(transport.stderr);
-    const client = new Client({ name: 'tier4-suite', version: '0.0.0' }, {});
+    const start = async (): Promise<{ client: Client; stderr: { text(): string } }> => {
+      const transport = new StdioClientTransport({
+        command: process.execPath,
+        args,
+        env: childEnv(),
+        stderr: 'pipe',
+      });
+      const stderr = collect(transport.stderr);
+      const client = new Client({ name: 'tier4-suite', version: '0.0.0' }, {});
+      try {
+        await client.connect(transport);
+      } catch (error) {
+        await client.close();
+        throw error;
+      }
+      return { client, stderr };
+    };
+    const { client, stderr } = await openConnected(start, (session) => session.client.close());
 
     try {
-      await client.connect(transport);
-
       const { tools } = await client.listTools();
       expect(tools.map((tool) => tool.name)).toContain('system_info');
 

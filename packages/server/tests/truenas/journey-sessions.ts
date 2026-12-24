@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { ElicitRequestSchema, type ElicitResult } from '@modelcontextprotocol/sdk/types.js';
+import { openConnected } from './connected-session';
 import type { TrueNasTarget } from './environment';
 import { auditHolds, childEnv, collect, distCli, writeConfig } from './session';
 
@@ -45,7 +46,15 @@ interface Opened {
   elicit: { answer?: (message: string) => Promise<ElicitResult> };
 }
 
-async function open(dir: string, target: TrueNasTarget, name: string, approval: Approval): Promise<Opened> {
+/** A session whose login the rate limit did not refuse (connected-session.ts). */
+function open(dir: string, target: TrueNasTarget, name: string, approval: Approval): Promise<Opened> {
+  return openConnected(
+    () => start(dir, target, name, approval),
+    (opened) => opened.client.close(),
+  );
+}
+
+async function start(dir: string, target: TrueNasTarget, name: string, approval: Approval): Promise<Opened> {
   const elicitation = approval === 'elicitation';
   const configPath = join(dir, `${name}.config.json`);
   const auditPath = join(dir, `${name}.audit.jsonl`);
