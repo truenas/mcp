@@ -48,7 +48,8 @@ export function toSystemError(error: unknown): SystemError {
 
 export interface FanOutOptions {
   /**
-   * The call changes the systems. A system given up on part-way is then
+   * The call changes the systems. A system given up on part-way, which then
+   * includes one whose connection was lost before a change was answered, is
    * reported as an unknown outcome rather than as a plain failure, since its
    * change may already have been applied.
    */
@@ -85,7 +86,7 @@ async function runGuarded<T>(
   fn: (system: SystemHandle) => Promise<T>,
   mutation: boolean,
 ): Promise<SystemResult<T>> {
-  const guard = guardSystem(handle);
+  const guard = guardSystem(handle, { mutation });
   const jobs = observeJobs(guard.system);
   const running = Promise.resolve().then(() => fn(jobs.system));
   // A run given up on settles after its result is reported, and nothing reads it.

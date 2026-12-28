@@ -1,4 +1,6 @@
+import { ConnectionLostError } from '@truenas/api-client';
 import {
+  catchError,
   defer,
   EMPTY,
   firstValueFrom,
@@ -6,6 +8,7 @@ import {
   Observable,
   ReplaySubject,
   takeUntil,
+  tap,
   throwError,
   timeout,
   timer,
@@ -31,6 +34,38 @@ const SINGLE_REPLY = new Set(['call', 'query', 'queryOne', 'queryCount', 'callAn
 
 /** The `client.ops` reads, each answered by exactly one reply. Every other `ops` member is an operation. */
 export const OPS_READS = new Set(['containerQuery', 'smbStatus']);
+
+/**
+ * The `api.call` methods a mutating tool's `execute` makes only to read. Any
+ * other `call` counts as a change, so a read missing here errs towards an
+ * unknown outcome; never add a method that changes anything.
+ */
+const CALL_READS = new Set([
+  'alert.list',
+  'alertclasses.config',
+  'auth.me',
+  'boot.get_disks',
+  'catalog.get_app_details',
+  'directoryservices.config',
+  'disk.details',
+  'docker.config',
+  'docker.status',
+  'failover.licensed',
+  'filesystem.getacl',
+  'filesystem.stat',
+  'filesystem.statfs',
+  'network.configuration.config',
+  'sharing.smb.getacl',
+  'smb.config',
+  'system.boot_id',
+  'systemdataset.config',
+]);
+
+/** Whether an `api` request may change the system. The query verbs, tracking and events never do. */
+function mayChange(verb: string, method: unknown): boolean {
+  if (verb === 'call') return typeof method !== 'string' || !CALL_READS.has(method);
+  return verb === 'callAndGetJobId' || verb === 'job';
+}
 
 /** One system's handle for one call, and how to tell that the system was given up on. */
 export interface GuardedSystem {
@@ -60,8 +95,11 @@ export interface GuardedSystem {
  * A `client.ops` operation already started is the exception: it is left to
  * run, because one can be composed of stages (a v27+ restart is a stop, then a
  * start not yet sent), and unsubscribing it part-way would leave it half done.
+ *
+ * With `mutation`, a change lost with its socket gives the system up too, since
+ * a tool may report that failure as data. A lost read is left to the tool.
  */
-export function guardSystem(handle: SystemHandle): GuardedSystem {
+export function guardSystem(handle: SystemHandle, options: { mutation?: boolean } = {}): GuardedSystem {
   let reason: string | null = null;
   const aborted = new ReplaySubject<void>(1);
   const giveUp = (why: string): void => {
@@ -90,14 +128,33 @@ export function guardSystem(handle: SystemHandle): GuardedSystem {
   // A started operation is never unsubscribed (see above); only a later one is skipped.
   const started = (source: Observable<unknown>): Observable<unknown> =>
     defer(() => (reason === null ? source : EMPTY));
+  // Only a loss before the first answer: after it, the change is known to be under way.
+  const changing = (source: Observable<unknown>): Observable<unknown> =>
+    defer(() => {
+      let answeredOnce = false;
+      return source.pipe(
+        tap(() => {
+          answeredOnce = true;
+        }),
+        catchError((error: unknown) => {
+          if (!answeredOnce && error instanceof ConnectionLostError) {
+            giveUp(`the connection was lost before '${error.method}' was answered`);
+          }
+          return throwError(() => error);
+        }),
+      );
+    });
+  const mutation = options.mutation === true;
 
   const client = handle.client;
-  const api = guardMethods(client.api, (name, source) =>
-    SINGLE_REPLY.has(name) ? answered(source) : ended(source),
-  );
-  const ops = guardMethods(client.ops, (name, source) =>
-    OPS_READS.has(name) ? answered(source) : started(source),
-  );
+  const api = guardMethods(client.api, (name, source, args) => {
+    const bounded = SINGLE_REPLY.has(name) ? answered(source) : ended(source);
+    return mutation && mayChange(name, args[0]) ? changing(bounded) : bounded;
+  });
+  const ops = guardMethods(client.ops, (name, source) => {
+    if (OPS_READS.has(name)) return answered(source);
+    return mutation ? changing(started(source)) : started(source);
+  });
   const guarded = new Proxy(client, {
     get(target, property) {
       if (property === 'api') return api;
@@ -117,7 +174,7 @@ export function guardSystem(handle: SystemHandle): GuardedSystem {
 /** A view of `target` whose methods pass every Observable they return through `guard`. */
 export function guardMethods<T extends object>(
   target: T,
-  guard: (name: string, source: Observable<unknown>) => Observable<unknown>,
+  guard: (name: string, source: Observable<unknown>, args: unknown[]) => Observable<unknown>,
 ): T {
   // `ops` is absent on a client faked without it, and is passed through as it is.
   if (typeof target !== 'object' || target === null) return target;
@@ -127,7 +184,7 @@ export function guardMethods<T extends object>(
       if (typeof value !== 'function') return value;
       return (...args: unknown[]): unknown => {
         const result: unknown = Reflect.apply(value, object, args);
-        return isObservable(result) ? guard(String(property), result) : result;
+        return isObservable(result) ? guard(String(property), result, args) : result;
       };
     },
   });
