@@ -187,12 +187,20 @@ describe('app_catalog_details', () => {
             form_unavailable: null,
             form: {
               storage: [
-                { label: 'Jellyfin Config Storage', default_kind: 'ix_volume', kinds },
-                { label: 'Jellyfin Cache Storage', default_kind: 'ix_volume', kinds },
-                { label: 'Jellyfin Transcode Storage', default_kind: 'temporary', kinds },
+                { slot: 'config', label: 'Jellyfin Config Storage', default_kind: 'ix_volume', kinds },
+                { slot: 'cache', label: 'Jellyfin Cache Storage', default_kind: 'ix_volume', kinds },
+                { slot: 'transcodes', label: 'Jellyfin Transcode Storage', default_kind: 'temporary', kinds },
               ],
               additional_storage_kinds: ['host_path', 'ix_volume', 'cifs'],
               app_install_folders: true,
+              ports: [
+                { slot: 'web_port', label: 'WebUI Port', default_port: 30013, published_by_default: true, protocol: null },
+              ],
+              host_network: { offered: true, default: false },
+              resource_limits: {
+                cpus: { label: 'CPUs', description: 'CPUs limit.', default: 2 },
+                memory: { label: 'Memory (in MB)', description: 'Memory limit.', default: 4096 },
+              },
               secrets_required: [],
               secrets_optional: [],
               required_without_default: [],
@@ -221,8 +229,14 @@ describe('app_catalog_details', () => {
         app_install_folders: false,
         secrets_required: ['Database > Password'],
         secrets_optional: ['Database > Token'],
-        required_without_default: ['Database > Host'],
+        required_without_default: [expect.objectContaining({ field: 'Database > Host', slot: 'db.host', type: 'string' })],
       });
+    });
+
+    it('tells the caller to confirm the storage, port and host networking defaults before installing', () => {
+      const guidance = appCatalogDetails.resultGuidance ?? '';
+      const asked = guidance.slice(guidance.indexOf('BEFORE CALLING `app_install`'));
+      for (const word of ['`storage`', 'port', 'host networking']) expect(asked).toContain(word);
     });
 
     it('reads an app listed in two trains once per train, and only the train named where one is', async () => {

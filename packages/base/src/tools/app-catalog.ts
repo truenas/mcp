@@ -2,7 +2,20 @@ import type { CallParams } from '@truenas/api-client';
 import { firstValueFrom } from 'rxjs';
 import { Role } from '@/interfaces';
 import { ApiSurface, ReadOnlyTool, SystemHandle } from '@/catalog/tool';
-import { additionalStorageKinds, folderEntryShape, formGaps, ownStorage } from '@/tools/app-form';
+import {
+  additionalStorageKinds,
+  folderEntryShape,
+  formGaps,
+  hostNetwork,
+  MAX_CHOICES,
+  networkPorts,
+  ownStorage,
+  type PortSlot,
+  type RequiredField,
+  requiredFields,
+  type ResourceLimit,
+  resourceLimits,
+} from '@/tools/app-form';
 import { booleanOrNull, errorText, recordOrNull, textList, textOrNull } from '@/tools/common';
 
 /**
@@ -136,23 +149,29 @@ function versionRows(versions: Record<string, unknown>): VersionRow[] {
 }
 
 interface FormReading {
-  storage: { label: string; default_kind: string | null; kinds: string[] | null }[];
+  storage: { slot: string; label: string; default_kind: string | null; kinds: string[] | null }[];
   additional_storage_kinds: string[] | null;
   app_install_folders: boolean;
+  ports: PortSlot[];
+  host_network: { offered: boolean; default: boolean | null };
+  resource_limits: { cpus: ResourceLimit | null; memory: ResourceLimit | null };
   secrets_required: string[];
   secrets_optional: string[];
-  required_without_default: string[];
+  required_without_default: RequiredField[];
 }
 
 function formReading(questions: unknown[]): FormReading {
   const gaps = formGaps(questions, {});
   return {
-    storage: ownStorage(questions).map((s) => ({ label: s.label, default_kind: s.type, kinds: s.kinds })),
+    storage: ownStorage(questions).map((s) => ({ slot: s.slot, label: s.label, default_kind: s.type, kinds: s.kinds })),
     additional_storage_kinds: additionalStorageKinds(questions),
     app_install_folders: folderEntryShape(questions) !== null,
+    ports: networkPorts(questions),
+    host_network: hostNetwork(questions),
+    resource_limits: resourceLimits(questions),
     secrets_required: gaps.secrets,
     secrets_optional: gaps.optionalSecrets,
-    required_without_default: gaps.required,
+    required_without_default: requiredFields(questions),
   };
 }
 
@@ -216,20 +235,38 @@ const APP_CATALOG_GUIDANCE =
   `${MAX_VERSIONS} versions, newest first, each with \`human_version\`, \`healthy\` and \`supported\` (false ` +
   'is a version this system cannot run), and `versions_total` counts them all. `form` is the install form of ' +
   '`latest_version`, null where it could not be read, with `form_unavailable` saying why. `storage` is each ' +
-  "storage entry of the app's own: `label` as the form names it, `default_kind` the kind it takes unless " +
-  'changed, and `kinds` every kind the form offers for it, in the form\'s own words (`ix_volume` is a dataset ' +
-  'the system creates for the app, `host_path` an existing folder, `temporary` storage discarded with the ' +
-  'container); null `kinds` is a field that states no choices, not one that offers none. ' +
-  '`additional_storage_kinds` is the kinds an extra storage entry can be, null where the form offers no extra ' +
-  'storage. `app_install_folders` is whether `app_install` can attach existing folders to this app. ' +
-  '`secrets_required` names each password or other secret the form requires that has no value until the ' +
-  'person chooses one, `secrets_optional` each secret it offers and does not require, and ' +
-  '`required_without_default` each other required field with no default, each named by its labels, ' +
-  "outermost first. These are read with every other field at the form's default, as `app_install` sends it, " +
-  'so a choice that shows more fields (an SMB share as storage, say) can ask for more. WHERE ' +
-  '`secrets_required` OR `required_without_default` IS NOT EMPTY, `app_install` REFUSES THIS APP, and the ' +
-  "person installs it from the web UI's install form instead. Every field is null where the catalog stated no " +
-  'value this tool could read.';
+  "storage entry of the app's own: `slot` its key under the form's `storage`, `label` as the form names it, " +
+  '`default_kind` the kind it takes unless changed, and `kinds` every kind the form offers for it, in the form\'s ' +
+  'own words (`ix_volume` is a dataset the system creates for the app, `host_path` an existing folder, ' +
+  '`temporary` storage discarded with the container); null `kinds` is a field that states no choices, not one ' +
+  'that offers none. `additional_storage_kinds` is the kinds an extra storage entry can be, null where the form ' +
+  'offers no extra storage. `app_install_folders` is whether `app_install` can attach existing folders to this ' +
+  "app. `ports` is each port in the form's `network` section: `slot` its key there, `label`, `default_port` the " +
+  "port number the form suggests, and `published_by_default`, whether the form's defaults publish it on the " +
+  "system's address: false is a port those defaults leave unpublished or hide, as host networking can, and null " +
+  'a setting this tool could not read, or a port with no default number, which is not established as published. ' +
+  '`protocol` is null where the form states none, which does not say the port is TCP. A port asked for in another ' +
+  'section, in a list of extra ports, or in a field not named or shaped as a port is not in `ports`, so an empty ' +
+  'list does not say the app opens none. `host_network` is whether the form offers host networking (`offered`) and ' +
+  "whether it is on by default (`default`): with it on, the app shares the system's own network, and any port it " +
+  'listens on is open there, listed here or not. `resource_limits` is the `cpus` and `memory` limits, each null ' +
+  'where the form shows none, with the `default` it fills in; this tool adds no unit, so take it from `label` and ' +
+  '`description`, and say it is not stated where they give none. `secrets_required` names each password or ' +
+  'other secret the form requires that has no value until the person chooses one, and `secrets_optional` each ' +
+  'secret it offers and does not require, each named by its labels, outermost first. NEVER ASK FOR A SECRET\'S ' +
+  "VALUE: the person types it into the web UI's form themselves. `required_without_default` is each other " +
+  'required field with no default: `field` its labels, `slot` its keys from the top of the form, `description`, ' +
+  '`type`, and what a value must meet, each null where the form states none: `choices` (at most ' +
+  `${MAX_CHOICES}, of \`choices_total\`), \`min\` and \`max\` (the bounds of a number, or of how many entries a ` +
+  'list takes), `min_length`, `max_length` and `valid_chars` (a regular expression). The secrets and required ' +
+  "fields are read with every other field at the form's default, as `app_install` sends it, so a choice that " +
+  'shows more fields (an SMB share as storage, say) can ask for more. WHERE `secrets_required` OR ' +
+  '`required_without_default` IS NOT EMPTY, `app_install` REFUSES THIS APP, and the person installs it from the ' +
+  "web UI's install form instead. BEFORE CALLING `app_install`, TELL THE PERSON THESE DEFAULTS AND ASK WHETHER " +
+  'THEY ARE RIGHT: where each `storage` entry is kept, each port published on the system, and host networking ' +
+  'where it is on. `app_install` takes no `slot` and installs with the defaults, so to change one the person ' +
+  "installs from the web UI's form. Every other field is null where the catalog stated no value this tool could " +
+  'read.';
 
 export const appCatalogDetails: ReadOnlyTool = {
   name: 'app_catalog_details',
@@ -238,8 +275,10 @@ export const appCatalogDetails: ReadOnlyTool = {
     'is `apps_list`. Pass exactly one of `search`, text to look for across the catalog, or `apps`, up to ' +
     `${MAX_APPS} catalog names to read in full. A search reports what the catalog's listing says about each ` +
     'match. Naming apps also reports each one\'s versions and what its install form asks for: the kinds of ' +
-    'storage it can use, whether a password or other secret has to be chosen, and any other setting with no ' +
-    'default, read the same way `app_install` reads it. `train` narrows either to one catalog train. The ' +
+    'storage it can use, the ports it publishes, host networking and CPU and memory limits it takes by default, ' +
+    'whether a password or other secret has to be chosen, and any other setting with no default, read the same ' +
+    'way `app_install` reads it. Before `app_install`, read the app here and confirm those defaults with the ' +
+    'person. `train` narrows either to one catalog train. The ' +
     "readme and the changelog are not reported. A catalog that could not be read, or a `train` it does not " +
     'list, is an error. This tool installs and changes nothing.',
   resultGuidance: APP_CATALOG_GUIDANCE,
