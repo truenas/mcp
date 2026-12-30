@@ -549,11 +549,16 @@ confirmation UX, audit sinks) enters through injected interfaces.
   `app_catalog_details` reads what the catalog offers rather than what is
   installed. A `search` reports what the catalog's listing says about each
   match. Naming up to ten apps also reports each one's versions and what the
-  latest version's install form asks for: the storage kinds each entry can use,
-  the secrets the person has to choose, and any other required setting with no
-  default. The form is read the way `app_install` reads it, so an app reported
-  as needing a secret is one `app_install` refuses. The readme and changelog
-  are not reported.
+  latest version's install form asks for: the key, default and other kinds of
+  each storage entry, the ports in its network section with their default
+  numbers and whether they are published by default, whether host networking is
+  offered and on, the default CPU and memory limits, the secrets the person has
+  to choose, and any other required setting with no default, with its type,
+  choices and constraints. A secret is only ever named. The result asks the
+  caller to confirm the storage, port and host networking defaults with the
+  person before `app_install`. The form is read the way `app_install` reads it,
+  so an app reported as needing a secret is one `app_install` refuses. The
+  readme and changelog are not reported.
   `app_config` reads an installed app's current settings, labelled by the
   form of the version it runs (`app.config` for the values, `app.query`'s
   `version_details` for the form). The middleware redacts nothing there, so

@@ -1,7 +1,7 @@
 /**
  * Install forms shaped as the TrueNAS apps catalog writes them
  * (`questions.yaml`), trimmed to the fields the specs read. `jellyfinForm` is
- * the Jellyfin form's storage, network and run-as questions.
+ * the Jellyfin form's storage, network, run-as and resource questions.
  */
 
 const hostPathConfig = {
@@ -175,7 +175,33 @@ export const runAsQuestion = {
   },
 };
 
-export const jellyfinForm = (): unknown[] => [runAsQuestion, networkQuestion, storageQuestion()];
+export const resourcesQuestion = {
+  variable: 'resources',
+  label: '',
+  schema: {
+    type: 'dict',
+    attrs: [
+      {
+        variable: 'limits',
+        label: 'Limits',
+        schema: {
+          type: 'dict',
+          attrs: [
+            { variable: 'cpus', label: 'CPUs', description: 'CPUs limit.', schema: { type: 'int', default: 2, required: true } },
+            {
+              variable: 'memory',
+              label: 'Memory (in MB)',
+              description: 'Memory limit.',
+              schema: { type: 'int', default: 4096, required: true },
+            },
+          ],
+        },
+      },
+    ],
+  },
+};
+
+export const jellyfinForm = (): unknown[] => [runAsQuestion, networkQuestion, storageQuestion(), resourcesQuestion];
 
 /** A top-level dict question named `variable` holding `attrs`. */
 export const group = (variable: string, label: string, attrs: unknown[]): Record<string, unknown> => ({
