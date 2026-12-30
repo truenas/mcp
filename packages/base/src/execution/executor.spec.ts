@@ -16,6 +16,7 @@ function setup(
     unavailable?: string[];
     role?: Role;
     roleFor?: (system: string) => Role;
+    normalizeArgs?: MutatingTool['normalizeArgs'];
   } = {},
 ) {
   const registry = new SystemRegistry();
@@ -36,12 +37,14 @@ function setup(
     requiredRole: Role.Full,
     mutating: true,
     destructiveness: 'reversible',
-    normalizeArgs: (args) => {
-      if (typeof args['dataset'] !== 'string') {
-        throw new Error('"dataset" is required');
-      }
-      return { dataset: args['dataset'], recursive: args['recursive'] === true };
-    },
+    normalizeArgs:
+      options.normalizeArgs ??
+      ((args) => {
+        if (typeof args['dataset'] !== 'string') {
+          throw new Error('"dataset" is required');
+        }
+        return { dataset: args['dataset'], recursive: args['recursive'] === true };
+      }),
     plan: async ({ system }, args) => [
       {
         method: 'snap_create',
@@ -786,6 +789,53 @@ describe('ToolExecutor — audit', () => {
       { system: 'b', outcome: expect.stringMatching(/requires role "full"/) },
     ]);
   });
+
+  it.each([['pool_status'], ['snap_create']])(
+    'keeps argument names but no values in the denied event of a role-denied %s',
+    async (tool) => {
+      const { executor, events } = setup({ roleFor: () => Role.ReadOnly });
+      await executor
+        .execute(tool, { systems: 'a', dataset: 'tank/x', password: 'hunter2', nested: { key: 'hunter3' } })
+        .catch(() => undefined);
+      expect(events.map((e) => e.phase)).toEqual(['denied']);
+      expect(events[0].args).toEqual({ dataset: '[redacted]', password: '[redacted]', nested: '[redacted]' });
+    },
+  );
+
+  it('records no value of a call validation refused, in its arguments or in the reason', async () => {
+    const { executor, events } = setup({
+      normalizeArgs: (args) => {
+        const [entry] = args['entries'] as { pin: number; note: string }[];
+        throw new Error(
+          `"${String(args['name'])}" cannot be a name (${JSON.stringify(args['quoted'])}, ${entry?.pin}, ${entry?.note}); the name is required`,
+        );
+      },
+    });
+    const args = { name: 'hunter2', quoted: 'a"b', entries: [{ pin: 4321, note: 'hunter2-long' }], empty: '', flag: true };
+    // The caller still gets the message whole.
+    await expect(executor.execute('snap_create', { systems: 'a', ...args })).rejects.toThrow('"hunter2" cannot be a name');
+
+    expect(events).toEqual([
+      expect.objectContaining({
+        phase: 'denied',
+        args: Object.fromEntries(Object.keys(args).map((key) => [key, '[redacted]'])),
+        outcomes: [
+          {
+            system: 'a',
+            outcome: '"[redacted]" cannot be a name ("[redacted]", [redacted], [redacted]); the name is required',
+          },
+        ],
+      }),
+    ]);
+  });
+
+  it('still records the normalized arguments where a token is rejected', async () => {
+    const { executor, events } = setup();
+    await expect(
+      executor.execute('snap_create', { systems: 'a', dataset: 'tank/x', password: 'hunter2', confirmation_token: 'forged' }),
+    ).rejects.toThrow(ConfirmationError);
+    expect(events[0].args).toEqual({ dataset: 'tank/x', recursive: false });
+  });
 });
 
 describe('ToolExecutor — result guidance', () => {
@@ -1009,11 +1059,12 @@ describe('ToolExecutor — a tool that runs on one system per call', () => {
     ['two systems', ['a', 'b'], ' — this call named 2'],
   ])('refuses %s before planning, and audits the refusal', async (_case, systems, reason) => {
     const { executor, plan, events } = oneSystemSetup(['a', 'b']);
-    await expect(executor.execute('disk_wipe', { systems })).rejects.toThrow(
+    await expect(executor.execute('disk_wipe', { systems, password: 'hunter2' })).rejects.toThrow(
       `Tool "disk_wipe" runs on one system per call: set "systems" to exactly one system's name${reason}`,
     );
     expect(plan).not.toHaveBeenCalled();
     expect(events.map((e) => e.phase)).toEqual(['denied']);
+    expect(events[0].args).toEqual({ password: '[redacted]' });
   });
 
   it('refuses "all" even where only one system is registered', async () => {

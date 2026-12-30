@@ -170,7 +170,7 @@ describe('app_install', () => {
   });
 
   it('normalizes its arguments, defaulting the install name to the catalog name and read_only to false', () => {
-    expect(appInstall.normalizeArgs?.({ ...MEDIA, systems: ['nas'] })).toEqual({
+    expect(appInstall.normalizeArgs?.(MEDIA)).toEqual({
       catalog_app: 'jellyfin',
       app_name: 'jellyfin',
       train: null,
@@ -228,6 +228,22 @@ describe('app_install', () => {
       expect(() => appInstall.normalizeArgs?.({ ...ARGS, [key]: {} })).toThrow(`"${key}" is not accepted`);
     },
   );
+
+  it('refuses arguments it does not know, naming them and never their values', () => {
+    const refusal = (args: Record<string, unknown>): string => {
+      try {
+        appInstall.normalizeArgs?.(args);
+      } catch (error) {
+        return (error as Error).message;
+      }
+      throw new Error('expected a refusal');
+    };
+    const one = refusal({ ...ARGS, password: 'hunter2' });
+    expect(one).toContain('"password" is not an argument of this tool');
+    expect(one).toContain('"catalog_app", "app_name", "train", "version", "folders"');
+    expect(one).not.toContain('hunter2');
+    expect(refusal({ ...ARGS, password: null, port: 80 })).toContain('"password", "port" are not arguments of this tool');
+  });
 
   it('says in its description that no values are taken and a form needing a secret sends the person to the web UI', () => {
     expect(appInstall.description).toContain('NO `values` ARE TAKEN');

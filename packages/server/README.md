@@ -618,8 +618,10 @@ were planned — any drift is rejected and needs a fresh plan.
 To see what an MCP host (e.g. Claude Desktop) is doing with the server:
 
 - **Tool-level**: set `auditLog` in the config — every tool execution (plan,
-  execute, denial, per-system outcome) is appended as JSONL. Without it, the
-  same events go to stderr, which Claude Desktop captures in
+  execute, denial, per-system outcome) is appended as JSONL. A `denied`
+  event keeps the arguments' names with `[redacted]` for each value, unless
+  only the confirmation token was rejected; a read tool that rejects its own
+  arguments is a `read` event, which records them as sent. Without `auditLog`, the same events go to stderr, which Claude Desktop captures in
   `~/Library/Logs/Claude/mcp-server-<name>.log`.
 - **Wire-level**: start the server with `--trace <path>` (or
   `TRUENAS_MCP_TRACE=<path>`) to append every JSON-RPC frame in both
