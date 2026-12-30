@@ -327,12 +327,17 @@ export interface AuditEvent {
   tool: string;
   /**
    * `plan` and `execute` for the two phases of a mutating tool, `read`
-   * otherwise. `denied` records a refused attempt: a role-denied mutating call
-   * or a rejected confirmation token.
+   * otherwise. `denied` records a refused attempt: a missing role, a
+   * single-system tool aimed at several, arguments that failed validation, or a
+   * rejected confirmation token.
    */
   phase: 'read' | 'plan' | 'execute' | 'denied';
   mutating: boolean;
-  /** Tool arguments (reserved executor arguments stripped). */
+  /**
+   * Tool arguments (reserved executor arguments stripped). On a `denied` event
+   * each value is `[redacted]`, except where only the token was rejected, whose
+   * arguments had passed validation.
+   */
   args: Record<string, unknown>;
   /**
    * Per-system outcome: `ok`, the error message, or, where the call returned but

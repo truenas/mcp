@@ -206,6 +206,17 @@ export function refuseArgs(args: Record<string, unknown>, keys: readonly string[
   }
 }
 
+/** Refuses any argument not in `known`, by name and never by value: an unexpected value may be a secret. */
+export function refuseUnknownArgs(args: Record<string, unknown>, known: readonly string[]): void {
+  const quoted = (keys: readonly string[]): string => keys.map((key) => `"${key}"`).join(', ');
+  const unknown = Object.keys(args).filter((key) => args[key] !== undefined && !known.includes(key));
+  if (unknown.length === 0) return;
+  throw new Error(
+    `${quoted(unknown)} ${unknown.length === 1 ? 'is not an argument' : 'are not arguments'} of this tool; ` +
+      `it takes ${quoted(known)}`,
+  );
+}
+
 /** The `id` argument as a whole number. `where` is appended to the refusal to say where ids come from. */
 export function requiredId(raw: unknown, where?: string): number {
   if (typeof raw !== 'number' || !Number.isInteger(raw)) {

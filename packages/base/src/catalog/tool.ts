@@ -109,8 +109,8 @@ interface ToolBase {
    * (`systems`, `confirmation_token`) are injected by the catalog; do not
    * declare them here.
    *
-   * Arguments are recorded verbatim in the audit trail, so a tool must not
-   * accept a secret as an argument.
+   * The arguments of a call that is not refused are recorded verbatim in the
+   * audit trail, so a tool must not accept a secret as an argument.
    */
   inputSchema: Record<string, unknown>;
   /** Minimum role the credential needs for the tool to be advertised. */
@@ -139,7 +139,7 @@ export interface MutatingTool extends ToolBase {
    * Canonicalizes arguments before the confirmation key is computed and before
    * plan/execute run. LLM providers reformat optional arguments between calls,
    * which would otherwise reject a validly approved token. Should apply
-   * defaults and drop unknown keys; may throw on invalid arguments.
+   * defaults and drop or refuse unknown keys; may throw on invalid arguments.
    */
   normalizeArgs?(args: Record<string, unknown>): Record<string, unknown>;
   /**

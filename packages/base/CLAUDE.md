@@ -441,7 +441,12 @@ families.
   a result or plan reaches the model, the transcript and the provider's logs.
   The audit trail (`AuditEvent`) records arguments and per-system outcomes
   (including error messages), never results — so error text must not quote a
-  secret either.
+  secret either. A call refused before its arguments passed validation is
+  recorded with their names and no value, and the values are cut from the
+  validation message too (`src/execution/audit-redaction.ts`): a secret sent
+  by mistake may be what gets refused. Only a value quoted whole, as it was
+  sent or as JSON, is recognised there, so a new validation message must not
+  quote part of one or an altered one.
 - Secret-bearing fields declared as plain strings are common (`cloud_backup`'s
   `password`, a display device's `password`, `monpwd`, CHAP `secret`, SSH
   `private_key`, an app's `config`, a certificate's `privatekey`). `app_config`
@@ -489,7 +494,8 @@ families.
   `checkNewDatasetName` in `common.ts`, plus `BOOT_POOLS` in `storage.ts`. Add
   a name to the list, never to a tool.
 - **An app is installed with no `values` taken**; the form's defaults apply,
-  and a required secret refuses with the web UI install page named.
+  and a required secret refuses with the web UI install page named. An
+  argument `app_install` does not know is refused by name (`refuseUnknownArgs`).
   `app-form.ts` is the one reading of the form, shared with
   `app_catalog_details` and `app_config`. A folder ACL entry is an argument, never chosen in
   `execute`, and never sent with `force`.
@@ -574,7 +580,7 @@ families.
 - **`common.ts` holds what says the same thing for every family** — guards,
   stated absences, `watchJob`, the switching helpers (`rowWithId`,
   `switchSentence`, `readStep`, `switchOutcome`), `agreement`, `refuseArgs`,
-  `isMissingMethod`, `incusVms` (the legacy incus VM read, which a system
+  `refuseUnknownArgs`, `isMissingMethod`, `incusVms` (the legacy incus VM read, which a system
   without `virt.*` answers as none), the timestamp and path checks. What is a family's own — a
   limit's default, a state vocabulary, a field name, a sentence's words — stays
   in that family and is passed in. The per-family `attempt` helpers are not

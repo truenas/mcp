@@ -1,5 +1,6 @@
 import { MutatingTool, PlanStep, Tool } from '@/catalog/tool';
 import { ToolCatalog } from '@/catalog/catalog';
+import { redactedArgs, redactedReason } from '@/execution/audit-redaction';
 import { ConfirmationService, planKey } from '@/execution/confirmation';
 import { fanOut, SystemResult } from '@/execution/fanout';
 import { ResolvedSystem, SystemRegistry } from '@/registry/system-registry';
@@ -110,7 +111,7 @@ export class ToolExecutor {
       // A role-denied system is per-system data beside the allowed results, and
       // gets its own audit event so the trail tells a missing role from an error.
       if (denied.length > 0) {
-        this.record(tool, 'denied', rawToolArgs, denied);
+        this.record(tool, 'denied', redactedArgs(rawToolArgs), denied);
       }
       const fanned = await fanOut(allowed, (system) => tool.handler({ system }, rawToolArgs));
       const byName = new Map([...fanned, ...denied].map((r) => [r.system, r]));
@@ -136,24 +137,25 @@ export class ToolExecutor {
 
     // Mutating: the role gate is all-or-nothing, since running on a silently
     // reduced subset would run something other than what was approved. It runs
-    // before argument validation, so this event records the raw args.
+    // before argument validation, so this event records no argument value.
     if (denied.length > 0) {
-      this.record(tool, 'denied', rawToolArgs, denied);
+      this.record(tool, 'denied', redactedArgs(rawToolArgs), denied);
       throw new Error(denied.map((d) => d.error.message).join('; '));
     }
     this.assertSingleSystem(tool, selector, targets, rawToolArgs);
 
     // Normalize before the key is computed, so a token survives LLM argument
-    // reformatting on the confirm call. A validation throw is audited as a denial.
+    // reformatting on the confirm call. A validation throw is audited as a
+    // denial without the values, which the message may quote too.
     let args: Record<string, unknown>;
     try {
       args = tool.normalizeArgs ? tool.normalizeArgs(rawToolArgs) : rawToolArgs;
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
+      const message = redactedReason(error instanceof Error ? error.message : String(error), rawToolArgs);
       this.record(
         tool,
         'denied',
-        rawToolArgs,
+        redactedArgs(rawToolArgs),
         targets.map((t) => ({
           system: t.name,
           status: 'ERROR' as const,
@@ -263,7 +265,7 @@ export class ToolExecutor {
     this.record(
       tool,
       'denied',
-      rawToolArgs,
+      redactedArgs(rawToolArgs),
       targets.map((t) => ({
         system: t.name,
         status: 'ERROR' as const,

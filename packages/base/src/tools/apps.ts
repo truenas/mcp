@@ -20,6 +20,7 @@ import {
   NO_REASON,
   recordOrNull,
   refuseArgs,
+  refuseUnknownArgs,
   strictTextList,
   textOrNull,
   WATCH_ERROR_GUIDANCE,
@@ -1724,6 +1725,7 @@ function parseAppInstallArgs(args: Record<string, unknown>): AppInstallArgs {
     ['custom_app', 'custom_compose_config', 'custom_compose_config_string'],
     'this tool installs an app from the TrueNAS app catalog only',
   );
+  refuseUnknownArgs(args, ['catalog_app', 'app_name', 'train', 'version', 'folders']);
   const catalogApp = args['catalog_app'];
   if (typeof catalogApp !== 'string' || catalogApp === '') {
     throw new Error('"catalog_app" is required and must be the app\'s name in the TrueNAS app catalog, such as "jellyfin"');
