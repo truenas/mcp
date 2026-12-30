@@ -441,8 +441,9 @@ families.
   a result or plan reaches the model, the transcript and the provider's logs.
   The audit trail (`AuditEvent`) records arguments and per-system outcomes
   (including error messages), never results — so error text must not quote a
-  secret either. A call refused before its arguments passed validation is
-  recorded with their names and no value, and the values are cut from the
+  secret either. A call the executor refuses before its arguments passed
+  validation is a `denied` event with their names and no value (a read tool
+  rejecting its own is a `read` event, recorded as sent), and the values are cut from the
   validation message too (`src/execution/audit-redaction.ts`): a secret sent
   by mistake may be what gets refused. Only a value quoted whole, as it was
   sent or as JSON, is recognised there, so a new validation message must not
