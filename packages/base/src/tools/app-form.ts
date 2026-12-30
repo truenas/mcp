@@ -62,11 +62,14 @@ function shown(q: Question, siblings: Record<string, unknown>): boolean {
   });
 }
 
-/** Each question with its value and whether it applies: a `hidden` one or an unmet `show_if` does not. */
-export function questionsUnder(
-  raw: unknown,
-  sent: Record<string, unknown> | null,
-): { q: Question; value: unknown; applies: boolean }[] {
+/** A question with its value and whether it applies: a `hidden` one or an unmet `show_if` does not. */
+interface FormEntry {
+  q: Question;
+  value: unknown;
+  applies: boolean;
+}
+
+export function questionsUnder(raw: unknown, sent: Record<string, unknown> | null): FormEntry[] {
   const questions = questionsIn(raw);
   const siblings: Record<string, unknown> = {};
   for (const q of questions) siblings[q.variable] = effective(q, sent);
@@ -262,23 +265,33 @@ function portSlot(q: Question, slot: string, applies: boolean): PortSlot | null 
       protocol: null,
     };
   }
-  const attrs = questionsIn(q.schema['attrs']);
-  const named = (variable: string): Question | undefined => attrs.find((attr) => attr.variable === variable);
+  const attrs = questionsUnder(q.schema['attrs'], null);
+  const named = (variable: string): FormEntry | undefined => attrs.find((attr) => attr.q.variable === variable);
   const number = named('port_number');
   if (number === undefined) return null;
-  const bindMode = named('bind_mode');
-  // An empty bind mode is a choice, binding nothing, not one left unstated.
-  const mode = bindMode?.schema['default'];
-  const stated = typeof mode === 'string' ? mode === 'published' : null;
-  const published = bindMode === undefined ? true : stated;
-  const port = numberOrNull(number.schema['default']);
+  const port = numberOrNull(number.value);
   return {
     slot,
     label: q.label,
     default_port: port,
-    published_by_default: publishedByDefault(applies, published, port),
-    protocol: textOrNull(named('protocol')?.schema['default']),
+    published_by_default: publishedByDefault(applies, dictPublishes(number, named('bind_mode')), port),
+    protocol: textOrNull(named('protocol')?.value),
   };
+}
+
+/**
+ * Whether a dict port's own fields publish it. A `port_number` the defaults
+ * hide is left out of the install, so it publishes nothing; but where the bind
+ * mode has no readable default, what that mode hides is not established.
+ */
+function dictPublishes(number: FormEntry, bindMode: FormEntry | undefined): boolean | null {
+  if (bindMode?.applies === true) {
+    // An empty bind mode is a choice, binding nothing, not one left unstated.
+    if (typeof bindMode.value !== 'string') return null;
+    return bindMode.value === 'published' && number.applies;
+  }
+  if (!number.applies) return false;
+  return bindMode === undefined ? true : null;
 }
 
 function portsUnder(raw: unknown, trail: string[], above: boolean): PortSlot[] {

@@ -227,6 +227,33 @@ describe('networkPorts', () => {
     expect(ports(unnumbered(mode('exposed')))).toMatchObject([{ default_port: null, published_by_default: false }]);
   });
 
+  it("does not call a port published where its own fields' defaults hide the number", () => {
+    const when = [['enabled', '=', true]];
+    const switched = (enabled: boolean, number: Record<string, unknown>, ...modes: unknown[]) => ({
+      variable: 'web_port',
+      label: 'Web',
+      schema: {
+        type: 'dict',
+        attrs: [
+          { variable: 'enabled', schema: { type: 'boolean', default: enabled } },
+          ...modes,
+          { variable: 'port_number', schema: { type: 'int', default: 8080, ...number } },
+        ],
+      },
+    });
+    const published = { variable: 'bind_mode', schema: { type: 'string', default: 'published' } };
+    const conditional = { variable: 'bind_mode', schema: { ...published.schema, show_if: when } };
+    const reading = (port: unknown) => ports(port).map((row) => [row.default_port, row.published_by_default]);
+
+    expect(reading(switched(false, { show_if: when }))).toEqual([[8080, false]]);
+    expect(reading(switched(true, { show_if: when }))).toEqual([[8080, true]]);
+    expect(reading(switched(false, { show_if: when }, published))).toEqual([[8080, false]]);
+    expect(reading(switched(false, { show_if: when }, conditional))).toEqual([[8080, false]]);
+    // The bind mode is left out, so what the app does with its number is not established.
+    expect(reading(switched(false, {}, conditional))).toEqual([[8080, null]]);
+    expect(defaultWebPort([group('network', '', [switched(false, { show_if: when })])])).toBeNull();
+  });
+
   it('keeps a port host networking hides as unpublished, finds a nested one, and leaves out a hidden one', () => {
     const host = { variable: 'host_network', label: 'H', schema: { type: 'boolean', default: true } };
     const web = { variable: 'web_port', label: 'Web', schema: { type: 'int', default: 80 } };
