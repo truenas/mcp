@@ -210,8 +210,21 @@ describe('networkPorts', () => {
       ),
     ).toEqual([
       { slot: 'web_port', label: 'Web', default_port: 8080, published_by_default: true, protocol: null },
-      { slot: 'p', label: 'P', default_port: null, published_by_default: true, protocol: null },
+      { slot: 'p', label: 'P', default_port: null, published_by_default: null, protocol: null },
     ]);
+  });
+
+  it('does not call a port with no default number published', () => {
+    const unnumbered = (...modes: unknown[]) => ({
+      variable: 'p',
+      label: 'P',
+      schema: { type: 'dict', attrs: [...modes, { variable: 'port_number', schema: { type: 'int' } }] },
+    });
+    const mode = (value: string) => ({ variable: 'bind_mode', schema: { type: 'string', default: value } });
+    const metrics = { variable: 'metrics_port', label: 'M', schema: { type: 'int' } };
+    expect(ports(metrics)).toMatchObject([{ default_port: null, published_by_default: null }]);
+    expect(ports(unnumbered(mode('published')))).toMatchObject([{ default_port: null, published_by_default: null }]);
+    expect(ports(unnumbered(mode('exposed')))).toMatchObject([{ default_port: null, published_by_default: false }]);
   });
 
   it('keeps a port host networking hides as unpublished, finds a nested one, and leaves out a hidden one', () => {

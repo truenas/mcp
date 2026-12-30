@@ -239,19 +239,26 @@ export interface PortSlot {
   slot: string;
   label: string;
   default_port: number | null;
-  /** Null where the form states a bind mode this could not read. */
+  /** Null where the form states a bind mode this could not read, or gives no number to publish. */
   published_by_default: boolean | null;
   protocol: string | null;
+}
+
+/** A default that would publish a port establishes nothing without a number to publish. */
+function publishedByDefault(applies: boolean, publishes: boolean | null, port: number | null): boolean | null {
+  if (!applies || publishes === false) return false;
+  return port === null ? null : publishes;
 }
 
 function portSlot(q: Question, slot: string, applies: boolean): PortSlot | null {
   if (q.schema['type'] !== 'dict') {
     if (q.schema['type'] !== 'int' || !/(^|_)port$/.test(q.variable)) return null;
+    const port = numberOrNull(q.schema['default']);
     return {
       slot,
       label: q.label,
-      default_port: numberOrNull(q.schema['default']),
-      published_by_default: applies,
+      default_port: port,
+      published_by_default: publishedByDefault(applies, true, port),
       protocol: null,
     };
   }
@@ -264,11 +271,12 @@ function portSlot(q: Question, slot: string, applies: boolean): PortSlot | null 
   const mode = bindMode?.schema['default'];
   const stated = typeof mode === 'string' ? mode === 'published' : null;
   const published = bindMode === undefined ? true : stated;
+  const port = numberOrNull(number.schema['default']);
   return {
     slot,
     label: q.label,
-    default_port: numberOrNull(number.schema['default']),
-    published_by_default: applies ? published : false,
+    default_port: port,
+    published_by_default: publishedByDefault(applies, published, port),
     protocol: textOrNull(named('protocol')?.schema['default']),
   };
 }

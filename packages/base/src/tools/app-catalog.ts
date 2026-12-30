@@ -244,9 +244,10 @@ const APP_CATALOG_GUIDANCE =
   "app. `ports` is each port in the form's `network` section: `slot` its key there, `label`, `default_port` the " +
   "port number the form suggests, and `published_by_default`, whether the form's defaults publish it on the " +
   "system's address: false is a port those defaults leave unpublished or hide, as host networking can, and null " +
-  'a setting this tool could not read. `protocol` is null where the form states none, which does not say the port ' +
-  'is TCP. A port asked for in another section, or in a list of extra ports, is not in `ports`, so an empty list ' +
-  'does not say the app opens none. `host_network` is whether the form offers host networking (`offered`) and ' +
+  'a setting this tool could not read, or a port with no default number, which is not established as published. ' +
+  '`protocol` is null where the form states none, which does not say the port is TCP. A port asked for in another ' +
+  'section, in a list of extra ports, or in a field not named or shaped as a port is not in `ports`, so an empty ' +
+  'list does not say the app opens none. `host_network` is whether the form offers host networking (`offered`) and ' +
   "whether it is on by default (`default`): with it on, the app shares the system's own network, and any port it " +
   'listens on is open there, listed here or not. `resource_limits` is the `cpus` and `memory` limits, each null ' +
   'where the form shows none, with the `default` it fills in; this tool adds no unit, so take it from `label` and ' +
